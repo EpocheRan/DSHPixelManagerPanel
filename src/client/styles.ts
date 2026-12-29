@@ -1065,6 +1065,41 @@ export const STUDIO_CSS = `
   color: var(--dsw-alias-label-secondary, #9a9a9a);
 }
 
+.pm-studio-native-pending-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  text-align: center;
+}
+
+.pm-studio-native-pending-title {
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary, rgba(255, 255, 255, 0.82));
+  line-height: 1.5;
+}
+
+.pm-studio-native-pending-meta {
+  font-size: 11.5px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-studio-native-pending-hint {
+  font-size: 11.5px;
+  line-height: 1.6;
+  opacity: 0.62;
+}
+
+.pm-studio-native-pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .pm-studio-merge-banner {
   padding: 8px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
@@ -1444,6 +1479,51 @@ export const STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.pm-studio-merge-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-secondary, #b8b8c0);
+}
+
+.pm-studio-merge-conflict-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-warn-primary, #facc15);
+  opacity: 0.9;
+}
+
+.pm-studio-merge-spinner {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(147, 197, 253, 0.35);
+  border-top-color: #93c5fd;
+  animation: pm-studio-merge-spin 0.8s linear infinite;
+}
+
+@keyframes pm-studio-merge-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-studio-merge-spinner {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
+.pm-studio-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  pointer-events: none;
 }
 
 .pm-studio-merge-sticky {

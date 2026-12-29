@@ -10,7 +10,14 @@ import {
   type DismissingReadTaskEntry
 } from '../desk-lifecycle.js';
 import { renderIcon } from '../icons.js';
+import { isUnreadDoneTask, taskVisualStatus } from '../session-selectors.js';
 import type { ActiveTarget, ReactElementLike, ReactRuntime } from '../types.js';
+import {
+  buildWorktreePaletteMap,
+  getWorktreeChipPresentation,
+  resolveWorktreePalette,
+  type WorktreePaletteMap
+} from '../worktree-palette.js';
 
 const WALL_H = 30;
 const POD_W = 132;
@@ -23,21 +30,6 @@ const ANIMATION_FRAME_INTERVAL_MS = 125;
 const DISMISSING_FRAME_INTERVAL_MS = 50;
 const LEGACY_TICK_MS = 1000 / 60;
 const MAX_CANVAS_DPR = 2;
-
-const WT_PALETTES: readonly { body: string; top: string; badge: string }[] = [
-  { body: '#24414f', top: '#366175', badge: '#38bdf8' },
-  { body: '#352b4f', top: '#4e4073', badge: '#a78bfa' },
-  { body: '#1e4037', top: '#2d6153', badge: '#34d399' },
-  { body: '#4a3a22', top: '#6e5633', badge: '#fbbf24' }
-];
-
-function getWorktreePalette(branch: string): { body: string; top: string; badge: string } {
-  let h = 0;
-  for (let i = 0; i < branch.length; i++) {
-    h = (h * 33 + branch.charCodeAt(i)) >>> 0;
-  }
-  return WT_PALETTES[h % WT_PALETTES.length] ?? WT_PALETTES[0]!;
-}
 
 function getNowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -207,7 +199,8 @@ function drawDeskSurface(
   ctx2d: CanvasRenderingContext2D,
   dx: number,
   dy: number,
-  task: OfficeTask | undefined
+  task: OfficeTask | undefined,
+  worktreePalettes: WorktreePaletteMap
 ): void {
   if (!task) {
     px(ctx2d, dx, dy + 13, 18, 7, '#3a3442');
@@ -215,7 +208,7 @@ function drawDeskSurface(
     return;
   }
   if (task.worktree) {
-    const pal = getWorktreePalette(task.worktree.branch);
+    const pal = resolveWorktreePalette(worktreePalettes, task.pmId, task.worktree.branch);
     px(ctx2d, dx, dy + 13, 18, 7, pal.body);
     px(ctx2d, dx, dy + 13, 18, 2, pal.top);
     px(ctx2d, dx + 1, dy + 19, 16, 1, pal.badge);
@@ -394,6 +387,7 @@ interface LayoutCache {
   readonly nextStyleH: string;
   readonly groups: readonly PreparedLeaderGroup[];
   readonly hitboxes: readonly Hitbox[];
+  readonly worktreePalettes: WorktreePaletteMap;
 }
 
 interface StaticBgCache {
@@ -479,7 +473,7 @@ function buildLayoutCache(
       if (dismissingReadTasks?.[t.id]) continue;
       if (t.status === 'error') hasError = true;
       else if (t.status === 'confirm') hasConfirm = true;
-      else if (t.status === 'done') hasDone = true;
+      else if (isUnreadDoneTask(t)) hasDone = true;
       else if (t.status === 'running') hasRunning = true;
     }
 
@@ -581,7 +575,8 @@ function buildLayoutCache(
     nextStyleW,
     nextStyleH,
     groups,
-    hitboxes
+    hitboxes,
+    worktreePalettes: buildWorktreePaletteMap(tasks)
   };
 }
 
@@ -610,6 +605,7 @@ export interface PixelStudioCanvasProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
   readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
+  readonly worktreePalettes?: WorktreePaletteMap;
   readonly activeTarget: ActiveTarget | null;
   readonly loading?: boolean;
   readonly pixelScale: number;
@@ -632,6 +628,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const requestRedrawRef = React.useRef<(() => void) | null>(null);
 
     const [hoverState, setHoverState] = React.useState<HoverState | null>(null);
+    const worktreePalettes = React.useMemo(
+      () => props.worktreePalettes ?? buildWorktreePaletteMap(props.tasks),
+      [props.worktreePalettes, props.tasks]
+    );
 
     const propsRef = React.useRef<PixelStudioCanvasProps>(props);
     propsRef.current = props;
@@ -813,6 +813,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         drawBackWallAnimatedLeds(ctx2d, lay.mapW, f);
 
         const hovered = hoveredRef.current;
+        const frameWorktreePalettes = cur.worktreePalettes ?? lay.worktreePalettes;
 
         for (const group of lay.groups) {
           const {
@@ -829,6 +830,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           } = group;
           const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows } = podLay;
           const totalDesks = desksPerRow * deskRows;
+          const activeTaskCount = sortedTasks.filter((task) => task.read !== true).length;
 
           const isPodSelected = cur.activeTarget?.pmId === leader.id;
           const isPodHovered = hovered?.type === 'pod' && hovered.id === leader.id;
@@ -867,7 +869,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? '#5b8def'
                   : '#64748b';
           ctx2d.font = 'bold 5px monospace';
-          ctx2d.fillText(`${sortedTasks.length}`, bx + bw - (sortedTasks.length >= 10 ? 14 : 10), by + 9.5);
+          ctx2d.fillText(`${activeTaskCount}`, bx + bw - (activeTaskCount >= 10 ? 14 : 10), by + 9.5);
 
           const lx = bx + 6;
           const ly = by + 19;
@@ -950,7 +952,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? '#f87171'
                   : task.status === 'confirm'
                     ? '#facc15'
-                    : task.status === 'done'
+                    : isUnreadDoneTask(task)
                       ? '#34d399'
                       : leader.accent;
               px(ctx2d, dx - 2, dy - 5, 22, 32, `${hlColor}26`);
@@ -958,7 +960,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               ctx2d.lineWidth = 0.8;
               ctx2d.strokeRect(dx - 1.5, dy - 4.5, 21, 31);
             }
-            drawDeskSurface(ctx2d, dx, dy, task);
+            drawDeskSurface(ctx2d, dx, dy, task, frameWorktreePalettes);
 
             const dismissEntry = task ? cur.dismissingReadTasks?.[task.id] : undefined;
             if (task && dismissEntry) {
@@ -1003,13 +1005,20 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   hair: '#262b40',
                   shirt: '#394158',
                   accent: leader.accent,
-                  status: task.status,
+                  status: taskVisualStatus(task),
                   isWorking: task.status === 'running',
-                  raiseHand: task.status === 'done'
+                  raiseHand: isUnreadDoneTask(task)
                 },
                 f + sIdx * 17
               );
-              drawMiniMonitor(ctx2d, dx + 4, dy + 11, task.status, leader.accent, f + sIdx * 11);
+              drawMiniMonitor(
+                ctx2d,
+                dx + 4,
+                dy + 11,
+                taskVisualStatus(task),
+                leader.accent,
+                f + sIdx * 11
+              );
               if (task.subagents > 0) {
                 drawSubagentPapers(ctx2d, dx + 12, dy + 16, task.subagents);
               }
@@ -1082,7 +1091,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
     React.useEffect(() => {
       requestRedrawRef.current?.();
-    }, [props.leaders, props.tasks, props.dismissingReadTasks, props.activeTarget, props.pixelScale]);
+    }, [props.leaders, props.tasks, props.dismissingReadTasks, props.activeTarget, props.pixelScale, props.worktreePalettes]);
 
     const hitTest = (clientX: number, clientY: number): Hitbox | null => {
       const canvas = canvasRef.current;
@@ -1150,7 +1159,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         top: `${Math.min(Math.max(44, clientY + 12), (typeof window !== 'undefined' ? window.innerHeight : 800) - 240)}px`
       };
 
-      const statusMeta = (status: TaskStatus) => {
+      const statusMeta = (status: TaskStatus, read = false) => {
+        if (read) return { icon: 'check' as const, color: '#9b9ba8', label: '已读' };
         if (status === 'error') return { icon: 'alert' as const, color: '#f87171', label: '报错' };
         if (status === 'confirm') return { icon: 'help' as const, color: '#facc15', label: '待确认' };
         if (status === 'done') return { icon: 'checkCircle' as const, color: '#34d399', label: '刚完成' };
@@ -1166,17 +1176,11 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             detailed ? '主工作区（共享）' : '主工作区'
           );
         }
-        const pal = getWorktreePalette(t.worktree.branch);
+        const pal = resolveWorktreePalette(worktreePalettes, t.pmId, t.worktree.branch);
         const peers = props.tasks.filter(
           (x) => x.pmId === t.pmId && x.worktree?.branch === t.worktree?.branch
         ).length;
-        const cls = `pm-studio-drawer-wt-chip${
-          t.worktree.conflicts ? ' conflict' : t.worktree.waitingMerge ? ' merge' : ''
-        }`;
-        const inlineStyle =
-          !t.worktree.conflicts && !t.worktree.waitingMerge
-            ? { borderColor: `${pal.badge}55`, color: pal.badge, background: `${pal.body}88` }
-            : undefined;
+        const { className: cls, style: inlineStyle } = getWorktreeChipPresentation(pal, t.worktree);
         const label = detailed
           ? `${t.worktree.branch}${peers > 1 ? ` · ${peers} 会话共享` : ''}${t.worktree.waitingMerge ? ' · 待合并' : ''}`
           : t.worktree.branch;
@@ -1219,7 +1223,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         if (props.dismissingReadTasks?.[hit.id]) return null;
         const task = props.tasks.find((t) => t.id === hit.id);
         if (!task) return null;
-        const sm = statusMeta(task.status);
+        const sm = statusMeta(task.status, task.read === true);
         return h(
           'div',
           { className: 'pm-studio-hover-card', style },
@@ -1258,14 +1262,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       const pmTasks = props.tasks
         .filter((t) => t.pmId === leader.id && !props.dismissingReadTasks?.[t.id])
         .sort((a, b) => compareTasksByStableSeatOrder(a, b));
-      const totalCount = pmTasks.length + (leader.quickQa ? 1 : 0);
-      const urgentList = pmTasks.filter((t) => t.status !== 'running');
-      const runningList = pmTasks.filter((t) => t.status === 'running');
+      const activePmTasks = pmTasks.filter((t) => t.read !== true);
+      const totalCount = activePmTasks.length + (leader.quickQa ? 1 : 0);
+      const urgentList = activePmTasks.filter((t) => t.status !== 'running');
+      const runningList = activePmTasks.filter((t) => t.status === 'running');
 
       const renderHoverRow = (t: OfficeTask) => {
-        const sm = statusMeta(t.status);
+        const sm = statusMeta(t.status, t.read === true);
         const tag =
-          t.status === 'error'
+          t.read
+            ? h('span', { className: 'pm-studio-ph-tag' }, '已读')
+            : t.status === 'error'
             ? h('span', { className: 'pm-studio-ph-tag err' }, '报错')
             : t.status === 'confirm'
               ? h('span', { className: 'pm-studio-ph-tag warn' }, '待确认')

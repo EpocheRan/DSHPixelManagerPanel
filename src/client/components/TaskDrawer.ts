@@ -9,6 +9,12 @@ import {
   type DismissingReadTaskEntry
 } from '../desk-lifecycle.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
+import {
+  buildWorktreePaletteMap,
+  getWorktreeChipPresentation,
+  resolveWorktreePalette,
+  type WorktreePaletteMap
+} from '../worktree-palette.js';
 
 const DRAWER_MIN = 44;
 const DRAWER_DEFAULT_OPEN = 250;
@@ -53,24 +59,10 @@ const FILTER_DEFS: readonly {
   { key: 'running', label: '工作中', iconName: 'activity', color: '#5b8def' }
 ];
 
-const WT_PALETTES: readonly { readonly body: string; readonly badge: string }[] = [
-  { body: '#24414f', badge: '#38bdf8' },
-  { body: '#352b4f', badge: '#a78bfa' },
-  { body: '#1e4037', badge: '#34d399' },
-  { body: '#4a3a22', badge: '#fbbf24' }
-];
-
-function getWorktreePalette(branch: string): { readonly body: string; readonly badge: string } {
-  let h = 0;
-  for (let i = 0; i < branch.length; i++) {
-    h = (h * 33 + branch.charCodeAt(i)) >>> 0;
-  }
-  return WT_PALETTES[h % WT_PALETTES.length] ?? WT_PALETTES[0]!;
-}
-
 export interface TaskDrawerProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly worktreePalettes?: WorktreePaletteMap;
   readonly activePmId: string | null;
   readonly markingReadIds?: readonly string[];
   readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
@@ -109,6 +101,10 @@ export function createTaskDrawer(React: ReactRuntime) {
 
     const expanded = height > DRAWER_MIN + 14;
     const activeLeader = props.leaders.find((l) => l.id === props.activePmId) ?? props.leaders[0] ?? null;
+    const worktreePalettes = React.useMemo(
+      () => props.worktreePalettes ?? buildWorktreePaletteMap(props.tasks),
+      [props.worktreePalettes, props.tasks]
+    );
 
     const getMaxHeight = (): number => {
       const parentH = drawerRef.current?.parentElement?.clientHeight ?? 0;
@@ -180,20 +176,21 @@ export function createTaskDrawer(React: ReactRuntime) {
       ? props.tasks.filter((t) => t.pmId === activeLeader.id)
       : [];
     const scopedTasks = scope === 'current' && activeLeader ? activePmTasks : props.tasks;
+    const visibleTasks = scopedTasks.filter((task) => task.read !== true);
 
     const dismissingMap = props.dismissingReadTasks ?? {};
     const leaderIndexById = new Map(props.leaders.map((l, idx) => [l.id, idx]));
 
     const counts: Record<'all' | TaskStatus, number> = {
-      all: scopedTasks.length,
-      error: scopedTasks.filter((t) => t.status === 'error').length,
-      confirm: scopedTasks.filter((t) => t.status === 'confirm').length,
-      done: scopedTasks.filter((t) => t.status === 'done' && !dismissingMap[t.id]).length,
-      running: scopedTasks.filter((t) => t.status === 'running').length
+      all: visibleTasks.length,
+      error: visibleTasks.filter((t) => t.status === 'error').length,
+      confirm: visibleTasks.filter((t) => t.status === 'confirm').length,
+      done: visibleTasks.filter((t) => t.status === 'done' && !dismissingMap[t.id]).length,
+      running: visibleTasks.filter((t) => t.status === 'running').length
     };
 
     const q = search.trim().toLowerCase();
-    const filteredTasks = scopedTasks
+    const filteredTasks = visibleTasks
       .filter((t) => statusFilter === 'all' || t.status === statusFilter)
       .filter((t) => {
         if (!q) return true;
@@ -214,7 +211,7 @@ export function createTaskDrawer(React: ReactRuntime) {
       .sort((a, b) => compareTasksByStableSeatOrder(a, b, leaderIndexById));
 
     const countWorktreePeers = (pmId: string, branch: string): number =>
-      props.tasks.filter((t) => t.pmId === pmId && t.worktree?.branch === branch).length;
+      props.tasks.filter((t) => t.pmId === pmId && !t.read && t.worktree?.branch === branch).length;
 
     return h(
       'div',
@@ -415,29 +412,18 @@ export function createTaskDrawer(React: ReactRuntime) {
                         ? ' err'
                         : task.status === 'confirm'
                           ? ' warn'
-                          : task.status === 'done'
+                          : task.status === 'done' && !task.read
                             ? ' ok'
                             : '';
                     const detailText = task.errorMsg || task.question || task.progress;
-                    const wtPal = task.worktree ? getWorktreePalette(task.worktree.branch) : null;
+                    const wtPal = task.worktree
+                      ? resolveWorktreePalette(worktreePalettes, task.pmId, task.worktree.branch)
+                      : null;
                     const peers = task.worktree ? countWorktreePeers(task.pmId, task.worktree.branch) : 0;
-                    const wtChipClass = task.worktree
-                      ? `pm-studio-drawer-wt-chip${
-                          task.worktree.conflicts
-                            ? ' conflict'
-                            : task.worktree.waitingMerge
-                              ? ' merge'
-                              : ''
-                        }`
-                      : '';
-                    const wtInlineStyle =
-                      task.worktree && !task.worktree.conflicts && !task.worktree.waitingMerge && wtPal
-                        ? {
-                            borderColor: `${wtPal.badge}55`,
-                            color: wtPal.badge,
-                            background: `${wtPal.body}88`
-                          }
-                        : undefined;
+                    const wtChip =
+                      task.worktree && wtPal ? getWorktreeChipPresentation(wtPal, task.worktree) : null;
+                    const wtChipClass = wtChip?.className ?? '';
+                    const wtInlineStyle = wtChip?.style;
 
                     const isDismissing = Boolean(dismissingMap[task.id]);
                     const isMarkingRead = Boolean(props.markingReadIds?.includes(task.id));
@@ -452,7 +438,11 @@ export function createTaskDrawer(React: ReactRuntime) {
                         'data-seat-order': task.seatOrder !== undefined ? String(task.seatOrder) : '',
                         'data-dismissing': isDismissing ? 'true' : 'false',
                         className: `pm-studio-task-row${
-                          isDismissing ? ' row-dismissing' : task.status === 'done' ? ' row-done' : ''
+                          isDismissing
+                            ? ' row-dismissing'
+                            : task.status === 'done' && !task.read
+                              ? ' row-done'
+                              : ''
                         }`,
                         onClick: () => {
                           if (!isDismissing) props.onSelectTask(task);
@@ -539,7 +529,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                               h('span', null, '重试')
                             )
                           : null,
-                        task.status === 'done' && task.worktree
+                        task.status === 'done' && !task.read && task.worktree
                           ? h(
                               React.Fragment,
                               null,
@@ -572,7 +562,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 h('span', null, isDismissing ? '已读中' : '已读')
                               )
                             )
-                          : task.status === 'done'
+                          : task.status === 'done' && !task.read
                             ? h(
                                 'button',
                                 {

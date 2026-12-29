@@ -191,21 +191,21 @@ async function runHostAndLifecycleUnitTests() {
     );
 
     // Non-done guards must return 409/400/404
-    const rRun = boot1.hub.markTaskRead('pm-ws-1', 's-b');
+    const rRun = await boot1.hub.markTaskRead('pm-ws-1', 's-b');
     assert(!rRun.ok && rRun.statusCode === 409, `Running task must be rejected with 409, got ${JSON.stringify(rRun)}`);
-    const rErr = boot1.hub.markTaskRead('pm-ws-1', 's-err');
+    const rErr = await boot1.hub.markTaskRead('pm-ws-1', 's-err');
     assert(!rErr.ok && rErr.statusCode === 409, `Error task must be rejected with 409`);
-    const rConfirm = boot1.hub.markTaskRead('pm-ws-1', 's-confirm');
+    const rConfirm = await boot1.hub.markTaskRead('pm-ws-1', 's-confirm');
     assert(!rConfirm.ok && rConfirm.statusCode === 409, `Confirm task must be rejected with 409`);
-    const rEmpty = boot1.hub.markTaskRead('', '');
+    const rEmpty = await boot1.hub.markTaskRead('', '');
     assert(!rEmpty.ok && rEmpty.statusCode === 400, `Empty params must be rejected with 400`);
 
     // Mark s-a and s-c read
-    const rA = boot1.hub.markTaskRead('pm-ws-1', 's-a');
+    const rA = await boot1.hub.markTaskRead('pm-ws-1', 's-a');
     assert(rA.ok && rA.statusCode === 200 && rA.snapshot.leaders[0].readCompletedSessionIds.includes('s-a'), 's-a must be persisted and emitted in snapshot');
-    const rA2 = boot1.hub.markTaskRead('pm-ws-1', 's-a');
+    const rA2 = await boot1.hub.markTaskRead('pm-ws-1', 's-a');
     assert(rA2.ok && rA2.alreadyRead === true, 'Repeat markTaskRead must be idempotent with alreadyRead=true');
-    const rC = boot1.hub.markTaskRead('pm-ws-1', 's-c');
+    const rC = await boot1.hub.markTaskRead('pm-ws-1', 's-c');
     assert(rC.ok && rC.snapshot.leaders[0].readCompletedSessionIds.includes('s-c'), 's-c must be emitted in snapshot');
 
     // Simulate Host restart + shuffled ws.sessionIds order!

@@ -124,6 +124,8 @@ export interface HostSessionEvent {
 
 export interface HostSession {
   readonly id: string;
+  /** Next event sequence (the current log length), when exposed by the Host session. */
+  readonly seq?: number;
   readonly header?: {
     readonly id: string;
     readonly cwd?: string;
@@ -138,6 +140,17 @@ export interface HostSessionsService {
   get(id: string): HostSession | undefined;
   list(): HostSession[];
   flush?(session: HostSession): Promise<boolean>;
+}
+
+export interface HostSessionStatusService {
+  /** Host-owned shared reading records behind DSH's `sessionStatus` Remote. */
+  mark(
+    sessionId: string,
+    action:
+      | { readonly type: 'read'; readonly throughTurn: number }
+      | { readonly type: 'unread' }
+      | { readonly type: 'acknowledge'; readonly throughTurn: number }
+  ): Promise<void>;
 }
 
 interface HostAgentFollowupMessage {
@@ -167,6 +180,7 @@ interface HostAgent {
 export interface HostAgentsService {
   get(id: string): HostAgent | undefined;
   list(): HostAgent[];
+  currentInitiator?(): HostAgent | undefined;
   create(options?: {
     readonly sessionId?: string;
     readonly agentOptions?: {
@@ -401,6 +415,22 @@ export interface HostWebServerService {
   }): () => void;
 }
 
+interface HostToolExecution {
+  readonly name: string;
+  readonly arguments?: unknown;
+  readonly agent?: { readonly id?: string };
+  readonly callId?: string;
+}
+
+interface HostToolGuardDenial {
+  readonly reason: string;
+  readonly info?: {
+    readonly name: string;
+    readonly code: string;
+    readonly reason?: string;
+  };
+}
+
 interface HostToolDefinition {
   readonly name: string;
   readonly description: string;
@@ -409,6 +439,7 @@ interface HostToolDefinition {
     readonly schema: Record<string, unknown>;
     render(args: unknown, value: unknown): { readonly type: 'text'; readonly text: string }[];
   };
+  isConcurrencySafe?(args: unknown): boolean;
   execute(args: Record<string, unknown>, context?: unknown): Promise<unknown>;
 }
 
@@ -418,7 +449,7 @@ export interface HostToolsService {
     readonly allow?: readonly string[];
     readonly deny?: readonly string[];
   }): () => void;
-  guard?(fn: (execution: { readonly name: string }) => string | undefined): () => void;
+  guard?(fn: (execution: Readonly<HostToolExecution>) => string | HostToolGuardDenial | undefined): () => void;
 }
 
 export interface HostProfileContextService {

@@ -19,6 +19,7 @@ const clientEntries = [
   'src/client/types.ts',
   'src/client/icons.ts',
   'src/client/styles.ts',
+  'src/client/worktree-palette.ts',
   'src/client/api.ts',
   'src/client/desk-lifecycle.ts',
   'src/client/sidebar-right-bridge.ts',
