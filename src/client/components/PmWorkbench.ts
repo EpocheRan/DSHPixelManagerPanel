@@ -17,6 +17,7 @@ import type {
   SessionProviderComponent
 } from '../types.js';
 import { createNativeSessionPane } from './NativeConversationHost.js';
+import { createTaskModelPicker } from './TaskModelPicker.js';
 
 export interface PmWorkbenchProps {
   readonly leader: PmLeader | null;
@@ -125,6 +126,7 @@ const PREF_CONTROLS: readonly {
 export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
   const NativeSessionPane = createNativeSessionPane(React, ctx);
+  const TaskModelPicker = createTaskModelPicker(React);
 
   return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
     const [tab, setTab] = React.useState<'chat' | 'status'>('chat');
@@ -1125,65 +1127,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             const availableModels = props.availableModels ?? [];
             const effectiveTaskModel: TaskModelPreference =
               prefOverrides.taskModel ?? props.globalPreferences.taskModel ?? { mode: 'follow_pm' };
-            const providerCount = new Set(availableModels.map((m) => m.provider)).size;
-            const formatModelOptionLabel = (m: AvailableModelOption) =>
-              providerCount > 1 ? `${m.providerName} · ${m.modelName}` : m.modelName;
-
-            const matchedModel =
-              effectiveTaskModel.mode === 'custom'
-                ? availableModels.find(
-                    (m) => m.provider === effectiveTaskModel.provider && m.model === effectiveTaskModel.model
-                  ) ?? null
-                : null;
-            const isModelStale = effectiveTaskModel.mode === 'custom' && !matchedModel;
-            const savedEffort = effectiveTaskModel.mode === 'custom' ? effectiveTaskModel.reasoningEffort : undefined;
-            const isEffortStale = Boolean(
-              effectiveTaskModel.mode === 'custom' &&
-                matchedModel &&
-                savedEffort &&
-                !matchedModel.reasoningEfforts.some((e) => e.id === savedEffort)
-            );
-            const showEffortSelect = Boolean(
-              effectiveTaskModel.mode === 'custom' &&
-                matchedModel &&
-                (matchedModel.reasoningEfforts.length > 0 || isEffortStale)
-            );
-            const selectedModelValue =
-              effectiveTaskModel.mode === 'follow_pm'
-                ? '__follow_pm__'
-                : matchedModel
-                  ? `${matchedModel.provider}:::${matchedModel.model}`
-                  : '__stale_model__';
-
-            const handleModelChange = (rawVal: string) => {
-              if (rawVal === '__follow_pm__') {
-                props.onSetPref(leader.id, 'taskModel', { mode: 'follow_pm' });
-                flashPrefSaved('已保存');
-                return;
-              }
-              const target = availableModels.find((m) => `${m.provider}:::${m.model}` === rawVal);
-              if (!target) return;
-              const defaultEffort = target.defaultReasoningEffort ?? target.reasoningEfforts[0]?.id;
-              props.onSetPref(leader.id, 'taskModel', {
-                mode: 'custom',
-                provider: target.provider,
-                model: target.model,
-                ...(defaultEffort ? { reasoningEffort: defaultEffort } : {})
-              });
-              flashPrefSaved('已保存');
-            };
-
-            const handleEffortChange = (rawEffort: string) => {
-              if (effectiveTaskModel.mode !== 'custom' || !matchedModel) return;
-              const clean = rawEffort.trim();
-              props.onSetPref(leader.id, 'taskModel', {
-                mode: 'custom',
-                provider: matchedModel.provider,
-                model: matchedModel.model,
-                ...(clean ? { reasoningEffort: clean } : {})
-              });
-              flashPrefSaved('已保存');
-            };
 
             return h(
               'div',
@@ -1291,87 +1234,18 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             )
                       );
                     }),
-                    // Row 7: 新任务模型偏好 (follow PM or live DSH model + supported reasoning effort)
-                    h(
-                      'div',
-                      {
-                        key: 'taskModel',
-                        className: `pm-studio-pref-row pm-studio-pref-row-model${isModelStale || isEffortStale ? ' is-stale' : ''}`,
-                        'data-pm-pref-row': 'taskModel'
-                      },
-                      h(
-                        'div',
-                        { className: 'pm-studio-pref-model-main' },
-                        h('span', { className: 'pm-studio-pref-name' }, '新任务模型偏好'),
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-model-controls' },
-                          h(
-                            'select',
-                            {
-                              className: `pm-studio-select pm-studio-model-select${isModelStale ? ' stale' : ''}`,
-                              'aria-label': '新任务模型偏好',
-                              'data-pm-task-model-select': 'true',
-                              title:
-                                effectiveTaskModel.mode === 'custom'
-                                  ? `${effectiveTaskModel.provider} / ${effectiveTaskModel.model}`
-                                  : '沿用 PM 的模型',
-                              value: selectedModelValue,
-                              onChange: (ev: { target: { value: string } }) => handleModelChange(ev.target.value)
-                            },
-                            h('option', { value: '__follow_pm__' }, '沿用 PM 的模型'),
-                            isModelStale && effectiveTaskModel.mode === 'custom'
-                              ? h(
-                                  'option',
-                                  { value: '__stale_model__', disabled: true },
-                                  `已失效 · ${effectiveTaskModel.model}`
-                                )
-                              : null,
-                            ...availableModels.map((m) =>
-                              h(
-                                'option',
-                                { key: `${m.provider}:::${m.model}`, value: `${m.provider}:::${m.model}` },
-                                formatModelOptionLabel(m)
-                              )
-                            )
-                          ),
-                          showEffortSelect && matchedModel
-                            ? h(
-                                'select',
-                                {
-                                  className: `pm-studio-select pm-studio-effort-select${isEffortStale ? ' stale' : ''}`,
-                                  'aria-label': '新任务推理强度',
-                                  'data-pm-task-effort-select': 'true',
-                                  title: '新任务推理强度',
-                                  value: savedEffort ?? '',
-                                  onChange: (ev: { target: { value: string } }) => handleEffortChange(ev.target.value)
-                                },
-                                h('option', { value: '' }, '默认档位'),
-                                isEffortStale && savedEffort
-                                  ? h('option', { value: savedEffort, disabled: true }, `已失效 · ${savedEffort}`)
-                                  : null,
-                                ...matchedModel.reasoningEfforts.map((e) =>
-                                  h('option', { key: e.id, value: e.id }, e.label)
-                                )
-                              )
-                            : null
-                        )
-                      ),
-                      isModelStale || isEffortStale
-                        ? h(
-                            'div',
-                            { className: 'pm-studio-pref-stale-note', 'data-pm-task-model-stale': 'true' },
-                            renderIcon(React, 'alert', 12, '#facc15'),
-                            h(
-                              'span',
-                              null,
-                              isModelStale
-                                ? '所选模型当前不可用，派发新任务时将自动回退沿用 PM 模型'
-                                : '所选推理档位已失效，派发新任务时将自动回退沿用 PM 模型'
-                            )
-                          )
-                        : null
-                    )
+                    // Row 7: 新任务模型偏好 (同 PM 模型 是/否 + DSH 风格模型选择器与推理强度滑块)
+                    h(TaskModelPicker, {
+                      key: 'taskModel',
+                      pmId: leader.id,
+                      value: effectiveTaskModel,
+                      availableModels,
+                      pmModelSelection: leader.pmModelSelection ?? null,
+                      onChange: (next) => {
+                        props.onSetPref(leader.id, 'taskModel', next);
+                        flashPrefSaved('已保存');
+                      }
+                    })
                   )
                 : null
             );

@@ -446,6 +446,16 @@ async function run() {
         reasoningEffort: 'medium'
       });
 
+      // Verify /snapshot exposes live pmModelSelection for client preselection when toggling 「同 PM 模型 -> 否」
+      const snapWithPmModel = (await h.callApi('GET', '/snapshot')).json;
+      const pmAWithModel = snapWithPmModel.leaders.find((l) => l.id === pmA.id);
+      assert(
+        pmAWithModel?.pmModelSelection?.provider === 'deepseek-official' &&
+          pmAWithModel?.pmModelSelection?.model === 'deepseek-flash' &&
+          pmAWithModel?.pmModelSelection?.reasoningEffort === 'medium',
+        `Snapshot must expose live pmModelSelection for TaskModelPicker preselection, got: ${JSON.stringify(pmAWithModel?.pmModelSelection)}`
+      );
+
       // Suite 2a: Default follow_pm uses PM's current live model
       const d1 = await h.tool.execute({
         action: 'dispatch_desk',

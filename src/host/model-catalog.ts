@@ -132,6 +132,61 @@ export async function listAvailableModels(ctx: HostContext): Promise<AvailableMo
 }
 
 /**
+ * Synchronously read the PM session's current live model selection for UI snapshots & preselection.
+ */
+export function readLivePmModelSelection(
+  ctx: HostContext,
+  meta: PmMeta | null
+): ResolvedModelSelection | null {
+  const pmSid = meta?.pmSessionId;
+  if (pmSid) {
+    const agents = ctx.get<HostAgentsService>('agents');
+    const livePmAgent = agents?.get(pmSid);
+    const fromLiveModel = normalizeSelection(livePmAgent?.model?.current?.());
+    if (fromLiveModel) return fromLiveModel;
+
+    const fromLiveOptions = normalizeSelection(livePmAgent?.options);
+    if (fromLiveOptions) return fromLiveOptions;
+
+    const sessions = ctx.get<HostSessionsService>('sessions');
+    const pmSession = sessions?.get(pmSid);
+    const projections = ctx.get<HostSessionProjectionsService>('sessionProjections');
+    if (pmSession && projections && typeof projections.getProjections === 'function') {
+      try {
+        const res = projections.getProjections(pmSession, ['modelSelection']);
+        if (
+          'values' in res &&
+          res.values &&
+          typeof res.values['modelSelection'] === 'object' &&
+          res.values['modelSelection']
+        ) {
+          const ms = res.values['modelSelection'] as {
+            readonly next?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+            readonly lastUsed?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+          };
+          const fromProj = normalizeSelection(ms.next ?? ms.lastUsed ?? undefined);
+          if (fromProj) return fromProj;
+        }
+      } catch {
+        // ignore optional projection errors
+      }
+    }
+  }
+
+  if (meta?.pmModelLabel && meta.pmModelLabel.includes('/')) {
+    const [rawProvider, ...rest] = meta.pmModelLabel.split('/');
+    const parsed = normalizeSelection({
+      provider: rawProvider,
+      model: rest.join('/')
+    });
+    if (parsed) return parsed;
+  }
+
+  const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
+  return normalizeSelection(defaults);
+}
+
+/**
  * Dynamically resolve the PM session's ACTUAL current model and reasoning effort at dispatch time.
  * Never freezes an old static value when the user switches the PM model live.
  */

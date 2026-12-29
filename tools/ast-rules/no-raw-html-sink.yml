@@ -4,6 +4,8 @@ severity: error
 message: "Direct innerHTML / outerHTML / insertAdjacentHTML mutation is forbidden in src/; use structured DOM APIs or sanitized renderers."
 files:
   - "src/**/*.ts"
+ignores:
+  - "docs/**"
 rule:
   any:
     - pattern: $EL.innerHTML = $VAL

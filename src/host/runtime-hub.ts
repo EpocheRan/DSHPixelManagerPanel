@@ -11,7 +11,7 @@ import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
-import { listAvailableModels } from './model-catalog.js';
+import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
 import type {
   HostAgentDefaultModelService,
   HostAgentsService,
@@ -898,6 +898,7 @@ export class RuntimeHub {
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
+        pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null
       });
 
