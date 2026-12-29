@@ -6,6 +6,12 @@ import type {
 import { computeBentoPodLayoutsCore, type BentoLayoutRaw } from '../../layout/bento-core.js';
 import { renderIcon } from '../icons.js';
 import type { ActiveTarget, ReactElementLike, ReactRuntime } from '../types.js';
+import {
+  buildWorktreePaletteMap,
+  getWorktreeChipPresentation,
+  resolveWorktreePalette,
+  type WorktreePaletteMap
+} from '../worktree-palette.js';
 
 const WALL_H = 30;
 const POD_W = 132;
@@ -24,21 +30,6 @@ const STATUS_RANK: Record<TaskStatus, number> = {
   done: 2,
   running: 3
 };
-
-const WT_PALETTES: readonly { body: string; top: string; badge: string }[] = [
-  { body: '#24414f', top: '#366175', badge: '#38bdf8' },
-  { body: '#352b4f', top: '#4e4073', badge: '#a78bfa' },
-  { body: '#1e4037', top: '#2d6153', badge: '#34d399' },
-  { body: '#4a3a22', top: '#6e5633', badge: '#fbbf24' }
-];
-
-function getWorktreePalette(branch: string): { body: string; top: string; badge: string } {
-  let h = 0;
-  for (let i = 0; i < branch.length; i++) {
-    h = (h * 33 + branch.charCodeAt(i)) >>> 0;
-  }
-  return WT_PALETTES[h % WT_PALETTES.length] ?? WT_PALETTES[0]!;
-}
 
 function getNowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -208,7 +199,8 @@ function drawDeskSurface(
   ctx2d: CanvasRenderingContext2D,
   dx: number,
   dy: number,
-  task: OfficeTask | undefined
+  task: OfficeTask | undefined,
+  worktreePalettes: WorktreePaletteMap
 ): void {
   if (!task) {
     px(ctx2d, dx, dy + 13, 18, 7, '#3a3442');
@@ -216,7 +208,7 @@ function drawDeskSurface(
     return;
   }
   if (task.worktree) {
-    const pal = getWorktreePalette(task.worktree.branch);
+    const pal = resolveWorktreePalette(worktreePalettes, task.pmId, task.worktree.branch);
     px(ctx2d, dx, dy + 13, 18, 7, pal.body);
     px(ctx2d, dx, dy + 13, 18, 2, pal.top);
     px(ctx2d, dx + 1, dy + 19, 16, 1, pal.badge);
@@ -394,6 +386,7 @@ interface LayoutCache {
   readonly nextStyleH: string;
   readonly groups: readonly PreparedLeaderGroup[];
   readonly hitboxes: readonly Hitbox[];
+  readonly worktreePalettes: WorktreePaletteMap;
 }
 
 interface StaticBgCache {
@@ -578,7 +571,8 @@ function buildLayoutCache(
     nextStyleW,
     nextStyleH,
     groups,
-    hitboxes
+    hitboxes,
+    worktreePalettes: buildWorktreePaletteMap(tasks)
   };
 }
 
@@ -606,6 +600,7 @@ function createStaticBgCache(
 export interface PixelStudioCanvasProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly worktreePalettes?: WorktreePaletteMap;
   readonly activeTarget: ActiveTarget | null;
   readonly loading?: boolean;
   readonly pixelScale: number;
@@ -628,6 +623,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const requestRedrawRef = React.useRef<(() => void) | null>(null);
 
     const [hoverState, setHoverState] = React.useState<HoverState | null>(null);
+    const worktreePalettes = React.useMemo(
+      () => props.worktreePalettes ?? buildWorktreePaletteMap(props.tasks),
+      [props.worktreePalettes, props.tasks]
+    );
 
     const propsRef = React.useRef<PixelStudioCanvasProps>(props);
     propsRef.current = props;
@@ -800,6 +799,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         drawBackWallAnimatedLeds(ctx2d, lay.mapW, f);
 
         const hovered = hoveredRef.current;
+        const frameWorktreePalettes = cur.worktreePalettes ?? lay.worktreePalettes;
 
         for (const group of lay.groups) {
           const {
@@ -945,7 +945,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               ctx2d.lineWidth = 0.8;
               ctx2d.strokeRect(dx - 1.5, dy - 4.5, 21, 31);
             }
-            drawDeskSurface(ctx2d, dx, dy, task);
+            drawDeskSurface(ctx2d, dx, dy, task, frameWorktreePalettes);
 
             if (task) {
               drawSeatedChar(
@@ -1034,7 +1034,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
     React.useEffect(() => {
       requestRedrawRef.current?.();
-    }, [props.leaders, props.tasks, props.activeTarget, props.pixelScale]);
+    }, [props.leaders, props.tasks, props.activeTarget, props.pixelScale, props.worktreePalettes]);
 
     const hitTest = (clientX: number, clientY: number): Hitbox | null => {
       const canvas = canvasRef.current;
@@ -1116,17 +1116,11 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             detailed ? '主工作区（共享）' : '主工作区'
           );
         }
-        const pal = getWorktreePalette(t.worktree.branch);
+        const pal = resolveWorktreePalette(worktreePalettes, t.pmId, t.worktree.branch);
         const peers = props.tasks.filter(
           (x) => x.pmId === t.pmId && x.worktree?.branch === t.worktree?.branch
         ).length;
-        const cls = `pm-studio-drawer-wt-chip${
-          t.worktree.conflicts ? ' conflict' : t.worktree.waitingMerge ? ' merge' : ''
-        }`;
-        const inlineStyle =
-          !t.worktree.conflicts && !t.worktree.waitingMerge
-            ? { borderColor: `${pal.badge}55`, color: pal.badge, background: `${pal.body}88` }
-            : undefined;
+        const { className: cls, style: inlineStyle } = getWorktreeChipPresentation(pal, t.worktree);
         const label = detailed
           ? `${t.worktree.branch}${peers > 1 ? ` · ${peers} 会话共享` : ''}${t.worktree.waitingMerge ? ' · 待合并' : ''}`
           : t.worktree.branch;

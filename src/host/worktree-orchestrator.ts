@@ -1080,6 +1080,17 @@ export class WorktreeOrchestrator {
     const diffNames = runGitSafe(repoRoot, ['diff', '--name-only', `${targetBase}...${branch}`]);
     const changedFiles =
       diffNames.ok && diffNames.stdout ? diffNames.stdout.split(/\r?\n/).filter(Boolean).length : 0;
+    if (changedFiles === 0) {
+      return {
+        ok: false,
+        baseBranch: targetBase,
+        branch,
+        changedFiles: 0,
+        conflicts: 0,
+        dirtyMain,
+        message: `分支 ${branch} 相对 ${targetBase} 没有可合并的提交变更；请先提交工位改动后再合并`
+      };
+    }
 
     // Non-destructive conflict probe via git merge-tree --write-tree (Git 2.38+)
     const probe = runGitSafe(repoRoot, ['merge-tree', '--write-tree', targetBase, branch]);
