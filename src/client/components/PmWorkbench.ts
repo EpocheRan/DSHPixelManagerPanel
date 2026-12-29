@@ -219,16 +219,41 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             'div',
             { className: 'pm-studio-wb-top' },
             h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 600, fontSize: '13px' } },
-              renderIcon(React, 'message', 14, '#38bdf8'),
-              h('span', null, qa?.title ?? '简单问答')
+              'button',
+              {
+                type: 'button',
+                className: 'pm-studio-btn sm',
+                style: { flexShrink: 0 },
+                onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
+              },
+              '返回 PM'
             ),
             h(
               'div',
-              { style: { display: 'inline-flex', gap: '6px' } },
-              hasQaSession
-                ? h(
+              {
+                title: qa?.title ?? '简单问答',
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  fontWeight: 600,
+                  fontSize: '13px',
+                  minWidth: 0,
+                  flex: 1
+                }
+              },
+              h('span', { style: { display: 'inline-flex', flexShrink: 0 } }, renderIcon(React, 'message', 14, '#38bdf8')),
+              h(
+                'span',
+                { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                qa?.title ?? '简单问答'
+              )
+            ),
+            hasQaSession
+              ? h(
+                  'div',
+                  { style: { display: 'inline-flex', gap: '6px', flexShrink: 0 } },
+                  h(
                     'button',
                     {
                       type: 'button',
@@ -237,10 +262,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                       onClick: () => props.onPromoteQuickQa(leader.id)
                     },
                     '转入工位'
-                  )
-                : null,
-              hasQaSession
-                ? h(
+                  ),
+                  h(
                     'button',
                     {
                       type: 'button',
@@ -250,17 +273,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     },
                     '结束问答'
                   )
-                : null,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'pm-studio-btn sm',
-                  onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
-                },
-                '返回 PM'
-              )
-            )
+                )
+              : null
           )
         ),
         props.statusMessage
@@ -317,8 +331,21 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             'div',
             { className: 'pm-studio-wb-top' },
             h(
+              'button',
+              {
+                type: 'button',
+                className: 'pm-studio-btn sm',
+                style: { flexShrink: 0 },
+                onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
+              },
+              '返回 PM'
+            ),
+            h(
               'div',
-              { style: { minWidth: 0, flex: 1, fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              {
+                title: task.title,
+                style: { minWidth: 0, flex: 1, fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+              },
               task.title
             ),
             h(
@@ -355,15 +382,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 },
                 renderIcon(React, 'external', 12, '#ffffff'),
                 '全屏打开'
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'pm-studio-btn sm',
-                  onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
-                },
-                '返回 PM'
               )
             )
           )

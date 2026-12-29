@@ -1,0 +1,660 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createPmWorkbench } from '../dist/client/components/PmWorkbench.js';
+import { STUDIO_CSS } from '../dist/client/styles.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CHROME_CANDIDATES = [
+  path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+];
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`Assertion failed: ${msg}`);
+}
+
+function findBrowser() {
+  for (const candidate of CHROME_CANDIDATES) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+// --- Part 1: Deterministic Virtual-DOM Structure, Order & Interaction Regression ---
+
+const FRAGMENT = Symbol.for('test.fragment');
+
+function createMockReact() {
+  return {
+    Fragment: FRAGMENT,
+    createElement(type, props, ...children) {
+      const flat = [];
+      const push = (item) => {
+        if (item === null || item === undefined || item === false || item === true) return;
+        if (Array.isArray(item)) {
+          for (const sub of item) push(sub);
+        } else {
+          flat.push(item);
+        }
+      };
+      push(children);
+      return { type, props: props ?? {}, children: flat };
+    },
+    useState(init) {
+      const value = typeof init === 'function' ? init() : init;
+      return [value, () => {}];
+    },
+    useEffect() {},
+    useRef(init) {
+      return { current: init };
+    },
+    useMemo(factory) {
+      return factory();
+    },
+    useCallback(fn) {
+      return fn;
+    }
+  };
+}
+
+function collectText(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join('');
+  if (typeof node === 'object' && Array.isArray(node.children)) {
+    return node.children.map(collectText).join('');
+  }
+  return '';
+}
+
+function findFirst(node, predicate) {
+  if (!node || typeof node !== 'object') return null;
+  if (predicate(node)) return node;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      const hit = findFirst(child, predicate);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function findAll(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (predicate(node)) out.push(node);
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) findAll(child, predicate, out);
+  }
+  return out;
+}
+
+function makeBaseProps(overrides = {}) {
+  const calls = {
+    selectTarget: [],
+    openNativeSession: [],
+    retryTask: [],
+    markTaskRead: []
+  };
+  const leader = {
+    id: 'pm-dsh',
+    workspaceId: 'ws-dsh',
+    name: 'DSHPixelManagerPanel',
+    short: 'DSHPixel',
+    accent: '#4e8ef7',
+    pmSessionId: 'sess-pm-1',
+    pmModelLabel: 'claude-sonnet',
+    quickQa: {
+      id: 'qa-1',
+      pmId: 'pm-dsh',
+      sessionId: 'sess-qa-1',
+      title: '调研 NativeConversationHost 渲染链路与顶部标题栏结构',
+      status: 'running',
+      updatedAt: '2026-12-29T12:00:00.000Z'
+    },
+    quickQaSessionId: 'sess-qa-1',
+    readyWorktrees: [],
+    pendingNotes: [],
+    repoSources: [],
+    prefOverrides: {}
+  };
+  const taskRunning = {
+    id: 'task-1',
+    pmId: 'pm-dsh',
+    sessionId: 'sess-task-1',
+    title: '修复验收登记缺失并登记 pm/task-2b0li9-2h2npl 验收卡片状态同步回归',
+    status: 'running',
+    updatedAt: '2026-12-29T12:00:00.000Z'
+  };
+  const taskDone = {
+    ...taskRunning,
+    id: 'task-2',
+    sessionId: 'sess-task-2',
+    status: 'done'
+  };
+  const taskError = {
+    ...taskRunning,
+    id: 'task-3',
+    sessionId: 'sess-task-3',
+    status: 'error'
+  };
+
+  const props = {
+    leader,
+    tasks: [taskRunning, taskDone, taskError],
+    activeTarget: { type: 'task', pmId: leader.id, taskId: taskRunning.id },
+    globalPreferences: {
+      isolation: 'worktree',
+      mergePolicy: 'confirm',
+      contextPolicy: 'auto',
+      archivePolicy: 'on_read',
+      reportStyle: 'urgent',
+      pmRollover: 'day_and_ctx',
+      taskModel: { mode: 'follow_pm' }
+    },
+    availableModels: [],
+    unboundArchives: [],
+    busy: false,
+    statusMessage: null,
+    onSelectTarget: (target) => calls.selectTarget.push(target),
+    onOpenNativeSession: (sid) => calls.openNativeSession.push(sid),
+    onRecoverPmSession: () => {},
+    onRecoverQaSession: () => {},
+    onCloseQuickQa: () => {},
+    onPromoteQuickQa: () => {},
+    onSaveManagedFile: () => {},
+    onClearMemory: () => {},
+    onAddPendingNote: () => {},
+    onChangePendingTarget: () => {},
+    onCommitPendingNote: () => {},
+    onDismissPendingNote: () => {},
+    onAddRepoSource: () => {},
+    onRemoveRepoSource: () => {},
+    onSetPref: () => {},
+    onResetPrefs: () => {},
+    onRebindArchive: () => {},
+    onMergeBranch: () => {},
+    onKeepBranch: () => {},
+    onMarkTaskRead: (pmId, taskId) => calls.markTaskRead.push({ pmId, taskId }),
+    onRetryTask: (taskId) => calls.retryTask.push(taskId),
+    ...overrides
+  };
+  return { props, calls, leader, taskRunning, taskDone, taskError };
+}
+
+function runVirtualDomTests() {
+  const React = createMockReact();
+  const PmWorkbench = createPmWorkbench(React, {});
+
+  // 1. Running desk task: 返回 PM | 标题 | 全屏打开
+  {
+    const { props, calls, leader, taskRunning } = makeBaseProps();
+    const tree = PmWorkbench(props);
+    const wbTop = findFirst(tree, (n) => n.props?.className === 'pm-studio-wb-top');
+    assert(wbTop, 'Task view must render .pm-studio-wb-top');
+    assert(wbTop.children.length === 3, `Expected 3 children in task .pm-studio-wb-top, got ${wbTop.children.length}`);
+
+    const [backBtn, titleDiv, rightGroup] = wbTop.children;
+    assert(backBtn.type === 'button', 'First child must be the 返回 PM button');
+    assert(collectText(backBtn) === '返回 PM', `First child text must be "返回 PM", got "${collectText(backBtn)}"`);
+    assert(backBtn.props.type === 'button', '返回 PM must have type="button"');
+    assert(backBtn.props.className === 'pm-studio-btn sm', `Unexpected 返回 PM className: ${backBtn.props.className}`);
+    assert(backBtn.props.style?.flexShrink === 0, '返回 PM must set flexShrink: 0');
+
+    assert(titleDiv.type === 'div', 'Second child must be the title container');
+    assert(collectText(titleDiv) === taskRunning.title, 'Middle container must render task.title');
+    assert(titleDiv.props.title === taskRunning.title, 'Middle container must expose full title attribute');
+    assert(
+      titleDiv.props.style?.flex === 1 &&
+        titleDiv.props.style?.minWidth === 0 &&
+        titleDiv.props.style?.overflow === 'hidden' &&
+        titleDiv.props.style?.textOverflow === 'ellipsis' &&
+        titleDiv.props.style?.whiteSpace === 'nowrap',
+      `Title style must flex:1 + single-line ellipsis, got ${JSON.stringify(titleDiv.props.style)}`
+    );
+
+    const rightButtons = findAll(rightGroup, (n) => n.type === 'button');
+    assert(rightButtons.length === 1, `Running task right group should have 1 button, got ${rightButtons.length}`);
+    assert(collectText(rightButtons[0]) === '全屏打开', `Right button must be "全屏打开", got "${collectText(rightButtons[0])}"`);
+    assert(rightButtons[0].props.className === 'pm-studio-btn sm primary', '全屏打开 className must stay unchanged');
+    assert(findFirst(rightButtons[0], (n) => n.type === 'svg'), '全屏打开 must keep its SVG icon');
+
+    const allButtonsInDomOrder = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
+    assert(
+      JSON.stringify(allButtonsInDomOrder) === JSON.stringify(['返回 PM', '全屏打开']),
+      `DOM button focus order must be ["返回 PM", "全屏打开"], got ${JSON.stringify(allButtonsInDomOrder)}`
+    );
+
+    // Click callbacks preserved
+    backBtn.props.onClick();
+    rightButtons[0].props.onClick();
+    assert(
+      calls.selectTarget.length === 1 &&
+        calls.selectTarget[0].type === 'leader' &&
+        calls.selectTarget[0].pmId === leader.id,
+      'Clicking 返回 PM must select leader target'
+    );
+    assert(
+      calls.openNativeSession.length === 1 && calls.openNativeSession[0] === taskRunning.sessionId,
+      'Clicking 全屏打开 must call onOpenNativeSession with taskSessionId'
+    );
+  }
+
+  // 2. Done & Error desk tasks preserve 已读 / 重试 on the right while keeping 返回 PM on the left
+  {
+    const { props, taskDone } = makeBaseProps({
+      activeTarget: { type: 'task', pmId: 'pm-dsh', taskId: 'task-2' }
+    });
+    const wbTop = findFirst(PmWorkbench(props), (n) => n.props?.className === 'pm-studio-wb-top');
+    const order = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
+    assert(
+      JSON.stringify(order) === JSON.stringify(['返回 PM', '已读', '全屏打开']),
+      `Done task button order must be ["返回 PM", "已读", "全屏打开"], got ${JSON.stringify(order)}`
+    );
+    assert(collectText(wbTop.children[1]) === taskDone.title, 'Done task title must remain in middle slot');
+  }
+  {
+    const { props } = makeBaseProps({
+      activeTarget: { type: 'task', pmId: 'pm-dsh', taskId: 'task-3' }
+    });
+    const wbTop = findFirst(PmWorkbench(props), (n) => n.props?.className === 'pm-studio-wb-top');
+    const order = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
+    assert(
+      JSON.stringify(order) === JSON.stringify(['返回 PM', '重试', '全屏打开']),
+      `Error task button order must be ["返回 PM", "重试", "全屏打开"], got ${JSON.stringify(order)}`
+    );
+  }
+
+  // 3. Quick Q&A view: 返回 PM | [icon] 标题 | 转入工位 结束问答
+  {
+    const { props, calls, leader } = makeBaseProps({
+      activeTarget: { type: 'qa', pmId: 'pm-dsh' }
+    });
+    const wbTop = findFirst(PmWorkbench(props), (n) => n.props?.className === 'pm-studio-wb-top');
+    assert(wbTop && wbTop.children.length === 3, 'QA header must have 3 flex slots when active session exists');
+    const [backBtn, titleDiv, rightGroup] = wbTop.children;
+    assert(backBtn.type === 'button' && collectText(backBtn) === '返回 PM', 'QA first slot must be 返回 PM');
+    assert(titleDiv.props.style?.flex === 1 && titleDiv.props.style?.minWidth === 0, 'QA title slot must be flex:1 minWidth:0');
+    assert(findFirst(titleDiv, (n) => n.type === 'svg'), 'QA title must preserve its message SVG icon');
+    const rightBtns = findAll(rightGroup, (n) => n.type === 'button').map((b) => collectText(b));
+    assert(
+      JSON.stringify(rightBtns) === JSON.stringify(['转入工位', '结束问答']),
+      `QA right buttons must stay ["转入工位", "结束问答"], got ${JSON.stringify(rightBtns)}`
+    );
+    backBtn.props.onClick();
+    assert(
+      calls.selectTarget.length === 1 && calls.selectTarget[0].type === 'leader' && calls.selectTarget[0].pmId === leader.id,
+      'Clicking QA 返回 PM must return to PM leader'
+    );
+  }
+
+  // 4. PM Leader header untouched (no 返回 PM button, keeps leader name + model badge + 2 tabs)
+  {
+    const { props, leader } = makeBaseProps({
+      activeTarget: { type: 'leader', pmId: 'pm-dsh' }
+    });
+    const tree = PmWorkbench(props);
+    const wbTop = findFirst(tree, (n) => n.props?.className === 'pm-studio-wb-top');
+    const wbTabs = findFirst(tree, (n) => n.props?.className === 'pm-studio-wb-tabs');
+    const topBtns = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
+    assert(topBtns.length === 0, `PM leader .pm-studio-wb-top must not contain buttons, got ${JSON.stringify(topBtns)}`);
+    assert(collectText(wbTop).includes(leader.name), 'PM leader header must still show leader.name');
+    const tabLabels = findAll(wbTabs, (n) => n.type === 'button').map((b) => collectText(b));
+    assert(JSON.stringify(tabLabels) === JSON.stringify(['对话', '项目状态']), `PM leader tabs corrupted: ${JSON.stringify(tabLabels)}`);
+  }
+
+  console.log('[PASS] Part 1: Virtual-DOM structure, button order, focus order & click callbacks verified.');
+}
+
+// --- Part 2: Real Browser Layout, Geometry, Truncation, Theme & Screenshot Verification ---
+
+function renderVdomToHtml(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  if (Array.isArray(node)) return node.map(renderVdomToHtml).join('');
+  if (node.type === FRAGMENT) return node.children.map(renderVdomToHtml).join('');
+  if (typeof node.type === 'function') return renderVdomToHtml(node.type(node.props));
+
+  const tag = String(node.type);
+  const attrs = [];
+  for (const [key, val] of Object.entries(node.props ?? {})) {
+    if (val === null || val === undefined || val === false || key === 'children' || key === 'key' || key.startsWith('on')) continue;
+    if (key === 'className') {
+      attrs.push(`class="${String(val).replace(/"/g, '&quot;')}"`);
+    } else if (key === 'style' && typeof val === 'object') {
+      const css = Object.entries(val)
+        .filter(([, v]) => v !== null && v !== undefined)
+        .map(([k, v]) => {
+          const prop = k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+          const unitVal = typeof v === 'number' && !['flex', 'fontWeight', 'opacity', 'zIndex', 'lineHeight', 'flexShrink', 'flexGrow'].includes(k)
+            ? `${v}px`
+            : String(v);
+          return `${prop}:${unitVal}`;
+        })
+        .join(';');
+      if (css) attrs.push(`style="${css.replace(/"/g, '&quot;')}"`);
+    } else if (key === 'viewBox' || key === 'strokeWidth' || key === 'strokeLinecap' || key === 'strokeLinejoin' || key === 'fill' || key === 'stroke' || key === 'width' || key === 'height' || key === 'd' || key === 'x' || key === 'y' || key === 'rx' || key === 'ry' || key === 'cx' || key === 'cy' || key === 'r' || key === 'x1' || key === 'y1' || key === 'x2' || key === 'y2' || key === 'points' || key === 'polyline') {
+      const attrName = key === 'strokeWidth' ? 'stroke-width' : key === 'strokeLinecap' ? 'stroke-linecap' : key === 'strokeLinejoin' ? 'stroke-linejoin' : key;
+      attrs.push(`${attrName}="${String(val).replace(/"/g, '&quot;')}"`);
+    } else if (val === true) {
+      attrs.push(key);
+    } else {
+      attrs.push(`${key}="${String(val).replace(/"/g, '&quot;')}"`);
+    }
+  }
+  const inner = (node.children ?? []).map(renderVdomToHtml).join('');
+  return `<${tag}${attrs.length ? ' ' + attrs.join(' ') : ''}>${inner}</${tag}>`;
+}
+
+async function runBrowserLayoutTests(screenshotDir) {
+  const browserBin = findBrowser();
+  if (!browserBin) {
+    console.log('[SKIP] Part 2: No Chrome/Edge executable found; skipping headless browser geometry test.');
+    return;
+  }
+
+  const React = createMockReact();
+  const PmWorkbench = createPmWorkbench(React, {});
+
+  const taskRunningHeadHtml = renderVdomToHtml(
+    findFirst(PmWorkbench(makeBaseProps().props), (n) => n.props?.className === 'pm-studio-wb-head')
+  );
+  const taskDoneHeadHtml = renderVdomToHtml(
+    findFirst(
+      PmWorkbench(makeBaseProps({ activeTarget: { type: 'task', pmId: 'pm-dsh', taskId: 'task-2' } }).props),
+      (n) => n.props?.className === 'pm-studio-wb-head'
+    )
+  );
+  const qaHeadHtml = renderVdomToHtml(
+    findFirst(
+      PmWorkbench(makeBaseProps({ activeTarget: { type: 'qa', pmId: 'pm-dsh' } }).props),
+      (n) => n.props?.className === 'pm-studio-wb-head'
+    )
+  );
+  const leaderHeadHtml = renderVdomToHtml(
+    findFirst(
+      PmWorkbench(makeBaseProps({ activeTarget: { type: 'leader', pmId: 'pm-dsh' } }).props),
+      (n) => n.props?.className === 'pm-studio-wb-head'
+    )
+  );
+
+  const pageHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>PmWorkbench Header Layout Regression</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px;
+    background: #0d0f13;
+    color: #ececec;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .case-label {
+    font-size: 12px;
+    color: #9ca3af;
+    margin-bottom: 6px;
+  }
+  .theme-dark {
+    --dsw-alias-bg-layer-0: #14161b;
+    --dsw-alias-bg-layer-1: #24242a;
+    --dsw-alias-bg-layer-2: #2e2e36;
+    --dsw-alias-border-l1: rgba(255, 255, 255, 0.08);
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.14);
+    --dsw-alias-label-primary: #ececec;
+    --dsw-alias-label-secondary: #9a9a9a;
+    --dsw-alias-state-business-primary: #4e8ef7;
+    background: #14161b;
+    color: #ececec;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .theme-light {
+    --dsw-alias-bg-layer-0: #ffffff;
+    --dsw-alias-bg-layer-1: #f4f5f7;
+    --dsw-alias-bg-layer-2: #e9ecf1;
+    --dsw-alias-border-l1: rgba(15, 23, 42, 0.10);
+    --dsw-alias-border-l2: rgba(15, 23, 42, 0.18);
+    --dsw-alias-label-primary: #111827;
+    --dsw-alias-label-secondary: #4b5563;
+    --dsw-alias-state-business-primary: #2563eb;
+    background: #ffffff;
+    color: #111827;
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  ${STUDIO_CSS}
+</style>
+</head>
+<body>
+  <div>
+    <div class="case-label">1. Dark Desktop (960px) - Running Desk Task</div>
+    <div id="case-dark-wide" class="theme-dark" style="width:960px">${taskRunningHeadHtml}</div>
+  </div>
+  <div>
+    <div class="case-label">2. Dark Narrow (340px min-width) - Running Desk Task (Long Title Ellipsis)</div>
+    <div id="case-dark-narrow" class="theme-dark" style="width:340px">${taskRunningHeadHtml}</div>
+  </div>
+  <div>
+    <div class="case-label">3. Dark Narrow (340px) - Done Desk Task (With 已读 + 全屏打开)</div>
+    <div id="case-dark-done-narrow" class="theme-dark" style="width:340px">${taskDoneHeadHtml}</div>
+  </div>
+  <div>
+    <div class="case-label">4. Dark Desktop (640px) - Quick Q&amp;A Header</div>
+    <div id="case-dark-qa" class="theme-dark" style="width:640px">${qaHeadHtml}</div>
+  </div>
+  <div>
+    <div class="case-label">5. Light Desktop (640px) - Running Desk Task</div>
+    <div id="case-light-wide" class="theme-light" style="width:640px">${taskRunningHeadHtml}</div>
+  </div>
+  <div>
+    <div class="case-label">6. Dark Desktop (640px) - PM Leader Header (Unchanged)</div>
+    <div id="case-dark-leader" class="theme-dark" style="width:640px">${leaderHeadHtml}</div>
+  </div>
+</body>
+</html>`;
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(pageHtml);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const url = `http://127.0.0.1:${port}/`;
+
+  const debugPort = 19220 + Math.floor(Math.random() * 500);
+  const chrome = spawn(
+    browserBin,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      `--remote-debugging-port=${debugPort}`,
+      '--window-size=1100,720',
+      'about:blank'
+    ],
+    { stdio: 'ignore' }
+  );
+
+  let ws = null;
+  try {
+    let wsUrl = null;
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try {
+        const pages = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+        const page = pages.find((p) => p.type === 'page' && p.webSocketDebuggerUrl);
+        if (page) {
+          wsUrl = page.webSocketDebuggerUrl;
+          break;
+        }
+      } catch {
+        // waiting for CDP
+      }
+    }
+    assert(wsUrl, 'Failed to connect to headless browser CDP endpoint');
+
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', reject, { once: true });
+    });
+
+    let msgId = 1;
+    const pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const data = JSON.parse(String(ev.data));
+      if (data.id && pending.has(data.id)) {
+        const { resolve, reject } = pending.get(data.id);
+        pending.delete(data.id);
+        if (data.error) reject(new Error(data.error.message));
+        else resolve(data.result);
+      }
+    });
+
+    const send = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = msgId++;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1040, height: 640, deviceScaleFactor: 2, mobile: false });
+    await send('Page.navigate', { url });
+    await new Promise((r) => setTimeout(r, 350));
+
+    const evalRes = await send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        function measureTaskCase(id, expectTruncated) {
+          const root = document.getElementById(id);
+          const top = root.querySelector('.pm-studio-wb-top');
+          const [backBtn, titleEl, rightGroup] = [...top.children];
+          const buttons = [...top.querySelectorAll('button')];
+          const fullBtn = buttons.find((b) => b.textContent.trim() === '全屏打开');
+          const topRect = top.getBoundingClientRect();
+          const backRect = backBtn.getBoundingClientRect();
+          const titleRect = titleEl.getBoundingClientRect();
+          const fullRect = fullBtn.getBoundingClientRect();
+          backBtn.focus();
+          const backFocusable = document.activeElement === backBtn;
+          fullBtn.focus();
+          const fullFocusable = document.activeElement === fullBtn;
+          fullBtn.blur();
+          return {
+            id,
+            buttonOrder: buttons.map((b) => b.textContent.trim()),
+            topOverflow: top.scrollWidth - top.clientWidth,
+            backLeftOfTitle: backRect.right <= titleRect.left + 0.5,
+            titleLeftOfFull: titleRect.right <= fullRect.left + 0.5,
+            sameRow: Math.abs(backRect.top - fullRect.top) <= 2,
+            backNotClipped: backBtn.scrollWidth <= backBtn.clientWidth + 1 && backRect.width >= 50,
+            fullNotClipped: fullBtn.scrollWidth <= fullBtn.clientWidth + 1 && fullRect.width >= 60,
+            backInsideTop: backRect.left >= topRect.left && backRect.right <= topRect.right,
+            fullInsideTop: fullRect.left >= topRect.left && fullRect.right <= topRect.right,
+            titleTruncated: titleEl.scrollWidth > titleEl.clientWidth,
+            expectTruncated,
+            backFocusable,
+            fullFocusable,
+            rects: {
+              back: { l: Math.round(backRect.left), r: Math.round(backRect.right), w: Math.round(backRect.width) },
+              title: { l: Math.round(titleRect.left), r: Math.round(titleRect.right), w: Math.round(titleRect.width) },
+              full: { l: Math.round(fullRect.left), r: Math.round(fullRect.right), w: Math.round(fullRect.width) }
+            }
+          };
+        }
+
+        function measureQaCase(id) {
+          const root = document.getElementById(id);
+          const top = root.querySelector('.pm-studio-wb-top');
+          const [backBtn, titleEl, rightGroup] = [...top.children];
+          const buttons = [...top.querySelectorAll('button')];
+          const backRect = backBtn.getBoundingClientRect();
+          const titleRect = titleEl.getBoundingClientRect();
+          const rightRect = rightGroup.getBoundingClientRect();
+          return {
+            id,
+            buttonOrder: buttons.map((b) => b.textContent.trim()),
+            topOverflow: top.scrollWidth - top.clientWidth,
+            backLeftOfTitle: backRect.right <= titleRect.left + 0.5,
+            titleLeftOfRight: titleRect.right <= rightRect.left + 0.5,
+            sameRow: Math.abs(backRect.top - rightRect.top) <= 2
+          };
+        }
+
+        return {
+          darkWide: measureTaskCase('case-dark-wide', false),
+          darkNarrow: measureTaskCase('case-dark-narrow', true),
+          darkDoneNarrow: measureTaskCase('case-dark-done-narrow', true),
+          lightWide: measureTaskCase('case-light-wide', false),
+          darkQa: measureQaCase('case-dark-qa')
+        };
+      })()`
+    });
+
+    const metrics = evalRes.result.value;
+    for (const key of ['darkWide', 'darkNarrow', 'darkDoneNarrow', 'lightWide']) {
+      const m = metrics[key];
+      assert(m.topOverflow <= 1, `${key}: header overflowed (${m.topOverflow}px)`);
+      assert(m.backLeftOfTitle, `${key}: 返回 PM must be left of title (${JSON.stringify(m.rects)})`);
+      assert(m.titleLeftOfFull, `${key}: title must be left of 全屏打开 (${JSON.stringify(m.rects)})`);
+      assert(m.sameRow, `${key}: buttons must align on a single row`);
+      assert(m.backNotClipped, `${key}: 返回 PM button clipped or squished`);
+      assert(m.fullNotClipped, `${key}: 全屏打开 button clipped or squished`);
+      assert(m.backInsideTop && m.fullInsideTop, `${key}: buttons exceeded header bounds`);
+      assert(m.backFocusable && m.fullFocusable, `${key}: buttons must be keyboard focusable`);
+      if (m.expectTruncated) {
+        assert(m.titleTruncated, `${key}: long title must truncate cleanly on narrow width`);
+      }
+      assert(m.buttonOrder[0] === '返回 PM' && m.buttonOrder[m.buttonOrder.length - 1] === '全屏打开', `${key}: unexpected button order ${JSON.stringify(m.buttonOrder)}`);
+    }
+
+    assert(metrics.darkQa.topOverflow <= 1, 'darkQa: header overflowed');
+    assert(metrics.darkQa.backLeftOfTitle && metrics.darkQa.titleLeftOfRight && metrics.darkQa.sameRow, `darkQa geometry failed: ${JSON.stringify(metrics.darkQa)}`);
+    assert(JSON.stringify(metrics.darkQa.buttonOrder) === JSON.stringify(['返回 PM', '转入工位', '结束问答']), `darkQa button order failed: ${JSON.stringify(metrics.darkQa.buttonOrder)}`);
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+      const outPath = path.join(screenshotDir, 'workbench-header-matrix.png');
+      fs.writeFileSync(outPath, Buffer.from(shot.data, 'base64'));
+      console.log(`[SCREENSHOT] Saved matrix screenshot: ${outPath}`);
+    }
+
+    console.log('[PASS] Part 2: Real-browser geometry, narrow truncation, dark/light themes & focusability verified.');
+    console.log(JSON.stringify(metrics, null, 2));
+  } finally {
+    try {
+      ws?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      chrome.kill();
+    } catch {
+      // ignore
+    }
+    server.close();
+  }
+}
+
+const argIdx = process.argv.indexOf('--screenshot-dir');
+const screenshotDir = argIdx >= 0 ? process.argv[argIdx + 1] : null;
+
+runVirtualDomTests();
+await runBrowserLayoutTests(screenshotDir);
+console.log(`[DONE] Workbench header layout regression suite passed in ${ROOT}`);
