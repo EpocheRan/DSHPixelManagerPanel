@@ -21,6 +21,7 @@ const clientEntries = [
   'src/client/styles.ts',
   'src/client/worktree-palette.ts',
   'src/client/api.ts',
+  'src/client/desk-lifecycle.ts',
   'src/client/sidebar-right-bridge.ts',
   'src/client/components/SidebarEntry.ts',
   'src/client/components/PmTimelineMinimap.ts',

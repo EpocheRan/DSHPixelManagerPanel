@@ -1182,7 +1182,8 @@ async function runBrowserVisualCheck(browserBin, screenshotPath) {
     });
     await new Promise((r) => setTimeout(r, 200));
 
-    // Dispatch mousemove over Desk slot 1 (done waitingMerge desk: pm/worktree-ejpzod)
+    // Dispatch mousemove over Desk slot 0 (done waitingMerge desk: m-1 / pm/worktree-ejpzod,
+    // seated in stable order m-1..m-7 rather than re-sorted by status)
     await send('Runtime.evaluate', {
       returnByValue: true,
       expression: `(() => {
@@ -1193,9 +1194,9 @@ async function runBrowserVisualCheck(browserBin, screenshotPath) {
         const gridCols = Math.max(1, Math.floor((logicalW - 20 + 8) / (132 + 8)));
         const gridW = gridCols * 132 + (gridCols - 1) * 8;
         const gridStartX = Math.max(10, Math.floor((logicalW - gridW) / 2));
-        const desk1X = rect.left + (gridStartX + 52 + 1 * 27 + 9) * scale;
-        const desk1Y = rect.top + (38 + 20 + 12) * scale;
-        canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: desk1X, clientY: desk1Y, bubbles: true }));
+        const desk0X = rect.left + (gridStartX + 52 + 0 * 27 + 9) * scale;
+        const desk0Y = rect.top + (38 + 20 + 12) * scale;
+        canvas.dispatchEvent(new MouseEvent('mousemove', { clientX: desk0X, clientY: desk0Y, bubbles: true }));
       })()`
     });
     await new Promise((r) => setTimeout(r, 200));
@@ -1206,15 +1207,15 @@ async function runBrowserVisualCheck(browserBin, screenshotPath) {
     });
     const data = evalRes.result.value;
 
-    // Verify real rendered <canvas> pixels on main pod:
-    // Sorted order: slot 0 = m-4 (pm/task-r4xxwy), slot 1 = m-1 (pm/worktree-ejpzod),
-    // slot 2 = m-2 (pm/pm-37s9p9), slot 3 = m-3 (pm/task-r4xxwy),
+    // Verify real rendered <canvas> pixels on main pod (stable seat order m-1..m-7):
+    // slot 0 = m-1 (pm/worktree-ejpzod), slot 1 = m-2 (pm/pm-37s9p9),
+    // slot 2 = m-3 (pm/task-r4xxwy), slot 3 = m-4 (pm/task-r4xxwy),
     // slot 4 = m-5 (pm/worktree-6mkky5), slot 5 = m-6 (pm/pm-nblljq),
     // slot 6 = m-7 (main workspace walnut wood), slot 7 = empty desk
     assert(
-      data.mainDesks[0].body === data.mainDesks[3].body &&
-        data.mainDesks[0].badge === data.mainDesks[3].badge,
-      `Shared Worktree desks (slots 0 & 3) must have identical rendered canvas pixels: ${JSON.stringify([data.mainDesks[0], data.mainDesks[3]])}`
+      data.mainDesks[2].body === data.mainDesks[3].body &&
+        data.mainDesks[2].badge === data.mainDesks[3].badge,
+      `Shared Worktree desks (slots 2 & 3) must have identical rendered canvas pixels: ${JSON.stringify([data.mainDesks[2], data.mainDesks[3]])}`
     );
     const distinctMainWtSlots = [0, 1, 2, 4, 5].map((i) => data.mainDesks[i].body);
     assert(
@@ -1242,11 +1243,11 @@ async function runBrowserVisualCheck(browserBin, screenshotPath) {
       `Overflow 16-Worktree pod must render 16 distinct desk badge colors on canvas, got ${new Set(ovBadges).size}`
     );
 
-    // Verify real DOM Hover Card chip matches slot 1 (pm/worktree-ejpzod, waitingMerge: true)
+    // Verify real DOM Hover Card chip matches slot 0 (pm/worktree-ejpzod, waitingMerge: true)
     assert(data.hoverChips.length === 1, `Expected 1 live hover card chip, got ${data.hoverChips.length}`);
     assert(
-      data.hoverChips[0].color === data.mainDesks[1].badge,
-      `Live hover card chip color (${data.hoverChips[0].color}) must match canvas desk badge (${data.mainDesks[1].badge})`
+      data.hoverChips[0].color === data.mainDesks[0].badge,
+      `Live hover card chip color (${data.hoverChips[0].color}) must match canvas desk badge (${data.mainDesks[0].badge})`
     );
 
     // Verify real DOM TaskDrawer chips match their exact rendered canvas desk colors

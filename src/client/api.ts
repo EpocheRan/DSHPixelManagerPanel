@@ -1,5 +1,6 @@
 import type {
   AvailableModelOption,
+  MarkTaskReadResponse,
   PendingNoteTarget,
   PmPreferenceOverrides,
   PmPreferences,
@@ -84,8 +85,12 @@ export function promoteQuickQaToDesk(pmId: string): Promise<{ ok: boolean; snaps
   return postJson('/quick-qa/promote', { pmId });
 }
 
-export function markTaskRead(pmId: string, taskId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/task/mark-read', { pmId, taskId });
+export async function markTaskRead(pmId: string, taskId: string): Promise<MarkTaskReadResponse> {
+  const res = await postJson<MarkTaskReadResponse>('/task/mark-read', { pmId, taskId });
+  if (!res || res.ok !== true) {
+    throw new Error(res?.error || '标记已读失败，请稍后重试');
+  }
+  return res;
 }
 
 export function retryErrorTask(taskId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {

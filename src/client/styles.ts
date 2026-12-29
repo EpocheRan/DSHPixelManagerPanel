@@ -652,12 +652,69 @@ export const STUDIO_CSS = `
   border-bottom: none;
 }
 
+.pm-studio-drawer-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  background: rgba(248, 113, 113, 0.12);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.28);
+  color: #fca5a5;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.pm-studio-drawer-error-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pm-studio-drawer-error-close {
+  border: none;
+  background: transparent;
+  color: #fca5a5;
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pm-studio-drawer-error-close:hover {
+  background: rgba(248, 113, 113, 0.2);
+}
+
 .pm-studio-task-row.row-done {
   background: rgba(52, 211, 153, 0.03);
 }
 
 .pm-studio-task-row.row-done:hover {
   background: rgba(52, 211, 153, 0.07);
+}
+
+@keyframes pm-studio-row-read-exit {
+  0% {
+    opacity: 0.82;
+  }
+  60% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0.12;
+  }
+}
+
+.pm-studio-task-row.row-dismissing {
+  cursor: default;
+  background: rgba(148, 163, 184, 0.04);
+  animation: pm-studio-row-read-exit 2000ms ease-out forwards;
+}
+
+.pm-studio-task-row.row-dismissing:hover {
+  background: rgba(148, 163, 184, 0.04);
 }
 
 .pm-studio-tl-left {
@@ -804,6 +861,11 @@ export const STUDIO_CSS = `
 
 .pm-studio-row-btn:hover {
   border-color: #5b8def;
+}
+
+.pm-studio-row-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .pm-studio-row-btn.primary {

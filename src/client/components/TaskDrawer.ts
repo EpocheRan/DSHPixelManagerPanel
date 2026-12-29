@@ -4,6 +4,10 @@ import type {
   TaskStatus
 } from '../../contracts/office-panel.schema.js';
 import { renderIcon, type IconName } from '../icons.js';
+import {
+  compareTasksByStableSeatOrder,
+  type DismissingReadTaskEntry
+} from '../desk-lifecycle.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 import {
   buildWorktreePaletteMap,
@@ -34,12 +38,12 @@ function formatScopeWorkspaceName(shortName: string, fullName: string): string {
 
 const STATUS_META: Record<
   TaskStatus,
-  { readonly rank: number; readonly label: string; readonly iconName: IconName; readonly color: string }
+  { readonly label: string; readonly iconName: IconName; readonly color: string }
 > = {
-  error: { rank: 0, label: '报错', iconName: 'alert', color: '#f87171' },
-  confirm: { rank: 1, label: '待确认', iconName: 'help', color: '#facc15' },
-  done: { rank: 2, label: '刚完成', iconName: 'checkCircle', color: '#34d399' },
-  running: { rank: 3, label: '工作中', iconName: 'activity', color: '#5b8def' }
+  error: { label: '报错', iconName: 'alert', color: '#f87171' },
+  confirm: { label: '待确认', iconName: 'help', color: '#facc15' },
+  done: { label: '刚完成', iconName: 'checkCircle', color: '#34d399' },
+  running: { label: '工作中', iconName: 'activity', color: '#5b8def' }
 };
 
 const FILTER_DEFS: readonly {
@@ -60,6 +64,10 @@ export interface TaskDrawerProps {
   readonly tasks: readonly OfficeTask[];
   readonly worktreePalettes?: WorktreePaletteMap;
   readonly activePmId: string | null;
+  readonly markingReadIds?: readonly string[];
+  readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
+  readonly actionError?: string | null;
+  readonly onDismissActionError?: () => void;
   readonly onSelectTask: (task: OfficeTask) => void;
   readonly onOpenNativeSession: (sessionId: string) => void;
   readonly onMarkRead: (pmId: string, taskId: string) => void;
@@ -170,11 +178,14 @@ export function createTaskDrawer(React: ReactRuntime) {
     const scopedTasks = scope === 'current' && activeLeader ? activePmTasks : props.tasks;
     const visibleTasks = scopedTasks.filter((task) => task.read !== true);
 
+    const dismissingMap = props.dismissingReadTasks ?? {};
+    const leaderIndexById = new Map(props.leaders.map((l, idx) => [l.id, idx]));
+
     const counts: Record<'all' | TaskStatus, number> = {
       all: visibleTasks.length,
       error: visibleTasks.filter((t) => t.status === 'error').length,
       confirm: visibleTasks.filter((t) => t.status === 'confirm').length,
-      done: visibleTasks.filter((t) => t.status === 'done').length,
+      done: visibleTasks.filter((t) => t.status === 'done' && !dismissingMap[t.id]).length,
       running: visibleTasks.filter((t) => t.status === 'running').length
     };
 
@@ -197,7 +208,7 @@ export function createTaskDrawer(React: ReactRuntime) {
           .toLowerCase();
         return haystack.includes(q);
       })
-      .sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
+      .sort((a, b) => compareTasksByStableSeatOrder(a, b, leaderIndexById));
 
     const countWorktreePeers = (pmId: string, branch: string): number =>
       props.tasks.filter((t) => t.pmId === pmId && !t.read && t.worktree?.branch === branch).length;
@@ -345,6 +356,33 @@ export function createTaskDrawer(React: ReactRuntime) {
                   : null
               )
             ),
+            props.actionError
+              ? h(
+                  'div',
+                  { className: 'pm-studio-drawer-error', role: 'alert' },
+                  h(
+                    'span',
+                    { className: 'pm-studio-drawer-error-text' },
+                    renderIcon(React, 'alert', 12, '#f87171'),
+                    h('span', null, props.actionError)
+                  ),
+                  props.onDismissActionError
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pm-studio-drawer-error-close',
+                          title: '关闭提示',
+                          onClick: (ev: MouseEvent) => {
+                            ev.stopPropagation();
+                            props.onDismissActionError?.();
+                          }
+                        },
+                        renderIcon(React, 'close', 11)
+                      )
+                    : null
+                )
+              : null,
             h(
               'div',
               { className: 'pm-studio-drawer-col-head' },
@@ -387,20 +425,41 @@ export function createTaskDrawer(React: ReactRuntime) {
                     const wtChipClass = wtChip?.className ?? '';
                     const wtInlineStyle = wtChip?.style;
 
+                    const isDismissing = Boolean(dismissingMap[task.id]);
+                    const isMarkingRead = Boolean(props.markingReadIds?.includes(task.id));
+                    const effectiveDetailClass = isDismissing ? '' : detailClass;
+                    const effectiveDetailText = isDismissing ? '已读，即将离开工位...' : detailText;
+
                     return h(
                       'div',
                       {
                         key: task.id,
-                        className: `pm-studio-task-row${task.status === 'done' && !task.read ? ' row-done' : ''}`,
-                        onClick: () => props.onSelectTask(task)
+                        'data-task-id': task.id,
+                        'data-seat-order': task.seatOrder !== undefined ? String(task.seatOrder) : '',
+                        'data-dismissing': isDismissing ? 'true' : 'false',
+                        className: `pm-studio-task-row${
+                          isDismissing
+                            ? ' row-dismissing'
+                            : task.status === 'done' && !task.read
+                              ? ' row-done'
+                              : ''
+                        }`,
+                        onClick: () => {
+                          if (!isDismissing) props.onSelectTask(task);
+                        }
                       },
                       h(
                         'div',
                         { className: 'pm-studio-tl-left' },
                         h(
                           'span',
-                          { className: 'pm-studio-tl-status', title: sm.label },
-                          renderIcon(React, sm.iconName, 14, sm.color)
+                          {
+                            className: 'pm-studio-tl-status',
+                            title: isDismissing ? '已读退场中' : sm.label
+                          },
+                          isDismissing
+                            ? renderIcon(React, 'check', 14, '#6b7280')
+                            : renderIcon(React, sm.iconName, 14, sm.color)
                         ),
                         h(
                           'span',
@@ -435,7 +494,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 renderIcon(React, 'folder', 10),
                                 h('span', null, '主工作区')
                               ),
-                          h('span', { className: `pm-studio-tl-detail${detailClass}` }, detailText)
+                          h('span', { className: `pm-studio-tl-detail${effectiveDetailClass}` }, effectiveDetailText)
                         )
                       ),
                       h(
@@ -461,7 +520,10 @@ export function createTaskDrawer(React: ReactRuntime) {
                               {
                                 type: 'button',
                                 className: 'pm-studio-row-btn danger',
-                                onClick: () => props.onRetryTask(task.id)
+                                onClick: (ev: MouseEvent) => {
+                                  ev.stopPropagation();
+                                  props.onRetryTask(task.id);
+                                }
                               },
                               renderIcon(React, 'refresh', 11, '#fca5a5'),
                               h('span', null, '重试')
@@ -476,7 +538,10 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 {
                                   type: 'button',
                                   className: 'pm-studio-row-btn read-btn',
-                                  onClick: () => props.onFocusMergeBranch(task.pmId, task.worktree!.branch)
+                                  onClick: (ev: MouseEvent) => {
+                                    ev.stopPropagation();
+                                    props.onFocusMergeBranch(task.pmId, task.worktree!.branch);
+                                  }
                                 },
                                 renderIcon(React, 'gitMerge', 12, '#34d399'),
                                 h('span', null, '去合并')
@@ -486,11 +551,15 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 {
                                   type: 'button',
                                   className: 'pm-studio-row-btn',
+                                  disabled: isMarkingRead || isDismissing,
                                   title: '收起已完成任务，分支仍保留在 PM 对话中待你决定合并',
-                                  onClick: () => props.onMarkRead(task.pmId, task.id)
+                                  onClick: (ev: MouseEvent) => {
+                                    ev.stopPropagation();
+                                    if (!isDismissing) props.onMarkRead(task.pmId, task.id);
+                                  }
                                 },
                                 renderIcon(React, 'check', 11, '#9b9ba8'),
-                                h('span', null, '已读')
+                                h('span', null, isDismissing ? '已读中' : '已读')
                               )
                             )
                           : task.status === 'done' && !task.read
@@ -498,11 +567,15 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 'button',
                                 {
                                   type: 'button',
-                                  className: 'pm-studio-row-btn read-btn',
-                                  onClick: () => props.onMarkRead(task.pmId, task.id)
+                                  className: isDismissing ? 'pm-studio-row-btn' : 'pm-studio-row-btn read-btn',
+                                  disabled: isMarkingRead || isDismissing,
+                                  onClick: (ev: MouseEvent) => {
+                                    ev.stopPropagation();
+                                    if (!isDismissing) props.onMarkRead(task.pmId, task.id);
+                                  }
                                 },
-                                renderIcon(React, 'check', 12, '#34d399'),
-                                h('span', null, '已读')
+                                renderIcon(React, 'check', 12, isDismissing ? '#9b9ba8' : '#34d399'),
+                                h('span', null, isDismissing ? '已读中' : '已读')
                               )
                             : null,
                         task.sessionId
@@ -512,7 +585,10 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 type: 'button',
                                 className: 'pm-studio-row-btn',
                                 title: '切回原生全宽 DSH 会话',
-                                onClick: () => props.onOpenNativeSession(task.sessionId!)
+                                onClick: (ev: MouseEvent) => {
+                                  ev.stopPropagation();
+                                  props.onOpenNativeSession(task.sessionId!);
+                                }
                               },
                               renderIcon(React, 'external', 11),
                               h('span', null, '全屏')

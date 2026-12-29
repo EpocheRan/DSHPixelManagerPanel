@@ -85,12 +85,14 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
       const hostMatch = hostTaskById.get(sid);
       const taskTitle = hostMatch?.taskTitle?.trim();
+      const seatOrder = leader.deskSeatOrder?.[sid] ?? hostMatch?.seatOrder;
 
       liveTasks.push({
         id: sid,
         pmId: leader.id,
         title: taskTitle || cleanTitle || fallbackTitle,
         ...(taskTitle ? { taskTitle } : {}),
+        ...(typeof seatOrder === 'number' && Number.isFinite(seatOrder) ? { seatOrder } : {}),
         status,
         progress: isError
           ? '执行出错，待重试或排障'

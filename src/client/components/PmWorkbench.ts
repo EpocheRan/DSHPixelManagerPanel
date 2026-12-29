@@ -27,6 +27,8 @@ export interface PmWorkbenchProps {
   readonly availableModels?: readonly AvailableModelOption[];
   readonly unboundArchives: readonly UnboundArchiveSummary[];
   readonly busy: boolean;
+  readonly markingReadIds?: readonly string[];
+  readonly dismissingReadIds?: readonly string[];
   readonly statusMessage: string | null;
   readonly pendingBranchAction?: {
     readonly pmId: string;
@@ -385,9 +387,12 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm',
+                      disabled: Boolean(
+                        props.markingReadIds?.includes(task.id) || props.dismissingReadIds?.includes(task.id)
+                      ),
                       onClick: () => props.onMarkTaskRead(task.pmId, task.id)
                     },
-                    '已读'
+                    props.dismissingReadIds?.includes(task.id) ? '已读中' : '已读'
                   )
                 : null,
               h(
@@ -403,6 +408,20 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             )
           )
         ),
+        props.statusMessage
+          ? h(
+              'div',
+              {
+                role: 'alert',
+                style: {
+                  padding: '5px 12px',
+                  fontSize: '11.5px',
+                  color: 'var(--dsw-alias-state-warn-primary, #facc15)'
+                }
+              },
+              props.statusMessage
+            )
+          : null,
         task.worktree
           ? h(
               'div',

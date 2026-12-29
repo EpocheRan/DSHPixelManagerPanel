@@ -105,7 +105,9 @@ async function testHostReadPersistence() {
     assert(task && task.status === 'done', `completed turn must surface as done, got ${JSON.stringify(snapshot.tasks)}`);
 
     // 2. Mark read: removes the card, persists the flag, exposes it to clients.
-    snapshot = await hub.markTaskRead(pmId, sid);
+    const markRes1 = await hub.markTaskRead(pmId, sid);
+    assert(markRes1.ok === true && markRes1.statusCode === 200, `markTaskRead must succeed, got ${JSON.stringify(markRes1)}`);
+    snapshot = markRes1.snapshot;
     assert(
       !snapshot.tasks.some((entry) => entry.sessionId === sid),
       'marking read must immediately remove the done task from the Host snapshot'
@@ -129,7 +131,9 @@ async function testHostReadPersistence() {
     );
 
     // 3. Idempotent: repeated read clicks do not duplicate or resurrect anything.
-    snapshot = await hub.markTaskRead(pmId, sid);
+    const markRes2 = await hub.markTaskRead(pmId, sid);
+    assert(markRes2.ok === true && markRes2.alreadyRead === true, `repeated markTaskRead must be idempotent, got ${JSON.stringify(markRes2)}`);
+    snapshot = markRes2.snapshot;
     meta = store.findMetaByWorkspaceId(wsId);
     assert(
       meta?.readCompletedSessionIds.filter((id) => id === sid).length === 1,
@@ -575,12 +579,20 @@ async function testConcurrentReadClicksAndRollback() {
     readIds.push(ids[1]);
     pending.get(ids[1])(response({ ok: true, snapshot: makeSnapshot() }));
     pending.delete(ids[1]);
-    await wait(0);
+    await wait(10);
+    tree = render();
+    workbench = findNode(tree, (el) => el.props && typeof el.props.onMarkTaskRead === 'function')[0];
+    const dismissingNow = workbench.props.dismissingReadIds ?? [];
+    assert(
+      dismissingNow.includes(ids[0]) && dismissingNow.includes(ids[1]),
+      `both acknowledged reads must immediately enter 2-phase exit cadence, got dismissing=${JSON.stringify(dismissingNow)}`
+    );
+    await wait(2050);
     tree = render();
     workbench = findNode(tree, (el) => el.props && typeof el.props.onMarkTaskRead === 'function')[0];
     assert(
       workbench.props.tasks.length === 1 && workbench.props.tasks[0].id === ids[2],
-      `both acknowledged reads must disappear, got ${JSON.stringify(workbench.props.tasks.map((t) => t.id))}`
+      `both acknowledged reads must disappear after exit cadence, got ${JSON.stringify(workbench.props.tasks.map((t) => t.id))}`
     );
 
     // A failed persistence must roll back the optimistic local read.

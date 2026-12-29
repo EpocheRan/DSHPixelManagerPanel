@@ -235,6 +235,38 @@ function mergeReadyWorktrees(
   return [...merged.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+function mergeDeskSeatOrders(
+  targetOrder: PmMeta['deskSeatOrder'],
+  targetNext: PmMeta['nextDeskSeatOrder'],
+  sourceOrder: PmMeta['deskSeatOrder'],
+  sourceNext: PmMeta['nextDeskSeatOrder']
+): { readonly deskSeatOrder?: Record<string, number>; readonly nextDeskSeatOrder?: number } {
+  const merged: Record<string, number> = {};
+  let maxOrder = 0;
+  for (const [sid, rawOrder] of Object.entries(targetOrder ?? {})) {
+    if (typeof rawOrder === 'number' && Number.isInteger(rawOrder) && rawOrder >= 1) {
+      merged[sid] = rawOrder;
+      if (rawOrder > maxOrder) maxOrder = rawOrder;
+    }
+  }
+  let cursor = Math.max(maxOrder, (targetNext ?? 1) - 1);
+  const incomingEntries = Object.entries(sourceOrder ?? {})
+    .filter((entry): entry is [string, number] => {
+      const [sid, rawOrder] = entry;
+      return !(sid in merged) && typeof rawOrder === 'number' && Number.isInteger(rawOrder) && rawOrder >= 1;
+    })
+    .sort((a, b) => (a[1] !== b[1] ? a[1] - b[1] : a[0].localeCompare(b[0])));
+  for (const [sid] of incomingEntries) {
+    cursor += 1;
+    merged[sid] = cursor;
+  }
+  const nextDeskSeatOrder = Math.max(cursor + 1, targetNext ?? 1, sourceNext ?? 1);
+  if (Object.keys(merged).length === 0) {
+    return targetNext || sourceNext ? { nextDeskSeatOrder } : {};
+  }
+  return { deskSeatOrder: merged, nextDeskSeatOrder };
+}
+
 const GIT_ANCHOR_CACHE = new Map<
   string,
   { readonly at: number; readonly value: { gitRemoteUrl: string | null; repoRootCommit: string | null } }
@@ -901,6 +933,13 @@ export class PmStore {
       excludedRepoSources.push(relPath);
     }
 
+    const mergedSeatOrder = mergeDeskSeatOrders(
+      targetMeta.deskSeatOrder,
+      targetMeta.nextDeskSeatOrder,
+      sourceMeta.deskSeatOrder,
+      sourceMeta.nextDeskSeatOrder
+    );
+
     const mergedTarget: PmMeta = {
       ...targetMeta,
       archiveId: targetMeta.archiveId,
@@ -924,6 +963,10 @@ export class PmStore {
         ...targetMeta.readCompletedSessionIds,
         ...sourceMeta.readCompletedSessionIds
       ]),
+      ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
+      ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
+        ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
+        : {}),
       quickQa,
       ...(quickQaSessionId !== undefined ? { quickQaSessionId } : {}),
       ...(chosenPm ? { pmSessionId: chosenPm } : {}),
@@ -1138,6 +1181,20 @@ export class PmStore {
       }, { allowBindingChange: true });
     }
     const anchors = readGitAnchor(ws.path);
+    const mergedReadIds = current && current.archiveId !== archiveId
+      ? uniqueStrings([...target.readCompletedSessionIds, ...current.readCompletedSessionIds])
+      : target.readCompletedSessionIds;
+    const mergedSeatOrder = current && current.archiveId !== archiveId
+      ? mergeDeskSeatOrders(
+          target.deskSeatOrder,
+          target.nextDeskSeatOrder,
+          current.deskSeatOrder,
+          current.nextDeskSeatOrder
+        )
+      : {
+          ...(target.deskSeatOrder ? { deskSeatOrder: target.deskSeatOrder } : {}),
+          ...(target.nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder: target.nextDeskSeatOrder } : {})
+        };
     this.saveMeta({
       ...target,
       workspaceId: ws.workspaceId,
@@ -1145,6 +1202,11 @@ export class PmStore {
       lastPath: ws.path,
       gitRemoteUrl: anchors.gitRemoteUrl ?? target.gitRemoteUrl,
       repoRootCommit: anchors.repoRootCommit ?? target.repoRootCommit,
+      readCompletedSessionIds: mergedReadIds,
+      ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
+      ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
+        ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
+        : {}),
       unboundAt: null,
       unboundBy: null,
       mergedIntoArchiveId: null,
@@ -1490,9 +1552,23 @@ export class PmStore {
     })
       .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt))
       .slice(0, 50);
+    let deskSeatOrder = meta.deskSeatOrder;
+    let nextDeskSeatOrder = meta.nextDeskSeatOrder;
+    if (kind === 'desk') {
+      const existingOrder = { ...(meta.deskSeatOrder ?? {}) };
+      if (!(sessionId in existingOrder)) {
+        const maxVal = Object.values(existingOrder).reduce((acc, v) => (v > acc ? v : acc), 0);
+        const assigned = Math.max(meta.nextDeskSeatOrder ?? 1, maxVal + 1);
+        existingOrder[sessionId] = assigned;
+        deskSeatOrder = existingOrder;
+        nextDeskSeatOrder = assigned + 1;
+      }
+    }
     return this.saveMeta({
       ...meta,
       dispatchedSessions: Object.fromEntries(nextEntries),
+      ...(deskSeatOrder ? { deskSeatOrder } : {}),
+      ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: now
     });
   }
@@ -1552,6 +1628,58 @@ export class PmStore {
     });
   }
 
+  public ensureDeskSeatOrders(
+    archiveId: string,
+    orderedSessionIds: readonly string[],
+    preserveSessionIds?: ReadonlySet<string>
+  ): { readonly deskSeatOrder: Record<string, number>; readonly nextDeskSeatOrder: number } {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const currentMap: Record<string, number> = { ...(meta.deskSeatOrder ?? {}) };
+    let maxVal = 0;
+    for (const val of Object.values(currentMap)) {
+      if (typeof val === 'number' && Number.isInteger(val) && val > maxVal) {
+        maxVal = val;
+      }
+    }
+    let nextOrder = Math.max(meta.nextDeskSeatOrder ?? 1, maxVal + 1);
+    let changed = false;
+    for (const sid of orderedSessionIds) {
+      if (!sid || sid in currentMap) continue;
+      currentMap[sid] = nextOrder;
+      nextOrder += 1;
+      changed = true;
+    }
+
+    const keys = Object.keys(currentMap);
+    if (keys.length > 500) {
+      const keep = new Set<string>(orderedSessionIds);
+      if (preserveSessionIds) {
+        for (const sid of preserveSessionIds) keep.add(sid);
+      }
+      const evictable = keys
+        .filter((sid) => !keep.has(sid))
+        .sort((a, b) => (currentMap[a] ?? 0) - (currentMap[b] ?? 0));
+      let excess = keys.length - 500;
+      for (const sid of evictable) {
+        if (excess <= 0) break;
+        delete currentMap[sid];
+        excess -= 1;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.saveMeta({
+        ...meta,
+        deskSeatOrder: currentMap,
+        nextDeskSeatOrder: nextOrder,
+        updatedAt: new Date().toISOString()
+      });
+    }
+    return { deskSeatOrder: currentMap, nextDeskSeatOrder: nextOrder };
+  }
+
   public markSessionCompletedRead(archiveId: string, sessionId: string, completedTurn?: number): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -1564,7 +1692,7 @@ export class PmStore {
     if (alreadyRead && nextTurn === previousTurn) return meta;
     const readCompletedSessionIds = alreadyRead
       ? meta.readCompletedSessionIds
-      : [...meta.readCompletedSessionIds.slice(-100), sessionId];
+      : [...meta.readCompletedSessionIds.slice(-499), sessionId];
     const turns = { ...(meta.readCompletedSessionTurns ?? {}) };
     if (nextTurn !== undefined) turns[sessionId] = nextTurn;
     for (const id of Object.keys(turns)) {
@@ -1581,12 +1709,24 @@ export class PmStore {
   public clearSessionCompletedRead(archiveId: string, sessionId: string): void {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta || !meta.readCompletedSessionIds.includes(sessionId)) return;
+    // A session that previously left the office (was marked read) and now starts a genuinely new
+    // turn re-enters at the tail of the seated order rather than splicing into the middle.
+    const nextSeatMap = meta.deskSeatOrder ? { ...meta.deskSeatOrder } : undefined;
+    let nextDeskSeatOrder = meta.nextDeskSeatOrder;
+    if (nextSeatMap && sessionId in nextSeatMap) {
+      const maxVal = Object.values(nextSeatMap).reduce((acc, v) => (v > acc ? v : acc), 0);
+      const reassigned = Math.max(meta.nextDeskSeatOrder ?? 1, maxVal + 1);
+      nextSeatMap[sessionId] = reassigned;
+      nextDeskSeatOrder = reassigned + 1;
+    }
     const turns = { ...(meta.readCompletedSessionTurns ?? {}) };
     delete turns[sessionId];
     this.saveMeta({
       ...meta,
       readCompletedSessionIds: meta.readCompletedSessionIds.filter((id) => id !== sessionId),
       readCompletedSessionTurns: turns,
+      ...(nextSeatMap ? { deskSeatOrder: nextSeatMap } : {}),
+      ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: new Date().toISOString()
     });
   }

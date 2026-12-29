@@ -4,6 +4,11 @@ import type {
   TaskStatus
 } from '../../contracts/office-panel.schema.js';
 import { computeBentoPodLayoutsCore, type BentoLayoutRaw } from '../../layout/bento-core.js';
+import {
+  compareTasksByStableSeatOrder,
+  computeDismissingVisualState,
+  type DismissingReadTaskEntry
+} from '../desk-lifecycle.js';
 import { renderIcon } from '../icons.js';
 import { isUnreadDoneTask, taskVisualStatus } from '../session-selectors.js';
 import type { ActiveTarget, ReactElementLike, ReactRuntime } from '../types.js';
@@ -22,15 +27,9 @@ const POD_GAP_Y = 8;
 const PAD_X = 10;
 const PAD_TOP = 38;
 const ANIMATION_FRAME_INTERVAL_MS = 125;
+const DISMISSING_FRAME_INTERVAL_MS = 50;
 const LEGACY_TICK_MS = 1000 / 60;
 const MAX_CANVAS_DPR = 2;
-
-const STATUS_RANK: Record<TaskStatus, number> = {
-  error: 0,
-  confirm: 1,
-  done: 2,
-  running: 3
-};
 
 function getNowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -373,6 +372,7 @@ interface PreparedLeaderGroup {
 interface LayoutCache {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly dismissingReadTasks: Readonly<Record<string, DismissingReadTaskEntry>> | undefined;
   readonly pixelScale: number;
   readonly clientW: number;
   readonly clientH: number;
@@ -401,6 +401,7 @@ interface StaticBgCache {
 function buildLayoutCache(
   leaders: readonly PmLeader[],
   tasks: readonly OfficeTask[],
+  dismissingReadTasks: Readonly<Record<string, DismissingReadTaskEntry>> | undefined,
   scale: number,
   clientW: number,
   clientH: number,
@@ -462,16 +463,14 @@ function buildLayoutCache(
     if (!lay) return;
     const { x: bx, y: by, w: bw, h: bh, colSpan, desksPerRow, deskRows } = lay;
     const pmTasks = tasksByPm.get(leader.id) ?? [];
-    const sortedTasks = [...pmTasks].sort(
-      (a, b) =>
-        (a.read ? 10 : 0) + STATUS_RANK[a.status] - ((b.read ? 10 : 0) + STATUS_RANK[b.status])
-    );
+    const sortedTasks = [...pmTasks].sort((a, b) => compareTasksByStableSeatOrder(a, b));
 
     let hasError = false;
     let hasConfirm = false;
     let hasDone = false;
     let hasRunning = false;
     for (const t of pmTasks) {
+      if (dismissingReadTasks?.[t.id]) continue;
       if (t.status === 'error') hasError = true;
       else if (t.status === 'confirm') hasConfirm = true;
       else if (isUnreadDoneTask(t)) hasDone = true;
@@ -562,6 +561,7 @@ function buildLayoutCache(
   return {
     leaders,
     tasks,
+    dismissingReadTasks,
     pixelScale: scale,
     clientW,
     clientH,
@@ -604,6 +604,7 @@ function createStaticBgCache(
 export interface PixelStudioCanvasProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
   readonly worktreePalettes?: WorktreePaletteMap;
   readonly activeTarget: ActiveTarget | null;
   readonly loading?: boolean;
@@ -745,12 +746,21 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           !layoutCache ||
           layoutCache.leaders !== cur.leaders ||
           layoutCache.tasks !== cur.tasks ||
+          layoutCache.dismissingReadTasks !== cur.dismissingReadTasks ||
           layoutCache.pixelScale !== scale ||
           layoutCache.clientW !== clientW ||
           layoutCache.clientH !== clientH ||
           layoutCache.dpr !== dpr
         ) {
-          layoutCache = buildLayoutCache(cur.leaders, cur.tasks, scale, clientW, clientH, dpr);
+          layoutCache = buildLayoutCache(
+            cur.leaders,
+            cur.tasks,
+            cur.dismissingReadTasks,
+            scale,
+            clientW,
+            clientH,
+            dpr
+          );
           mapSizeRef.current = { w: layoutCache.mapW, h: layoutCache.mapH };
           hitboxesRef.current = layoutCache.hitboxes;
         }
@@ -952,7 +962,39 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             }
             drawDeskSurface(ctx2d, dx, dy, task, frameWorktreePalettes);
 
-            if (task) {
+            const dismissEntry = task ? cur.dismissingReadTasks?.[task.id] : undefined;
+            if (task && dismissEntry) {
+              const vis = computeDismissingVisualState(dismissEntry, Date.now());
+              if (vis.opacity < 1) {
+                px(ctx2d, dx + 5, dy + 7, 7, 5, '#25222f');
+                drawMiniMonitor(ctx2d, dx + 4, dy + 11, 'empty', leader.accent, f);
+              }
+              if (vis.opacity > 0.02) {
+                ctx2d.save();
+                ctx2d.globalAlpha = vis.opacity;
+                drawSeatedChar(
+                  ctx2d,
+                  dx + 5,
+                  dy + 1 - vis.offsetY,
+                  {
+                    isLeader: false,
+                    skin: '#eec3a4',
+                    hair: '#262b40',
+                    shirt: '#394158',
+                    accent: leader.accent,
+                    status: 'idle',
+                    isWorking: false,
+                    raiseHand: false
+                  },
+                  f + sIdx * 17
+                );
+                drawMiniMonitor(ctx2d, dx + 4, dy + 11, 'empty', leader.accent, f + sIdx * 11);
+                if (task.subagents > 0) {
+                  drawSubagentPapers(ctx2d, dx + 12, dy + 16, task.subagents);
+                }
+                ctx2d.restore();
+              }
+            } else if (task) {
               drawSeatedChar(
                 ctx2d,
                 dx + 5,
@@ -988,7 +1030,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         }
 
         ctx2d.restore();
-        scheduleNextTick();
+        const hasActiveDismissal = Boolean(
+          cur.dismissingReadTasks && Object.keys(cur.dismissingReadTasks).length > 0
+        );
+        scheduleNextTick(hasActiveDismissal ? DISMISSING_FRAME_INTERVAL_MS : undefined);
       };
 
       requestRedrawRef.current = requestImmediateDraw;
@@ -1046,7 +1091,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
     React.useEffect(() => {
       requestRedrawRef.current?.();
-    }, [props.leaders, props.tasks, props.activeTarget, props.pixelScale, props.worktreePalettes]);
+    }, [props.leaders, props.tasks, props.dismissingReadTasks, props.activeTarget, props.pixelScale, props.worktreePalettes]);
 
     const hitTest = (clientX: number, clientY: number): Hitbox | null => {
       const canvas = canvasRef.current;
@@ -1087,6 +1132,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       } else if (hit.type === 'qa') {
         props.onSelectTarget({ type: 'qa', pmId: hit.pmId });
       } else if (hit.type === 'task') {
+        if (props.dismissingReadTasks?.[hit.id]) return;
         props.onSelectTarget({ type: 'task', taskId: hit.id, pmId: hit.pmId });
       }
     };
@@ -1094,6 +1140,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const handleDoubleClick = (ev: MouseEvent) => {
       const hit = hitTest(ev.clientX, ev.clientY);
       if (hit?.type === 'task') {
+        if (props.dismissingReadTasks?.[hit.id]) return;
         const task = props.tasks.find((t) => t.id === hit.id);
         if (task?.sessionId) {
           props.onOpenNativeSession(task.sessionId);
@@ -1173,6 +1220,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       }
 
       if (hit.type === 'task') {
+        if (props.dismissingReadTasks?.[hit.id]) return null;
         const task = props.tasks.find((t) => t.id === hit.id);
         if (!task) return null;
         const sm = statusMeta(task.status, task.read === true);
@@ -1212,11 +1260,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       }
 
       const pmTasks = props.tasks
-        .filter((t) => t.pmId === leader.id)
-        .sort(
-          (a, b) =>
-            (a.read ? 10 : 0) + STATUS_RANK[a.status] - ((b.read ? 10 : 0) + STATUS_RANK[b.status])
-        );
+        .filter((t) => t.pmId === leader.id && !props.dismissingReadTasks?.[t.id])
+        .sort((a, b) => compareTasksByStableSeatOrder(a, b));
       const activePmTasks = pmTasks.filter((t) => t.read !== true);
       const totalCount = activePmTasks.length + (leader.quickQa ? 1 : 0);
       const urgentList = activePmTasks.filter((t) => t.status !== 'running');

@@ -90,6 +90,7 @@ export const OfficeTaskSchema = Type.Object({
   subagents: Type.Integer({ minimum: 0, maximum: 32 }),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   taskTitle: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+  seatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
   progress: Type.String({ minLength: 1 }),
   updatedAt: Type.Optional(Type.String({ minLength: 1 })),
   question: Type.Optional(Type.String({ minLength: 1 })),
@@ -252,6 +253,10 @@ export const PmMetaSchema = Type.Object({
   pendingNotes: Type.Array(PmPendingNoteSchema),
   readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
   readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  deskSeatOrder: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
+  ),
+  nextDeskSeatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
   /** DSH completed-turn acknowledged per read session; lets newer completions raise unread. */
   readCompletedSessionTurns: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 0 }))
@@ -344,6 +349,9 @@ export const PmLeaderSchema = Type.Object({
     ])
   ),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  deskSeatOrder: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
+  ),
   awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema))
 });
 
@@ -412,6 +420,7 @@ export type ContextGovernanceDecision = Static<typeof ContextGovernanceDecisionS
 
 export const StudioSnapshotSchema = Type.Object({
   revision: Type.Integer({ minimum: 0 }),
+  hostInstanceId: Type.Optional(Type.String({ minLength: 1 })),
   dshVersion: Type.String({ minLength: 1 }),
   globalPreferences: PmPreferencesSchema,
   availableModels: Type.Optional(Type.Array(AvailableModelOptionSchema)),
@@ -421,3 +430,13 @@ export const StudioSnapshotSchema = Type.Object({
 });
 
 export type StudioSnapshot = Static<typeof StudioSnapshotSchema>;
+
+export const MarkTaskReadResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  taskId: Type.String(),
+  alreadyRead: Type.Optional(Type.Boolean()),
+  error: Type.Optional(Type.String({ minLength: 1 })),
+  snapshot: StudioSnapshotSchema
+});
+
+export type MarkTaskReadResponse = Static<typeof MarkTaskReadResponseSchema>;
