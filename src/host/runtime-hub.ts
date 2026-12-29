@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   StudioSnapshotSchema,
+  type AvailableModelOption,
   type OfficeTask,
   type PmLeader,
   type StudioSnapshot,
@@ -10,6 +11,7 @@ import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
+import { listAvailableModels } from './model-catalog.js';
 import type {
   HostAgentDefaultModelService,
   HostAuxiliaryModelService,
@@ -196,6 +198,8 @@ export class RuntimeHub {
   private readonly sessionUpdatedAt = new Map<string, number>();
   private readonly reportingSessions = new Set<string>();
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
+  private availableModels: AvailableModelOption[] = [];
+  private refreshModelsInflight: Promise<AvailableModelOption[]> | null = null;
   private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSnapshot: StudioSnapshot | null = null;
@@ -362,9 +366,16 @@ export class RuntimeHub {
     on('workspace/session-archived', () => this.scheduleBroadcast());
     on('workspace/session-deleted', () => this.scheduleBroadcast());
     on('domain/changed', () => this.scheduleBroadcast());
+    on('llm/adapters-updated', () => {
+      void this.refreshAvailableModels();
+    });
+    on('llm/models-updated', () => {
+      void this.refreshAvailableModels();
+    });
 
-    // Initial hydration from live sessions
+    // Initial hydration from live sessions & live DSH model catalog
     void this.hydrateLiveSessions();
+    void this.refreshAvailableModels();
 
     return () => {
       if (this.emitTimer) {
@@ -379,6 +390,27 @@ export class RuntimeHub {
         }
       }
     };
+  }
+
+  public async refreshAvailableModels(): Promise<AvailableModelOption[]> {
+    if (this.refreshModelsInflight) return this.refreshModelsInflight;
+    const job = (async () => {
+      try {
+        const next = await listAvailableModels(this.ctx);
+        const changed = JSON.stringify(next) !== JSON.stringify(this.availableModels);
+        this.availableModels = next;
+        if (changed) {
+          this.scheduleBroadcast();
+        }
+        return next;
+      } catch {
+        return this.availableModels;
+      } finally {
+        this.refreshModelsInflight = null;
+      }
+    })();
+    this.refreshModelsInflight = job;
+    return job;
   }
 
   private async hydrateLiveSessions(): Promise<void> {
@@ -904,6 +936,7 @@ export class RuntimeHub {
         revision: this.revision,
         dshVersion: profileCtx?.runtimeVersion ?? '0.4.0-rc.1',
         globalPreferences: this.store.getGlobalPreferences(),
+        availableModels: this.availableModels,
         leaders,
         tasks,
         unboundArchives: this.store.listUnboundArchives()

@@ -59,6 +59,12 @@ export interface HostSessionControllerService {
     signal: AbortSignal
   ): Promise<unknown>;
   rename(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>;
+  selectModel?(request: {
+    readonly sessionId: string;
+    readonly provider: string;
+    readonly model: string;
+    readonly reasoningEffort?: string;
+  }): Promise<unknown>;
   resolveAgent?(sessionId: string): Promise<
     | { readonly agent: HostAgent }
     | { readonly error: { readonly message?: string; readonly code?: string } }
@@ -102,6 +108,11 @@ interface HostAgent {
   readonly session?: HostSession;
   readonly status?: string;
   readonly ctx?: HostContext;
+  readonly options?: {
+    readonly provider?: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+  };
   followup?(message: HostAgentFollowupMessage): void;
   readonly model?: {
     current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined;
@@ -286,6 +297,12 @@ export interface HostAuxiliaryModelService {
 export interface HostLlmService {
   listProviders?(): readonly { readonly id: string; readonly name: string }[];
   listModels?(provider: string): Promise<readonly { readonly id: string; readonly name: string }[]>;
+  isModelInCatalog?(provider: string, model: string): Promise<boolean>;
+  resolveCallConfig?(selection: {
+    readonly provider: string;
+    readonly model: string;
+    readonly reasoningEffort?: string;
+  }): Promise<unknown>;
   resolveModelInfo?(
     provider: string,
     model: string

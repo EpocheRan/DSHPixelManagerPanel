@@ -450,6 +450,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 tasks,
                 activeTarget,
                 globalPreferences: snapshot.globalPreferences,
+                availableModels: snapshot.availableModels ?? [],
                 unboundArchives: snapshot.unboundArchives,
                 busy,
                 statusMessage,
@@ -548,8 +549,19 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 onSetPref: <K extends keyof PmPreferences>(pmId: string, key: K, value: PmPreferences[K]) => {
                   void runAction(() => api.setPmPreferences(pmId, { [key]: value }));
                 },
+                onSaveGlobalPrefs: (pmId) => {
+                  void runAction(() => api.setGlobalPmPreferences(pmId));
+                },
                 onResetPrefs: (pmId) => {
                   void runAction(() => api.resetPmPreferences(pmId));
+                },
+                onRefreshModels: () => {
+                  void api
+                    .fetchAvailableModels()
+                    .then((res) => {
+                      if (res.snapshot) applySnapshot(res.snapshot);
+                    })
+                    .catch(() => undefined);
                 },
                 onRebindArchive: (pmId, archiveId) => {
                   void runAction(() => api.rebindArchive(pmId, archiveId));

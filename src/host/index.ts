@@ -6,7 +6,7 @@ import type {
   PmPreferences
 } from '../contracts/office-panel.schema.js';
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
-import { PmStore } from '../storage/pm-store.js';
+import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
 import type {
   HostAgentDefaultModelService,
@@ -615,6 +615,12 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'GET' && subPath === '/models') {
+            const models = await runtimeHub.refreshAvailableModels();
+            sendJson(res, 200, { ok: true, models, snapshot: runtimeHub.getSnapshot() });
+            return;
+          }
+
           if (method === 'GET' && subPath === '/events') {
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
@@ -819,12 +825,34 @@ export function apply(ctx: HostContext): void {
             const globalPrefs = store.getGlobalPreferences();
             const merged: PmPreferenceOverrides = { ...current, ...patch };
             for (const key of Object.keys(merged) as (keyof PmPreferences)[]) {
-              if (merged[key] === globalPrefs[key]) {
+              if (arePrefValuesEqual(merged[key], globalPrefs[key])) {
                 delete merged[key];
               }
             }
             store.writePrefOverrides(archiveId, merged);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/prefs/global') {
+            const body = await readJsonBody(req);
+            const pmId = typeof body['pmId'] === 'string' ? body['pmId'].trim() : '';
+            const currentGlobal = store.getGlobalPreferences();
+            let nextGlobal: PmPreferences;
+            if (body['preferences'] && typeof body['preferences'] === 'object') {
+              nextGlobal = store.saveGlobalPreferences({
+                ...currentGlobal,
+                ...(body['preferences'] as Partial<PmPreferences>)
+              });
+            } else if (pmId) {
+              const { archiveId } = findWorkspaceAndLeader(pmId);
+              const effective = store.resolveEffectivePreferences(archiveId);
+              nextGlobal = store.saveGlobalPreferences(effective);
+              store.writePrefOverrides(archiveId, {});
+            } else {
+              nextGlobal = currentGlobal;
+            }
+            sendJson(res, 200, { ok: true, globalPreferences: nextGlobal, snapshot: runtimeHub.notifyChanged() });
             return;
           }
 
@@ -1013,7 +1041,12 @@ export function apply(ctx: HostContext): void {
               sessionId: dispatched.sessionId,
               usedWorktree: dispatched.usedWorktree,
               worktreeBranch: dispatched.worktreeBranch ?? null,
-              nextStep: '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+              appliedModel: dispatched.appliedModel ?? null,
+              modelSource: dispatched.modelSource ?? null,
+              ...(dispatched.modelWarning ? { modelWarning: dispatched.modelWarning } : {}),
+              nextStep: dispatched.modelWarning
+                ? `工位已异步启动但触发了模型回退提示（${dispatched.modelWarning}）；请用 1~2 句告知用户派发结果与该模型回退提醒，禁止轮询 snapshot。`
+                : '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }

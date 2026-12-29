@@ -16,6 +16,12 @@ import type {
   HostSessionsService,
   WorkspaceRegistryService
 } from './dsh-types.js';
+import {
+  applyModelSelectionToNewSession,
+  resolveCurrentPmModelSelection,
+  resolveTaskModelForDispatch,
+  type ResolvedModelSelection
+} from './model-catalog.js';
 import type { WorktreeIsolationResult, WorktreeOrchestrator } from './worktree-orchestrator.js';
 
 export interface RouteDecision {
@@ -33,6 +39,9 @@ export type CodingDispatchResult =
       readonly usedWorktree: boolean;
       readonly worktreeBranch?: string;
       readonly worktreeReused?: boolean;
+      readonly appliedModel?: ResolvedModelSelection;
+      readonly modelSource?: 'follow_pm' | 'custom' | 'fallback_pm';
+      readonly modelWarning?: string;
     }
   | {
       readonly ok: false;
@@ -292,6 +301,30 @@ export class PmEngine {
         worktreeReused = wtRes.reused;
       }
 
+      // Resolve and apply new-task model preference ONLY for newly created coding desk sessions.
+      // Never modifies PM's own session model or global DSH default model.
+      const modelResolution = await resolveTaskModelForDispatch(this.ctx, meta, prefs.taskModel);
+      let appliedModel: ResolvedModelSelection | undefined = modelResolution.selection ?? undefined;
+      let modelSource = modelResolution.source;
+      let modelWarning = modelResolution.warning;
+
+      if (appliedModel) {
+        try {
+          await applyModelSelectionToNewSession(this.ctx, created.sessionId, appliedModel);
+        } catch (err) {
+          if (modelSource === 'custom') {
+            const pmFallback = await resolveCurrentPmModelSelection(this.ctx, meta);
+            const errMsg = err instanceof Error ? err.message : String(err);
+            modelWarning = `新任务模型「${appliedModel.provider} / ${appliedModel.model}」应用失败（${errMsg}），已自动回退为沿用 PM 模型${pmFallback ? `（${pmFallback.provider} / ${pmFallback.model}）` : ''}。`;
+            modelSource = 'fallback_pm';
+            appliedModel = pmFallback ?? undefined;
+            if (appliedModel) {
+              await applyModelSelectionToNewSession(this.ctx, created.sessionId, appliedModel).catch(() => undefined);
+            }
+          }
+        }
+      }
+
       try {
         await sessionController.prompt(
           {
@@ -318,7 +351,10 @@ export class PmEngine {
         sessionId: created.sessionId,
         usedWorktree,
         ...(worktreeBranch ? { worktreeBranch } : {}),
-        ...(worktreeReused !== undefined ? { worktreeReused } : {})
+        ...(worktreeReused !== undefined ? { worktreeReused } : {}),
+        ...(appliedModel ? { appliedModel } : {}),
+        modelSource,
+        ...(modelWarning ? { modelWarning } : {})
       };
     });
   }

@@ -144,16 +144,31 @@ async function startMockDshHost() {
       ],
       listModels: async (provider) =>
         provider === 'deepseek-official'
-          ? [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }]
+          ? [
+              { id: 'deepseek-flash', name: 'DeepSeek Flash' },
+              { id: 'deepseek-chat', name: 'DeepSeek Chat' }
+            ]
           : [{ id: 'gemini-4-neon', name: 'Gemini Neon' }],
-      resolveModelInfo: async (provider, model) => ({
-        provider,
-        id: model,
-        reasoning: {
-          efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }],
-          defaultEffort: 'max'
-        }
-      }),
+      isModelInCatalog: async (provider, model) =>
+        (provider === 'deepseek-official' && (model === 'deepseek-flash' || model === 'deepseek-chat')) ||
+        (provider === 'antigravity' && model === 'gemini-4-neon'),
+      resolveModelInfo: async (provider, model) =>
+        model === 'deepseek-chat'
+          ? { provider, id: model, name: 'DeepSeek Chat' }
+          : {
+              provider,
+              id: model,
+              name: model === 'deepseek-flash' ? 'DeepSeek Flash' : 'Gemini Neon',
+              reasoning: {
+                efforts: [
+                  { id: 'low', name: '低' },
+                  { id: 'medium', name: '中' },
+                  { id: 'high', name: '高' },
+                  { id: 'max', name: '最高' }
+                ],
+                defaultEffort: 'max'
+              }
+            },
       prepareCall: async (req) => ({
         config: { provider: req.provider, model: req.model, maxTokens: req.maxTokens },
         stream: async function* () {
@@ -599,6 +614,9 @@ const MiniReact = (() => {
     }
     for (let i = 0; i < (props.children || []).length; i++) {
       el.appendChild(renderNode(props.children[i], pathKey + '/' + i, activeKeys));
+    }
+    if (vnode.type === 'select' && props.value !== undefined && props.value !== null) {
+      el.value = String(props.value);
     }
     return el;
   }
@@ -1167,6 +1185,125 @@ async function runCdpTest(baseUrl) {
       if (target) target.click();
     })()`);
     console.log(`[E2E] Anti-jitter guard passed across ${jitterCases.length} viewport/DPR/scale combinations.`);
+
+    // Regression guard: verify row 7 「新任务模型偏好」 UI in 项目状态 tab (default follow_pm, custom model + reasoning effort,
+    // hiding effort when unsupported, stale/unavailable model warning, persistence & reset, and zero panel overflow!)
+    const prefModelUiCheck = await evalJs(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const tabs = [...document.querySelectorAll('.pm-studio-tab')];
+      const statusTab = tabs.find((t) => t.innerText.trim() === '项目状态');
+      if (statusTab) statusTab.click();
+      await wait(120);
+
+      const rows = [...document.querySelectorAll('.pm-studio-pref-row')];
+      const modelRow = document.querySelector('[data-pm-pref-row="taskModel"]');
+      const modelSel = document.querySelector('[data-pm-task-model-select]');
+      if (!modelRow || !modelSel) return { ok: false, reason: 'missing taskModel row/select', rowCount: rows.length };
+
+      const defaultVal = modelSel.value;
+      const defaultHasEffort = Boolean(document.querySelector('[data-pm-task-effort-select]'));
+      const optionTexts = [...modelSel.options].map((o) => o.textContent);
+
+      // Select DeepSeek Flash (supports reasoning efforts)
+      modelSel.value = 'deepseek-official:::deepseek-flash';
+      modelSel.dispatchEvent(new Event('change', { bubbles: true }));
+      await wait(150);
+
+      const effortSel1 = document.querySelector('[data-pm-task-effort-select]');
+      const savedTagVisible = Boolean(document.querySelector('[data-pm-pref-saved]'));
+      const effortOptions = effortSel1 ? [...effortSel1.options].map((o) => o.value) : [];
+
+      // Change effort to 'low'
+      if (effortSel1) {
+        effortSel1.value = 'low';
+        effortSel1.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(150);
+      }
+
+      // Check zero horizontal overflow on row 7
+      const rightRect = document.querySelector('.pm-studio-right').getBoundingClientRect();
+      const rowRect = modelRow.getBoundingClientRect();
+      const noOverflow = rowRect.right <= rightRect.right + 1;
+
+      // Switch to 对话 and back to 项目状态 to verify persisted UI restore
+      const chatTab = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '对话');
+      if (chatTab) chatTab.click();
+      await wait(80);
+      const statusTab2 = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '项目状态');
+      if (statusTab2) statusTab2.click();
+      await wait(120);
+
+      const restoredModel = document.querySelector('[data-pm-task-model-select]')?.value ?? null;
+      const restoredEffort = document.querySelector('[data-pm-task-effort-select]')?.value ?? null;
+
+      // Select DeepSeek Chat (NO reasoning efforts) -> effort select MUST disappear!
+      const modelSel2 = document.querySelector('[data-pm-task-model-select]');
+      if (modelSel2) {
+        modelSel2.value = 'deepseek-official:::deepseek-chat';
+        modelSel2.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(150);
+      }
+      const chatHasEffort = Boolean(document.querySelector('[data-pm-task-effort-select]'));
+
+      // Inject a stale/unavailable custom model via API and verify UI shows stale indicator!
+      const snap = await (await fetch('/api/pixel-office-pm/snapshot')).json();
+      const pmId = snap.leaders[0].id;
+      await fetch('/api/pixel-office-pm/prefs/set', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pmId,
+          overrides: { taskModel: { mode: 'custom', provider: 'retired-vendor', model: 'retired-x1', reasoningEffort: 'high' } }
+        })
+      });
+      await wait(150);
+      const staleNote = document.querySelector('[data-pm-task-model-stale]')?.innerText ?? null;
+      const staleSelectedText = document.querySelector('[data-pm-task-model-select]')?.selectedOptions?.[0]?.textContent ?? null;
+
+      // Reset preferences back to default so subsequent checks stay clean
+      const resetBtn = [...document.querySelectorAll('.pm-studio-sec-right button')].find((b) => b.innerText.trim() === '还原默认');
+      if (resetBtn) resetBtn.click();
+      await wait(150);
+      const afterResetVal = document.querySelector('[data-pm-task-model-select]')?.value ?? null;
+
+      return {
+        ok: true,
+        rowCount: rows.length,
+        defaultVal,
+        defaultHasEffort,
+        optionTexts,
+        savedTagVisible,
+        effortOptions,
+        noOverflow,
+        restoredModel,
+        restoredEffort,
+        chatHasEffort,
+        staleNote,
+        staleSelectedText,
+        afterResetVal
+      };
+    })()`);
+    assert(
+      prefModelUiCheck.ok &&
+        prefModelUiCheck.rowCount === 7 &&
+        prefModelUiCheck.defaultVal === '__follow_pm__' &&
+        prefModelUiCheck.defaultHasEffort === false &&
+        prefModelUiCheck.optionTexts.includes('沿用 PM 的模型') &&
+        prefModelUiCheck.savedTagVisible === true &&
+        prefModelUiCheck.effortOptions.includes('low') &&
+        prefModelUiCheck.effortOptions.includes('max') &&
+        prefModelUiCheck.noOverflow === true &&
+        prefModelUiCheck.restoredModel === 'deepseek-official:::deepseek-flash' &&
+        prefModelUiCheck.restoredEffort === 'low' &&
+        prefModelUiCheck.chatHasEffort === false &&
+        typeof prefModelUiCheck.staleNote === 'string' &&
+        prefModelUiCheck.staleNote.includes('不可用') &&
+        typeof prefModelUiCheck.staleSelectedText === 'string' &&
+        prefModelUiCheck.staleSelectedText.includes('已失效') &&
+        prefModelUiCheck.afterResetVal === '__follow_pm__',
+      `Row 7 新任务模型偏好 Chrome UI check failed: ${JSON.stringify(prefModelUiCheck)}`
+    );
+    console.log('[E2E] Row 7 新任务模型偏好 Chrome UI check passed (7 rows, effort toggle, persistence, stale state, reset, zero overflow).');
 
     const statusShotPath = process.env['E2E_STATUS_SCREENSHOT_PATH'];
     if (statusShotPath) {

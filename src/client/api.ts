@@ -1,6 +1,8 @@
 import type {
+  AvailableModelOption,
   PendingNoteTarget,
   PmPreferenceOverrides,
+  PmPreferences,
   StudioSnapshot
 } from '../contracts/office-panel.schema.js';
 
@@ -140,8 +142,30 @@ export function setPmPreferences(
   return postJson('/prefs/set', { pmId, overrides });
 }
 
+export function setGlobalPmPreferences(
+  pmId: string,
+  preferences?: Partial<PmPreferences>
+): Promise<{ ok: boolean; globalPreferences: PmPreferences; snapshot: StudioSnapshot }> {
+  return postJson('/prefs/global', preferences ? { pmId, preferences } : { pmId });
+}
+
 export function resetPmPreferences(pmId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
   return postJson('/prefs/reset', { pmId });
+}
+
+export async function fetchAvailableModels(): Promise<{
+  ok: boolean;
+  models: AvailableModelOption[];
+  snapshot: StudioSnapshot;
+}> {
+  const res = await fetch(`${API_BASE}/models`, {
+    method: 'GET',
+    credentials: 'same-origin'
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch models (${res.status})`);
+  }
+  return (await res.json()) as { ok: boolean; models: AvailableModelOption[]; snapshot: StudioSnapshot };
 }
 
 export function rebindArchive(pmId: string, archiveId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {

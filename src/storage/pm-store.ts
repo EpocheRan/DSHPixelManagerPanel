@@ -18,6 +18,7 @@ import {
   type PmPreferences,
   type QuickQaSession,
   type RepoSourceRef,
+  type TaskModelPreference,
   type UnboundArchiveSummary,
   type WorktreeAcceptanceCard
 } from '../contracts/office-panel.schema.js';
@@ -29,8 +30,47 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   contextPolicy: 'auto',
   archivePolicy: 'on_read',
   reportStyle: 'urgent',
-  pmRollover: 'day_and_ctx'
+  pmRollover: 'day_and_ctx',
+  taskModel: { mode: 'follow_pm' }
 };
+
+function sanitizeTaskModelPreference(raw: unknown): TaskModelPreference | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj['mode'] === 'follow_pm') {
+    return { mode: 'follow_pm' };
+  }
+  if (
+    obj['mode'] === 'custom' &&
+    typeof obj['provider'] === 'string' &&
+    obj['provider'].trim().length > 0 &&
+    typeof obj['model'] === 'string' &&
+    obj['model'].trim().length > 0
+  ) {
+    const effort =
+      typeof obj['reasoningEffort'] === 'string' && obj['reasoningEffort'].trim().length > 0
+        ? obj['reasoningEffort'].trim()
+        : undefined;
+    return {
+      mode: 'custom',
+      provider: obj['provider'].trim(),
+      model: obj['model'].trim(),
+      ...(effort ? { reasoningEffort: effort } : {})
+    };
+  }
+  return undefined;
+}
+
+export function arePrefValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const oa = a as Record<string, unknown>;
+  const ob = b as Record<string, unknown>;
+  const keysA = Object.keys(oa).filter((k) => oa[k] !== undefined);
+  const keysB = Object.keys(ob).filter((k) => ob[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => oa[k] === ob[k]);
+}
 
 const WHITELIST_REPO_SOURCES: readonly { label: string; relPath: string }[] = [
   { label: 'AGENTS.md', relPath: 'AGENTS.md' },
@@ -193,17 +233,21 @@ export class PmStore {
 
   public getGlobalPreferences(): PmPreferences {
     if (!fs.existsSync(this.globalPrefsFile)) {
-      return { ...DEFAULT_GLOBAL_PREFERENCES };
+      return { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.globalPrefsFile, 'utf8')) as unknown;
+      const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>) }
+        : {};
+      const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
       return assertValidContract(
         PmPreferencesSchema,
-        { ...DEFAULT_GLOBAL_PREFERENCES, ...(parsed as Record<string, unknown>) },
+        { ...DEFAULT_GLOBAL_PREFERENCES, ...raw, taskModel: migratedTaskModel },
         'GlobalPreferences'
       );
     } catch {
-      return { ...DEFAULT_GLOBAL_PREFERENCES };
+      return { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
     }
   }
 
@@ -467,7 +511,14 @@ export class PmStore {
     if (!fs.existsSync(prefPath)) return {};
     try {
       const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as unknown;
-      return assertValidContract(PmPreferenceOverridesSchema, parsed, `PmPrefOverrides(${archiveId})`);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const raw = { ...(parsed as Record<string, unknown>) };
+      if ('taskModel' in raw) {
+        const sanitized = sanitizeTaskModelPreference(raw['taskModel']);
+        if (sanitized) raw['taskModel'] = sanitized;
+        else delete raw['taskModel'];
+      }
+      return assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
     } catch {
       return {};
     }

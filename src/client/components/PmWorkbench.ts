@@ -1,8 +1,10 @@
 import type {
+  AvailableModelOption,
   OfficeTask,
   PendingNoteTarget,
   PmLeader,
   PmPreferences,
+  TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
 import { renderIcon } from '../icons.js';
@@ -21,6 +23,7 @@ export interface PmWorkbenchProps {
   readonly tasks: readonly OfficeTask[];
   readonly activeTarget: ActiveTarget | null;
   readonly globalPreferences: PmPreferences;
+  readonly availableModels?: readonly AvailableModelOption[];
   readonly unboundArchives: readonly UnboundArchiveSummary[];
   readonly busy: boolean;
   readonly statusMessage: string | null;
@@ -43,7 +46,9 @@ export interface PmWorkbenchProps {
   readonly onAddRepoSource: (pmId: string, relPath: string) => void;
   readonly onRemoveRepoSource: (pmId: string, relPath: string) => void;
   readonly onSetPref: <K extends keyof PmPreferences>(pmId: string, key: K, value: PmPreferences[K]) => void;
+  readonly onSaveGlobalPrefs?: (pmId: string) => void;
   readonly onResetPrefs: (pmId: string) => void;
+  readonly onRefreshModels?: () => void;
   readonly onRebindArchive: (pmId: string, archiveId: string) => void;
   readonly onMergeBranch: (pmId: string, branch: string) => void;
   readonly onKeepBranch: (pmId: string, branch: string) => void;
@@ -51,8 +56,10 @@ export interface PmWorkbenchProps {
   readonly onRetryTask: (taskId: string) => void;
 }
 
+type ScalarPrefKey = Exclude<keyof PmPreferences, 'taskModel'>;
+
 const PREF_CONTROLS: readonly {
-  key: keyof PmPreferences;
+  key: ScalarPrefKey;
   label: string;
   control: 'segmented' | 'select';
   options: readonly { value: string; label: string }[];
@@ -122,6 +129,31 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
     const [tab, setTab] = React.useState<'chat' | 'status'>('chat');
     const [flashDomId, setFlashDomId] = React.useState<string | null>(null);
+    const [prefSavedNotice, setPrefSavedNotice] = React.useState<string | null>(null);
+    const prefSavedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const onRefreshModelsRef = React.useRef(props.onRefreshModels);
+    onRefreshModelsRef.current = props.onRefreshModels;
+
+    const flashPrefSaved = React.useCallback((label = '已保存') => {
+      setPrefSavedNotice(label);
+      if (prefSavedTimerRef.current) clearTimeout(prefSavedTimerRef.current);
+      prefSavedTimerRef.current = setTimeout(() => {
+        setPrefSavedNotice(null);
+        prefSavedTimerRef.current = null;
+      }, 2200);
+    }, []);
+
+    React.useEffect(() => {
+      return () => {
+        if (prefSavedTimerRef.current) clearTimeout(prefSavedTimerRef.current);
+      };
+    }, []);
+
+    React.useEffect(() => {
+      if (tab === 'status') {
+        onRefreshModelsRef.current?.();
+      }
+    }, [tab]);
 
     // Collapsible sections in 项目状态 (记忆与规范 default collapsed per Spec)
     const [sections, setSections] = React.useState<{
@@ -1087,86 +1119,262 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               : null
           ),
 
-          // 4. PM 协作偏好 (v0.7 Card + Segmented Controls, 2-Tier Inheritance)
-          h(
-            'div',
-            { className: 'pm-studio-sec' },
-            h(
+          // 4. PM 协作偏好 (v0.7 Card + Segmented Controls, 2-Tier Inheritance, 7 rows incl. New Task Model)
+          (() => {
+            const availableModels = props.availableModels ?? [];
+            const effectiveTaskModel: TaskModelPreference =
+              prefOverrides.taskModel ?? props.globalPreferences.taskModel ?? { mode: 'follow_pm' };
+            const providerCount = new Set(availableModels.map((m) => m.provider)).size;
+            const formatModelOptionLabel = (m: AvailableModelOption) =>
+              providerCount > 1 ? `${m.providerName} · ${m.modelName}` : m.modelName;
+
+            const matchedModel =
+              effectiveTaskModel.mode === 'custom'
+                ? availableModels.find(
+                    (m) => m.provider === effectiveTaskModel.provider && m.model === effectiveTaskModel.model
+                  ) ?? null
+                : null;
+            const isModelStale = effectiveTaskModel.mode === 'custom' && !matchedModel;
+            const savedEffort = effectiveTaskModel.mode === 'custom' ? effectiveTaskModel.reasoningEffort : undefined;
+            const isEffortStale = Boolean(
+              effectiveTaskModel.mode === 'custom' &&
+                matchedModel &&
+                savedEffort &&
+                !matchedModel.reasoningEfforts.some((e) => e.id === savedEffort)
+            );
+            const showEffortSelect = Boolean(
+              effectiveTaskModel.mode === 'custom' &&
+                matchedModel &&
+                (matchedModel.reasoningEfforts.length > 0 || isEffortStale)
+            );
+            const selectedModelValue =
+              effectiveTaskModel.mode === 'follow_pm'
+                ? '__follow_pm__'
+                : matchedModel
+                  ? `${matchedModel.provider}:::${matchedModel.model}`
+                  : '__stale_model__';
+
+            const handleModelChange = (rawVal: string) => {
+              if (rawVal === '__follow_pm__') {
+                props.onSetPref(leader.id, 'taskModel', { mode: 'follow_pm' });
+                flashPrefSaved('已保存');
+                return;
+              }
+              const target = availableModels.find((m) => `${m.provider}:::${m.model}` === rawVal);
+              if (!target) return;
+              const defaultEffort = target.defaultReasoningEffort ?? target.reasoningEfforts[0]?.id;
+              props.onSetPref(leader.id, 'taskModel', {
+                mode: 'custom',
+                provider: target.provider,
+                model: target.model,
+                ...(defaultEffort ? { reasoningEffort: defaultEffort } : {})
+              });
+              flashPrefSaved('已保存');
+            };
+
+            const handleEffortChange = (rawEffort: string) => {
+              if (effectiveTaskModel.mode !== 'custom' || !matchedModel) return;
+              const clean = rawEffort.trim();
+              props.onSetPref(leader.id, 'taskModel', {
+                mode: 'custom',
+                provider: matchedModel.provider,
+                model: matchedModel.model,
+                ...(clean ? { reasoningEffort: clean } : {})
+              });
+              flashPrefSaved('已保存');
+            };
+
+            return h(
               'div',
-              {
-                className: 'pm-studio-sec-head',
-                onClick: () => setSections((s) => ({ ...s, prefs: !s.prefs }))
-              },
-              h(
-                'span',
-                { className: 'pm-studio-sec-title' },
-                renderIcon(React, sections.prefs ? 'chevDown' : 'chevRight', 12, '#787886'),
-                h('span', null, 'PM 协作偏好')
-              ),
+              { className: 'pm-studio-sec' },
               h(
                 'div',
-                { className: 'pm-studio-sec-right', onClick: (ev: MouseEvent) => ev.stopPropagation() },
-                overrideCount > 0
-                  ? h(
-                      React.Fragment,
-                      null,
-                      h('span', { className: 'pm-studio-override-tag' }, '本项目已覆盖'),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'pm-studio-btn sm',
-                          onClick: () => props.onResetPrefs(leader.id)
-                        },
-                        '还原默认'
-                      )
-                    )
-                  : h('span', { className: 'pm-studio-default-tag' }, '全局默认')
-              )
-            ),
-            sections.prefs
-              ? h(
+                {
+                  className: 'pm-studio-sec-head',
+                  onClick: () => setSections((s) => ({ ...s, prefs: !s.prefs }))
+                },
+                h(
+                  'span',
+                  { className: 'pm-studio-sec-title' },
+                  renderIcon(React, sections.prefs ? 'chevDown' : 'chevRight', 12, '#787886'),
+                  h('span', null, 'PM 协作偏好')
+                ),
+                h(
                   'div',
-                  { className: 'pm-studio-pref-list' },
-                  ...PREF_CONTROLS.map((ctrl) => {
-                    const effective = prefOverrides[ctrl.key] ?? props.globalPreferences[ctrl.key];
-                    return h(
-                      'div',
-                      { key: ctrl.key, className: 'pm-studio-pref-row' },
-                      h('span', { className: 'pm-studio-pref-name' }, ctrl.label),
-                      ctrl.control === 'segmented'
-                        ? h(
-                            'div',
-                            { className: 'pm-studio-pb-seg' },
-                            ...ctrl.options.map((o) =>
-                              h(
-                                'button',
-                                {
-                                  key: o.value,
-                                  type: 'button',
-                                  className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
-                                  onClick: () =>
-                                    props.onSetPref(leader.id, ctrl.key, o.value as PmPreferences[typeof ctrl.key])
-                                },
-                                o.label
+                  { className: 'pm-studio-sec-right', onClick: (ev: MouseEvent) => ev.stopPropagation() },
+                  prefSavedNotice
+                    ? h(
+                        'span',
+                        { className: 'pm-studio-saved-tag', 'data-pm-pref-saved': 'true' },
+                        renderIcon(React, 'check', 11, '#34d399'),
+                        prefSavedNotice
+                      )
+                    : null,
+                  overrideCount > 0
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h('span', { className: 'pm-studio-override-tag' }, '本项目已覆盖'),
+                        props.onSaveGlobalPrefs
+                          ? h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm',
+                                title: '将当前项目偏好保存为所有项目的全局默认',
+                                onClick: () => {
+                                  props.onSaveGlobalPrefs?.(leader.id);
+                                  flashPrefSaved('已设为全局');
+                                }
+                              },
+                              '设为全局'
+                            )
+                          : null,
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm',
+                            onClick: () => {
+                              props.onResetPrefs(leader.id);
+                              flashPrefSaved('已还原默认');
+                            }
+                          },
+                          '还原默认'
+                        )
+                      )
+                    : h('span', { className: 'pm-studio-default-tag' }, '全局默认')
+                )
+              ),
+              sections.prefs
+                ? h(
+                    'div',
+                    { className: 'pm-studio-pref-list' },
+                    ...PREF_CONTROLS.map((ctrl) => {
+                      const effective = prefOverrides[ctrl.key] ?? props.globalPreferences[ctrl.key];
+                      return h(
+                        'div',
+                        { key: ctrl.key, className: 'pm-studio-pref-row' },
+                        h('span', { className: 'pm-studio-pref-name' }, ctrl.label),
+                        ctrl.control === 'segmented'
+                          ? h(
+                              'div',
+                              { className: 'pm-studio-pb-seg' },
+                              ...ctrl.options.map((o) =>
+                                h(
+                                  'button',
+                                  {
+                                    key: o.value,
+                                    type: 'button',
+                                    className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
+                                    onClick: () => {
+                                      props.onSetPref(leader.id, ctrl.key, o.value as PmPreferences[typeof ctrl.key]);
+                                      flashPrefSaved('已保存');
+                                    }
+                                  },
+                                  o.label
+                                )
                               )
                             )
-                          )
-                        : h(
+                          : h(
+                              'select',
+                              {
+                                className: 'pm-studio-select',
+                                value: effective,
+                                onChange: (ev: { target: { value: string } }) => {
+                                  props.onSetPref(leader.id, ctrl.key, ev.target.value as PmPreferences[typeof ctrl.key]);
+                                  flashPrefSaved('已保存');
+                                }
+                              },
+                              ...ctrl.options.map((o) => h('option', { key: o.value, value: o.value }, o.label))
+                            )
+                      );
+                    }),
+                    // Row 7: 新任务模型偏好 (follow PM or live DSH model + supported reasoning effort)
+                    h(
+                      'div',
+                      {
+                        key: 'taskModel',
+                        className: `pm-studio-pref-row pm-studio-pref-row-model${isModelStale || isEffortStale ? ' is-stale' : ''}`,
+                        'data-pm-pref-row': 'taskModel'
+                      },
+                      h(
+                        'div',
+                        { className: 'pm-studio-pref-model-main' },
+                        h('span', { className: 'pm-studio-pref-name' }, '新任务模型偏好'),
+                        h(
+                          'div',
+                          { className: 'pm-studio-pref-model-controls' },
+                          h(
                             'select',
                             {
-                              className: 'pm-studio-select',
-                              value: effective,
-                              onChange: (ev: { target: { value: string } }) =>
-                                props.onSetPref(leader.id, ctrl.key, ev.target.value as PmPreferences[typeof ctrl.key])
+                              className: `pm-studio-select pm-studio-model-select${isModelStale ? ' stale' : ''}`,
+                              'aria-label': '新任务模型偏好',
+                              'data-pm-task-model-select': 'true',
+                              title:
+                                effectiveTaskModel.mode === 'custom'
+                                  ? `${effectiveTaskModel.provider} / ${effectiveTaskModel.model}`
+                                  : '沿用 PM 的模型',
+                              value: selectedModelValue,
+                              onChange: (ev: { target: { value: string } }) => handleModelChange(ev.target.value)
                             },
-                            ...ctrl.options.map((o) => h('option', { key: o.value, value: o.value }, o.label))
+                            h('option', { value: '__follow_pm__' }, '沿用 PM 的模型'),
+                            isModelStale && effectiveTaskModel.mode === 'custom'
+                              ? h(
+                                  'option',
+                                  { value: '__stale_model__', disabled: true },
+                                  `已失效 · ${effectiveTaskModel.model}`
+                                )
+                              : null,
+                            ...availableModels.map((m) =>
+                              h(
+                                'option',
+                                { key: `${m.provider}:::${m.model}`, value: `${m.provider}:::${m.model}` },
+                                formatModelOptionLabel(m)
+                              )
+                            )
+                          ),
+                          showEffortSelect && matchedModel
+                            ? h(
+                                'select',
+                                {
+                                  className: `pm-studio-select pm-studio-effort-select${isEffortStale ? ' stale' : ''}`,
+                                  'aria-label': '新任务推理强度',
+                                  'data-pm-task-effort-select': 'true',
+                                  title: '新任务推理强度',
+                                  value: savedEffort ?? '',
+                                  onChange: (ev: { target: { value: string } }) => handleEffortChange(ev.target.value)
+                                },
+                                h('option', { value: '' }, '默认档位'),
+                                isEffortStale && savedEffort
+                                  ? h('option', { value: savedEffort, disabled: true }, `已失效 · ${savedEffort}`)
+                                  : null,
+                                ...matchedModel.reasoningEfforts.map((e) =>
+                                  h('option', { key: e.id, value: e.id }, e.label)
+                                )
+                              )
+                            : null
+                        )
+                      ),
+                      isModelStale || isEffortStale
+                        ? h(
+                            'div',
+                            { className: 'pm-studio-pref-stale-note', 'data-pm-task-model-stale': 'true' },
+                            renderIcon(React, 'alert', 12, '#facc15'),
+                            h(
+                              'span',
+                              null,
+                              isModelStale
+                                ? '所选模型当前不可用，派发新任务时将自动回退沿用 PM 模型'
+                                : '所选推理档位已失效，派发新任务时将自动回退沿用 PM 模型'
+                            )
                           )
-                    );
-                  })
-                )
-              : null
-          )
+                        : null
+                    )
+                  )
+                : null
+            );
+          })()
         )
       );
     };

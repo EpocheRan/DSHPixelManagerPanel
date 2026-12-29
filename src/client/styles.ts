@@ -1600,6 +1600,70 @@ export const STUDIO_CSS = `
   border-color: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.24));
 }
 
+.pm-studio-select.stale {
+  border-color: rgba(250, 204, 21, 0.55);
+  color: #fde68a;
+}
+
+.pm-studio-pref-row-model {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pm-studio-pref-model-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pm-studio-pref-model-controls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 70%;
+  flex-wrap: nowrap;
+}
+
+.pm-studio-model-select {
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-studio-effort-select {
+  flex-shrink: 0;
+  max-width: 92px;
+}
+
+.pm-studio-pref-stale-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #fde68a;
+  line-height: 1.35;
+}
+
+.pm-studio-saved-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  border-radius: 5px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
 .pm-studio-editor {
   width: 100%;
   min-height: 120px;

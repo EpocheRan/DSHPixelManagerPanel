@@ -81,6 +81,36 @@ export const OfficeTaskSchema = Type.Object({
 
 export type OfficeTask = Static<typeof OfficeTaskSchema>;
 
+const TaskModelPreferenceSchema = Type.Union([
+  Type.Object({
+    mode: Type.Literal('follow_pm')
+  }),
+  Type.Object({
+    mode: Type.Literal('custom'),
+    provider: Type.String({ minLength: 1 }),
+    model: Type.String({ minLength: 1 }),
+    reasoningEffort: Type.Optional(Type.String({ minLength: 1 }))
+  })
+]);
+
+export type TaskModelPreference = Static<typeof TaskModelPreferenceSchema>;
+
+const ModelReasoningEffortOptionSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  label: Type.String({ minLength: 1 })
+});
+
+const AvailableModelOptionSchema = Type.Object({
+  provider: Type.String({ minLength: 1 }),
+  providerName: Type.String({ minLength: 1 }),
+  model: Type.String({ minLength: 1 }),
+  modelName: Type.String({ minLength: 1 }),
+  reasoningEfforts: Type.Array(ModelReasoningEffortOptionSchema),
+  defaultReasoningEffort: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+export type AvailableModelOption = Static<typeof AvailableModelOptionSchema>;
+
 export const PmPreferencesSchema = Type.Object({
   isolation: Type.Union([
     Type.Literal('worktree'),
@@ -107,7 +137,8 @@ export const PmPreferencesSchema = Type.Object({
   pmRollover: Type.Union([
     Type.Literal('day_and_ctx'),
     Type.Literal('ctx_only')
-  ])
+  ]),
+  taskModel: TaskModelPreferenceSchema
 });
 
 export type PmPreferences = Static<typeof PmPreferencesSchema>;
@@ -312,6 +343,7 @@ export const StudioSnapshotSchema = Type.Object({
   revision: Type.Integer({ minimum: 0 }),
   dshVersion: Type.String({ minLength: 1 }),
   globalPreferences: PmPreferencesSchema,
+  availableModels: Type.Optional(Type.Array(AvailableModelOptionSchema)),
   leaders: Type.Array(PmLeaderSchema),
   tasks: Type.Array(OfficeTaskSchema),
   unboundArchives: Type.Array(UnboundArchiveSummarySchema)
