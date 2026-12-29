@@ -14,6 +14,7 @@ import type {
   HostContext,
   HostLlmService,
   HostSessionControllerService,
+  HostSessionQueryService,
   HostSessionsService,
   HostSystemPromptService,
   HostToolsService,
@@ -227,6 +228,18 @@ export function apply(ctx: HostContext): void {
         }
       } catch {
         // fall through to recreate
+      }
+    }
+    const sessionQuery = ctx.get<HostSessionQueryService>('sessionQuery');
+    if (sessionQuery) {
+      try {
+        const ac = new AbortController();
+        const snaps = await sessionQuery.readTitleSnapshots([sessionId], ac.signal);
+        if (snaps.some((snap) => (snap.sessionId ?? snap.header?.id) === sessionId)) {
+          return true;
+        }
+      } catch {
+        // Fall through to false: unknown or unreadable session.
       }
     }
     return false;
