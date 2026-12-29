@@ -565,6 +565,7 @@ export function apply(ctx: HostContext): void {
         // non-fatal warmup
       }
     }, 20);
+    warmupTimer.unref?.();
 
     const keepAliveTimer = setInterval(() => {
       try {
@@ -580,6 +581,7 @@ export function apply(ctx: HostContext): void {
         }
       }
     }, 20_000);
+    keepAliveTimer.unref?.();
 
     return () => {
       clearTimeout(warmupTimer);

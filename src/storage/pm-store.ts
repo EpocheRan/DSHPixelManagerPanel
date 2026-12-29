@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -112,9 +112,55 @@ const GIT_ANCHOR_CACHE = new Map<
   string,
   { readonly at: number; readonly value: { gitRemoteUrl: string | null; repoRootCommit: string | null } }
 >();
+const GIT_ANCHOR_REFRESH_INFLIGHT = new Set<string>();
 const GIT_ANCHOR_TTL_MS = 10 * 60 * 1000;
 
-function readGitAnchor(cwd: string): { gitRemoteUrl: string | null; repoRootCommit: string | null } {
+function runGitAnchorAsync(cwd: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 1500,
+        windowsHide: true
+      },
+      (err, stdout) => {
+        if (err) {
+          resolve(null);
+          return;
+        }
+        const trimmed = String(stdout ?? '').trim();
+        resolve(trimmed || null);
+      }
+    );
+  });
+}
+
+function scheduleGitAnchorRefresh(cwd: string, cacheKey: string): void {
+  if (GIT_ANCHOR_REFRESH_INFLIGHT.has(cacheKey)) return;
+  GIT_ANCHOR_REFRESH_INFLIGHT.add(cacheKey);
+  void Promise.all([
+    runGitAnchorAsync(cwd, ['config', '--get', 'remote.origin.url']),
+    runGitAnchorAsync(cwd, ['rev-list', '--max-parents=0', 'HEAD'])
+  ])
+    .then(([gitRemoteUrl, rootRaw]) => {
+      const repoRootCommit = rootRaw ? rootRaw.split(/\r?\n/)[0]?.trim() ?? null : null;
+      GIT_ANCHOR_CACHE.set(cacheKey, {
+        at: Date.now(),
+        value: { gitRemoteUrl, repoRootCommit }
+      });
+    })
+    .finally(() => {
+      GIT_ANCHOR_REFRESH_INFLIGHT.delete(cacheKey);
+    });
+}
+
+function readGitAnchor(
+  cwd: string,
+  seededFallback?: { gitRemoteUrl: string | null; repoRootCommit: string | null }
+): { gitRemoteUrl: string | null; repoRootCommit: string | null } {
   if (!cwd || !fs.existsSync(cwd)) {
     return { gitRemoteUrl: null, repoRootCommit: null };
   }
@@ -127,6 +173,15 @@ function readGitAnchor(cwd: string): { gitRemoteUrl: string | null; repoRootComm
     const empty = { gitRemoteUrl: null, repoRootCommit: null };
     GIT_ANCHOR_CACHE.set(cacheKey, { at: Date.now(), value: empty });
     return empty;
+  }
+  if (cached) {
+    scheduleGitAnchorRefresh(cwd, cacheKey);
+    return cached.value;
+  }
+  if (seededFallback && (seededFallback.gitRemoteUrl || seededFallback.repoRootCommit)) {
+    GIT_ANCHOR_CACHE.set(cacheKey, { at: Date.now(), value: seededFallback });
+    scheduleGitAnchorRefresh(cwd, cacheKey);
+    return seededFallback;
   }
   const runGit = (args: string[]): string | null => {
     try {
@@ -365,7 +420,15 @@ export class PmStore {
 
   public ensureProjectArchive(ws: WorkspaceDescriptor): ProjectArchiveBundle {
     const existing = this.findMetaByWorkspaceId(ws.workspaceId);
-    const anchors = readGitAnchor(ws.path);
+    const anchors = readGitAnchor(
+      ws.path,
+      existing
+        ? {
+            gitRemoteUrl: existing.gitRemoteUrl ?? null,
+            repoRootCommit: existing.repoRootCommit ?? null
+          }
+        : undefined
+    );
     const now = new Date().toISOString();
 
     let meta: PmMeta;

@@ -150,12 +150,15 @@ async function createHarness({ rejectImages = false } = {}) {
     }
   });
 
+  const effectDisposers = [];
   const ctx = {
     get: (name) => services.get(name),
     on: () => () => undefined,
     effect: (fn) => {
       const dispose = fn();
-      return typeof dispose === 'function' ? dispose : () => undefined;
+      const fnDispose = typeof dispose === 'function' ? dispose : () => undefined;
+      effectDisposers.push(fnDispose);
+      return fnDispose;
     }
   };
 
@@ -181,6 +184,14 @@ async function createHarness({ rejectImages = false } = {}) {
     uploadCalls,
     archivedSessions,
     cleanup: () => {
+      while (effectDisposers.length > 0) {
+        const dispose = effectDisposers.pop();
+        try {
+          dispose?.();
+        } catch {
+          // ignore cleanup error
+        }
+      }
       if (prevDshHome === undefined) delete process.env['DSH_HOME'];
       else process.env['DSH_HOME'] = prevDshHome;
       fs.rmSync(tmpRoot, { recursive: true, force: true });
