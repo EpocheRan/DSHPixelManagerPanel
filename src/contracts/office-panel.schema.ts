@@ -273,6 +273,16 @@ export const PmLeaderSchema = Type.Object({
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmModelSelection: Type.Optional(
+    Type.Union([
+      Type.Object({
+        provider: Type.String({ minLength: 1 }),
+        model: Type.String({ minLength: 1 }),
+        reasoningEffort: Type.Optional(Type.String({ minLength: 1 }))
+      }),
+      Type.Null()
+    ])
+  ),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
 });
 

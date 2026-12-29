@@ -24,6 +24,7 @@ const clientEntries = [
   'src/client/components/NativeConversationHost.ts',
   'src/client/components/PixelStudioCanvas.ts',
   'src/client/components/TaskDrawer.ts',
+  'src/client/components/TaskModelPicker.ts',
   'src/client/components/PmWorkbench.ts',
   'src/client/components/StudioMainPanel.ts',
   'src/client/index.ts'
