@@ -50,6 +50,20 @@ const PmDispatchedSessionRecordSchema = Type.Object({
 
 export type PmDispatchedSessionRecord = Static<typeof PmDispatchedSessionRecordSchema>;
 
+export const PmAwaitingDispatchSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  kind: Type.Union([Type.Literal('qa'), Type.Literal('desk')]),
+  action: Type.Union([
+    Type.Literal('dispatch_desk'),
+    Type.Literal('followup_desk'),
+    Type.Literal('start_quick_qa')
+  ]),
+  title: Type.String({ minLength: 1, maxLength: 120 }),
+  dispatchedAt: Type.String({ minLength: 1 })
+});
+
+export type PmAwaitingDispatch = Static<typeof PmAwaitingDispatchSchema>;
+
 export const WorktreeInfoSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   path: Type.String({ minLength: 1 }),
@@ -283,7 +297,8 @@ export const PmLeaderSchema = Type.Object({
       Type.Null()
     ])
   ),
-  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema))
 });
 
 export type PmLeader = Static<typeof PmLeaderSchema>;
