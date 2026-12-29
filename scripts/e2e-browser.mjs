@@ -608,6 +608,8 @@ const MiniReact = (() => {
         el.value = String(v);
       } else if (k === 'disabled' && ('disabled' in el)) {
         el.disabled = Boolean(v);
+      } else if (isSvg && (k === 'strokeWidth' || k === 'strokeLinecap' || k === 'strokeLinejoin')) {
+        el.setAttribute(k.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase()), String(v));
       } else {
         el.setAttribute(k, String(v));
       }
@@ -615,7 +617,7 @@ const MiniReact = (() => {
     for (let i = 0; i < (props.children || []).length; i++) {
       el.appendChild(renderNode(props.children[i], pathKey + '/' + i, activeKeys));
     }
-    if (vnode.type === 'select' && props.value !== undefined && props.value !== null) {
+    if ((vnode.type === 'select' || vnode.type === 'input') && props.value !== undefined && props.value !== null) {
       el.value = String(props.value);
     }
     return el;
@@ -1186,9 +1188,11 @@ async function runCdpTest(baseUrl) {
     })()`);
     console.log(`[E2E] Anti-jitter guard passed across ${jitterCases.length} viewport/DPR/scale combinations.`);
 
-    // Regression guard: verify row 7 「新任务模型偏好」 UI in 项目状态 tab (default follow_pm, custom model + reasoning effort,
-    // hiding effort when unsupported, stale/unavailable model warning, persistence & reset, and zero panel overflow!)
-    const prefModelUiCheck = await evalJs(`(async () => {
+    // Regression guard: verify row 7 「新任务模型偏好」 UI in 项目状态 tab:
+    // 「同 PM 模型」是/否 switch, DSH-style searchable provider-rail picker + reasoning effort slider,
+    // preselecting PM's current model on first 否, restoring last valid custom choice on 是->否,
+    // hiding effort slider when unsupported, stale warning, persistence & reset, and zero panel overflow!
+    const prefModelUiPhase1 = await evalJs(`(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const tabs = [...document.querySelectorAll('.pm-studio-tab')];
       const statusTab = tabs.find((t) => t.innerText.trim() === '项目状态');
@@ -1197,35 +1201,131 @@ async function runCdpTest(baseUrl) {
 
       const rows = [...document.querySelectorAll('.pm-studio-pref-row')];
       const modelRow = document.querySelector('[data-pm-pref-row="taskModel"]');
-      const modelSel = document.querySelector('[data-pm-task-model-select]');
-      if (!modelRow || !modelSel) return { ok: false, reason: 'missing taskModel row/select', rowCount: rows.length };
-
-      const defaultVal = modelSel.value;
-      const defaultHasEffort = Boolean(document.querySelector('[data-pm-task-effort-select]'));
-      const optionTexts = [...modelSel.options].map((o) => o.textContent);
-
-      // Select DeepSeek Flash (supports reasoning efforts)
-      modelSel.value = 'deepseek-official:::deepseek-flash';
-      modelSel.dispatchEvent(new Event('change', { bubbles: true }));
-      await wait(150);
-
-      const effortSel1 = document.querySelector('[data-pm-task-effort-select]');
-      const savedTagVisible = Boolean(document.querySelector('[data-pm-pref-saved]'));
-      const effortOptions = effortSel1 ? [...effortSel1.options].map((o) => o.value) : [];
-
-      // Change effort to 'low'
-      if (effortSel1) {
-        effortSel1.value = 'low';
-        effortSel1.dispatchEvent(new Event('change', { bubbles: true }));
-        await wait(150);
+      const yesBtn = document.querySelector('[data-pm-task-model-follow="yes"]');
+      const noBtn = document.querySelector('[data-pm-task-model-follow="no"]');
+      if (!modelRow || !yesBtn || !noBtn) {
+        return { ok: false, reason: 'missing taskModel row or follow_pm switch', rowCount: rows.length };
       }
 
-      // Check zero horizontal overflow on row 7
+      const defaultYesActive = yesBtn.classList.contains('active');
+      const defaultTriggerHidden = !document.querySelector('[data-pm-task-model-trigger]');
+      const defaultPickerHidden = !document.querySelector('[data-pm-task-model-picker]');
+
+      // Click 「否」 -> MUST preselect PM's live model (deepseek-official / deepseek-flash) and open picker!
+      noBtn.click();
+      await wait(160);
+      const triggerAfterNo = document.querySelector('[data-pm-task-model-trigger]');
+      const pickerAfterNo = document.querySelector('[data-pm-task-model-picker]');
+      const preselectedTriggerText = triggerAfterNo ? triggerAfterNo.innerText : '';
+      const providerTabs = [...document.querySelectorAll('[data-pm-provider-tab]')].map((el) => el.getAttribute('data-pm-provider-tab'));
+      const preselectedOption = document.querySelector('[data-pm-model-option].active')?.getAttribute('data-pm-model-option') ?? null;
+      const savedTagVisible = Boolean(document.querySelector('[data-pm-pref-saved]'));
+      const initialEffortLabel = document.querySelector('[data-pm-task-effort-label]')?.textContent ?? null;
+
+      // Search across all providers for "gemini" -> filters to Antigravity / Gemini Neon
+      const searchInput = document.querySelector('[data-pm-task-model-search]');
+      if (!searchInput) return { ok: false, reason: 'missing search input' };
+      searchInput.value = 'gemini';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(80);
+      const filteredOptions = [...document.querySelectorAll('[data-pm-model-option]')].map((el) => el.getAttribute('data-pm-model-option'));
+
+      // Pick Gemini Neon
+      const geminiOpt = document.querySelector('[data-pm-model-option="antigravity:::gemini-4-neon"]');
+      if (!geminiOpt) return { ok: false, reason: 'missing gemini option after search', filteredOptions };
+      geminiOpt.click();
+      await wait(150);
+
+      // Clear search so provider rail + group view is visible and adjust effort slider to index 0 (低)
+      const clearBtn = document.querySelector('.pm-studio-mp-clear');
+      if (clearBtn) {
+        clearBtn.click();
+        await wait(60);
+      }
+      const rangeInput = document.querySelector('[data-pm-task-effort-range]');
+      if (!rangeInput) return { ok: false, reason: 'missing effort range slider for Gemini Neon' };
+      rangeInput.value = '0';
+      rangeInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(150);
+
+      const effortAfterSlide = document.querySelector('[data-pm-task-effort-label]')?.textContent ?? null;
+      const triggerEffortAfterSlide = document.querySelector('[data-pm-trigger-effort]')?.textContent ?? null;
+
+      // Check zero horizontal overflow on row 7 & picker card
       const rightRect = document.querySelector('.pm-studio-right').getBoundingClientRect();
       const rowRect = modelRow.getBoundingClientRect();
-      const noOverflow = rowRect.right <= rightRect.right + 1;
+      const cardRect = document.querySelector('[data-pm-task-model-picker]')?.getBoundingClientRect();
+      const noOverflow =
+        rowRect.right <= rightRect.right + 1 && (!cardRect || cardRect.right <= rightRect.right + 1);
 
-      // Switch to 对话 and back to 项目状态 to verify persisted UI restore
+      // Scroll the right pane to bottom so the entire open DSH-style picker + effort slider is visible in screenshot
+      let scrollHost = modelRow.parentElement;
+      while (scrollHost && scrollHost !== document.body) {
+        const style = getComputedStyle(scrollHost);
+        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && scrollHost.scrollHeight > scrollHost.clientHeight) {
+          scrollHost.scrollTop = scrollHost.scrollHeight;
+          break;
+        }
+        scrollHost = scrollHost.parentElement;
+      }
+      const pickerEl = document.querySelector('[data-pm-task-model-picker]');
+      if (pickerEl) pickerEl.scrollIntoView({ block: 'end' });
+      await wait(80);
+
+      return {
+        ok: true,
+        rowCount: rows.length,
+        defaultYesActive,
+        defaultTriggerHidden,
+        defaultPickerHidden,
+        pickerOpenAfterNo: Boolean(pickerAfterNo),
+        preselectedTriggerText,
+        providerTabs,
+        preselectedOption,
+        savedTagVisible,
+        initialEffortLabel,
+        filteredOptions,
+        effortAfterSlide,
+        triggerEffortAfterSlide,
+        noOverflow
+      };
+    })()`);
+
+    const statusShotPath = process.env['E2E_STATUS_SCREENSHOT_PATH'];
+    if (statusShotPath) {
+      const statusShot = await send('Page.captureScreenshot', { format: 'png' });
+      if (statusShot?.data) {
+        fs.mkdirSync(path.dirname(statusShotPath), { recursive: true });
+        fs.writeFileSync(statusShotPath, Buffer.from(statusShot.data, 'base64'));
+        console.log(`[E2E] Saved status tab & DSH model picker screenshot: ${statusShotPath}`);
+      }
+    }
+
+    // Real full page reload verification: refresh browser and verify 同 PM 模型 = 否 + Gemini Neon + 低 persists!
+    await send('Page.reload', { ignoreCache: true });
+    await new Promise((r) => setTimeout(r, 350));
+    const reloadCheck = await evalJs(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 30; i++) {
+        const tabs = [...document.querySelectorAll('.pm-studio-tab')];
+        if (tabs.length >= 2) break;
+        await wait(50);
+      }
+      const statusTab = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '项目状态');
+      if (statusTab) statusTab.click();
+      await wait(160);
+      return {
+        ok: true,
+        noActiveAfterReload: Boolean(document.querySelector('[data-pm-task-model-follow="no"]')?.classList.contains('active')),
+        triggerTextAfterReload: document.querySelector('[data-pm-task-model-trigger]')?.innerText ?? '',
+        triggerEffortAfterReload: document.querySelector('[data-pm-trigger-effort]')?.textContent ?? null,
+        hasOverrideTagAfterReload: Boolean(document.querySelector('.pm-studio-override-tag'))
+      };
+    })()`);
+
+    const prefModelUiPhase2 = await evalJs(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      // Switch to 对话 and back to 项目状态 to verify persisted UI restore across tab remounts
       const chatTab = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '对话');
       if (chatTab) chatTab.click();
       await wait(80);
@@ -1233,19 +1333,44 @@ async function runCdpTest(baseUrl) {
       if (statusTab2) statusTab2.click();
       await wait(120);
 
-      const restoredModel = document.querySelector('[data-pm-task-model-select]')?.value ?? null;
-      const restoredEffort = document.querySelector('[data-pm-task-effort-select]')?.value ?? null;
+      const restoredNoActive = Boolean(document.querySelector('[data-pm-task-model-follow="no"]')?.classList.contains('active'));
+      const restoredTriggerText = document.querySelector('[data-pm-task-model-trigger]')?.innerText ?? '';
+      const restoredTriggerEffort = document.querySelector('[data-pm-trigger-effort]')?.textContent ?? null;
 
-      // Select DeepSeek Chat (NO reasoning efforts) -> effort select MUST disappear!
-      const modelSel2 = document.querySelector('[data-pm-task-model-select]');
-      if (modelSel2) {
-        modelSel2.value = 'deepseek-official:::deepseek-chat';
-        modelSel2.dispatchEvent(new Event('change', { bubbles: true }));
-        await wait(150);
-      }
-      const chatHasEffort = Boolean(document.querySelector('[data-pm-task-effort-select]'));
+      // Toggle 「同 PM 模型」 -> 是 (hides custom controls), switch tabs (remount), then back -> 否 (MUST restore Gemini Neon + 低!)
+      document.querySelector('[data-pm-task-model-follow="yes"]')?.click();
+      await wait(140);
+      const hiddenAfterYes = !document.querySelector('[data-pm-task-model-trigger]') && !document.querySelector('[data-pm-task-model-picker]');
 
-      // Inject a stale/unavailable custom model via API and verify UI shows stale indicator!
+      const chatTabRemount = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '对话');
+      if (chatTabRemount) chatTabRemount.click();
+      await wait(60);
+      const statusTabRemount = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '项目状态');
+      if (statusTabRemount) statusTabRemount.click();
+      await wait(120);
+
+      document.querySelector('[data-pm-task-model-follow="no"]')?.click();
+      await wait(160);
+      const restoredAfterReToggleOption = document.querySelector('[data-pm-model-option].active')?.getAttribute('data-pm-model-option') ?? null;
+      const restoredAfterReToggleEffort = document.querySelector('[data-pm-task-effort-label]')?.textContent ?? null;
+
+      // Test 「设为全局」 -> global default promotion & per-project override separation
+      const promoteBtn = [...document.querySelectorAll('.pm-studio-sec-right button')].find((b) => b.innerText.trim() === '设为全局');
+      if (promoteBtn) promoteBtn.click();
+      await wait(160);
+      const defaultTagAfterPromote = document.querySelector('.pm-studio-default-tag')?.textContent ?? null;
+      const snapAfterPromote = await (await fetch('/api/pixel-office-pm/snapshot')).json();
+      const globalTaskModelAfterPromote = snapAfterPromote.globalPreferences?.taskModel ?? null;
+
+      // Switch provider rail tab to DeepSeek and pick DeepSeek Chat (NO reasoning efforts) -> creates per-project override & hides effort slider!
+      document.querySelector('[data-pm-provider-tab="deepseek-official"]')?.click();
+      await wait(80);
+      document.querySelector('[data-pm-model-option="deepseek-official:::deepseek-chat"]')?.click();
+      await wait(150);
+      const chatHasEffortSlider = Boolean(document.querySelector('[data-pm-task-effort-slider]'));
+      const overrideTagAfterDiverge = document.querySelector('.pm-studio-override-tag')?.textContent ?? null;
+
+      // Inject a stale/unavailable custom model via API and verify UI shows stale badge & warning!
       const snap = await (await fetch('/api/pixel-office-pm/snapshot')).json();
       const pmId = snap.leaders[0].id;
       await fetch('/api/pixel-office-pm/prefs/set', {
@@ -1256,64 +1381,91 @@ async function runCdpTest(baseUrl) {
           overrides: { taskModel: { mode: 'custom', provider: 'retired-vendor', model: 'retired-x1', reasoningEffort: 'high' } }
         })
       });
-      await wait(150);
+      await wait(160);
       const staleNote = document.querySelector('[data-pm-task-model-stale]')?.innerText ?? null;
-      const staleSelectedText = document.querySelector('[data-pm-task-model-select]')?.selectedOptions?.[0]?.textContent ?? null;
+      const staleTriggerText = document.querySelector('[data-pm-task-model-trigger]')?.innerText ?? null;
 
-      // Reset preferences back to default so subsequent checks stay clean
-      const resetBtn = [...document.querySelectorAll('.pm-studio-sec-right button')].find((b) => b.innerText.trim() === '还原默认');
-      if (resetBtn) resetBtn.click();
-      await wait(150);
-      const afterResetVal = document.querySelector('[data-pm-task-model-select]')?.value ?? null;
+      // Restore global default back to follow_pm and click 还原默认 so subsequent checks stay clean
+      await fetch('/api/pixel-office-pm/prefs/set', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pmId,
+          overrides: { taskModel: { mode: 'follow_pm' } }
+        })
+      });
+      await fetch('/api/pixel-office-pm/prefs/promote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pmId })
+      });
+      await wait(160);
+      const afterResetYesActive = Boolean(document.querySelector('[data-pm-task-model-follow="yes"]')?.classList.contains('active'));
+      const afterResetTriggerHidden = !document.querySelector('[data-pm-task-model-trigger]');
 
       return {
         ok: true,
-        rowCount: rows.length,
-        defaultVal,
-        defaultHasEffort,
-        optionTexts,
-        savedTagVisible,
-        effortOptions,
-        noOverflow,
-        restoredModel,
-        restoredEffort,
-        chatHasEffort,
+        restoredNoActive,
+        restoredTriggerText,
+        restoredTriggerEffort,
+        hiddenAfterYes,
+        restoredAfterReToggleOption,
+        restoredAfterReToggleEffort,
+        defaultTagAfterPromote,
+        globalTaskModelAfterPromote,
+        overrideTagAfterDiverge,
+        chatHasEffortSlider,
         staleNote,
-        staleSelectedText,
-        afterResetVal
+        staleTriggerText,
+        afterResetYesActive,
+        afterResetTriggerHidden
       };
     })()`);
-    assert(
-      prefModelUiCheck.ok &&
-        prefModelUiCheck.rowCount === 7 &&
-        prefModelUiCheck.defaultVal === '__follow_pm__' &&
-        prefModelUiCheck.defaultHasEffort === false &&
-        prefModelUiCheck.optionTexts.includes('沿用 PM 的模型') &&
-        prefModelUiCheck.savedTagVisible === true &&
-        prefModelUiCheck.effortOptions.includes('low') &&
-        prefModelUiCheck.effortOptions.includes('max') &&
-        prefModelUiCheck.noOverflow === true &&
-        prefModelUiCheck.restoredModel === 'deepseek-official:::deepseek-flash' &&
-        prefModelUiCheck.restoredEffort === 'low' &&
-        prefModelUiCheck.chatHasEffort === false &&
-        typeof prefModelUiCheck.staleNote === 'string' &&
-        prefModelUiCheck.staleNote.includes('不可用') &&
-        typeof prefModelUiCheck.staleSelectedText === 'string' &&
-        prefModelUiCheck.staleSelectedText.includes('已失效') &&
-        prefModelUiCheck.afterResetVal === '__follow_pm__',
-      `Row 7 新任务模型偏好 Chrome UI check failed: ${JSON.stringify(prefModelUiCheck)}`
-    );
-    console.log('[E2E] Row 7 新任务模型偏好 Chrome UI check passed (7 rows, effort toggle, persistence, stale state, reset, zero overflow).');
 
-    const statusShotPath = process.env['E2E_STATUS_SCREENSHOT_PATH'];
-    if (statusShotPath) {
-      const statusShot = await send('Page.captureScreenshot', { format: 'png' });
-      if (statusShot?.data) {
-        fs.mkdirSync(path.dirname(statusShotPath), { recursive: true });
-        fs.writeFileSync(statusShotPath, Buffer.from(statusShot.data, 'base64'));
-        console.log(`[E2E] Saved status tab screenshot: ${statusShotPath}`);
-      }
-    }
+    assert(
+      prefModelUiPhase1.ok &&
+        prefModelUiPhase1.rowCount === 7 &&
+        prefModelUiPhase1.defaultYesActive === true &&
+        prefModelUiPhase1.defaultTriggerHidden === true &&
+        prefModelUiPhase1.defaultPickerHidden === true &&
+        prefModelUiPhase1.pickerOpenAfterNo === true &&
+        prefModelUiPhase1.preselectedOption === 'deepseek-official:::deepseek-flash' &&
+        prefModelUiPhase1.preselectedTriggerText.includes('DeepSeek Flash') &&
+        prefModelUiPhase1.providerTabs.includes('deepseek-official') &&
+        prefModelUiPhase1.providerTabs.includes('antigravity') &&
+        prefModelUiPhase1.savedTagVisible === true &&
+        prefModelUiPhase1.initialEffortLabel === '最高' &&
+        prefModelUiPhase1.filteredOptions.length === 1 &&
+        prefModelUiPhase1.filteredOptions[0] === 'antigravity:::gemini-4-neon' &&
+        prefModelUiPhase1.effortAfterSlide === '低' &&
+        prefModelUiPhase1.triggerEffortAfterSlide === '低' &&
+        prefModelUiPhase1.noOverflow === true &&
+        reloadCheck.ok &&
+        reloadCheck.noActiveAfterReload === true &&
+        reloadCheck.triggerTextAfterReload.includes('Gemini Neon') &&
+        reloadCheck.triggerEffortAfterReload === '低' &&
+        reloadCheck.hasOverrideTagAfterReload === true &&
+        prefModelUiPhase2.ok &&
+        prefModelUiPhase2.restoredNoActive === true &&
+        prefModelUiPhase2.restoredTriggerText.includes('Gemini Neon') &&
+        prefModelUiPhase2.restoredTriggerEffort === '低' &&
+        prefModelUiPhase2.hiddenAfterYes === true &&
+        prefModelUiPhase2.restoredAfterReToggleOption === 'antigravity:::gemini-4-neon' &&
+        prefModelUiPhase2.restoredAfterReToggleEffort === '低' &&
+        prefModelUiPhase2.defaultTagAfterPromote === '全局默认' &&
+        prefModelUiPhase2.globalTaskModelAfterPromote?.mode === 'custom' &&
+        prefModelUiPhase2.globalTaskModelAfterPromote?.model === 'gemini-4-neon' &&
+        prefModelUiPhase2.overrideTagAfterDiverge === '本项目已覆盖' &&
+        prefModelUiPhase2.chatHasEffortSlider === false &&
+        typeof prefModelUiPhase2.staleNote === 'string' &&
+        prefModelUiPhase2.staleNote.includes('不可用') &&
+        typeof prefModelUiPhase2.staleTriggerText === 'string' &&
+        prefModelUiPhase2.staleTriggerText.includes('已失效') &&
+        prefModelUiPhase2.afterResetYesActive === true &&
+        prefModelUiPhase2.afterResetTriggerHidden === true,
+      `Row 7 新任务模型偏好 DSH-style Chrome UI check failed: ${JSON.stringify({ prefModelUiPhase1, reloadCheck, prefModelUiPhase2 })}`
+    );
+    console.log('[E2E] Row 7 新任务模型偏好 DSH-style Chrome UI check passed (同PM开关, 搜索, provider分组, 滑块, 刷新回显, 切页记忆恢复, 全局/覆盖, 失效回退, 零溢出).');
 
     // Switch back to 对话 tab and capture screenshot for visual verification
     await evalJs(`(() => {
