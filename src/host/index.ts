@@ -883,8 +883,10 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const branch = String(body['branch'] ?? '');
-            const result = worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
-            const snapshot = runtimeHub.notifyChanged();
+            const result = await worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
+            // A failed preflight changed no state: skip the broadcast so an
+            // error toast cannot be overwritten by a redundant SSE frame.
+            const snapshot = result.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
             return;
           }
@@ -894,7 +896,7 @@ export function apply(ctx: HostContext): void {
             const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const branch = String(body['branch'] ?? '');
             const result = worktreeOrchestrator.keepBranchUnmerged(archiveId, ws.name, branch);
-            const snapshot = runtimeHub.notifyChanged();
+            const snapshot = result.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 404, { ...result, snapshot });
             return;
           }

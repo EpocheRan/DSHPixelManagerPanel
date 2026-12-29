@@ -202,6 +202,124 @@ async function testSessionSelectors() {
   );
 }
 
+async function testMergePendingCard() {
+  const mod = await import(
+    pathToFileURL(path.join(ROOT, 'dist/client/components/PmWorkbench.js')).href
+  );
+  const React = createManualReact();
+  const PmWorkbench = mod.createPmWorkbench(React, { get: () => undefined });
+  const readyWorktrees = [
+    {
+      branch: 'pm/task-2b0li9',
+      worktreePath: 'D:/repo/.agents/worktrees/pm/task-2b0li9',
+      baseBranch: 'main',
+      titles: ['15 files'],
+      changedFiles: 15,
+      conflicts: 1,
+      testsPassed: true,
+      status: 'pending',
+      updatedAt: new Date().toISOString()
+    }
+  ];
+  const leader = {
+    id: 'pm-1',
+    workspaceId: 'ws-1',
+    workspacePath: 'D:/repo',
+    archiveId: 'arch-1',
+    name: 'WS',
+    short: 'WS',
+    accent: '#5b8def',
+    shirt: '#3a66c4',
+    hair: '#2a2232',
+    skin: '#f3c6a5',
+    quickQa: null,
+    timeline: [],
+    projectFile: '# p',
+    memoryFile: '# m',
+    pendingNotes: [],
+    repoSources: [],
+    prefOverrides: {},
+    readyWorktrees,
+    suggestedRecovery: null,
+    pmSessionId: null,
+    pmModelLabel: null,
+    quickQaSessionId: null
+  };
+  const baseProps = {
+    leader,
+    tasks: [],
+    activeTarget: { type: 'leader', pmId: 'pm-1' },
+    globalPreferences: {
+      isolation: 'worktree',
+      mergePolicy: 'confirm',
+      contextPolicy: 'auto',
+      archivePolicy: 'on_read',
+      reportStyle: 'urgent',
+      pmRollover: 'day_and_ctx',
+      taskModel: { mode: 'follow_pm' }
+    },
+    availableModels: [],
+    unboundArchives: [],
+    busy: false,
+    statusMessage: null,
+    pendingBranchAction: null,
+    onSelectTarget: () => {},
+    onOpenNativeSession: () => {},
+    onRecoverPmSession: () => {},
+    onRecoverQaSession: () => {},
+    onCloseQuickQa: () => {},
+    onPromoteQuickQa: () => {},
+    onSaveManagedFile: () => {},
+    onClearMemory: () => {},
+    onAddPendingNote: () => {},
+    onChangePendingTarget: () => {},
+    onCommitPendingNote: () => {},
+    onDismissPendingNote: () => {},
+    onAddRepoSource: () => {},
+    onRemoveRepoSource: () => {},
+    onSetPref: () => {},
+    onResetPrefs: () => {},
+    onRebindArchive: () => {},
+    onMergeBranch: () => {},
+    onKeepBranch: () => {},
+    onMarkTaskRead: () => {},
+    onRetryTask: () => {}
+  };
+  const renderTree = (props) => {
+    React.beginRender();
+    return PmWorkbench(props);
+  };
+
+  let tree = renderTree(baseProps);
+  const idleMerge = findByData(tree, 'data-pm-merge-pending', 'true');
+  assert(!idleMerge, 'idle merge card must not be marked pending');
+  assert(textOf(tree).includes('合并到 main'), 'idle merge card must show the merge label');
+  assert(!textOf(tree).includes('正在预检冲突'), 'idle merge card must not show progress copy');
+
+  tree = renderTree({
+    ...baseProps,
+    busy: true,
+    pendingBranchAction: { branch: 'pm/task-2b0li9', kind: 'merge' }
+  });
+  const pending = findByData(tree, 'data-pm-merge-pending', 'true');
+  assert(pending, 'merge card must expose a pending marker immediately');
+  assert(pending.props.disabled === true, 'pending merge button must be disabled');
+  assert(pending.props['aria-busy'] === 'true', 'pending merge button must be aria-busy');
+  assert(textOf(pending).includes('合并中'), `pending merge label expected, got ${textOf(pending)}`);
+  assert(textOf(tree).includes('正在预检冲突并合并到目标分支'), 'pending merge must show progress copy');
+
+  tree = renderTree({
+    ...baseProps,
+    busy: true,
+    pendingBranchAction: { branch: 'pm/task-2b0li9', kind: 'keep' }
+  });
+  const keeping = findByData(tree, 'data-pm-keep-pending', 'true');
+  assert(keeping && textOf(keeping).includes('处理中'), 'keep pending label must change immediately');
+  assert(textOf(tree).includes('正在暂缓合并并保留 Worktree'), 'keep pending must show progress copy');
+
+  console.log('[PASS] Merge/keep pending button labels, disabled/aria-busy and progress copy verified.');
+}
+
 async function testNativeSessionPane() {
   const mod = await import(
     pathToFileURL(path.join(ROOT, 'dist/client/components/NativeConversationHost.js')).href
@@ -450,4 +568,5 @@ async function testNativeSessionPane() {
 }
 
 await testSessionSelectors();
+await testMergePendingCard();
 await testNativeSessionPane();

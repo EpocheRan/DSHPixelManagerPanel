@@ -80,6 +80,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [draggingSplit, setDraggingSplit] = React.useState<boolean>(false);
     const [busy, setBusy] = React.useState<boolean>(false);
     const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
+    const [pendingBranchAction, setPendingBranchAction] = React.useState<{
+      readonly branch: string;
+      readonly kind: 'merge' | 'keep';
+    } | null>(null);
     const [locallyReadIds, setLocallyReadIds] = React.useState<readonly string[]>([]);
 
     React.useEffect(() => {
@@ -184,6 +188,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [verifiedPmSessions, setVerifiedPmSessions] = React.useState<Record<string, string>>({});
     const [verifiedQaSessions, setVerifiedQaSessions] = React.useState<Record<string, string>>({});
     const latestRevisionRef = React.useRef<number>(-1);
+    const actionLockRef = React.useRef(false);
+    const sseErrorActiveRef = React.useRef(false);
 
     const applySnapshot = React.useCallback((next: StudioSnapshot) => {
       // GET/SSE/ensure responses travel over independent connections. Ignore a
@@ -221,12 +227,19 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       const unsubscribe = api.subscribeStudioSnapshot(
         (snap) => {
           if (alive) {
-            setStatusMessage(null);
+            if (sseErrorActiveRef.current) {
+              sseErrorActiveRef.current = false;
+              // Clear only the transport warning; keep action errors visible.
+              setStatusMessage((current) => (current === 'SSE 连接重试中' ? null : current));
+            }
             applySnapshot(snap);
           }
         },
         (msg) => {
-          if (alive) setStatusMessage(msg);
+          if (alive) {
+            sseErrorActiveRef.current = true;
+            setStatusMessage(msg);
+          }
         }
       );
 
@@ -392,9 +405,18 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         });
     }, [activeTarget?.type, activeLeader?.id, activeLeader?.quickQaSessionId, applySnapshot]);
 
-    const runAction = async (fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>) => {
+    const runAction = async (
+      fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>,
+      pending?: { readonly branch: string; readonly kind: 'merge' | 'keep' } | null
+    ) => {
+      // A React state update is async; a ref blocks double-clicks in the same
+      // tick before the disabled button paints.
+      if (actionLockRef.current) return;
+      actionLockRef.current = true;
       setBusy(true);
       setStatusMessage(null);
+      sseErrorActiveRef.current = false;
+      setPendingBranchAction(pending ?? null);
       try {
         const res = await fn();
         if (res.snapshot) applySnapshot(res.snapshot);
@@ -402,7 +424,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       } catch (err) {
         setStatusMessage(err instanceof Error ? err.message : String(err));
       } finally {
+        actionLockRef.current = false;
         setBusy(false);
+        setPendingBranchAction(null);
       }
     };
 
@@ -502,6 +526,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 unboundArchives: snapshot.unboundArchives,
                 busy,
                 statusMessage,
+                pendingBranchAction,
                 verifiedPmSessionId: activeLeader ? (verifiedPmSessions[activeLeader.id] ?? null) : null,
                 verifiedQaSessionId: activeLeader ? (verifiedQaSessions[activeLeader.id] ?? null) : null,
                 SessionProvider: props.SessionProvider,
@@ -615,10 +640,16 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                   void runAction(() => api.rebindArchive(pmId, archiveId));
                 },
                 onMergeBranch: (pmId, branch) => {
-                  void runAction(() => api.mergeWorktreeBranch(pmId, branch));
+                  void runAction(() => api.mergeWorktreeBranch(pmId, branch), {
+                    branch,
+                    kind: 'merge'
+                  });
                 },
                 onKeepBranch: (pmId, branch) => {
-                  void runAction(() => api.keepWorktreeBranch(pmId, branch));
+                  void runAction(() => api.keepWorktreeBranch(pmId, branch), {
+                    branch,
+                    kind: 'keep'
+                  });
                 },
                 onMarkTaskRead: handleMarkTaskRead,
                 onRetryTask: (taskId) => {

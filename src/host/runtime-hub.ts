@@ -577,7 +577,7 @@ export class RuntimeHub {
       bundle.meta.archiveId
     );
     if (wt && wt.changedFiles > 0) {
-      this.worktreeOrchestrator.recordBranchReadyForAcceptance(
+      await this.worktreeOrchestrator.recordBranchReadyForAcceptance(
         bundle.meta.archiveId,
         ws.title,
         wsPath,

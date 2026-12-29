@@ -325,6 +325,7 @@ export class WorktreeOrchestrator {
   private readonly snapshotWorktreeCache = new Map<string, SnapshotWorktreeCacheEntry>();
   private readonly snapshotRefreshInflight = new Map<string, Promise<WorktreeInfo | undefined>>();
   private readonly snapshotCacheGen = new Map<string, number>();
+  private readonly mergeInflight = new Set<string>();
   private globalCacheGen = 0;
 
   constructor(
@@ -1170,14 +1171,14 @@ export class WorktreeOrchestrator {
     return card;
   }
 
-  public recordBranchReadyForAcceptance(
+  public async recordBranchReadyForAcceptance(
     archiveId: string,
     workspaceName: string,
     repoRoot: string,
     worktree: WorktreeInfo,
     taskTitle: string
-  ): WorktreeAcceptanceCard {
-    const preflight = this.preflightMerge(repoRoot, worktree.branch, worktree.baseBranch);
+  ): Promise<WorktreeAcceptanceCard> {
+    const preflight = await this.preflightMergeAsync(repoRoot, worktree.branch, worktree.baseBranch);
     return this.upsertAcceptanceCardFromPreflight(archiveId, workspaceName, worktree, preflight, taskTitle);
   }
 
@@ -1352,77 +1353,92 @@ export class WorktreeOrchestrator {
     return task;
   }
 
-  public mergeApprovedBranch(
+  public async mergeApprovedBranch(
     archiveId: string,
     workspaceName: string,
     repoRoot: string,
     branch: string
-  ): { ok: boolean; message: string; card?: WorktreeAcceptanceCard } {
-    const meta = this.store.getMetaByArchiveId(archiveId);
-    const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
-    const baseBranch = existing?.baseBranch ?? detectDefaultBaseBranch(repoRoot);
-    const preflight = this.preflightMerge(repoRoot, branch, baseBranch);
-
-    if (!preflight.ok) {
-      return { ok: false, message: preflight.message };
+  ): Promise<{ ok: boolean; message: string; card?: WorktreeAcceptanceCard }> {
+    if (this.mergeInflight.has(archiveId)) {
+      return { ok: false, message: '当前工作区已有合并在执行，请稍候再试' };
     }
+    this.mergeInflight.add(archiveId);
+    try {
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+      const baseBranch = existing?.baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
+      // Async preflight: git status/rev-parse/diff/merge-tree run in parallel
+      // child processes, so the Host event loop (history follow, SSE, other
+      // sessions) keeps responding while a 15-file merge is being checked.
+      const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
 
-    const checkout = runGitSafe(repoRoot, ['checkout', baseBranch]);
-    if (!checkout.ok) {
-      return { ok: false, message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
-    }
-
-    const merge = runGitSafe(repoRoot, ['merge', '--no-ff', branch, '-m', `merge: ${branch}`]);
-    if (!merge.ok) {
-      runGitSafe(repoRoot, ['merge', '--abort']);
-      return { ok: false, message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}` };
-    }
-
-    // Best-effort cleanup of clean worktree directory & branch
-    if (existing?.worktreePath && fs.existsSync(existing.worktreePath)) {
-      runGitSafe(repoRoot, ['worktree', 'remove', existing.worktreePath]);
-    }
-    runGitSafe(repoRoot, ['branch', '-d', branch]);
-
-    for (const [sid, binding] of this.boundWorktrees.entries()) {
-      if (binding.branch === branch) {
-        this.boundWorktrees.delete(sid);
+      if (!preflight.ok) {
+        return { ok: false, message: preflight.message };
       }
+
+      const checkout = await runGitSafeAsync(repoRoot, ['checkout', baseBranch], 5000);
+      if (!checkout.ok) {
+        return { ok: false, message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
+      }
+
+      const merge = await runGitSafeAsync(
+        repoRoot,
+        ['merge', '--no-ff', branch, '-m', `merge: ${branch}`],
+        30_000
+      );
+      if (!merge.ok) {
+        await runGitSafeAsync(repoRoot, ['merge', '--abort'], 5000);
+        return { ok: false, message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}` };
+      }
+
+      // Best-effort cleanup of clean worktree directory & branch
+      if (existing?.worktreePath && fs.existsSync(existing.worktreePath)) {
+        await runGitSafeAsync(repoRoot, ['worktree', 'remove', existing.worktreePath], 10_000);
+      }
+      await runGitSafeAsync(repoRoot, ['branch', '-d', branch], 5000);
+
+      for (const [sid, binding] of this.boundWorktrees.entries()) {
+        if (binding.branch === branch) {
+          this.boundWorktrees.delete(sid);
+        }
+      }
+
+      const updated: WorktreeAcceptanceCard = {
+        branch,
+        worktreePath: existing?.worktreePath ?? repoRoot,
+        baseBranch,
+        titles: existing?.titles ?? [branch],
+        changedFiles: preflight.changedFiles,
+        conflicts: 0,
+        testsPassed: true,
+        status: 'merged',
+        updatedAt: new Date().toISOString()
+      };
+
+      this.store.upsertReadyWorktree(archiveId, updated);
+      this.lastReconcileAt.delete(archiveId);
+      this.invalidateSessionWorktreeCache();
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      this.store.appendPmMessage(
+        archiveId,
+        workspaceName,
+        {
+          role: 'sys',
+          text: `已将 \`${branch}\` 合并至 \`${baseBranch}\` 并清理对应 Worktree。`
+        },
+        prefs.pmRollover
+      );
+      this.store.appendToManagedFile(
+        archiveId,
+        'project.md',
+        '近期交付',
+        `已合并 \`${branch}\` → \`${baseBranch}\`（${updated.titles.join(' / ')}）`
+      );
+
+      return { ok: true, message: `已成功合并 ${branch} 到 ${baseBranch}`, card: updated };
+    } finally {
+      this.mergeInflight.delete(archiveId);
     }
-
-    const updated: WorktreeAcceptanceCard = {
-      branch,
-      worktreePath: existing?.worktreePath ?? repoRoot,
-      baseBranch,
-      titles: existing?.titles ?? [branch],
-      changedFiles: preflight.changedFiles,
-      conflicts: 0,
-      testsPassed: true,
-      status: 'merged',
-      updatedAt: new Date().toISOString()
-    };
-
-    this.store.upsertReadyWorktree(archiveId, updated);
-    this.lastReconcileAt.delete(archiveId);
-    this.invalidateSessionWorktreeCache();
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
-    this.store.appendPmMessage(
-      archiveId,
-      workspaceName,
-      {
-        role: 'sys',
-        text: `已将 \`${branch}\` 合并至 \`${baseBranch}\` 并清理对应 Worktree。`
-      },
-      prefs.pmRollover
-    );
-    this.store.appendToManagedFile(
-      archiveId,
-      'project.md',
-      '近期交付',
-      `已合并 \`${branch}\` → \`${baseBranch}\`（${updated.titles.join(' / ')}）`
-    );
-
-    return { ok: true, message: `已成功合并 ${branch} 到 ${baseBranch}`, card: updated };
   }
 
   public keepBranchUnmerged(

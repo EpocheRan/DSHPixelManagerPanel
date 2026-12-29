@@ -28,6 +28,10 @@ export interface PmWorkbenchProps {
   readonly unboundArchives: readonly UnboundArchiveSummary[];
   readonly busy: boolean;
   readonly statusMessage: string | null;
+  readonly pendingBranchAction?: {
+    readonly branch: string;
+    readonly kind: 'merge' | 'keep';
+  } | null;
   readonly verifiedPmSessionId?: string | null;
   readonly verifiedQaSessionId?: string | null;
   readonly SessionProvider?: SessionProviderComponent;
@@ -430,6 +434,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               { className: 'pm-studio-merge-banner' },
               ...pendingMerges.map((card) => {
                 const cardDomId = `pm-merge-${card.branch}`;
+                const isMerging =
+                  props.pendingBranchAction?.kind === 'merge' &&
+                  props.pendingBranchAction.branch === card.branch;
+                const isKeeping =
+                  props.pendingBranchAction?.kind === 'keep' &&
+                  props.pendingBranchAction.branch === card.branch;
+                const isPending = isMerging || isKeeping;
                 return h(
                   'div',
                   {
@@ -465,9 +476,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         type: 'button',
                         className: 'pm-studio-btn sm primary',
                         disabled: props.busy,
+                        'aria-busy': isMerging ? 'true' : undefined,
+                        'data-pm-merge-pending': isMerging ? 'true' : undefined,
                         onClick: () => props.onMergeBranch(leader.id, card.branch)
                       },
-                      `合并到 ${card.baseBranch}`
+                      isMerging ? '合并中…' : `合并到 ${card.baseBranch}`
                     ),
                     h(
                       'button',
@@ -475,11 +488,27 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         type: 'button',
                         className: 'pm-studio-btn sm',
                         disabled: props.busy,
+                        'aria-busy': isKeeping ? 'true' : undefined,
+                        'data-pm-keep-pending': isKeeping ? 'true' : undefined,
                         onClick: () => props.onKeepBranch(leader.id, card.branch)
                       },
-                      '暂不合并'
+                      isKeeping ? '处理中…' : '暂不合并'
                     )
-                  )
+                  ),
+                  isPending
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-merge-progress', role: 'status', 'aria-live': 'polite' },
+                        h('span', { className: 'pm-studio-merge-spinner', 'aria-hidden': 'true' }),
+                        h(
+                          'span',
+                          null,
+                          isMerging
+                            ? '正在预检冲突并合并到目标分支，请稍候…'
+                            : '正在暂缓合并并保留 Worktree…'
+                        )
+                      )
+                    : null
                 );
               })
             )

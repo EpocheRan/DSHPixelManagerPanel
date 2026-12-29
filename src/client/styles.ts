@@ -1344,6 +1344,44 @@ export const STUDIO_CSS = `
   gap: 8px;
 }
 
+.pm-studio-merge-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-secondary, #b8b8c0);
+}
+
+.pm-studio-merge-spinner {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(147, 197, 253, 0.35);
+  border-top-color: #93c5fd;
+  animation: pm-studio-merge-spin 0.8s linear infinite;
+}
+
+@keyframes pm-studio-merge-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-studio-merge-spinner {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
+.pm-studio-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  pointer-events: none;
+}
+
 .pm-studio-merge-sticky {
   display: flex;
   align-items: center;
