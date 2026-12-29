@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WorktreeAcceptanceCard, WorktreeInfo } from '../contracts/office-panel.schema.js';
@@ -169,7 +169,17 @@ function classifyWorktreeFailure(err: unknown): { readonly code: string; readonl
   };
 }
 
-function runGitSafe(cwd: string, args: string[], timeoutMs = 8000): { ok: boolean; stdout: string; stderr: string } {
+interface GitExecResult {
+  readonly ok: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const DEFAULT_BASE_BRANCH_CACHE = new Map<string, { readonly branch: string; readonly at: number }>();
+const DEFAULT_BASE_BRANCH_TTL_MS = 60_000;
+const WORKTREE_INSPECT_TTL_MS = 5_000;
+
+function runGitSafe(cwd: string, args: string[], timeoutMs = 8000): GitExecResult {
   try {
     const stdout = execFileSync('git', args, {
       cwd,
@@ -188,62 +198,223 @@ function runGitSafe(cwd: string, args: string[], timeoutMs = 8000): { ok: boolea
   }
 }
 
+function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        windowsHide: true
+      },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve({ ok: true, stdout: String(stdout ?? '').trim(), stderr: '' });
+          return;
+        }
+        const e = err as { message?: string };
+        resolve({
+          ok: false,
+          stdout: String(stdout ?? '').trim(),
+          stderr: String(stderr || e.message || 'git failed').trim()
+        });
+      }
+    );
+  });
+}
+
 export function detectDefaultBaseBranch(repoRoot: string): string {
+  const key = path.resolve(repoRoot);
+  const cached = DEFAULT_BASE_BRANCH_CACHE.get(key);
+  if (cached && Date.now() - cached.at < DEFAULT_BASE_BRANCH_TTL_MS) {
+    return cached.branch;
+  }
   for (const candidate of ['main', 'master']) {
     const check = runGitSafe(repoRoot, ['rev-parse', '--verify', candidate]);
-    if (check.ok) return candidate;
+    if (check.ok) {
+      DEFAULT_BASE_BRANCH_CACHE.set(key, { branch: candidate, at: Date.now() });
+      return candidate;
+    }
   }
   const cur = runGitSafe(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  return cur.ok && cur.stdout ? cur.stdout : 'main';
+  const resolved = cur.ok && cur.stdout ? cur.stdout : 'main';
+  DEFAULT_BASE_BRANCH_CACHE.set(key, { branch: resolved, at: Date.now() });
+  return resolved;
+}
+
+async function detectDefaultBaseBranchAsync(repoRoot: string): Promise<string> {
+  const key = path.resolve(repoRoot);
+  const cached = DEFAULT_BASE_BRANCH_CACHE.get(key);
+  if (cached && Date.now() - cached.at < DEFAULT_BASE_BRANCH_TTL_MS) {
+    return cached.branch;
+  }
+  for (const candidate of ['main', 'master']) {
+    const check = await runGitSafeAsync(repoRoot, ['rev-parse', '--verify', candidate], 3000);
+    if (check.ok) {
+      DEFAULT_BASE_BRANCH_CACHE.set(key, { branch: candidate, at: Date.now() });
+      return candidate;
+    }
+  }
+  const cur = await runGitSafeAsync(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000);
+  const resolved = cur.ok && cur.stdout ? cur.stdout : 'main';
+  DEFAULT_BASE_BRANCH_CACHE.set(key, { branch: resolved, at: Date.now() });
+  return resolved;
+}
+
+interface SnapshotWorktreeCacheEntry {
+  readonly value: WorktreeInfo | undefined;
+  readonly refreshedAt: number;
+  readonly key: string;
+}
+
+interface BindingCheckResult {
+  readonly mergedOrGone: boolean;
+  readonly statusStdout?: string;
+  readonly baseBranch?: string;
 }
 
 export class WorktreeOrchestrator {
   private readonly boundWorktrees = new Map<string, ActiveWorktreeBinding>();
+  private readonly snapshotWorktreeCache = new Map<string, SnapshotWorktreeCacheEntry>();
+  private readonly snapshotRefreshInflight = new Map<string, Promise<WorktreeInfo | undefined>>();
+  private readonly snapshotCacheGen = new Map<string, number>();
+  private globalCacheGen = 0;
 
   constructor(
     private readonly ctx: HostContext,
     private readonly store: PmStore
   ) {}
 
-  private isBindingMergedOrGone(
+  private getSessionCacheVersion(sessionId: string): string {
+    return `${this.globalCacheGen}:${this.snapshotCacheGen.get(sessionId) ?? 0}`;
+  }
+
+  public invalidateSessionWorktreeCache(sessionId?: string): void {
+    if (sessionId) {
+      this.snapshotWorktreeCache.delete(sessionId);
+      this.snapshotCacheGen.set(sessionId, (this.snapshotCacheGen.get(sessionId) ?? 0) + 1);
+      return;
+    }
+    this.snapshotWorktreeCache.clear();
+    this.globalCacheGen += 1;
+  }
+
+  private buildSnapshotCacheKey(
+    session: HostSession,
+    repoRoot: string,
+    archiveId?: string
+  ): string {
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    const wd = this.ctx.get<HostWorkingDirectoryService>('workingDirectory')?.get?.(session) ?? '';
+    const st = worktrees?.sessionState?.(session);
+    const fromState = st?.created ?? st?.entered;
+    const bound = this.boundWorktrees.get(session.id);
+    const mergedList = archiveId
+      ? (this.store.getMetaByArchiveId(archiveId)?.readyWorktrees ?? [])
+          .filter((rw) => rw.status === 'merged')
+          .map((rw) => rw.branch)
+          .sort()
+          .join(',')
+      : '';
+    return [
+      path.resolve(repoRoot || '.'),
+      wd,
+      fromState?.branch ?? '',
+      fromState?.path ?? '',
+      bound?.branch ?? '',
+      bound?.path ?? '',
+      mergedList
+    ].join('|');
+  }
+
+  private resolveFastFallbackWorktree(
+    session: HostSession,
+    repoRoot: string,
+    archiveId?: string
+  ): WorktreeInfo | undefined {
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    const wd = this.ctx.get<HostWorkingDirectoryService>('workingDirectory')?.get?.(session);
+    const st = worktrees?.sessionState?.(session);
+    const fromState = st?.created ?? st?.entered;
+    const bound = this.boundWorktrees.get(session.id);
+
+    const candidate: ActiveWorktreeBinding | undefined =
+      fromState && fromState.branch && fromState.path
+        ? {
+            path: fromState.path,
+            branch: fromState.branch,
+            repositoryRoot: fromState.repositoryRoot
+          }
+        : bound;
+    if (!candidate || !candidate.branch || !candidate.path) return undefined;
+    if (wd && !isSubpathOrSame(candidate.path, wd)) return undefined;
+    if (archiveId) {
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (meta?.readyWorktrees.some((rw) => rw.branch === candidate.branch && rw.status === 'merged')) {
+        return undefined;
+      }
+    }
+
+    const baseKey = path.resolve(candidate.repositoryRoot ?? repoRoot);
+    const baseBranch = DEFAULT_BASE_BRANCH_CACHE.get(baseKey)?.branch ?? 'main';
+    return {
+      branch: candidate.branch,
+      path: candidate.path,
+      baseBranch,
+      changedFiles: 0,
+      conflicts: 0,
+      testsPassed: true,
+      waitingMerge: false
+    };
+  }
+
+  private async isBindingMergedOrGoneAsync(
     binding: ActiveWorktreeBinding,
     repoRoot: string,
     archiveId?: string
-  ): boolean {
+  ): Promise<BindingCheckResult> {
     if (!binding.path || !fs.existsSync(binding.path)) {
-      return true;
+      return { mergedOrGone: true };
     }
 
     if (archiveId) {
       const meta = this.store.getMetaByArchiveId(archiveId);
       if (meta?.readyWorktrees.some((rw) => rw.branch === binding.branch && rw.status === 'merged')) {
-        return true;
+        return { mergedOrGone: true };
       }
     }
 
     const effectiveRoot = binding.repositoryRoot || repoRoot;
     if (!effectiveRoot || !fs.existsSync(effectiveRoot)) {
-      return false;
+      return { mergedOrGone: false };
     }
 
-    const tipRes = runGitSafe(effectiveRoot, ['rev-parse', '--verify', `refs/heads/${binding.branch}`], 3000);
+    const [tipRes, baseBranch] = await Promise.all([
+      runGitSafeAsync(effectiveRoot, ['rev-parse', '--verify', `refs/heads/${binding.branch}`], 3000),
+      detectDefaultBaseBranchAsync(effectiveRoot)
+    ]);
     if (!tipRes.ok || !tipRes.stdout) {
-      return true;
+      return { mergedOrGone: true };
     }
 
     // Check Git ancestry to detect branches already merged into main/master.
     // A freshly created worktree with 0 commits shares HEAD with main and MUST still be reusable,
     // so we require either (a) branch tip advanced past recorded baseCommit and is now an ancestor of baseBranch,
     // or (b) branch tip appears as a non-first parent of a merge commit on baseBranch (survives plugin reloads).
-    const baseBranch = detectDefaultBaseBranch(effectiveRoot);
-    const ancRes = runGitSafe(effectiveRoot, ['merge-base', '--is-ancestor', tipRes.stdout, baseBranch], 3000);
+    const ancRes = await runGitSafeAsync(
+      effectiveRoot,
+      ['merge-base', '--is-ancestor', tipRes.stdout, baseBranch],
+      3000
+    );
     if (ancRes.ok) {
-      const dirtyRes = runGitSafe(binding.path, ['status', '--porcelain'], 3000);
+      const dirtyRes = await runGitSafeAsync(binding.path, ['status', '--porcelain'], 3000);
       if (dirtyRes.ok && dirtyRes.stdout.length === 0) {
         if (binding.baseCommit && tipRes.stdout !== binding.baseCommit) {
-          return true;
+          return { mergedOrGone: true };
         }
-        const mergesRes = runGitSafe(
+        const mergesRes = await runGitSafeAsync(
           effectiveRoot,
           ['rev-list', '--merges', '--parents', '-n', '50', baseBranch],
           3000
@@ -252,46 +423,60 @@ export class WorktreeOrchestrator {
           for (const line of mergesRes.stdout.split(/\r?\n/)) {
             const parts = line.trim().split(/\s+/);
             if (parts.length >= 3 && parts.slice(2).includes(tipRes.stdout)) {
-              return true;
+              return { mergedOrGone: true };
             }
           }
         }
+        return { mergedOrGone: false, statusStdout: '', baseBranch };
+      }
+      if (dirtyRes.ok) {
+        return { mergedOrGone: false, statusStdout: dirtyRes.stdout, baseBranch };
       }
     }
 
-    return false;
+    return { mergedOrGone: false, baseBranch };
   }
 
-  private resolveActiveBinding(
+  private async resolveActiveBindingAsync(
     session: HostSession,
     repoRoot?: string,
     archiveId?: string
-  ): ActiveWorktreeBinding | undefined {
+  ): Promise<{ readonly binding: ActiveWorktreeBinding; readonly statusStdout?: string; readonly baseBranch?: string } | undefined> {
     const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
     const wd = this.ctx.get<HostWorkingDirectoryService>('workingDirectory')?.get?.(session);
     const rejectedBranches = new Set<string>();
 
-    const acceptCandidate = (candidate: ActiveWorktreeBinding | undefined): ActiveWorktreeBinding | undefined => {
+    const acceptCandidate = async (
+      candidate: ActiveWorktreeBinding | undefined
+    ): Promise<{ readonly binding: ActiveWorktreeBinding; readonly statusStdout?: string; readonly baseBranch?: string } | undefined> => {
       if (!candidate || !candidate.branch || !candidate.path) return undefined;
       if (rejectedBranches.has(candidate.branch)) return undefined;
       if (wd && !isSubpathOrSame(candidate.path, wd)) return undefined;
-      if (repoRoot && this.isBindingMergedOrGone(candidate, repoRoot, archiveId)) {
-        rejectedBranches.add(candidate.branch);
-        if (this.boundWorktrees.get(session.id)?.branch === candidate.branch) {
-          this.boundWorktrees.delete(session.id);
+      if (repoRoot) {
+        const check = await this.isBindingMergedOrGoneAsync(candidate, repoRoot, archiveId);
+        if (check.mergedOrGone) {
+          rejectedBranches.add(candidate.branch);
+          if (this.boundWorktrees.get(session.id)?.branch === candidate.branch) {
+            this.boundWorktrees.delete(session.id);
+          }
+          return undefined;
         }
+        return {
+          binding: candidate,
+          ...(check.statusStdout !== undefined ? { statusStdout: check.statusStdout } : {}),
+          ...(check.baseBranch !== undefined ? { baseBranch: check.baseBranch } : {})
+        };
+      }
+      if (!fs.existsSync(candidate.path)) {
         return undefined;
       }
-      if (!repoRoot && !fs.existsSync(candidate.path)) {
-        return undefined;
-      }
-      return candidate;
+      return { binding: candidate };
     };
 
     const st = worktrees?.sessionState(session);
     const fromState = st?.created ?? st?.entered;
     if (fromState && fromState.branch && fromState.path) {
-      const matched = acceptCandidate({
+      const matched = await acceptCandidate({
         path: fromState.path,
         branch: fromState.branch,
         baseCommit: 'baseCommit' in fromState && typeof fromState.baseCommit === 'string' ? fromState.baseCommit : undefined,
@@ -316,7 +501,7 @@ export class WorktreeOrchestrator {
           for (let i = items.length - 1; i >= 0; i -= 1) {
             const wt = items[i]?.worktree;
             if (!wt?.branch || !wt?.path) continue;
-            const matched = acceptCandidate({
+            const matched = await acceptCandidate({
               path: wt.path,
               branch: wt.branch,
               baseCommit: wt.baseCommit,
@@ -332,7 +517,7 @@ export class WorktreeOrchestrator {
 
     const cached = this.boundWorktrees.get(session.id);
     if (cached) {
-      const matched = acceptCandidate(cached);
+      const matched = await acceptCandidate(cached);
       if (matched) return matched;
       this.boundWorktrees.delete(session.id);
     }
@@ -350,8 +535,10 @@ export class WorktreeOrchestrator {
         }
       }
       if (isWorktreeDir) {
-        const topRes = runGitSafe(wd, ['rev-parse', '--show-toplevel'], 3000);
-        const branchRes = runGitSafe(wd, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000);
+        const [topRes, branchRes] = await Promise.all([
+          runGitSafeAsync(wd, ['rev-parse', '--show-toplevel'], 3000),
+          runGitSafeAsync(wd, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000)
+        ]);
         if (
           topRes.ok &&
           topRes.stdout &&
@@ -365,9 +552,9 @@ export class WorktreeOrchestrator {
             branch: branchRes.stdout,
             repositoryRoot: repoRoot
           };
-          const matched = acceptCandidate(recovered);
+          const matched = await acceptCandidate(recovered);
           if (matched) {
-            this.boundWorktrees.set(session.id, matched);
+            this.boundWorktrees.set(session.id, matched.binding);
             return matched;
           }
         }
@@ -377,30 +564,91 @@ export class WorktreeOrchestrator {
     return undefined;
   }
 
-  public inspectSessionWorktree(
+  public async inspectSessionWorktreeAsync(
     session: HostSession | undefined,
     repoRoot: string,
     archiveId?: string
+  ): Promise<WorktreeInfo | undefined> {
+    if (!session) return undefined;
+    const versionBefore = this.getSessionCacheVersion(session.id);
+    const key = this.buildSnapshotCacheKey(session, repoRoot, archiveId);
+    const resolved = await this.resolveActiveBindingAsync(session, repoRoot, archiveId);
+    let info: WorktreeInfo | undefined;
+
+    if (resolved && resolved.binding.branch) {
+      const active = resolved.binding;
+      const baseBranch =
+        resolved.baseBranch ?? (await detectDefaultBaseBranchAsync(active.repositoryRoot ?? repoRoot));
+      const [diffRes, statusOut] = await Promise.all([
+        runGitSafeAsync(active.path, ['diff', '--name-only', `${baseBranch}...HEAD`], 3000),
+        resolved.statusStdout !== undefined
+          ? Promise.resolve(resolved.statusStdout)
+          : runGitSafeAsync(active.path, ['status', '--porcelain'], 3000).then((r) => (r.ok ? r.stdout : ''))
+      ]);
+      const committedFiles = diffRes.ok && diffRes.stdout ? diffRes.stdout.split(/\r?\n/).filter(Boolean).length : 0;
+      const dirtyFiles = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0;
+
+      info = {
+        branch: active.branch,
+        path: active.path,
+        baseBranch,
+        changedFiles: Math.max(committedFiles, dirtyFiles),
+        conflicts: 0,
+        testsPassed: true,
+        waitingMerge: false
+      };
+    }
+
+    if (this.getSessionCacheVersion(session.id) === versionBefore) {
+      this.snapshotWorktreeCache.set(session.id, {
+        value: info,
+        refreshedAt: Date.now(),
+        key
+      });
+    }
+    return info;
+  }
+
+  public getCachedSessionWorktree(
+    session: HostSession | undefined,
+    repoRoot: string,
+    archiveId?: string,
+    onRefreshed?: () => void
   ): WorktreeInfo | undefined {
     if (!session) return undefined;
-    const active = this.resolveActiveBinding(session, repoRoot, archiveId);
-    if (!active || !active.branch) return undefined;
+    const key = this.buildSnapshotCacheKey(session, repoRoot, archiveId);
+    const cached = this.snapshotWorktreeCache.get(session.id);
+    const now = Date.now();
+    if (cached && cached.key === key && now - cached.refreshedAt < WORKTREE_INSPECT_TTL_MS) {
+      return cached.value;
+    }
 
-    const baseBranch = detectDefaultBaseBranch(active.repositoryRoot ?? repoRoot);
-    const diffRes = runGitSafe(active.path, ['diff', '--name-only', `${baseBranch}...HEAD`], 3000);
-    const statusRes = runGitSafe(active.path, ['status', '--porcelain'], 3000);
-    const committedFiles = diffRes.ok && diffRes.stdout ? diffRes.stdout.split(/\r?\n/).filter(Boolean).length : 0;
-    const dirtyFiles = statusRes.ok && statusRes.stdout ? statusRes.stdout.split(/\r?\n/).filter(Boolean).length : 0;
+    const immediateValue =
+      cached && cached.key === key ? cached.value : this.resolveFastFallbackWorktree(session, repoRoot, archiveId);
 
-    return {
-      branch: active.branch,
-      path: active.path,
-      baseBranch,
-      changedFiles: Math.max(committedFiles, dirtyFiles),
-      conflicts: 0,
-      testsPassed: true,
-      waitingMerge: false
-    };
+    if (!this.snapshotRefreshInflight.has(session.id)) {
+      const prevSignature = JSON.stringify(immediateValue ?? null);
+      const versionAtStart = this.getSessionCacheVersion(session.id);
+      const job = this.inspectSessionWorktreeAsync(session, repoRoot, archiveId)
+        .then((next) => {
+          if (
+            this.getSessionCacheVersion(session.id) === versionAtStart &&
+            JSON.stringify(next ?? null) !== prevSignature
+          ) {
+            onRefreshed?.();
+          }
+          return next;
+        })
+        .catch(() => immediateValue)
+        .finally(() => {
+          if (this.snapshotRefreshInflight.get(session.id) === job) {
+            this.snapshotRefreshInflight.delete(session.id);
+          }
+        });
+      this.snapshotRefreshInflight.set(session.id, job);
+    }
+
+    return immediateValue;
   }
 
   private async createAndEnterWorktreeLocally(
@@ -429,7 +677,7 @@ export class WorktreeOrchestrator {
       };
     }
 
-    const rootRes = runGitSafe(repoRoot, ['rev-parse', '--show-toplevel'], 5000);
+    const rootRes = await runGitSafeAsync(repoRoot, ['rev-parse', '--show-toplevel'], 5000);
     if (!rootRes.ok || !rootRes.stdout) {
       return {
         ok: false,
@@ -438,7 +686,11 @@ export class WorktreeOrchestrator {
     }
     const resolvedRoot = path.resolve(rootRes.stdout);
 
-    const headRes = runGitSafe(resolvedRoot, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], 5000);
+    const headRes = await runGitSafeAsync(
+      resolvedRoot,
+      ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'],
+      5000
+    );
     if (!headRes.ok || !headRes.stdout) {
       return {
         ok: false,
@@ -447,7 +699,11 @@ export class WorktreeOrchestrator {
     }
     const baseCommit = headRes.stdout.trim();
 
-    const existingRef = runGitSafe(resolvedRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], 5000);
+    const existingRef = await runGitSafeAsync(
+      resolvedRoot,
+      ['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`],
+      5000
+    );
     if (existingRef.ok) {
       return {
         ok: false,
@@ -494,7 +750,7 @@ export class WorktreeOrchestrator {
       };
     }
 
-    const addRes = runGitSafe(
+    const addRes = await runGitSafeAsync(
       resolvedRoot,
       [
         '-c',
@@ -555,8 +811,8 @@ export class WorktreeOrchestrator {
 
     if (!enteredPath) {
       // Fail-closed rollback: never leave orphan worktree or silently continue in main workspace
-      runGitSafe(resolvedRoot, ['worktree', 'remove', '--force', '--', targetPath], 10_000);
-      runGitSafe(resolvedRoot, ['branch', '-D', branchName], 5000);
+      await runGitSafeAsync(resolvedRoot, ['worktree', 'remove', '--force', '--', targetPath], 10_000);
+      await runGitSafeAsync(resolvedRoot, ['branch', '-D', branchName], 5000);
       const errMsg = bindError instanceof Error ? bindError.message : String(bindError ?? '无法切换会话工作目录');
       return {
         ok: false,
@@ -572,6 +828,7 @@ export class WorktreeOrchestrator {
       baseCommit,
       repositoryRoot: resolvedRoot
     });
+    this.invalidateSessionWorktreeCache(sessionId);
 
     return {
       ok: true,
@@ -591,13 +848,13 @@ export class WorktreeOrchestrator {
   ): Promise<WorktreeIsolationResult> {
     // 1. Reuse if target session is already bound to an active, unmerged worktree
     if (session) {
-      const existing = this.resolveActiveBinding(session, repoRoot, archiveId);
+      const existing = await this.resolveActiveBindingAsync(session, repoRoot, archiveId);
       if (existing) {
         return {
           ok: true,
           reused: true,
-          branch: existing.branch,
-          path: existing.path
+          branch: existing.binding.branch,
+          path: existing.binding.path
         };
       }
     }
@@ -675,6 +932,7 @@ export class WorktreeOrchestrator {
           baseCommit: created.baseCommit,
           repositoryRoot: created.repositoryRoot || repoRoot
         });
+        this.invalidateSessionWorktreeCache(sessionId);
         return {
           ok: true,
           reused: false,
@@ -709,14 +967,14 @@ export class WorktreeOrchestrator {
         };
       }
       if (repoRoot && fs.existsSync(repoRoot)) {
-        const isRepo = runGitSafe(repoRoot, ['rev-parse', '--is-inside-work-tree'], 3000);
+        const isRepo = await runGitSafeAsync(repoRoot, ['rev-parse', '--is-inside-work-tree'], 3000);
         if (!isRepo.ok || isRepo.stdout !== 'true') {
           return {
             ok: false,
             ...classifyWorktreeFailure(new Error(isRepo.stderr || 'not a git repository'))
           };
         }
-        const headCheck = runGitSafe(repoRoot, ['rev-parse', '--verify', 'HEAD'], 3000);
+        const headCheck = await runGitSafeAsync(repoRoot, ['rev-parse', '--verify', 'HEAD'], 3000);
         if (!headCheck.ok) {
           return {
             ok: false,
@@ -726,6 +984,7 @@ export class WorktreeOrchestrator {
       }
       try {
         await worktrees.request(session, null, branchName, signal);
+        this.invalidateSessionWorktreeCache(sessionId);
         const after = worktrees.sessionState?.(session);
         const confirmedBranch = after?.created?.branch ?? after?.request?.name ?? branchName;
         if (after && !after.created && !after.request) {
@@ -845,6 +1104,7 @@ export class WorktreeOrchestrator {
     };
 
     this.store.upsertReadyWorktree(archiveId, card);
+    this.invalidateSessionWorktreeCache();
 
     if (!existing) {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
@@ -917,6 +1177,7 @@ export class WorktreeOrchestrator {
     };
 
     this.store.upsertReadyWorktree(archiveId, updated);
+    this.invalidateSessionWorktreeCache();
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
@@ -952,6 +1213,7 @@ export class WorktreeOrchestrator {
       status: 'kept',
       updatedAt: new Date().toISOString()
     });
+    this.invalidateSessionWorktreeCache();
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,

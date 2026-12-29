@@ -204,6 +204,8 @@ export class RuntimeHub {
   private refreshModelsInflight: Promise<AvailableModelOption[]> | null = null;
   private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
+  private activityEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastBroadcastAt = 0;
   private lastSnapshot: StudioSnapshot | null = null;
 
   constructor(
@@ -286,6 +288,7 @@ export class RuntimeHub {
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
+      this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
     });
 
@@ -302,7 +305,7 @@ export class RuntimeHub {
         this.runningSessions.delete(sid);
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
-          this.onSessionTurnSettled(sid);
+          void this.onSessionTurnSettled(sid);
         }
         if (!this.errorSessions.has(sid)) {
           void this.notifyDispatchedWorkerSettled(sid);
@@ -315,7 +318,7 @@ export class RuntimeHub {
       if (typeof sid !== 'string') return;
       if (typeof updatedAt === 'number') this.sessionUpdatedAt.set(sid, updatedAt);
       this.contextGovernor.recordUserTouch(sid);
-      this.scheduleBroadcast();
+      this.scheduleActivityBroadcast();
     });
 
     on('api-session/error', (sid, message) => {
@@ -362,7 +365,7 @@ export class RuntimeHub {
         this.runningSessions.delete(sid);
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
-          this.onSessionTurnSettled(sid);
+          void this.onSessionTurnSettled(sid);
         }
         if (wasRunning && !this.errorSessions.has(sid)) {
           void this.notifyDispatchedWorkerSettled(sid);
@@ -402,8 +405,16 @@ export class RuntimeHub {
       this.scheduleBroadcast();
     });
 
-    on('worktree/session-changed', () => this.scheduleBroadcast());
-    on('worktree/cleanup', () => this.scheduleBroadcast());
+    on('worktree/session-changed', (payload) => {
+      const p = payload as { sessionId?: string; session?: { id?: string } } | string | undefined;
+      const sid = typeof p === 'string' ? p : p?.sessionId ?? p?.session?.id;
+      this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
+      this.scheduleBroadcast();
+    });
+    on('worktree/cleanup', () => {
+      this.worktreeOrchestrator.invalidateSessionWorktreeCache();
+      this.scheduleBroadcast();
+    });
     on('workspace/session-archived', () => this.scheduleBroadcast());
     on('workspace/session-deleted', () => this.scheduleBroadcast());
     on('domain/changed', () => this.scheduleBroadcast());
@@ -422,6 +433,10 @@ export class RuntimeHub {
       if (this.emitTimer) {
         clearTimeout(this.emitTimer);
         this.emitTimer = null;
+      }
+      if (this.activityEmitTimer) {
+        clearTimeout(this.activityEmitTimer);
+        this.activityEmitTimer = null;
       }
       for (const dispose of disposers) {
         try {
@@ -519,7 +534,7 @@ export class RuntimeHub {
     }
   }
 
-  private onSessionTurnSettled(sessionId: string): void {
+  private async onSessionTurnSettled(sessionId: string): Promise<void> {
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessions = this.ctx.get<HostSessionsService>('sessions');
     const ws = wsReg?.resolveBySession(sessionId);
@@ -535,7 +550,11 @@ export class RuntimeHub {
     const title = this.sessionTitles.get(sessionId) ?? `会话 ${sessionId.slice(0, 8)}`;
 
     // 1. If running in a Git Worktree, create/update a Branch Acceptance Card inside PM stream
-    const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, wsPath);
+    const wt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
+      liveSession,
+      wsPath,
+      bundle.meta.archiveId
+    );
     if (wt && wt.changedFiles > 0) {
       this.worktreeOrchestrator.recordBranchReadyForAcceptance(
         bundle.meta.archiveId,
@@ -544,6 +563,7 @@ export class RuntimeHub {
         wt,
         title
       );
+      this.scheduleBroadcast();
     }
 
     // 2. Run silent background context governance (75% / 80% / 90%)
@@ -774,7 +794,11 @@ export class RuntimeHub {
       let worktreeBranch: string | undefined;
       let worktreeChangedFiles: number | undefined;
       if (record.kind === 'desk' && liveSession && meta.lastPath) {
-        const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, meta.lastPath);
+        const wt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
+          liveSession,
+          meta.lastPath,
+          meta.archiveId
+        );
         if (wt) {
           worktreeBranch = wt.branch;
           worktreeChangedFiles = wt.changedFiles;
@@ -953,7 +977,12 @@ export class RuntimeHub {
           progress = '正在创建独立 Worktree';
         }
 
-        const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path, bundle.meta.archiveId);
+        const wt = this.worktreeOrchestrator.getCachedSessionWorktree(
+          liveSession,
+          ws.path,
+          bundle.meta.archiveId,
+          () => this.scheduleBroadcast()
+        );
         const hasPendingMerge = Boolean(
           wt && bundle.meta.readyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
         );
@@ -1005,10 +1034,22 @@ export class RuntimeHub {
   }
 
   public getSnapshot(): StudioSnapshot {
-    return this.lastSnapshot ?? this.buildSnapshot();
+    if (this.lastSnapshot && !this.emitTimer) {
+      return this.lastSnapshot;
+    }
+    return this.buildSnapshot();
   }
 
   public notifyChanged(): StudioSnapshot {
+    if (this.emitTimer) {
+      clearTimeout(this.emitTimer);
+      this.emitTimer = null;
+    }
+    if (this.activityEmitTimer) {
+      clearTimeout(this.activityEmitTimer);
+      this.activityEmitTimer = null;
+    }
+    this.lastBroadcastAt = Date.now();
     this.revision += 1;
     const snap = this.buildSnapshot();
     for (const listener of this.listeners) {
@@ -1022,11 +1063,25 @@ export class RuntimeHub {
   }
 
   public scheduleBroadcast(): void {
+    if (this.activityEmitTimer) {
+      clearTimeout(this.activityEmitTimer);
+      this.activityEmitTimer = null;
+    }
     if (this.emitTimer) return;
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null;
       this.notifyChanged();
     }, 120);
+  }
+
+  private scheduleActivityBroadcast(): void {
+    if (this.emitTimer || this.activityEmitTimer) return;
+    const elapsed = Date.now() - this.lastBroadcastAt;
+    const delayMs = elapsed >= 1500 ? 1500 : Math.max(1500 - elapsed, 120);
+    this.activityEmitTimer = setTimeout(() => {
+      this.activityEmitTimer = null;
+      this.notifyChanged();
+    }, delayMs);
   }
 
   public subscribe(listener: SnapshotListener): () => void {

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   ContextGovernanceDecisionSchema,
@@ -105,24 +105,38 @@ export function evaluateContextGovernance(input: ContextSignalInput): ContextGov
   );
 }
 
-function readGitRefAnchor(cwd: string): string {
-  try {
-    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-      cwd,
-      encoding: 'utf8',
-      timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore']
-    }).trim();
-    const shortSha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
-      cwd,
-      encoding: 'utf8',
-      timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore']
-    }).trim();
-    return `${branch}@${shortSha}`;
-  } catch {
+function runGitAnchorCmdAsync(cwd: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 2000,
+        windowsHide: true
+      },
+      (err, stdout) => {
+        if (err) {
+          resolve(null);
+          return;
+        }
+        const trimmed = String(stdout ?? '').trim();
+        resolve(trimmed || null);
+      }
+    );
+  });
+}
+
+async function readGitRefAnchor(cwd: string): Promise<string> {
+  const [branch, shortSha] = await Promise.all([
+    runGitAnchorCmdAsync(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    runGitAnchorCmdAsync(cwd, ['rev-parse', '--short', 'HEAD'])
+  ]);
+  if (!branch || !shortSha) {
     return 'workspace-untracked';
   }
+  return `${branch}@${shortSha}`;
 }
 
 export function formatHandoffPacketMarkdown(packet: HandoffPacket): string {
@@ -224,7 +238,7 @@ export class ContextGovernor {
         if (sessionController) {
           const packet: HandoffPacket = {
             goal: title,
-            gitRef: readGitRefAnchor(session.header?.cwd ?? workspacePath),
+            gitRef: await readGitRefAnchor(session.header?.cwd ?? workspacePath),
             completed: ['已完成前期上下文推进，旧会话已只读归档留痕'],
             decisions: ['遵循工作区既有规范与最近对话拍板'],
             nextSteps: ['基于当前 Git 变更现状继续推进未完结目标'],
