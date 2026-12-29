@@ -27,6 +27,7 @@ import type {
   HostSession,
   HostSessionControllerService,
   HostSessionEvent,
+  HostSessionStatusService,
   HostSessionSummary,
   HostSessionsService,
   HostWorkingDirectoryService,
@@ -286,6 +287,8 @@ export class RuntimeHub {
    * that transient idle window never produces an actionable merge card.
    */
   private readonly pendingSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Latest DSH turn/end observed per session (or hydrated from live logs). */
+  private readonly completedTurns = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
   private readonly reportingSessions = new Set<string>();
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
@@ -344,6 +347,27 @@ export class RuntimeHub {
       const ev = rawEvent as HostSessionEvent | undefined;
       if (!sess?.id || !ev) return;
       if (sess.header?.origin === 'side' || sess.header?.origin === 'subagent') return;
+      if (ev.type === 'turn/start') {
+        // A new turn begins: old completion/read acknowledgement must not
+        // suppress the next genuinely new result.
+        this.cancelPendingSettle(sess.id);
+        this.completedSessions.delete(sess.id);
+        this.clearReadFlagForSession(sess.id);
+        this.scheduleBroadcast();
+        return;
+      }
+      if (ev.type === 'turn/end') {
+        const turn = Number(ev.data?.['turn']);
+        if (Number.isFinite(turn) && turn >= 0) {
+          this.completedTurns.set(sess.id, Math.max(this.completedTurns.get(sess.id) ?? 0, Math.floor(turn)));
+        }
+        // Do not clear the read flag here: turn/end may be delivered just
+        // after the user acknowledged this very turn. The snapshot compares
+        // completedTurn against the persisted read turn instead, so only a
+        // genuinely newer turn hides the read acknowledgement.
+        this.scheduleBroadcast();
+        return;
+      }
       if (ev.type && (/worktree\/(entered|created)$/.test(ev.type) || ev.type === 'workspace-root/change')) {
         const data = ev.data as
           | { readonly path?: unknown; readonly cwd?: unknown; readonly branch?: unknown }
@@ -405,6 +429,7 @@ export class RuntimeHub {
       this.previousHumanPrompt.delete(sid);
       this.titleTailReadAttempted.delete(sid);
       this.sessionWorktreeHistory.delete(sid);
+      this.completedTurns.delete(sid);
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
     });
@@ -676,12 +701,15 @@ export class RuntimeHub {
       return;
     }
     for (const ev of events) {
-      if (
-        !ev.type ||
-        (!/worktree\/(entered|created)$/.test(ev.type) && ev.type !== 'workspace-root/change')
-      ) {
+      if (!ev.type) continue;
+      if (ev.type === 'turn/end') {
+        const turn = Number(ev.data?.['turn']);
+        if (Number.isFinite(turn) && turn >= 0) {
+          this.completedTurns.set(session.id, Math.max(this.completedTurns.get(session.id) ?? 0, Math.floor(turn)));
+        }
         continue;
       }
+      if (!/worktree\/(entered|created)$/.test(ev.type) && ev.type !== 'workspace-root/change') continue;
       const data = ev.data as
         | { readonly path?: unknown; readonly cwd?: unknown; readonly branch?: unknown }
         | undefined;
@@ -1194,7 +1222,7 @@ export class RuntimeHub {
       if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
 
       if (qaSid) {
-        this.store.markSessionCompletedRead(meta.archiveId, qaSid);
+        void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
         this.completedSessions.delete(qaSid);
       }
       this.store.setQuickQa(meta.archiveId, null);
@@ -1260,6 +1288,15 @@ export class RuntimeHub {
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
       const wsEntity = wsReg?.get(ws.workspaceId);
+      const wsSessionIds = new Set(wsEntity?.sessionIds ?? []);
+      const readCompletedSessionIds = bundle.meta.readCompletedSessionIds.filter((sid) => {
+        if (!wsSessionIds.has(sid)) return false;
+        // If a newer turn completed after the acknowledged turn, keep the
+        // read id out of the snapshot so clients can show the new result.
+        const readTurn = bundle.meta.readCompletedSessionTurns?.[sid];
+        const latestTurn = this.completedTurns.get(sid);
+        return readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn;
+      });
       const runningScope = this.collectRunningWorktreeScope(wsEntity, ws.path, bundle.meta.archiveId);
       const latestReadyWorktrees = bundle.meta.readyWorktrees.map((card) => {
         if (card.status !== 'pending') return card;
@@ -1301,6 +1338,10 @@ export class RuntimeHub {
         repoSources: bundle.repoSources,
         prefOverrides: bundle.prefOverrides,
         readyWorktrees: latestReadyWorktrees,
+        // Expose only ids still present in this workspace so clients can mask
+        // stale DSH unread reminders after remount/reconnect without growing
+        // every snapshot with old archive history.
+        readCompletedSessionIds,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
@@ -1308,7 +1349,7 @@ export class RuntimeHub {
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null
       });
 
-      const readSet = new Set(bundle.meta.readCompletedSessionIds);
+      const readSet = new Set(readCompletedSessionIds);
 
       for (const sid of wsEntity?.sessionIds ?? []) {
         if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) {
@@ -1483,11 +1524,43 @@ export class RuntimeHub {
     };
   }
 
-  public markTaskRead(pmId: string, sessionId: string): StudioSnapshot {
+  private async markSessionReadInternal(
+    archiveId: string,
+    sessionId: string,
+    opts?: { readonly retired?: boolean }
+  ): Promise<void> {
+    const knownTurn = this.completedTurns.get(sessionId);
+    // A live read stores the observed turn (0 if unknown) so a later observed
+    // completion can resurface. A retired Quick Q&A with no observed turn is
+    // trusted as read outright rather than being re-opened by hydration.
+    this.store.markSessionCompletedRead(archiveId, sessionId, opts?.retired ? knownTurn : (knownTurn ?? 0));
+    // The Host also owns DSH's shared reading records. A live task only clears
+    // through the latest turn this plugin actually observed; otherwise a turn
+    // that completed concurrently could be swallowed. Retiring a Quick Q&A
+    // session (closed/superseded) may clear its latest completion outright.
+    const sessionStatus = this.ctx.get<HostSessionStatusService>('sessionStatus');
+    if (sessionStatus && typeof sessionStatus.mark === 'function') {
+      const throughTurn = opts?.retired ? Number.MAX_SAFE_INTEGER : (knownTurn ?? 0);
+      await sessionStatus
+        .mark(sessionId, { type: 'read', throughTurn })
+        .catch(() => undefined);
+    }
+  }
+
+  /** Public for Quick Q&A close; callers decide whether the session is retired. */
+  public async markSessionReadForArchive(
+    archiveId: string,
+    sessionId: string,
+    opts?: { readonly retired?: boolean }
+  ): Promise<void> {
+    await this.markSessionReadInternal(archiveId, sessionId, opts);
+  }
+
+  public async markTaskRead(pmId: string, sessionId: string): Promise<StudioSnapshot> {
     const wsId = pmId.replace(/^pm-/, '');
     const meta = this.store.findMetaByWorkspaceId(wsId);
     if (meta) {
-      this.store.markSessionCompletedRead(meta.archiveId, sessionId);
+      await this.markSessionReadInternal(meta.archiveId, sessionId);
     }
     this.completedSessions.delete(sessionId);
     return this.notifyChanged();

@@ -369,7 +369,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     '重试'
                   )
                 : null,
-              task.status === 'done'
+              task.status === 'done' && !task.read
                 ? h(
                     'button',
                     {
@@ -582,7 +582,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
       const runningCount = leaderTasks.filter((t) => t.status === 'running').length;
       const urgentCount = leaderTasks.filter((t) => t.status === 'error' || t.status === 'confirm').length;
-      const doneCount = leaderTasks.filter((t) => t.status === 'done').length;
+      const doneCount = leaderTasks.filter((t) => t.status === 'done' && !t.read).length;
 
       const summaryParts: string[] = [];
       if (runningCount > 0) summaryParts.push(`${runningCount} 进行中`);
@@ -735,13 +735,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             )
                           )
                         ),
-                        ...leaderTasks.map((t) => {
+                        ...leaderTasks
+                          .filter((t) => t.read !== true)
+                          .map((t) => {
                           const dotColor =
                             t.status === 'error'
                               ? '#f87171'
                               : t.status === 'confirm'
                                 ? '#facc15'
-                                : t.status === 'done'
+                                : t.status === 'done' && !t.read
                                   ? '#34d399'
                                   : '#4e8ef7';
                           return h(

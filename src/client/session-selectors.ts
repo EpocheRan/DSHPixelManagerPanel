@@ -2,6 +2,19 @@ import type {
   ClientSessionListState,
   ClientSessionStatusSnapshot
 } from './types.js';
+import type { OfficeTask } from '../contracts/office-panel.schema.js';
+
+/** A completed task still awaiting acknowledgement; read tasks never raise the green hand. */
+export function isUnreadDoneTask(task: Pick<OfficeTask, 'status' | 'read'>): boolean {
+  return task.status === 'done' && task.read !== true;
+}
+
+/** Read completed desks stay mounted when selected but render as idle, not done. */
+export function taskVisualStatus(
+  task: Pick<OfficeTask, 'status' | 'read'>
+): OfficeTask['status'] | 'idle' {
+  return task.read === true ? 'idle' : task.status;
+}
 
 /**
  * Task/seats only depend on these session facts. `updatedAt` is deliberately

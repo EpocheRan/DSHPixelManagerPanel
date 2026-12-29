@@ -703,7 +703,7 @@ export function apply(ctx: HostContext): void {
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const prevQaSid = store.getMetaByArchiveId(archiveId)?.quickQaSessionId;
             if (prevQaSid) {
-              store.markSessionCompletedRead(archiveId, prevQaSid);
+              await runtimeHub.markSessionReadForArchive(archiveId, prevQaSid, { retired: true });
             }
             store.setQuickQa(archiveId, null);
             store.setQuickQaSessionId(archiveId, null);
@@ -730,7 +730,10 @@ export function apply(ctx: HostContext): void {
 
           if (method === 'POST' && subPath === '/task/mark-read') {
             const body = await readJsonBody(req);
-            const snapshot = runtimeHub.markTaskRead(String(body['pmId'] ?? ''), String(body['taskId'] ?? ''));
+            const snapshot = await runtimeHub.markTaskRead(
+              String(body['pmId'] ?? ''),
+              String(body['taskId'] ?? '')
+            );
             sendJson(res, 200, { ok: true, snapshot });
             return;
           }

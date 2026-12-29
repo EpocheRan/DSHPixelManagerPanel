@@ -2,13 +2,13 @@ import type {
   OfficeTask,
   PendingNoteTarget,
   PmPreferences,
-  StudioSnapshot,
-  TaskStatus
+  StudioSnapshot
 } from '../../contracts/office-panel.schema.js';
 import * as api from '../api.js';
 import type {
   ActiveTarget,
   ClientContext,
+  ClientSessionStatusService,
   ClientSessionsService,
   ClientUiWorkspaceService,
   MainPanelSlotProps,
@@ -21,6 +21,8 @@ import {
   selectCompactSessionList,
   selectCompactSessionStatus
 } from '../session-selectors.js';
+import { markTaskReadEverywhere } from '../read-state.js';
+import { synthesizeDeskTasks } from '../task-synthesis.js';
 import { createPixelStudioCanvas } from './PixelStudioCanvas.js';
 import { createPmWorkbench } from './PmWorkbench.js';
 import { createTaskDrawer } from './TaskDrawer.js';
@@ -190,6 +192,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [verifiedQaSessions, setVerifiedQaSessions] = React.useState<Record<string, string>>({});
     const latestRevisionRef = React.useRef<number>(-1);
     const actionLocksRef = React.useRef<Set<string>>(new Set<string>());
+    const pendingReadIdsRef = React.useRef<Set<string>>(new Set<string>());
+    const readClickRevisionRef = React.useRef<Map<string, number>>(new Map<string, number>());
     const sseErrorActiveRef = React.useRef(false);
 
     const applySnapshot = React.useCallback((next: StudioSnapshot) => {
@@ -252,19 +256,35 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     const leaders = snapshot?.leaders ?? [];
 
-    // Clear locallyReadIds when a session becomes running again
+    // Clear optimistic read ids when the session starts a new run, or when a
+    // newer Host snapshot has already dropped the persisted read id and DSH
+    // reports a genuinely newer completion (e.g. a turn missed while reloading).
     React.useEffect(() => {
-      if (!sessSnap || locallyReadIds.length === 0) return;
+      if (!sessSnap || !snapshot || locallyReadIds.length === 0) return;
+      const hostReadSet = new Set<string>();
+      for (const leader of leaders) {
+        for (const sid of leader.readCompletedSessionIds ?? []) hostReadSet.add(sid);
+      }
       const stillRead = locallyReadIds.filter((sid) => {
         const st = statusSnap?.byId[sid];
         const sum = sessSnap.byId[sid];
         const isRunning = Boolean(st?.running ?? sum?.running);
-        return !isRunning;
+        if (isRunning) return false;
+        if (pendingReadIdsRef.current.has(sid)) return true;
+        const clickedRevision = readClickRevisionRef.current.get(sid) ?? -1;
+        if (
+          st?.unread === true &&
+          !hostReadSet.has(sid) &&
+          snapshot.revision > clickedRevision
+        ) {
+          return false;
+        }
+        return true;
       });
       if (stillRead.length !== locallyReadIds.length) {
         setLocallyReadIds(stillRead);
       }
-    }, [sessSnap, statusSnap, locallyReadIds]);
+    }, [sessSnap, statusSnap, locallyReadIds, snapshot, leaders]);
 
     // Authoritative seated workers synthesized from live DSH client hooks
     const tasks = React.useMemo<readonly OfficeTask[]>(() => {
@@ -272,81 +292,15 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       if (!wsSnap || !sessSnap || wsSnap.phase !== 'ready' || sessSnap.phase !== 'ready') {
         return snapshot.tasks;
       }
-
-      const leaderByWsId = new Map(leaders.map((l) => [l.workspaceId, l]));
-      const hostTaskById = new Map(snapshot.tasks.map((t) => [t.sessionId ?? t.id, t]));
-      const archivedSet = new Set(wsSnap.archivedSessionIds ?? []);
-      const readSet = new Set(locallyReadIds);
-      const hiddenSessions = new Set<string>();
-      for (const l of leaders) {
-        if (l.pmSessionId) hiddenSessions.add(l.pmSessionId);
-        if (l.quickQaSessionId) hiddenSessions.add(l.quickQaSessionId);
-      }
-
-      const subagentsByParent = new Map<string, number>();
-      for (const sum of Object.values(sessSnap.byId)) {
-        if (sum.origin === 'subagent' && sum.parentId && sum.running) {
-          subagentsByParent.set(sum.parentId, (subagentsByParent.get(sum.parentId) ?? 0) + 1);
-        }
-      }
-
-      const liveTasks: OfficeTask[] = [];
-      for (const ws of wsSnap.items) {
-        const leader = leaderByWsId.get(ws.workspaceId);
-        if (!leader) continue;
-
-        for (const sid of ws.sessionIds) {
-          if (archivedSet.has(sid) || hiddenSessions.has(sid)) continue;
-          const sum = sessSnap.byId[sid];
-          if (!sum || sum.blank) continue;
-          if (sum.origin === 'subagent' || sum.origin === 'side') continue;
-
-          const st = statusSnap?.byId[sid];
-          const isError = Boolean(st?.failed);
-          const isConfirm = Boolean(st?.pending);
-          const isRunning = Boolean(st?.running ?? sum.running);
-          const isDoneUnread = Boolean(st?.unread) && !readSet.has(sid);
-          const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
-
-          if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isSelectedDesk) {
-            continue;
-          }
-
-          const status: TaskStatus = isError
-            ? 'error'
-            : isConfirm
-              ? 'confirm'
-              : isRunning
-                ? 'running'
-                : 'done';
-
-          const cleanTitle = (sum.displayTitle || sum.title || '').trim();
-          const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
-          const hostMatch = hostTaskById.get(sid);
-          const taskTitle = hostMatch?.taskTitle?.trim();
-
-          liveTasks.push({
-            id: sid,
-            pmId: leader.id,
-            title: taskTitle || cleanTitle || fallbackTitle,
-            ...(taskTitle ? { taskTitle } : {}),
-            status,
-            progress: isError
-              ? '执行出错，待重试或排障'
-              : isConfirm
-                ? '等待用户确认或审批'
-                : isRunning
-                  ? '正在执行任务...'
-                  : '任务已完成，等待查看',
-            subagents: subagentsByParent.get(sid) ?? 0,
-            logs: hostMatch?.logs ?? [],
-            sessionId: sid,
-            worktree: hostMatch?.worktree
-          });
-        }
-      }
-
-      return liveTasks;
+      return synthesizeDeskTasks({
+        leaders,
+        hostTasks: snapshot.tasks,
+        workspaces: wsSnap,
+        sessions: sessSnap,
+        statuses: statusSnap,
+        locallyReadIds,
+        activeTarget
+      });
     }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, activeTarget]);
 
     const activeLeader = activeTarget
@@ -467,8 +421,34 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     };
 
     const handleMarkTaskRead = (pmId: string, taskId: string) => {
+      const lockKey = `read:${pmId}:${taskId}`;
+      if (actionLocksRef.current.has(lockKey)) return;
+      actionLocksRef.current.add(lockKey);
+      pendingReadIdsRef.current.add(taskId);
+      readClickRevisionRef.current.set(taskId, latestRevisionRef.current);
       setLocallyReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
-      void runAction(() => api.markTaskRead(pmId, taskId));
+      const sessionStatus = ctx.get<ClientSessionStatusService>('uiSession:sessionStatus');
+      // Clear both DSH's shared unread reminder and the plugin's persisted read
+      // flag; a refresh/remount/second client must not resurrect the green hand.
+      void markTaskReadEverywhere({
+        sessionId: taskId,
+        sessionStatus,
+        persist: () => api.markTaskRead(pmId, taskId)
+      })
+        .then((res) => {
+          if (res.snapshot) applySnapshot(res.snapshot);
+          if (res.message) setStatusMessage(res.message);
+        })
+        .catch((err: unknown) => {
+          // Persistence failed: roll back the optimistic hide so the user can
+          // retry instead of believing a read that was never recorded.
+          setLocallyReadIds((cur) => cur.filter((id) => id !== taskId));
+          setStatusMessage(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          pendingReadIdsRef.current.delete(taskId);
+          actionLocksRef.current.delete(lockKey);
+        });
     };
 
     return h(

@@ -137,6 +137,12 @@ interface ClientSessionStatusEntry {
 
 export type ClientSessionStatusSnapshot = ReadonlyMap<string, ClientSessionStatusEntry>;
 
+/** DSH's shared reading-record service; marks the same unread state used by native session lists. */
+export interface ClientSessionStatusService {
+  mark(sessionId: string, unread: boolean): Promise<void>;
+  readonly readingReady?: { getSnapshot(): boolean };
+}
+
 interface SlotStandardProps {
   readonly usePanelInfo?: <T>(selector: (info: { readonly activePanelId: string | null }) => T) => T;
   readonly useWorkspaces?: <T>(

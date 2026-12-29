@@ -142,6 +142,17 @@ export interface HostSessionsService {
   flush?(session: HostSession): Promise<boolean>;
 }
 
+export interface HostSessionStatusService {
+  /** Host-owned shared reading records behind DSH's `sessionStatus` Remote. */
+  mark(
+    sessionId: string,
+    action:
+      | { readonly type: 'read'; readonly throughTurn: number }
+      | { readonly type: 'unread' }
+      | { readonly type: 'acknowledge'; readonly throughTurn: number }
+  ): Promise<void>;
+}
+
 interface HostAgentFollowupMessage {
   readonly id: string;
   readonly role: 'user';

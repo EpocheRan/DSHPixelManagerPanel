@@ -71,6 +71,8 @@ export const OfficeTaskSchema = Type.Object({
   pmId: Type.String({ minLength: 1 }),
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   status: TaskStatusSchema,
+  /** Completed result already acknowledged as read (kept visible only while selected). */
+  read: Type.Optional(Type.Boolean()),
   subagents: Type.Integer({ minimum: 0, maximum: 32 }),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   taskTitle: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
@@ -228,6 +230,10 @@ export const PmMetaSchema = Type.Object({
   pendingNotes: Type.Array(PmPendingNoteSchema),
   readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
   readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  /** DSH completed-turn acknowledged per read session; lets newer completions raise unread. */
+  readCompletedSessionTurns: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 0 }))
+  ),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
@@ -278,6 +284,8 @@ export const PmLeaderSchema = Type.Object({
   repoSources: Type.Optional(Type.Array(RepoSourceRefSchema)),
   prefOverrides: Type.Optional(PmPreferenceOverridesSchema),
   readyWorktrees: Type.Optional(Type.Array(WorktreeAcceptanceCardSchema)),
+  /** Session IDs whose completed result has been explicitly acknowledged as read. */
+  readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),

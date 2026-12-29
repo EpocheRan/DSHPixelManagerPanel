@@ -929,13 +929,28 @@ export class PmStore {
     });
   }
 
-  public markSessionCompletedRead(archiveId: string, sessionId: string): PmMeta {
+  public markSessionCompletedRead(archiveId: string, sessionId: string, completedTurn?: number): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
-    if (meta.readCompletedSessionIds.includes(sessionId)) return meta;
+    const alreadyRead = meta.readCompletedSessionIds.includes(sessionId);
+    const previousTurn = meta.readCompletedSessionTurns?.[sessionId];
+    const nextTurn =
+      typeof completedTurn === 'number' && Number.isFinite(completedTurn) && completedTurn >= 0
+        ? Math.max(previousTurn ?? 0, Math.floor(completedTurn))
+        : previousTurn;
+    if (alreadyRead && nextTurn === previousTurn) return meta;
+    const readCompletedSessionIds = alreadyRead
+      ? meta.readCompletedSessionIds
+      : [...meta.readCompletedSessionIds.slice(-100), sessionId];
+    const turns = { ...(meta.readCompletedSessionTurns ?? {}) };
+    if (nextTurn !== undefined) turns[sessionId] = nextTurn;
+    for (const id of Object.keys(turns)) {
+      if (!readCompletedSessionIds.includes(id)) delete turns[id];
+    }
     return this.saveMeta({
       ...meta,
-      readCompletedSessionIds: [...meta.readCompletedSessionIds.slice(-100), sessionId],
+      readCompletedSessionIds,
+      readCompletedSessionTurns: turns,
       updatedAt: new Date().toISOString()
     });
   }
@@ -943,9 +958,12 @@ export class PmStore {
   public clearSessionCompletedRead(archiveId: string, sessionId: string): void {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta || !meta.readCompletedSessionIds.includes(sessionId)) return;
+    const turns = { ...(meta.readCompletedSessionTurns ?? {}) };
+    delete turns[sessionId];
     this.saveMeta({
       ...meta,
       readCompletedSessionIds: meta.readCompletedSessionIds.filter((id) => id !== sessionId),
+      readCompletedSessionTurns: turns,
       updatedAt: new Date().toISOString()
     });
   }
