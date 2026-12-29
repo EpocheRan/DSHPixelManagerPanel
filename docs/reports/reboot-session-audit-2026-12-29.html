@@ -1,0 +1,1864 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DSH 重启后全会话体检与 Worktree 对账报告 · 2026-12-29</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --surface-hover: #f8fafc;
+      --border: #dde4ee;
+      --border-strong: #c4d0e0;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #047857;
+      --ok-bg: #ecfdf5;
+      --ok-border: #a7f3d0;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --info: #0369a1;
+      --info-bg: #f0f9ff;
+      --info-border: #bae6fd;
+      --neutral: #475569;
+      --neutral-bg: #f1f5f9;
+      --neutral-border: #cbd5e1;
+      --code-bg: #eef2f7;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 14px rgba(15, 23, 42, 0.06);
+      --radius: 10px;
+      --radius-sm: 6px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-alt: #1a2438;
+      --surface-hover: #1e293b;
+      --border: #263449;
+      --border-strong: #374a66;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --accent-border: rgba(96, 165, 250, 0.35);
+      --ok: #34d399;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --ok-border: rgba(52, 211, 153, 0.32);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-border: rgba(251, 191, 36, 0.32);
+      --danger: #f87171;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.34);
+      --info: #38bdf8;
+      --info-bg: rgba(14, 165, 233, 0.14);
+      --info-border: rgba(56, 189, 248, 0.32);
+      --neutral: #cbd5e1;
+      --neutral-bg: rgba(148, 163, 184, 0.14);
+      --neutral-border: rgba(148, 163, 184, 0.3);
+      --code-bg: #1e293b;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.32);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--code-bg);
+      color: var(--text);
+      padding: 1px 5px;
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }
+
+    .svg-icon {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      display: inline-block;
+      vertical-align: -3px;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .topbar-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .toc-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .toc-nav a {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+
+    .toc-nav a:hover {
+      background: var(--surface-alt);
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: var(--font-sans);
+      color: var(--text-secondary);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .btn:hover {
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 24px 24px 56px;
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 24px;
+    }
+
+    .hero-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .hero h1 {
+      margin: 0 0 6px;
+      font-size: 22px;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+    }
+
+    .hero-sub {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 13.5px;
+    }
+
+    .meta-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+
+    .meta-chip strong { color: var(--text); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .kpi-card.ok { border-left: 4px solid var(--ok); }
+    .kpi-card.warn { border-left: 4px solid var(--warn); }
+    .kpi-card.danger { border-left: 4px solid var(--danger); }
+    .kpi-card.info { border-left: 4px solid var(--info); }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 6px;
+    }
+
+    .kpi-val {
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+
+    .kpi-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 24px;
+      scroll-margin-top: 68px;
+    }
+
+    .sec-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .sec-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .sec-badge {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+
+    .callout {
+      padding: 13px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      margin-bottom: 16px;
+      font-size: 13.5px;
+    }
+
+    .callout.ok { background: var(--ok-bg); border-color: var(--ok-border); }
+    .callout.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+    .callout.danger { background: var(--danger-bg); border-color: var(--danger-border); }
+    .callout.info { background: var(--info-bg); border-color: var(--info-border); }
+
+    .callout-title {
+      font-weight: 700;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .callout.ok .callout-title { color: var(--ok); }
+    .callout.warn .callout-title { color: var(--warn); }
+    .callout.danger .callout-title { color: var(--danger); }
+    .callout.info .callout-title { color: var(--info); }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .sub-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      background: var(--surface-alt);
+    }
+
+    .sub-box h3 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .sub-box ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+
+    .sub-box li { margin-bottom: 5px; }
+
+    /* Timeline */
+    .timeline {
+      list-style: none;
+      margin: 0;
+      padding: 4px 0 0 20px;
+      border-left: 2px solid var(--border-strong);
+    }
+
+    .timeline li {
+      position: relative;
+      padding: 0 0 14px 18px;
+    }
+
+    .timeline li:last-child { padding-bottom: 2px; }
+
+    .timeline li::before {
+      content: "";
+      position: absolute;
+      left: -7px;
+      top: 5px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--surface);
+      border: 2.5px solid var(--accent);
+    }
+
+    .timeline li.tl-danger::before { border-color: var(--danger); }
+    .timeline li.tl-warn::before { border-color: var(--warn); }
+    .timeline li.tl-ok::before { border-color: var(--ok); }
+
+    .tl-time {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-right: 8px;
+    }
+
+    .tl-text {
+      color: var(--text-secondary);
+      font-size: 13.5px;
+    }
+
+    .tl-text strong { color: var(--text); }
+
+    /* Filter Bar */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .filter-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: var(--font-sans);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .pill:hover { background: var(--surface-alt); color: var(--text); }
+    .pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .search-input {
+      min-width: 240px;
+      padding: 6px 11px;
+      font-size: 13px;
+      font-family: var(--font-sans);
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      outline: none;
+    }
+
+    .search-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      text-align: left;
+    }
+
+    thead th {
+      background: var(--surface-alt);
+      color: var(--text-secondary);
+      font-weight: 700;
+      font-size: 12px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 11px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--text-secondary);
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: var(--surface-hover); }
+
+    .sid-short {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 12.5px;
+      color: var(--text);
+      display: inline-block;
+    }
+
+    .sid-full {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      display: block;
+      margin-top: 2px;
+      word-break: break-all;
+    }
+
+    .ws-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--info-bg);
+      color: var(--info);
+      border: 1px solid var(--info-border);
+      margin-top: 4px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+
+    .badge-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+    .badge-info { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+    .badge-neutral { background: var(--neutral-bg); color: var(--neutral); border-color: var(--neutral-border); }
+
+    .subline {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    details {
+      margin-top: 6px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+      padding: 6px 10px;
+    }
+
+    details summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      user-select: none;
+    }
+
+    .file-list {
+      margin: 6px 0 2px;
+      padding-left: 16px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .file-list li { margin-bottom: 2px; }
+
+    /* Priority cards */
+    .priority-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .p-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px;
+      background: var(--surface);
+    }
+
+    .p-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .p-card-head h3 {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 700;
+    }
+
+    .p-card ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .p-card li { margin-bottom: 7px; }
+    .p-card li strong { color: var(--text); }
+
+    .steps-order {
+      counter-reset: step;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 10px;
+    }
+
+    .steps-order li {
+      counter-increment: step;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      padding: 12px 14px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 13.5px;
+    }
+
+    .steps-order li::before {
+      content: counter(step);
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 12.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .evidence-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 12px;
+    }
+
+    .ev-item {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      background: var(--surface-alt);
+      font-size: 12.5px;
+    }
+
+    .ev-item .ev-title {
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+
+    .empty-state {
+      display: none;
+      text-align: center;
+      padding: 24px;
+      color: var(--text-muted);
+      font-size: 13.5px;
+    }
+
+    .footer-note {
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+      margin-top: 24px;
+    }
+
+    @media print {
+      @page { margin: 12mm; size: A4 landscape; }
+      body { background: #ffffff !important; color: #0f172a !important; font-size: 11px; }
+      .topbar, .filter-bar, .no-print { display: none !important; }
+      .container { max-width: none; padding: 0; }
+      .hero, section.card, .kpi-card, .p-card, .sub-box {
+        box-shadow: none !important;
+        break-inside: avoid-page;
+        border-color: #cbd5e1 !important;
+      }
+      .table-wrap { overflow: visible !important; border: 1px solid #cbd5e1; }
+      table { font-size: 10.5px; }
+      thead { display: table-header-group; }
+      tr { break-inside: avoid; }
+      details { background: #f8fafc !important; }
+      code { background: #f1f5f9 !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 11l3 3L22 4"></path>
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+          </svg>
+        </span>
+        <span>DSH 重启后全会话体检与 Worktree 对账报告</span>
+      </div>
+      <nav class="toc-nav" aria-label="报告目录">
+        <a href="#summary">体检结论与时间线</a>
+        <a href="#sessions">全量会话清单</a>
+        <a href="#worktrees">Worktree 与分支对账</a>
+        <a href="#priorities">优先级与处理顺序</a>
+        <a href="#evidence">证据源与截止时间</a>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" class="btn" id="themeToggle" aria-label="切换明暗主题">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="themeLabel">深色模式</span>
+        </button>
+        <button type="button" class="btn" id="printBtn">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
+          <span>打印 / 导出 PDF</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-head">
+        <div>
+          <h1>DSH 重启后全会话体检与 Worktree 对账报告</h1>
+          <p class="hero-sub">基于底层 DSH 会话日志（<code>session.v4.jsonl.zstd</code>）、<code>workspace.json</code>、PM 档案 <code>meta.json</code>、<code>agy-link</code> 映射与 Git Worktree 现场的全量只读取证。</p>
+        </div>
+        <span class="badge badge-ok">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
+          </svg>
+          零会话丢失 · MCP 通道已恢复
+        </span>
+      </div>
+      <div class="meta-chips">
+        <span class="meta-chip"><strong>主仓库：</strong><code>D:\DSHPixelManagerPanel</code>（HEAD <code>0eb08f9</code>）</span>
+        <span class="meta-chip"><strong>系统重启：</strong>2026-12-29 19:33:09（Kernel-Power 41） / DSH 重启 19:34:07</span>
+        <span class="meta-chip"><strong>MCP 通道：</strong><code>dsh-tools-59757</code>（已退役） → <code>dsh-tools-54308</code>（正常）</span>
+        <span class="meta-chip"><strong>取证截止：</strong>2026-12-29 19:39:28 +08</span>
+        <span class="meta-chip"><strong>报告落盘：</strong>2026-12-29 21:26 +08（只读体检，未触碰任何工位）</span>
+      </div>
+    </section>
+
+    <!-- KPI Grid -->
+    <div class="kpi-grid">
+      <div class="kpi-card ok">
+        <div class="kpi-label">会话完整性</div>
+        <div class="kpi-val">0 丢失</div>
+        <div class="kpi-desc">13 条主对账会话 + 9 条内部日志全部在盘</div>
+      </div>
+      <div class="kpi-card warn">
+        <div class="kpi-label">待提交验收（P0）</div>
+        <div class="kpi-val">1 项 / 12 文件</div>
+        <div class="kpi-desc"><code>fd15506e</code>（<code>pm/7-ui-xajmmh</code>），6 门禁已全绿</div>
+      </div>
+      <div class="kpi-card danger">
+        <div class="kpi-label">需恢复继续（P1）</div>
+        <div class="kpi-val">5 项</div>
+        <div class="kpi-desc">1 项硬中断（6 文件半成品）+ 4 项阻塞未开工</div>
+      </div>
+      <div class="kpi-card info">
+        <div class="kpi-label">Worktree 对账</div>
+        <div class="kpi-val">7 pm/* · 0 孤立</div>
+        <div class="kpi-desc">全部基于 <code>0eb08f9</code>，0 孤立分支，0 stash</div>
+      </div>
+      <div class="kpi-card ok">
+        <div class="kpi-label">MCP / 进程健康</div>
+        <div class="kpi-val">已恢复</div>
+        <div class="kpi-desc"><code>dsh-tools-54308</code> 实测 0 报错，0 假 running</div>
+      </div>
+    </div>
+
+    <!-- Section 1: Summary & Timeline -->
+    <section class="card" id="summary">
+      <div class="sec-header">
+        <h2 class="sec-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+          1. 体检结论、MCP 通道状态与完整时间线
+        </h2>
+        <span class="sec-badge">核心根因与运行态核验</span>
+      </div>
+
+      <div class="callout ok">
+        <div class="callout-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+            <polyline points="22 4 12 14.01 9 11.01"></polyline>
+          </svg>
+          为什么重启后 PM 快照几乎清空？实质无任何会话或代码丢失
+        </div>
+        <div>
+          查看 <code>src/host/runtime-hub.ts</code>（L927–L937）确认：PM 快照的 <code>tasks</code> 列表仅从进程内存集合（<code>runningSessions</code> / <code>errorSessions</code> / <code>pausedSessions</code> / <code>completedSessions</code>）以及活跃的 <code>worktreesSvc</code> 运行态投影生成。19:33:09 系统硬重启、19:34:07 DSH 重新启动后内存集合清空，因此此前已完结、阻塞或中断的旧工位不再出现在实时快照中（仅保留持久化到 <code>meta.json</code> 的 <code>readyWorktrees</code>：<code>pm/7-ui-xajmmh</code>）。所有历史会话日志文件、<code>workspace.json</code> 索引、<code>agy-link/sessions.json</code> 对话映射以及全部未提交代码均完好保留在磁盘上，可原位恢复继续。
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="sub-box">
+          <h3>旧 MCP 通道故障（<code>dsh-tools-59757</code>）复盘</h3>
+          <ul>
+            <li><strong>故障现象</strong>：19:17–19:30 期间，大量工具调用返回 <code>calling "tools/call": unknown tool: &lt;tool&gt; (no-step-binding)</code>。</li>
+            <li><strong>波及范围（共 8 个会话）</strong>：<code>fd15506e</code>（39 次，含更早历史累计）、<code>43455abd</code>（30 次）、<code>693b469a</code>（15 次）、<code>5391d461</code>（13 次，DSHOneMoreStep）、<code>55384cb4</code>（12 次，重启前 Turn 1–2）、<code>444f94fe</code>（7 次）、<code>0267c65f</code>（6 次，用户附图即为此会话 Turn 2（19:25:03）阻塞回报）、<code>6c2ca47e</code>（5 次）。</li>
+            <li><strong>影响差异</strong>：各会话均严格遵守工具路由规则，未绕过 MCP 私改代码，因此 <code>444f94fe</code> / <code>6c2ca47e</code> / <code>0267c65f</code> / <code>5391d461</code> 保持工作树干净；<code>fd15506e</code> 已完成全部实现与测试，仅卡在最后一步 <code>git commit</code>。</li>
+          </ul>
+        </div>
+        <div class="sub-box">
+          <h3>重启后健康度核验（<code>dsh-tools-54308</code>）</h3>
+          <ul>
+            <li><strong>新端点就绪</strong>：DSH 于 19:34:07 重启（Host PID <code>18032</code>，<code>DSH_WEB_URL=http://127.0.0.1:54307</code>），启用新 MCP 端点 <code>dsh-tools-54308</code>。</li>
+            <li><strong>实测零报错</strong>：<code>session-55384cb4</code> 重启后 Turn 3（19:35:29–19:37:35）执行 <strong>14 次工具调用，0 次 <code>no-step-binding</code></strong> 并顺利完结；本只读体检工位 <code>session-4bec58f7</code> 调用 <code>pixel_pm_studio</code> / <code>cordis_inspect</code> / <code>list_agents</code> / <code>grep</code> / <code>read</code> / <code>pwsh</code> 全部 0 报错。</li>
+            <li><strong>进程无假运行</strong>：截至 19:39 取证时点，全机仅存 2 个 <code>agy.exe acp</code> 进程（PID <code>12952</code> 对应刚完结的 <code>55384cb4</code>；PID <code>10668</code> 对应本工位），<strong>0 假 running、0 遗留 59757 进程</strong>。</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 style="margin: 14px 0 10px; font-size: 14.5px;">关键事件时间线（2026-12-29，北京时间 +08）</h3>
+      <ol class="timeline">
+        <li><span class="tl-time">10:59:31</span><span class="tl-text"><strong><code>session-fd15506e</code> 创建</strong>，承担主线 UI 设计与迭代；15:47:28 产生空壳会话 <code>session-72a6bca2</code>（0 Turn）。</span></li>
+        <li><span class="tl-time">16:28:46</span><span class="tl-text"><strong>PM 主会话 <code>7b03c155</code> 启动</strong>（<code>origin: side</code>，模型 <code>deepseek-flash</code>），持续负责 <code>DSHPixelManagerPanel</code> 调度。</span></li>
+        <li class="tl-ok"><span class="tl-time">17:44 – 19:11</span><span class="tl-text"><strong><code>session-ff2a8dd0</code> 完成 8 轮开发</strong>（缩短工作区名称、PM 本轮附件自动透传），于 19:11:00 提交 <strong><code>0eb08f9</code></strong> 至 <code>main</code> 并热重载，0 次 <code>no-step-binding</code>。</span></li>
+        <li class="tl-warn"><span class="tl-time">18:21 – 18:25</span><span class="tl-text">早期 Windows Worktree 创建 bug（在 <code>2b8c7e4</code> 修复前）导致 <strong><code>session-08e27240</code></strong>（申请 <code>pm/task-3yfs</code>）死胎未启动，<strong><code>session-55384cb4</code></strong>（申请 <code>pm/neon-8w99</code>）创建失败。</span></li>
+        <li><span class="tl-time">19:12 – 19:27</span><span class="tl-text">集中并发开工：<code>fd15506e</code> 切入 <code>pm/7-ui-xajmmh</code>（19:12:45）；<code>DSHOneMoreStep/5391d461</code> 启动（19:13:20）；随后依次派发 <code>43455abd</code>（19:16:38）、<code>693b469a</code>（19:17:31）、<code>0267c65f</code>（19:19:58）、<code>6c2ca47e</code>（19:22:28）、<code>444f94fe</code>（19:26:02），同时 <code>55384cb4</code> 取消旧 Worktree 请求并在主仓复用排查卡顿。</span></li>
+        <li class="tl-warn"><span class="tl-time">19:17 – 19:30</span><span class="tl-text"><strong><code>dsh-tools-59757</code> 爆发 <code>no-step-binding</code></strong>：<code>6c2ca47e</code>（19:24:02）、<code>0267c65f</code> Turn 2（19:25:12）、<code>5391d461</code>（19:25:40）、<code>444f94fe</code>（19:29:50）、<code>fd15506e</code>（19:30:29，12 文件已验完但卡在 commit）先后因工具失绑收口。</span></li>
+        <li class="tl-ok"><span class="tl-time">19:32:38</span><span class="tl-text"><strong><code>session-693b469a</code> 完成只读根因分析报告</strong>，并于 19:32:41 自动回传 PM <code>7b03c155</code>（<code>seq=882</code>）。</span></li>
+        <li class="tl-danger"><span class="tl-time">19:32:43 – 19:33:09</span><span class="tl-text"><strong><code>session-43455abd</code> 在 <code>pm/task-2b0li9</code> 写完第 6 个半成品文件并启动 <code>step 97</code>（<code>seq=531</code>）后硬中断（无 <code>turn/end</code>）</strong>；19:33:09 系统触发 <strong><code>Kernel-Power Event ID 41</code></strong> 强行硬重启。</span></li>
+        <li class="tl-ok"><span class="tl-time">19:34:07 – 19:37:35</span><span class="tl-text"><strong>DSH 重启恢复</strong>（启用 <code>dsh-tools-54308</code>）。<code>55384cb4</code> 于 19:35:29 启动 Turn 3，零报错完成 14 次工具调用并于 19:37:35 交付花屏/卡顿根因报告（PM 快照已转为 <code>done</code>）。</span></li>
+        <li><span class="tl-time">19:36:48 – 19:39:28</span><span class="tl-text">PM 派发本只读体检工位 <strong><code>session-4bec58f7</code></strong>（<code>pm/task-s8s7ub</code>）完成全量取证；21:26 输出本自包含 HTML 报告。</span></li>
+      </ol>
+    </section>
+
+    <!-- Section 2: Full Session Audit Table -->
+    <section class="card" id="sessions">
+      <div class="sec-header">
+        <h2 class="sec-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="3" y1="9" x2="21" y2="9"></line>
+            <line x1="9" y1="21" x2="9" y2="9"></line>
+          </svg>
+          2. 全量会话对账清单（13 条主对账会话 + 9 条内部历史日志）
+        </h2>
+        <span class="sec-badge" id="visibleCount">显示 13 / 13 条</span>
+      </div>
+
+      <div class="filter-bar">
+        <div class="filter-pills" role="group" aria-label="按分类筛选会话">
+          <button type="button" class="pill active" data-filter="all">全部 (13)</button>
+          <button type="button" class="pill" data-filter="merge">需提交验收 (1)</button>
+          <button type="button" class="pill" data-filter="resume">需恢复继续 (5)</button>
+          <button type="button" class="pill" data-filter="analysis">已完成分析 (2)</button>
+          <button type="button" class="pill" data-filter="normal">正常 (3)</button>
+          <button type="button" class="pill" data-filter="cleanup">可直接清理 (2)</button>
+        </div>
+        <input type="search" id="sessionSearch" class="search-input" placeholder="按 sessionId / 标题 / 分支 / 关键词过滤..." aria-label="搜索会话">
+      </div>
+
+      <div class="table-wrap">
+        <table id="sessionTable">
+          <thead>
+            <tr>
+              <th style="width: 155px;">Session ID</th>
+              <th style="width: 175px;">标题与归类</th>
+              <th style="width: 175px;">最后状态与时间 (+08)</th>
+              <th style="width: 150px;">Worktree / Branch</th>
+              <th style="width: 220px;">未提交改动 / 提交</th>
+              <th style="width: 120px;">验收 / 合并</th>
+              <th style="width: 210px;">恢复能力与下一步建议</th>
+            </tr>
+          </thead>
+          <tbody>
+            <!-- 1. fd15506e -->
+            <tr data-category="merge">
+              <td>
+                <span class="sid-short" title="session-fd15506e-ab33-440e-a6f5-2269076c02da">fd15506e</span>
+                <span class="sid-full">session-fd15506e-ab33-440e-a6f5-2269076c02da</span>
+                <span class="sid-full">AGY: 438c7a8f</span>
+              </td>
+              <td>
+                <strong>新任务模型偏好改为 DSH 选择器</strong>
+                <span class="subline">日志原标题：设计思路总结</span>
+                <span class="badge badge-warn" style="margin-top:4px;">P0 · 需提交验收</span>
+              </td>
+              <td>
+                <span class="badge badge-warn">待补提交（阻塞收尾）</span>
+                <span class="subline">Turn 53 <code>completed</code> @ 19:30:29</span>
+                <span class="subline"><code>session/end-seed</code> @ 19:35:34</span>
+                <span class="subline">19:30:11 遇 <code>59757</code> <code>no-step-binding</code>，卡在 <code>git commit</code> 前</span>
+              </td>
+              <td>
+                <code>pm/7-ui-xajmmh</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/7-ui-xajmmh</code></span>
+              </td>
+              <td>
+                <strong>12 个未提交文件</strong>（11 改 + 1 新，<code>+666/-245</code>），0 新提交。
+                <span class="subline">重启前已全绿通过 <code>verify.mjs</code> 6/6、单测 6/6 + 10/10、<code>e2e-browser.mjs</code>。</span>
+                <details>
+                  <summary>展开 12 个变更文件清单</summary>
+                  <ul class="file-list">
+                    <li>M docs/delivery/IMPLEMENTATION-GUIDE.md</li>
+                    <li>M openspec/changes/new-task-model-preference/proposal.md</li>
+                    <li>M openspec/changes/new-task-model-preference/specs/pm-session-governance/spec.md</li>
+                    <li>M openspec/specs/pm-session-governance/spec.md</li>
+                    <li>M scripts/build-bundle.mjs</li>
+                    <li>M scripts/e2e-browser.mjs</li>
+                    <li>M src/client/components/PmWorkbench.ts</li>
+                    <li>M src/client/styles.ts</li>
+                    <li>M src/contracts/office-panel.schema.ts</li>
+                    <li>M src/host/model-catalog.ts</li>
+                    <li>M src/host/runtime-hub.ts</li>
+                    <li>?? src/client/components/TaskModelPicker.ts</li>
+                  </ul>
+                </details>
+              </td>
+              <td>
+                <span class="badge badge-warn">未提交 / 未合并</span>
+                <span class="subline"><code>readyWorktrees</code> 为 <code>pending</code>（存在显示缺陷：<code>titles</code> 误记为 <code>"会话 session-"</code>）</span>
+              </td>
+              <td>
+                <strong>可恢复继续（优先）</strong>
+                <span class="subline">发 <code>followup_desk</code> 告知 MCP 已恢复，在 <code>pm/7-ui-xajmmh</code> 复核并执行带 Lefthook 门禁的 <code>git commit</code>，随后验收合并入 <code>main</code> 并热重载。</span>
+              </td>
+            </tr>
+
+            <!-- 2. 43455abd -->
+            <tr data-category="resume">
+              <td>
+                <span class="sid-short" title="session-43455abd-6f67-46e9-94cf-04ad9bccefed">43455abd</span>
+                <span class="sid-full">session-43455abd-6f67-46e9-94cf-04ad9bccefed</span>
+                <span class="sid-full">AGY: 4717ea66</span>
+              </td>
+              <td>
+                <strong>修复对话快速跳转不可见</strong>
+                <span class="subline">PM 对话右侧悬浮微缩时间轴</span>
+                <span class="badge badge-danger" style="margin-top:4px;">P1 · 硬中断待恢复</span>
+              </td>
+              <td>
+                <span class="badge badge-danger">硬中断（唯一无 turn/end）</span>
+                <span class="subline">Turn 1 <code>step 97</code> <code>step/start</code> @ 19:32:43</span>
+                <span class="subline"><code>seq=518/523/528</code> 编辑刚成功即遇 19:33:09 崩溃；0 条可见回复；<code>meta.json</code> 仍 <code>awaitingReport: true</code></span>
+              </td>
+              <td>
+                <code>pm/task-2b0li9</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/task-2b0li9</code></span>
+              </td>
+              <td>
+                <strong>6 个未提交半成品文件</strong>（3 改 + 3 新，<code>+15/-2</code> + 3 个新文件），0 新提交；尚未接入 <code>PmWorkbench.ts</code>、未跑验证。
+                <details>
+                  <summary>展开 6 个半成品文件清单</summary>
+                  <ul class="file-list">
+                    <li>M openspec/specs/pm-session-governance/spec.md</li>
+                    <li>M src/client/components/NativeConversationHost.ts</li>
+                    <li>M src/client/types.ts</li>
+                    <li>?? openspec/changes/fix-pm-timeline-minimap-visibility/proposal.md</li>
+                    <li>?? openspec/changes/fix-pm-timeline-minimap-visibility/specs/pm-session-governance/spec.md</li>
+                    <li>?? src/client/components/PmTimelineMinimap.ts</li>
+                  </ul>
+                </details>
+              </td>
+              <td>
+                <span class="badge badge-danger">未完工 / 未合并</span>
+                <span class="subline">与 <code>pm/7-ui-xajmmh</code> 同改 <code>openspec/specs/pm-session-governance/spec.md</code></span>
+              </td>
+              <td>
+                <strong>可恢复继续（高优）</strong>
+                <span class="subline">发 <code>followup_desk</code> 续接原工位，让其先检查现有 6 个半成品文件并接着完成接入、门禁验证与提交。建议在 <code>pm/7-ui-xajmmh</code> 合并后对齐主线以避开 spec 冲突。</span>
+              </td>
+            </tr>
+
+            <!-- 3. 444f94fe -->
+            <tr data-category="resume">
+              <td>
+                <span class="sid-short" title="session-444f94fe-9dba-4e07-88b4-4dd952ba5cee">444f94fe</span>
+                <span class="sid-full">session-444f94fe-9dba-4e07-88b4-4dd952ba5cee</span>
+                <span class="sid-full">AGY: e16b124b</span>
+              </td>
+              <td>
+                <strong>修复 Worktree 桌色重复</strong>
+                <span class="subline"><code>WT_PALETTES</code> / <code>getWorktreePalette</code></span>
+                <span class="badge badge-warn" style="margin-top:4px;">P1 · 阻塞待恢复</span>
+              </td>
+              <td>
+                <span class="badge badge-warn">阻塞中止（未动工）</span>
+                <span class="subline">Turn 1 <code>completed</code> @ 19:29:50</span>
+                <span class="subline">首轮 <code>grep</code> 定位后连遇 7 次 <code>59757</code> <code>no-step-binding</code>（19:28:04–19:29:31）</span>
+              </td>
+              <td>
+                <code>pm/worktree-ejpzod</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/worktree-ejpzod</code></span>
+              </td>
+              <td>
+                干净（0 改动，0 新提交）
+              </td>
+              <td>
+                <span class="badge badge-neutral">未开始</span>
+                <span class="subline"><code>awaitingReport: false</code>（已回报阻塞）</span>
+              </td>
+              <td>
+                <strong>可恢复继续</strong>
+                <span class="subline">直接发 <code>followup_desk</code> 通知 MCP 已恢复，即可在原 Worktree <code>pm/worktree-ejpzod</code> 继续修复桌色分配。</span>
+              </td>
+            </tr>
+
+            <!-- 4. 6c2ca47e -->
+            <tr data-category="resume">
+              <td>
+                <span class="sid-short" title="session-6c2ca47e-8eb0-49e5-ab53-e758fee4ef78">6c2ca47e</span>
+                <span class="sid-full">session-6c2ca47e-8eb0-49e5-ab53-e758fee4ef78</span>
+                <span class="sid-full">AGY: a9a67c76</span>
+              </td>
+              <td>
+                <strong>固化派发后等待规则</strong>
+                <span class="subline">引擎级“派活后等待回复”约束</span>
+                <span class="badge badge-warn" style="margin-top:4px;">P1 · 阻塞待恢复</span>
+              </td>
+              <td>
+                <span class="badge badge-warn">阻塞中止（未动工）</span>
+                <span class="subline">Turn 1 <code>completed</code> @ 19:24:02</span>
+                <span class="subline">开局连遇 5 次 <code>59757</code> <code>no-step-binding</code>（19:23:17–19:23:44）</span>
+              </td>
+              <td>
+                <code>pm/task-9uhaxy</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/task-9uhaxy</code></span>
+              </td>
+              <td>
+                干净（0 改动，0 新提交）
+              </td>
+              <td>
+                <span class="badge badge-neutral">未开始</span>
+                <span class="subline"><code>awaitingReport: false</code>（已回报阻塞）</span>
+              </td>
+              <td>
+                <strong>可恢复继续</strong>
+                <span class="subline">直接发 <code>followup_desk</code> 续接原工位，在 <code>pm/task-9uhaxy</code> 实施引擎级派发锁定规则。</span>
+              </td>
+            </tr>
+
+            <!-- 5. 0267c65f -->
+            <tr data-category="resume">
+              <td>
+                <span class="sid-short" title="session-0267c65f-4b71-46e9-8a5a-d7d6365a97fa">0267c65f</span>
+                <span class="sid-full">session-0267c65f-4b71-46e9-8a5a-d7d6365a97fa</span>
+                <span class="sid-full">AGY: 7ff4e8e7</span>
+              </td>
+              <td>
+                <strong>盘点清理 Worktree 残留 / 安全删除旧 error 工位</strong>
+                <span class="subline">用户附图即为此会话 Turn 2</span>
+                <span class="badge badge-warn" style="margin-top:4px;">P1 · 阻塞（待确认需求）</span>
+              </td>
+              <td>
+                <span class="badge badge-warn">Turn 1 完成 / Turn 2 阻塞</span>
+                <span class="subline">Turn 1 <code>completed</code> @ 19:21:33（确认 0 残留）</span>
+                <span class="subline">Turn 2 <code>completed</code> @ 19:25:12（6 次 <code>no-step-binding</code>，<code>end-seed</code> @ 19:35:54）</span>
+              </td>
+              <td>
+                <code>pm/worktree-6mkky5</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/worktree-6mkky5</code></span>
+              </td>
+              <td>
+                干净（0 改动，0 新提交）
+              </td>
+              <td>
+                <span class="badge badge-neutral">Turn 1 已交付 / Turn 2 未动工</span>
+              </td>
+              <td>
+                <strong>可恢复 / 或清理（待确认）</strong>
+                <span class="subline">原待删记录中 <code>55384cb4</code> 已复工 <code>done</code>，<code>08e27240</code> 重启后已离屏。<strong>待确认</strong>是否仍需补齐“安全 dismiss/delete 非运行失败工位”功能：要则 <code>followup_desk</code> 续做，不要则直接移除 <code>pm/worktree-6mkky5</code>。</span>
+              </td>
+            </tr>
+
+            <!-- 6. 5391d461 (DSHOneMoreStep) -->
+            <tr data-category="resume">
+              <td>
+                <span class="sid-short" title="session-5391d461-409c-4626-af50-0e11497112f2">5391d461</span>
+                <span class="sid-full">session-5391d461-409c-4626-af50-0e11497112f2</span>
+                <span class="sid-full">AGY: 3098599c</span>
+                <span class="ws-tag">跨工作区：DSHOneMoreStep</span>
+              </td>
+              <td>
+                <strong>修复消息队列面板显示异常</strong>
+                <span class="subline">深色界面临时队列面板错位/截断</span>
+                <span class="badge badge-warn" style="margin-top:4px;">P1 · 跨仓阻塞待恢复</span>
+              </td>
+              <td>
+                <span class="badge badge-warn">阻塞暂停</span>
+                <span class="subline">Turn 1 <code>completed</code> @ 19:25:40</span>
+                <span class="subline">13 次 <code>59757</code> <code>no-step-binding</code>，末句“正在等待 MCP 工具通道重连后继续定位与修复”</span>
+              </td>
+              <td>
+                无（主仓 <code>D:\DSHOneMoreStep</code>）
+                <span class="subline">Branch: <code>main</code>（<code>4f1e685</code>）</span>
+              </td>
+              <td>
+                干净（0 代码改动，仅未跟踪 <code>.dsh-knowledge/</code>）
+              </td>
+              <td>
+                <span class="badge badge-neutral">未完工</span>
+                <span class="subline"><code>awaitingReport: false</code></span>
+              </td>
+              <td>
+                <strong>可恢复继续（待确认优先级）</strong>
+                <span class="subline">切换到 <code>DSHOneMoreStep</code> PM 对 <code>session-5391d461</code> 发 <code>followup_desk</code> 续做渲染/布局定位与修复。</span>
+              </td>
+            </tr>
+
+            <!-- 7. 55384cb4 -->
+            <tr data-category="analysis">
+              <td>
+                <span class="sid-short" title="session-55384cb4-99dd-447d-bed4-82ede01c8327">55384cb4</span>
+                <span class="sid-full">session-55384cb4-99dd-447d-bed4-82ede01c8327</span>
+                <span class="sid-full">AGY: 68495994</span>
+              </td>
+              <td>
+                <strong>快速定位 DSH 卡顿原因 / 刚才直接花屏了</strong>
+                <span class="subline">早期档案名：Neon 深度分析会话缺失（复用）</span>
+                <span class="badge badge-info" style="margin-top:4px;">已完成分析 · 强烈建议先阅</span>
+              </td>
+              <td>
+                <span class="badge badge-ok">done（重启后已完结）</span>
+                <span class="subline">Turn 3 <code>completed</code> @ 19:37:35</span>
+                <span class="subline">重启后在 <code>dsh-tools-54308</code> 执行 14 次工具调用 0 报错；最新 PM 快照已转 <code>done</code></span>
+              </td>
+              <td>
+                无（主仓 <code>main</code>）
+                <span class="subline">早先 <code>pm/neon-8w99</code> 请求已于 19:26:06 cancel</span>
+              </td>
+              <td>
+                干净（0 代码改动，只读诊断）
+                <span class="subline">实测渲染器 CPU 39.1%、GPU 进程 32.8% / 210MB 显存、AMD 780M 2024 旧驱动 + 19:33:09 <code>Kernel-Power 41</code></span>
+              </td>
+              <td>
+                <span class="badge badge-ok">分析报告已交付</span>
+                <span class="subline">待用户查阅并决定是否优先修复前端渲染循环</span>
+              </td>
+              <td>
+                <strong>无需恢复（可按需追问）</strong>
+                <span class="subline">建议第一时间阅读该会话完整结论：它直接定位了导致本次硬重启的渲染器+GPU 空载死循环风险。</span>
+              </td>
+            </tr>
+
+            <!-- 8. 693b469a -->
+            <tr data-category="analysis">
+              <td>
+                <span class="sid-short" title="session-693b469a-99e9-4f93-8ba5-5e9385c97c80">693b469a</span>
+                <span class="sid-full">session-693b469a-99e9-4f93-8ba5-5e9385c97c80</span>
+                <span class="sid-full">AGY: bd1394a4</span>
+              </td>
+              <td>
+                <strong>深析误排工位行为根因</strong>
+                <span class="subline">只读根因调查（独立 Bug 误走 <code>followup_desk</code>）</span>
+                <span class="badge badge-info" style="margin-top:4px;">已完成分析 · Worktree 可清</span>
+              </td>
+              <td>
+                <span class="badge badge-ok">done</span>
+                <span class="subline">Turn 1 <code>completed</code> @ 19:32:38</span>
+                <span class="subline">完整报告（<code>seq=512</code>）已于 19:32:41 自动回传 PM <code>7b03c155</code></span>
+              </td>
+              <td>
+                <code>pm/task-3gu14g</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/task-3gu14g</code></span>
+              </td>
+              <td>
+                干净（0 改动，0 新提交）
+              </td>
+              <td>
+                <span class="badge badge-ok">已交付回传</span>
+                <span class="subline"><code>awaitingReport: false</code>，<code>lastReportedSeq: 512</code></span>
+              </td>
+              <td>
+                <strong>无需恢复 · Worktree 可直接清理</strong>
+                <span class="subline">报告已在日志与 PM 对话中留存；后续可安全移除 <code>pm/task-3gu14g</code> 与对应分支。</span>
+              </td>
+            </tr>
+
+            <!-- 9. ff2a8dd0 -->
+            <tr data-category="normal">
+              <td>
+                <span class="sid-short" title="session-ff2a8dd0-4d3a-422e-a5fa-6750e78cdae6">ff2a8dd0</span>
+                <span class="sid-full">session-ff2a8dd0-4d3a-422e-a5fa-6750e78cdae6</span>
+                <span class="sid-full">AGY: 044fc31e</span>
+              </td>
+              <td>
+                <strong>缩短工作区名称 + PM 本轮附件自动透传</strong>
+                <span class="badge badge-ok" style="margin-top:4px;">正常 · 已合入主线</span>
+              </td>
+              <td>
+                <span class="badge badge-ok">done</span>
+                <span class="subline">Turn 8 <code>completed</code> @ 19:11:00</span>
+                <span class="subline">0 次 <code>no-step-binding</code>；2 个子代理均已完成</span>
+              </td>
+              <td>
+                无（主仓 <code>main</code>）
+              </td>
+              <td>
+                <strong>已提交 <code>0eb08f9</code></strong> 并热重载到当前 DSH，主仓工作区干净。
+              </td>
+              <td>
+                <span class="badge badge-ok">已提交 / 已上线</span>
+                <span class="subline">当前 <code>main</code> HEAD 即为其交付</span>
+              </td>
+              <td>
+                <strong>无需操作</strong>
+                <span class="subline">历史完结任务，正常归档即可。</span>
+              </td>
+            </tr>
+
+            <!-- 10. 7b03c155 -->
+            <tr data-category="normal">
+              <td>
+                <span class="sid-short" title="7b03c155-6192-4dbb-af66-bb256b79daf3">7b03c155</span>
+                <span class="sid-full">7b03c155-6192-4dbb-af66-bb256b79daf3</span>
+                <span class="sid-full">origin: side (PM 主会话)</span>
+              </td>
+              <td>
+                <strong>DSHPixelManagerPanel PM 主会话</strong>
+                <span class="subline">日志标题：改代码却报查文档及会话调整异常</span>
+                <span class="badge badge-ok" style="margin-top:4px;">正常 · 在役</span>
+              </td>
+              <td>
+                <span class="badge badge-ok">正常</span>
+                <span class="subline">Turn 35 <code>completed</code> @ 19:36:56</span>
+                <span class="subline">模型 <code>deepseek-official / deepseek-flash</code></span>
+              </td>
+              <td>
+                无（主仓 <code>D:\DSHPixelManagerPanel</code>）
+              </td>
+              <td>
+                无代码改动（PM 调度会话）
+              </td>
+              <td>
+                <span class="badge badge-ok">正常在役</span>
+              </td>
+              <td>
+                <strong>正常使用</strong>
+                <span class="subline">重启后已正常派发本次体检工位 <code>4bec58f7</code>。</span>
+              </td>
+            </tr>
+
+            <!-- 11. 4bec58f7 -->
+            <tr data-category="normal">
+              <td>
+                <span class="sid-short" title="session-4bec58f7-dc5c-45ba-b0a0-eacd950e19ac">4bec58f7</span>
+                <span class="sid-full">session-4bec58f7-dc5c-45ba-b0a0-eacd950e19ac</span>
+                <span class="sid-full">AGY: 65eac14d</span>
+              </td>
+              <td>
+                <strong>重启后全会话体检（本工位自身）</strong>
+                <span class="badge badge-info" style="margin-top:4px;">正常 · 本报告工位</span>
+              </td>
+              <td>
+                <span class="badge badge-info">running</span>
+                <span class="subline">创建于 19:36:48；重启后在 <code>dsh-tools-54308</code> 上 0 报错</span>
+              </td>
+              <td>
+                <code>pm/task-s8s7ub</code>
+                <span class="subline">HEAD: <code>0eb08f9</code></span>
+                <span class="subline"><code>.agents/worktrees/pm/task-s8s7ub</code></span>
+              </td>
+              <td>
+                Worktree 干净（0 改动）；仅按用户要求向主仓写入本 HTML 报告文件。
+              </td>
+              <td>
+                <span class="badge badge-info">只读体检 + 报告落盘</span>
+              </td>
+              <td>
+                <strong>结束后可回收 Worktree</strong>
+                <span class="subline">确认报告验收后，可直接移除临时 Worktree <code>pm/task-s8s7ub</code> 与对应分支。</span>
+              </td>
+            </tr>
+
+            <!-- 12. 08e27240 -->
+            <tr data-category="cleanup">
+              <td>
+                <span class="sid-short" title="session-08e27240-401c-428c-b8eb-038f9fabb276">08e27240</span>
+                <span class="sid-full">session-08e27240-401c-428c-b8eb-038f9fabb276</span>
+              </td>
+              <td>
+                <strong>新任务模型偏好（早期失败记录）</strong>
+                <span class="badge badge-neutral" style="margin-top:4px;">可直接清理</span>
+              </td>
+              <td>
+                <span class="badge badge-danger">未启动 / 死胎</span>
+                <span class="subline">18:21:57（0 Turn，8 行事件，<code>maxSeq=6</code>）</span>
+                <span class="subline"><code>meta.json</code> 仍残存 <code>awaitingReport: true</code></span>
+              </td>
+              <td>
+                无（申请 <code>pm/task-3yfs</code> 失败，目录与分支均不存在）
+              </td>
+              <td>
+                无任何改动或产出
+              </td>
+              <td>
+                <span class="badge badge-neutral">已被替代</span>
+                <span class="subline">该需求已由 <code>db55df3</code> 与 <code>fd15506e</code> 实现</span>
+              </td>
+              <td>
+                <strong>直接清理</strong>
+                <span class="subline">无需恢复；可删除 DSH 空会话并清理 <code>meta.json</code> 中残留的 <code>awaitingReport: true</code> 条目。</span>
+              </td>
+            </tr>
+
+            <!-- 13. 72a6bca2 -->
+            <tr data-category="cleanup">
+              <td>
+                <span class="sid-short" title="session-72a6bca2-7460-4d9f-82d7-563945c232f0">72a6bca2</span>
+                <span class="sid-full">session-72a6bca2-7460-4d9f-82d7-563945c232f0</span>
+              </td>
+              <td>
+                <strong>（无标题空会话）</strong>
+                <span class="badge badge-neutral" style="margin-top:4px;">可直接清理</span>
+              </td>
+              <td>
+                <span class="badge badge-neutral">空壳（0 Turn）</span>
+                <span class="subline">15:47:28（仅 5 行初始化事件，无 prompt）</span>
+              </td>
+              <td>
+                无（主仓）
+              </td>
+              <td>
+                无
+              </td>
+              <td>
+                <span class="badge badge-neutral">不适用</span>
+              </td>
+              <td>
+                <strong>直接清理</strong>
+                <span class="subline">无任何上下文价值，可直接从会话列表删除。</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="empty-state" id="emptyState">未匹配到符合筛选条件的会话记录。</div>
+      </div>
+
+      <details style="margin-top: 14px;">
+        <summary>展开核对：<code>--D-DSHPixelManagerPanel--</code> 目录下其余 9 条内部子代理 / 历史 side 会话（均无未提交工作）</summary>
+        <div class="table-wrap" style="margin-top: 10px;">
+          <table>
+            <thead>
+              <tr>
+                <th>目录 ID</th>
+                <th>类型 / Origin</th>
+                <th>最后时间 (+08)</th>
+                <th>状态摘要</th>
+                <th>处理建议</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>9748e868-2552-423d-abbe-be58cd536960</code></td>
+                <td><code>subagent</code>（父会话 <code>ff2a8dd0</code>）</td>
+                <td>17:56:48</td>
+                <td><code>turn/end completed</code>（只读复核 task-2，491 行）</td>
+                <td>已完结，无需操作</td>
+              </tr>
+              <tr>
+                <td><code>8232a2d1-3b27-45ec-aa7e-b0333d0d3f0e</code></td>
+                <td><code>subagent</code>（父会话 <code>ff2a8dd0</code>）</td>
+                <td>17:52:28</td>
+                <td><code>turn/end completed</code>（OpenSpec task-1，332 行）</td>
+                <td>已完结，无需操作</td>
+              </tr>
+              <tr>
+                <td><code>c4a4109e-6500-4fef-9dda-e01627dd3717</code></td>
+                <td><code>side</code>（尺寸下高速像素抖动问题）</td>
+                <td>15:56:27</td>
+                <td><code>turn/end completed</code>（371 行，<code>gemini-4-neon</code>）</td>
+                <td>历史完结，无需操作</td>
+              </tr>
+              <tr>
+                <td><code>e48a7e67-2ba1-4f52-96da-4509d533e37f</code></td>
+                <td><code>side</code>（原型与设计不一致）</td>
+                <td>16:14:12</td>
+                <td><code>turn/end completed</code>（21 行，<code>gemini-4-neon</code>）</td>
+                <td>历史完结，无需操作</td>
+              </tr>
+              <tr>
+                <td><code>be18cc6e-df8f-4419-88b8-7fb7fbd1b033</code></td>
+                <td><code>side</code>（缩短当前后面工作区的名称长）</td>
+                <td>16:23:04</td>
+                <td>历史 <code>error</code>（DeepSeek <code>STREAM_CLOSED</code>，后由 <code>ff2a8dd0</code> 接续完成）</td>
+                <td>可忽略 / 归档</td>
+              </tr>
+              <tr>
+                <td><code>c29a2dbf-612c-4300-9cf6-bab9d4715e78</code></td>
+                <td><code>side</code>（无标题）</td>
+                <td>16:03:44</td>
+                <td>历史 <code>error</code>（无 provider/model 配置，11 行，已取消）</td>
+                <td>可忽略 / 清理</td>
+              </tr>
+              <tr>
+                <td><code>e9c87279-8471-4d27-9528-dd2c949e3748</code></td>
+                <td><code>side</code>（无标题）</td>
+                <td>17:07:03</td>
+                <td>空壳（6 行初始化 + <code>end-seed</code>，0 Turn）</td>
+                <td>可忽略 / 清理</td>
+              </tr>
+              <tr>
+                <td><code>c1819c37-1cfb-440f-889d-5bfe54c90b20</code></td>
+                <td><code>side</code>（无标题）</td>
+                <td>16:42:02</td>
+                <td>空壳（5 行初始化，0 Turn）</td>
+                <td>可忽略 / 清理</td>
+              </tr>
+              <tr>
+                <td><code>9cd60cee-9914-4983-9fb5-d3d336e2ccc4</code></td>
+                <td><code>side</code>（无标题）</td>
+                <td>15:05:26</td>
+                <td>空壳（5 行初始化，0 Turn）</td>
+                <td>可忽略 / 清理</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- Section 3: Worktree & Branch Reconciliation -->
+    <section class="card" id="worktrees">
+      <div class="sec-header">
+        <h2 class="sec-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="6" y1="3" x2="6" y2="15"></line>
+            <circle cx="18" cy="6" r="3"></circle>
+            <circle cx="6" cy="18" r="3"></circle>
+            <path d="M18 9a9 9 0 0 1-9 9"></path>
+          </svg>
+          3. Worktree 与分支对账（主仓 + 7 个 <code>pm/*</code> Worktree）
+        </h2>
+        <span class="sec-badge">0 孤立分支 · 0 孤立目录 · 0 stash</span>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+            <line x1="12" y1="9" x2="12" y2="13"></line>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          合并顺序与潜在冲突预警
+        </div>
+        <div>
+          <code>pm/7-ui-xajmmh</code>（12 变更）与 <code>pm/task-2b0li9</code>（6 半成品变更）<strong>同时修改了 <code>openspec/specs/pm-session-governance/spec.md</code></strong>。建议先让 <code>fd15506e</code> 提交并合入 <code>pm/7-ui-xajmmh</code> 到 <code>main</code>，再让 <code>43455abd</code> 基于更新后的 <code>main</code> 对齐该规范文件，避免合并冲突。
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>分支名</th>
+              <th>Worktree 路径</th>
+              <th>HEAD Commit</th>
+              <th>目录修改时间 (+08)</th>
+              <th>工作区状态</th>
+              <th>归属会话</th>
+              <th>对账结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>main</code></td>
+              <td><code>D:\DSHPixelManagerPanel</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>主仓</td>
+              <td><span class="badge badge-ok">干净（0 改动）</span></td>
+              <td>主工作区 / <code>ff2a8dd0</code> 等</td>
+              <td>基线正常（注：本 HTML 报告将仅新增于 <code>docs/reports/</code>）</td>
+            </tr>
+            <tr>
+              <td><code>pm/7-ui-xajmmh</code></td>
+              <td><code>.agents\worktrees\pm\7-ui-xajmmh</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:27:59</td>
+              <td><span class="badge badge-warn">12 未提交文件</span><span class="subline">11 M + 1 ??（+666/-245）</span></td>
+              <td><code>session-fd15506e</code></td>
+              <td><strong>P0 待提交并验收合并</strong>（6 门禁已全绿）</td>
+            </tr>
+            <tr>
+              <td><code>pm/task-2b0li9</code></td>
+              <td><code>.agents\worktrees\pm\task-2b0li9</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:16:39</td>
+              <td><span class="badge badge-danger">6 未提交半成品</span><span class="subline">3 M + 3 ??（+15/-2 + 3 新文件）</span></td>
+              <td><code>session-43455abd</code></td>
+              <td><strong>P1 硬中断，严禁清理</strong>，需续接完工</td>
+            </tr>
+            <tr>
+              <td><code>pm/task-3gu14g</code></td>
+              <td><code>.agents\worktrees\pm\task-3gu14g</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:17:37</td>
+              <td><span class="badge badge-ok">干净（0 改动）</span></td>
+              <td><code>session-693b469a</code></td>
+              <td>只读分析已完成回传，<strong>可直接移除</strong></td>
+            </tr>
+            <tr>
+              <td><code>pm/task-9uhaxy</code></td>
+              <td><code>.agents\worktrees\pm\task-9uhaxy</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:22:37</td>
+              <td><span class="badge badge-ok">干净（0 改动）</span></td>
+              <td><code>session-6c2ca47e</code></td>
+              <td>待续接（固化派发后等待规则）</td>
+            </tr>
+            <tr>
+              <td><code>pm/worktree-6mkky5</code></td>
+              <td><code>.agents\worktrees\pm\worktree-6mkky5</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:20:03</td>
+              <td><span class="badge badge-ok">干净（0 改动）</span></td>
+              <td><code>session-0267c65f</code></td>
+              <td>待确认：续做 dismiss/delete 或直接移除</td>
+            </tr>
+            <tr>
+              <td><code>pm/worktree-ejpzod</code></td>
+              <td><code>.agents\worktrees\pm\worktree-ejpzod</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:26:59</td>
+              <td><span class="badge badge-ok">干净（0 改动）</span></td>
+              <td><code>session-444f94fe</code></td>
+              <td>待续接（修复不同 Worktree 桌色重复）</td>
+            </tr>
+            <tr>
+              <td><code>pm/task-s8s7ub</code></td>
+              <td><code>.agents\worktrees\pm\task-s8s7ub</code></td>
+              <td><code>0eb08f9</code></td>
+              <td>19:36:50</td>
+              <td><span class="badge badge-ok">干净（0 改动）</span></td>
+              <td><code>session-4bec58f7</code>（本工位）</td>
+              <td>本次体检汇报结束后可自回收</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="two-col" style="margin-top: 14px; margin-bottom: 0;">
+        <div class="sub-box">
+          <h3>Git 引用与孤立项核查</h3>
+          <ul>
+            <li><code>git show-ref</code>：仅 8 个本地分支引用（<code>main</code> + 7 个 <code>pm/*</code>），全部指向 <code>0eb08f9a2d8a679d4f3d9bfc8cc540d301ba4b7d</code>，与 <code>.agents/worktrees/pm/</code> 目录 100% 一一对应。</li>
+            <li><code>git stash list</code>：为空（<strong>0 条 stash</strong>）。</li>
+            <li>历史失败 Worktree 名称（<code>pm/neon-8w99</code>、<code>pm/task-3yfs</code>、<code>pm/task-693noe</code>）：均确认<strong>0 残留目录、0 残留分支引用</strong>。</li>
+          </ul>
+        </div>
+        <div class="sub-box">
+          <h3>跨工作区 Git Worktree 排查</h3>
+          <ul>
+            <li>已逐一检查同账号下其他 6 个 Git 仓库：<code>D:\DSHProductManager</code>、<code>D:\AgentDailyWork</code>、<code>D:\DrWho</code>、<code>D:\DSHCortexCV</code>、<code>D:\DSHOneMoreStep</code>、<code>D:\DSHModelManager</code>。</li>
+            <li>全部仅包含各自默认主工作区，<strong>0 个额外 Worktree</strong>；仅 <code>DSHOneMoreStep</code> 存在 1 条受旧 MCP 阻塞的在办会话（<code>session-5391d461</code>）。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Priorities & Recommended Order -->
+    <section class="card" id="priorities">
+      <div class="sec-header">
+        <h2 class="sec-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+          </svg>
+          4. 分类优先级清单与建议处理顺序
+        </h2>
+        <span class="sec-badge">先保稳、再收口、后恢复、末清理</span>
+      </div>
+
+      <div class="priority-grid">
+        <div class="p-card">
+          <div class="p-card-head">
+            <h3>需提交验收（P0）</h3>
+            <span class="badge badge-warn">1 项</span>
+          </div>
+          <ul>
+            <li><strong><code>fd15506e</code> / <code>pm/7-ui-xajmmh</code></strong>：12 文件已实现并全绿通过 6 道门禁 + E2E，仅差最后 <code>git commit</code> 与合并进 <code>main</code> + 热重载。</li>
+          </ul>
+        </div>
+
+        <div class="p-card">
+          <div class="p-card-head">
+            <h3>需恢复继续（P1）</h3>
+            <span class="badge badge-danger">5 项</span>
+          </div>
+          <ul>
+            <li><strong><code>43455abd</code> / <code>pm/task-2b0li9</code></strong>（硬中断）：已有 6 个半成品文件，优先续接完工。</li>
+            <li><strong><code>444f94fe</code> / <code>pm/worktree-ejpzod</code></strong>（阻塞未动工）：修复 Worktree 桌色重复。</li>
+            <li><strong><code>6c2ca47e</code> / <code>pm/task-9uhaxy</code></strong>（阻塞未动工）：固化派发后等待规则。</li>
+            <li><strong><code>0267c65f</code> / <code>pm/worktree-6mkky5</code></strong>（<strong>待确认</strong>）：是否继续开发非运行失败工位 dismiss/delete。</li>
+            <li><strong><code>5391d461</code>（DSHOneMoreStep）</strong>（<strong>待确认优先级</strong>）：修复消息队列面板显示异常。</li>
+          </ul>
+        </div>
+
+        <div class="p-card">
+          <div class="p-card-head">
+            <h3>已完成分析</h3>
+            <span class="badge badge-info">2 项</span>
+          </div>
+          <ul>
+            <li><strong><code>55384cb4</code></strong>：卡顿/花屏与 19:33 硬重启根因已定位（渲染器/GPU 空载高负载 + AMD 780M 2024 旧驱动），建议先查阅再开大并发工位。</li>
+            <li><strong><code>693b469a</code></strong>：误排工位根因报告已交付并回传 PM <code>7b03c155</code>。</li>
+          </ul>
+        </div>
+
+        <div class="p-card">
+          <div class="p-card-head">
+            <h3>正常</h3>
+            <span class="badge badge-ok">3 项</span>
+          </div>
+          <ul>
+            <li><strong><code>ff2a8dd0</code></strong>：已提交 <code>0eb08f9</code> 至 <code>main</code> 并热重载。</li>
+            <li><strong><code>7b03c155</code></strong>：DSHPixelManagerPanel PM 主会话正常在役。</li>
+            <li><strong><code>4bec58f7</code></strong>：本只读体检与报告生成工位。</li>
+          </ul>
+        </div>
+
+        <div class="p-card">
+          <div class="p-card-head">
+            <h3>可直接清理</h3>
+            <span class="badge badge-neutral">3 项 + 2 项条件清理</span>
+          </div>
+          <ul>
+            <li><strong><code>pm/task-3gu14g</code></strong>（<code>693b469a</code>）：只读报告已回传，Worktree 干净，可直接移除。</li>
+            <li><strong><code>08e27240</code></strong>：早期 Worktree 失败死胎（0 Turn），建议清理会话与 <code>meta.json</code> 残留状态。</li>
+            <li><strong><code>72a6bca2</code></strong>：15:47 空壳会话（0 Turn），可直接删除。</li>
+            <li><em>条件清理</em>：若不再做 dismiss/delete，移除 <code>pm/worktree-6mkky5</code>；本报告验收后移除 <code>pm/task-s8s7ub</code>。</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 style="margin: 6px 0 10px; font-size: 14.5px;">建议处理顺序</h3>
+      <ol class="steps-order">
+        <li><div><strong>先阅 <code>session-55384cb4</code> 的花屏/卡顿根因报告（防再次硬重启）</strong>：确认渲染器空载高占用来源（必要时先止血或降低并行度、评估更新 AMD 780M 显卡驱动），避免后续并发开发途中再次触发 <code>Kernel-Power 41</code>。</div></li>
+        <li><div><strong>收尾合并 <code>session-fd15506e</code>（<code>pm/7-ui-xajmmh</code>，12 文件）</strong>：在原会话发 <code>followup_desk</code> 补完 <code>git commit</code>，确认后合入 <code>main</code> 并热重载，释放最大一包已验完资产，同时避免后续与 <code>43455abd</code> 产生 OpenSpec 合并冲突。</div></li>
+        <li><div><strong>恢复硬中断的 <code>session-43455abd</code>（<code>pm/task-2b0li9</code>，6 个半成品文件）</strong>：在 <code>pm/7-ui-xajmmh</code> 合入 <code>main</code> 后，续接 <code>43455abd</code> 读取现有半成品、对齐 <code>pm-session-governance/spec.md</code>、补齐 <code>PmWorkbench.ts</code> 接入与 <code>pnpm verify</code> 并提交。</div></li>
+        <li><div><strong>按需批量续接被旧 MCP 阻塞的干净工位</strong>：通过 <code>followup_desk</code> 依次恢复 <code>444f94fe</code>（桌色重复）、<code>6c2ca47e</code>（引擎级派发等待规则），以及跨工作区 <code>DSHOneMoreStep / 5391d461</code>（消息队列面板显示异常）；并对 <code>0267c65f</code>（dismiss/delete 能力）拍板继续或取消。</div></li>
+        <li><div><strong>最后统一清理无用 Worktree 与空壳记录</strong>：移除干净的 <code>pm/task-3gu14g</code>、<code>pm/task-s8s7ub</code>（及若取消的 <code>pm/worktree-6mkky5</code>），并清理 <code>08e27240</code>（含 <code>meta.json</code> 中 <code>awaitingReport: true</code> 残留）与 <code>72a6bca2</code>。</div></li>
+      </ol>
+    </section>
+
+    <!-- Section 5: Evidence Sources & Cutoff -->
+    <section class="card" id="evidence">
+      <div class="sec-header">
+        <h2 class="sec-title">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+          </svg>
+          5. 证据路径、来源与数据截止说明
+        </h2>
+        <span class="sec-badge">取证截止：2026-12-29 19:39:28 +08</span>
+      </div>
+
+      <div class="evidence-grid">
+        <div class="ev-item">
+          <div class="ev-title">DSH 工作区与会话索引</div>
+          <div><code>C:\Users\crrsw\.dsh\storages\workspace.json</code></div>
+          <div class="subline">核对 <code>DSHPixelManagerPanel</code>（<code>57b3b177-...</code>，11 条顶层会话）与 <code>DSHOneMoreStep</code>（<code>30622486-...</code>）登记清单。</div>
+        </div>
+        <div class="ev-item">
+          <div class="ev-title">DSH 原始会话日志（Zstd JSONL）</div>
+          <div><code>C:\Users\crrsw\.dsh\sessions\--D-DSHPixelManagerPanel--\*\session.v4.jsonl.zstd</code></div>
+          <div class="subline">全量解压核对 21 个目录及 <code>--D-DSHOneMoreStep--\session-5391d461-...\session.v4.jsonl.zstd</code> 的 Turn、Step、回复文本与 <code>no-step-binding</code> 报错。</div>
+        </div>
+        <div class="ev-item">
+          <div class="ev-title">PM 插件档案与历史快照</div>
+          <div><code>C:\Users\crrsw\.dsh\plugins\pixel-pm\projects\DSHPixelManagerPanel--c335f53c\meta.json</code></div>
+          <div class="subline">及 <code>DSHOneMoreStep--8d509584\meta.json</code>、<code>pixel_pm_studio(snapshot)</code> 实时响应（revision 48，<code>55384cb4</code> 由 <code>running</code> 转为 <code>done</code>）。</div>
+        </div>
+        <div class="ev-item">
+          <div class="ev-title">AGY Link 桥接映射与 ACP 日志</div>
+          <div><code>C:\Users\crrsw\.dsh\agy-link\sessions.json</code> &amp; <code>C:\Users\crrsw\.dsh\agy-link\logs\acp-20261229*.log</code></div>
+          <div class="subline">核对各会话 <code>conversationId</code> 映射、重启前后进程与 <code>ForceStopCascadeTree</code> 退出轨迹。</div>
+        </div>
+        <div class="ev-item">
+          <div class="ev-title">Git Worktree 与分支现场</div>
+          <div><code>D:\DSHPixelManagerPanel</code> 及 <code>.agents\worktrees\pm\*</code></div>
+          <div class="subline">核对 <code>git worktree list --porcelain</code>、<code>git branch -vv</code>、<code>git status --short -uall</code>、<code>git diff --stat</code>、<code>git stash list</code>、<code>git show-ref</code> 及其他 6 个仓库。</div>
+        </div>
+        <div class="ev-item">
+          <div class="ev-title">PM 快照过滤源码与进程核验</div>
+          <div><code>D:\DSHPixelManagerPanel\src\host\runtime-hub.ts</code>（L900–L995）</div>
+          <div class="subline">确认重启后快照清零机制；<code>Win32_Process</code> 核验 DSH PID <code>18032</code> 与仅存的 2 个 <code>agy.exe acp</code> 进程（PID <code>12952</code> / <code>10668</code>）。</div>
+        </div>
+      </div>
+
+      <div class="callout info" style="margin-top: 14px; margin-bottom: 0;">
+        <div class="callout-title">数据截止时间与范围声明</div>
+        <div>
+          本报告中的全部会话状态、文件差异、进程状态与 MCP 通道核验结果均采样自 <strong>2026-12-29 19:39:28 (+08)</strong> 完成的只读全量体检，并于 <strong>2026-12-29 21:26 (+08)</strong> 整理落盘至 <code>D:\DSHPixelManagerPanel\docs\reports\reboot-session-audit-2026-12-29.html</code>。若 19:39 之后有人工提交或续接操作，请在执行恢复/合并前以实时 <code>git status</code> 与最新 PM 快照为准。
+        </div>
+      </div>
+    </section>
+
+    <p class="footer-note">DSHPixelManagerPanel · 单文件离线自包含体检报告 · 无外部依赖 · 零 Emoji · 只读取证生成</p>
+  </main>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var themeBtn = document.getElementById('themeToggle');
+      var themeLabel = document.getElementById('themeLabel');
+      var printBtn = document.getElementById('printBtn');
+      var pills = document.querySelectorAll('.pill[data-filter]');
+      var searchInput = document.getElementById('sessionSearch');
+      var tbody = document.querySelector('#sessionTable tbody');
+      var rows = tbody ? Array.prototype.slice.call(tbody.querySelectorAll('tr')) : [];
+      var visibleCount = document.getElementById('visibleCount');
+      var emptyState = document.getElementById('emptyState');
+      var activeFilter = 'all';
+
+      function applyTheme(theme) {
+        root.setAttribute('data-theme', theme);
+        if (themeLabel) {
+          themeLabel.textContent = theme === 'dark' ? '浅色模式' : '深色模式';
+        }
+        try {
+          window.localStorage.setItem('dsh-audit-theme', theme);
+        } catch (err) {
+          // ignore offline storage restrictions
+        }
+      }
+
+      try {
+        var saved = window.localStorage.getItem('dsh-audit-theme');
+        if (saved === 'dark' || saved === 'light') {
+          applyTheme(saved);
+        }
+      } catch (err) {
+        // ignore
+      }
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+          applyTheme(next);
+        });
+      }
+
+      if (printBtn) {
+        printBtn.addEventListener('click', function () {
+          window.print();
+        });
+      }
+
+      function updateTable() {
+        var q = (searchInput ? searchInput.value : '').trim().toLowerCase();
+        var shown = 0;
+        for (var i = 0; i < rows.length; i++) {
+          var row = rows[i];
+          var cat = row.getAttribute('data-category') || '';
+          var matchCat = activeFilter === 'all' || cat === activeFilter;
+          var matchText = !q || (row.textContent || '').toLowerCase().indexOf(q) !== -1;
+          var show = matchCat && matchText;
+          row.style.display = show ? '' : 'none';
+          if (show) shown++;
+        }
+        if (visibleCount) {
+          visibleCount.textContent = '显示 ' + shown + ' / ' + rows.length + ' 条';
+        }
+        if (emptyState) {
+          emptyState.style.display = shown === 0 ? 'block' : 'none';
+        }
+      }
+
+      for (var j = 0; j < pills.length; j++) {
+        pills[j].addEventListener('click', function () {
+          for (var k = 0; k < pills.length; k++) {
+            pills[k].classList.remove('active');
+          }
+          this.classList.add('active');
+          activeFilter = this.getAttribute('data-filter') || 'all';
+          updateTable();
+        });
+      }
+
+      if (searchInput) {
+        searchInput.addEventListener('input', updateTable);
+      }
+
+      updateTable();
+    })();
+  </script>
+</body>
+</html>

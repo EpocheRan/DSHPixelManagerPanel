@@ -5,16 +5,22 @@ pre-commit:
   parallel: true
   jobs:
     - name: openspec-validate
+      exclude:
+        - "docs/**"
       run: |
         NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
         "$NODE_BIN" node_modules/@fission-ai/openspec/bin/openspec.js validate --all --strict --no-interactive
 
     - name: typecheck-and-typebox
+      exclude:
+        - "docs/**"
       run: |
         NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
         "$NODE_BIN" node_modules/typescript/bin/tsc --noEmit && "$NODE_BIN" scripts/check-contracts.mjs
 
     - name: ast-grep-guards
+      exclude:
+        - "docs/**"
       run: |
         if [ -x "./node_modules/@ast-grep/cli/ast-grep.exe" ]; then
           ./node_modules/@ast-grep/cli/ast-grep.exe scan
@@ -23,11 +29,15 @@ pre-commit:
         fi
 
     - name: knip-deadcode
+      exclude:
+        - "docs/**"
       run: |
         NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
         "$NODE_BIN" node_modules/knip/bin/knip.js --production
 
     - name: promptfoo-anti-bloat
+      exclude:
+        - "docs/**"
       glob:
         - "prompts/**"
         - "promptfooconfig.yaml"

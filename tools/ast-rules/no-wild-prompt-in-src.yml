@@ -6,6 +6,7 @@ files:
   - "src/**/*.ts"
 ignores:
   - "src/prompts/registry.ts"
+  - "docs/**"
 rule:
   all:
     - any:

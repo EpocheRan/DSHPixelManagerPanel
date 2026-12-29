@@ -4,6 +4,8 @@ severity: error
 message: "Emoji characters are forbidden in DSHPixelManagerPanel UI/source code; use Crisp SVG icons instead."
 files:
   - "src/**/*.ts"
+ignores:
+  - "docs/**"
 rule:
   all:
     - any:

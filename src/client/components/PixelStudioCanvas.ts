@@ -14,6 +14,9 @@ const POD_GAP_X = 8;
 const POD_GAP_Y = 8;
 const PAD_X = 10;
 const PAD_TOP = 38;
+const ANIMATION_FRAME_INTERVAL_MS = 125;
+const LEGACY_TICK_MS = 1000 / 60;
+const MAX_CANVAS_DPR = 2;
 
 const STATUS_RANK: Record<TaskStatus, number> = {
   error: 0,
@@ -37,6 +40,314 @@ function getWorktreePalette(branch: string): { body: string; top: string; badge:
   return WT_PALETTES[h % WT_PALETTES.length] ?? WT_PALETTES[0]!;
 }
 
+function getNowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function px(
+  ctx2d: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  hgt: number,
+  color: string
+): void {
+  ctx2d.fillStyle = color;
+  ctx2d.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(hgt));
+}
+
+function drawWoodFloor(ctx2d: CanvasRenderingContext2D, mapW: number, mapH: number): void {
+  const fullW = Math.ceil(mapW) + 2;
+  px(ctx2d, 0, WALL_H, fullW, mapH - WALL_H + 2, '#241e22');
+  const plankColors = ['#262024', '#231d21', '#282226', '#251f23'];
+  for (let y = WALL_H; y < mapH + 6; y += 6) {
+    const r = Math.floor((y - WALL_H) / 6);
+    px(ctx2d, 0, y, fullW, 5, plankColors[r % plankColors.length]!);
+    px(ctx2d, 0, y + 5, fullW, 1, '#1c171b');
+    const offset = (r % 3) * 18;
+    for (let x = offset; x < fullW; x += 48) {
+      px(ctx2d, x, y, 1, 5, '#1c171b');
+      px(ctx2d, x + 1, y, 1, 5, 'rgba(255,235,215,0.025)');
+    }
+  }
+}
+
+function drawBackWallStatic(ctx2d: CanvasRenderingContext2D, mapW: number): void {
+  const fullW = Math.ceil(mapW) + 2;
+  px(ctx2d, 0, 0, fullW, WALL_H - 2, '#2a2634');
+  px(ctx2d, 0, WALL_H - 4, fullW, 4, '#38303b');
+  px(ctx2d, 0, WALL_H - 1, fullW, 1, '#1a151b');
+
+  const usableW = Math.max(0, mapW - 58);
+  let b = 0;
+  for (let wx = 12; wx + 44 < usableW; wx += 58) {
+    if (b === 2 && usableW > 190) {
+      px(ctx2d, wx, 6, 36, 15, '#4a3a35');
+      px(ctx2d, wx + 2, 8, 32, 11, '#e2e8f0');
+      px(ctx2d, wx + 5, 10, 10, 2, '#5b8def');
+      px(ctx2d, wx + 5, 14, 14, 2, '#34d399');
+      px(ctx2d, wx + 21, 10, 8, 2, '#f59e0b');
+      px(ctx2d, wx + 21, 14, 10, 2, '#a78bfa');
+    } else {
+      px(ctx2d, wx, 5, 36, 16, '#3f3848');
+      px(ctx2d, wx + 2, 7, 32, 12, '#121a2e');
+      px(ctx2d, wx + 17, 7, 2, 12, '#3f3848');
+      px(ctx2d, wx + 6, 10, 1, 1, '#fef08a');
+      px(ctx2d, wx + 27, 9, 1, 1, '#93c5fd');
+      px(ctx2d, wx + 4, 14, 6, 5, '#1a2642');
+      px(ctx2d, wx + 11, 13, 5, 6, '#223052');
+      px(ctx2d, wx + 21, 14, 6, 5, '#19243d');
+      px(ctx2d, wx + 28, 12, 5, 7, '#202e4d');
+      px(ctx2d, wx + 13, 15, 1, 1, '#fbbf24');
+      px(ctx2d, wx + 24, 16, 1, 1, '#60a5fa');
+      px(ctx2d, wx + 2, WALL_H, 32, 5, 'rgba(147, 197, 253, 0.035)');
+    }
+    const lx = wx + 44;
+    if (lx + 6 < usableW) {
+      px(ctx2d, lx, 10, 4, 5, '#fbbf24');
+      px(ctx2d, lx + 1, 11, 2, 3, '#fef3c7');
+      px(ctx2d, lx - 4, 7, 12, 13, 'rgba(251, 191, 36, 0.06)');
+    }
+    b++;
+  }
+
+  if (mapW >= 95) {
+    const cx = mapW - 54;
+    px(ctx2d, cx, 16, 24, 13, '#4b3832');
+    px(ctx2d, cx, 16, 24, 2, '#694e45');
+    px(ctx2d, cx + 3, 10, 8, 7, '#3c4358');
+    px(ctx2d, cx + 5, 12, 4, 3, '#171a24');
+    px(ctx2d, cx + 15, 13, 4, 3, '#f8fafc');
+
+    const sx = mapW - 24;
+    px(ctx2d, sx, 6, 18, 23, '#24293a');
+    px(ctx2d, sx + 2, 8, 14, 19, '#141724');
+    for (let r = 0; r < 5; r++) {
+      px(ctx2d, sx + 4, 10 + r * 3.5, 10, 2, '#282f46');
+    }
+  }
+}
+
+function drawBackWallAnimatedLeds(ctx2d: CanvasRenderingContext2D, mapW: number, f: number): void {
+  if (mapW < 95) return;
+  const cx = mapW - 54;
+  px(ctx2d, cx + 8, 11, 2, 1, Math.floor(f / 30) % 2 ? '#34d399' : '#065f46');
+
+  const sx = mapW - 24;
+  for (let r = 0; r < 5; r++) {
+    const on = (Math.floor(f / 20) + r) % 3 !== 0;
+    px(ctx2d, sx + 12, 10 + r * 3.5, 2, 2, on ? '#34d399' : '#18362f');
+  }
+}
+
+function drawSubagentPapers(ctx2d: CanvasRenderingContext2D, x: number, y: number, count: number): void {
+  const stacks = Math.min(3, count);
+  for (let i = 0; i < stacks; i++) {
+    const sy = y - i * 2;
+    px(ctx2d, x, sy, 5, 3, '#cbd5e1');
+    px(ctx2d, x + 1, sy, 4, 2, '#f8fafc');
+    px(ctx2d, x + 1, sy + 1, 3, 1, i % 2 === 0 ? '#5b8def' : '#34d399');
+  }
+}
+
+function drawMiniMonitor(
+  ctx2d: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  status: string,
+  accent: string,
+  f: number
+): void {
+  px(ctx2d, x + 3, y + 6, 3, 1, '#42475e');
+  px(ctx2d, x, y, 9, 6, '#2e3347');
+  px(
+    ctx2d,
+    x + 1,
+    y + 1,
+    7,
+    4,
+    status === 'empty'
+      ? '#161924'
+      : status === 'error'
+        ? '#2c1217'
+        : status === 'done'
+          ? '#0c261d'
+          : '#0f1629'
+  );
+  if (status === 'running') {
+    const s = Math.floor(f / 16) % 3;
+    px(ctx2d, x + 2, y + 2, 3 + s, 1, accent);
+    px(ctx2d, x + 2, y + 4, 5 - (s % 2), 1, '#34d399');
+  } else if (status === 'confirm') {
+    px(ctx2d, x + 2, y + 2, 5, 1, '#facc15');
+    px(ctx2d, x + 2, y + 4, 4, 1, '#a16207');
+  } else if (status === 'error') {
+    px(ctx2d, x + 2, y + 2, 5, 1, '#f87171');
+    px(ctx2d, x + 2, y + 4, 5, 1, '#ef4444');
+  } else if (status === 'done') {
+    px(ctx2d, x + 2, y + 2, 5, 1, '#34d399');
+    px(ctx2d, x + 2, y + 4, 3, 1, '#6ee7b7');
+  } else if (status === 'idle') {
+    px(ctx2d, x + 2, y + 3, 4, 1, '#3f475c');
+  }
+}
+
+function drawGreenDoneBubble(ctx2d: CanvasRenderingContext2D, bx: number, by: number): void {
+  px(ctx2d, bx, by, 7, 7, '#16a34a');
+  px(ctx2d, bx + 1, by, 5, 1, '#4ade80');
+  px(ctx2d, bx + 1, by + 4, 1, 1, '#ffffff');
+  px(ctx2d, bx + 2, by + 5, 1, 1, '#ffffff');
+  px(ctx2d, bx + 3, by + 4, 1, 1, '#ffffff');
+  px(ctx2d, bx + 4, by + 3, 1, 1, '#ffffff');
+  px(ctx2d, bx + 5, by + 2, 1, 1, '#ffffff');
+}
+
+function drawDeskSurface(
+  ctx2d: CanvasRenderingContext2D,
+  dx: number,
+  dy: number,
+  task: OfficeTask | undefined
+): void {
+  if (!task) {
+    px(ctx2d, dx, dy + 13, 18, 7, '#3a3442');
+    px(ctx2d, dx, dy + 13, 18, 2, '#4e4659');
+    return;
+  }
+  if (task.worktree) {
+    const pal = getWorktreePalette(task.worktree.branch);
+    px(ctx2d, dx, dy + 13, 18, 7, pal.body);
+    px(ctx2d, dx, dy + 13, 18, 2, pal.top);
+    px(ctx2d, dx + 1, dy + 19, 16, 1, pal.badge);
+    px(ctx2d, dx + 14, dy + 15, 1, 3, pal.badge);
+    px(ctx2d, dx + 16, dy + 15, 1, 2, pal.badge);
+    px(ctx2d, dx + 15, dy + 17, 1, 1, pal.badge);
+  } else {
+    px(ctx2d, dx, dy + 13, 18, 7, '#523f2e');
+    px(ctx2d, dx, dy + 13, 18, 2, '#735a43');
+    px(ctx2d, dx + 1, dy + 19, 16, 1, '#9c7c5c');
+    px(ctx2d, dx + 1, dy + 15, 4, 3, '#efe6d5');
+    px(ctx2d, dx + 2, dy + 16, 2, 1, '#9c7c5c');
+  }
+}
+
+function drawSeatedChar(
+  ctx2d: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  opts: {
+    isLeader: boolean;
+    skin: string;
+    hair: string;
+    shirt: string;
+    accent: string;
+    status: string;
+    isWorking: boolean;
+    raiseHand: boolean;
+  },
+  f: number
+): void {
+  const bob = opts.isWorking ? Math.floor(f / 12) % 2 : 0;
+  const cy = y + bob;
+  px(ctx2d, x - 1, y + 5, 9, 6, '#2a2d3d');
+  px(ctx2d, x, cy + 7, 7, 5, opts.shirt);
+  px(ctx2d, x + 1, cy + 7, 5, 1, opts.accent);
+
+  if (opts.raiseHand) {
+    px(ctx2d, x - 1, cy + 8, 1, 3, opts.skin);
+    px(ctx2d, x + 7, cy + 3, 1, 5, opts.shirt);
+    px(ctx2d, x + 7, cy + 1, 2, 2, opts.skin);
+  } else if (opts.isWorking) {
+    const a = Math.floor(f / 10) % 2;
+    px(ctx2d, x - 1, cy + 8 + a, 1, 2, opts.skin);
+    px(ctx2d, x + 7, cy + 9 - a, 1, 2, opts.skin);
+  } else {
+    px(ctx2d, x - 1, cy + 9, 1, 2, opts.skin);
+    px(ctx2d, x + 7, cy + 9, 1, 2, opts.skin);
+  }
+
+  px(ctx2d, x + 1, cy + 2, 5, 5, opts.skin);
+  px(ctx2d, x, cy + 1, 7, 2, opts.hair);
+  const blink = f % 340 >= 330;
+  px(ctx2d, x + 2, cy + (blink ? 5 : 4), 1, 1, '#12131d');
+  px(ctx2d, x + 4, cy + (blink ? 5 : 4), 1, 1, '#12131d');
+
+  if (opts.isLeader) {
+    px(ctx2d, x + 1, cy - 1, 5, 1, '#facc15');
+    px(ctx2d, x + 1, cy - 2, 1, 1, '#fef08a');
+    px(ctx2d, x + 3, cy - 2, 1, 1, '#fef08a');
+    px(ctx2d, x + 5, cy - 2, 1, 1, '#fef08a');
+  } else {
+    px(ctx2d, x, cy + 3, 1, 2, opts.accent);
+    px(ctx2d, x + 6, cy + 3, 1, 2, opts.accent);
+  }
+
+  if (opts.status === 'error') {
+    px(ctx2d, x + 7, cy - 5, 7, 7, '#dc2626');
+    px(ctx2d, x + 8, cy - 5, 5, 1, '#f87171');
+    px(ctx2d, x + 10, cy - 4, 1, 3, '#ffffff');
+    px(ctx2d, x + 10, cy + 0, 1, 1, '#ffffff');
+  } else if (opts.status === 'confirm') {
+    px(ctx2d, x + 7, cy - 5, 7, 7, '#facc15');
+    px(ctx2d, x + 8, cy - 5, 5, 1, '#fef08a');
+    px(ctx2d, x + 9, cy - 4, 3, 1, '#1a1608');
+    px(ctx2d, x + 11, cy - 3, 1, 1, '#1a1608');
+    px(ctx2d, x + 10, cy - 2, 1, 1, '#1a1608');
+    px(ctx2d, x + 10, cy + 0, 1, 1, '#1a1608');
+  } else if (opts.raiseHand || opts.status === 'done') {
+    drawGreenDoneBubble(ctx2d, x + 7, cy - 5);
+  } else if (opts.status === 'running') {
+    const on = Math.floor(f / 22) % 2 === 0;
+    px(ctx2d, x + 8, cy - 1, 2, 2, on ? '#34d399' : '#1b7a58');
+  }
+}
+
+function drawStandingQuickQa(
+  ctx2d: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  f: number,
+  isSelected: boolean,
+  isHover: boolean,
+  qaStatus: 'running' | 'done' | 'error'
+): void {
+  if (isSelected || isHover) {
+    px(ctx2d, x - 2, y - 6, 12, 24, 'rgba(56, 189, 248, 0.2)');
+    ctx2d.strokeStyle = '#38bdf8';
+    ctx2d.lineWidth = 0.75;
+    ctx2d.strokeRect(x - 1.5, y - 5.5, 11, 23);
+  }
+  px(ctx2d, x + 1, y + 15, 6, 2, 'rgba(0,0,0,0.4)');
+  px(ctx2d, x + 1, y + 12, 2, 4, '#334155');
+  px(ctx2d, x + 5, y + 12, 2, 4, '#334155');
+  px(ctx2d, x + 1, y + 7, 6, 5, '#cbd5e1');
+  px(ctx2d, x + 2, y + 8, 4, 2, '#38bdf8');
+  px(ctx2d, x, y + 8, 1, 3, '#f3c6a5');
+  px(ctx2d, x + 7, y + 8, 1, 3, '#f3c6a5');
+  px(ctx2d, x + 1, y + 2, 6, 5, '#f3c6a5');
+  px(ctx2d, x + 1, y + 1, 6, 2, '#1e293b');
+  px(ctx2d, x + 2, y + 4, 1, 1, '#0f172a');
+  if (qaStatus === 'done') {
+    px(ctx2d, x + 1, y - 6, 7, 7, '#10b981');
+    px(ctx2d, x + 2, y - 3, 1, 1, '#ffffff');
+    px(ctx2d, x + 3, y - 2, 1, 1, '#ffffff');
+    px(ctx2d, x + 4, y - 3, 1, 1, '#ffffff');
+    px(ctx2d, x + 5, y - 4, 1, 1, '#ffffff');
+    px(ctx2d, x + 6, y - 5, 1, 1, '#ffffff');
+  } else if (qaStatus === 'error') {
+    px(ctx2d, x + 1, y - 6, 7, 7, '#ef4444');
+    px(ctx2d, x + 4, y - 5, 1, 3, '#ffffff');
+    px(ctx2d, x + 4, y - 1, 1, 1, '#ffffff');
+  } else {
+    px(ctx2d, x - 1, y - 4, 8, 4, '#e0f2fe');
+    const d = Math.floor(f / 26) % 3;
+    px(ctx2d, x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
+    px(ctx2d, x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
+    px(ctx2d, x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
+  }
+}
+
 interface Hitbox {
   readonly type: 'leader' | 'qa' | 'task' | 'pod';
   readonly id: string;
@@ -51,6 +362,245 @@ interface HoverState {
   readonly hit: Hitbox;
   readonly clientX: number;
   readonly clientY: number;
+}
+
+interface PreparedLeaderGroup {
+  readonly leader: PmLeader;
+  readonly idx: number;
+  readonly lay: BentoLayoutRaw;
+  readonly sortedTasks: readonly OfficeTask[];
+  readonly hasError: boolean;
+  readonly hasConfirm: boolean;
+  readonly hasDone: boolean;
+  readonly hasRunning: boolean;
+  readonly leaderStatus: 'error' | 'confirm' | 'done' | 'running' | 'idle';
+  readonly hasQuickQa: boolean;
+}
+
+interface LayoutCache {
+  readonly leaders: readonly PmLeader[];
+  readonly tasks: readonly OfficeTask[];
+  readonly pixelScale: number;
+  readonly clientW: number;
+  readonly clientH: number;
+  readonly dpr: number;
+  readonly mapW: number;
+  readonly mapH: number;
+  readonly targetCssW: number;
+  readonly targetCssH: number;
+  readonly targetBufW: number;
+  readonly targetBufH: number;
+  readonly nextStyleW: string;
+  readonly nextStyleH: string;
+  readonly groups: readonly PreparedLeaderGroup[];
+  readonly hitboxes: readonly Hitbox[];
+}
+
+interface StaticBgCache {
+  readonly canvas: HTMLCanvasElement;
+  readonly bufW: number;
+  readonly bufH: number;
+  readonly scale: number;
+  readonly dpr: number;
+}
+
+function buildLayoutCache(
+  leaders: readonly PmLeader[],
+  tasks: readonly OfficeTask[],
+  scale: number,
+  clientW: number,
+  clientH: number,
+  dpr: number
+): LayoutCache {
+  const minContentLogicalW = PAD_X * 2 + POD_W;
+  const minContentCssW = Math.ceil(minContentLogicalW * scale);
+  const needsHScroll = clientW < minContentCssW;
+  const targetCssW = needsHScroll ? minContentCssW : clientW;
+  const logicalW = targetCssW / scale;
+
+  const gridCols = Math.max(1, Math.floor((logicalW - PAD_X * 2 + POD_GAP_X) / (POD_W + POD_GAP_X)));
+  const gridW = gridCols * POD_W + (gridCols - 1) * POD_GAP_X;
+  const gridStartX = Math.max(PAD_X, Math.floor((logicalW - gridW) / 2));
+
+  const bento = computeBentoPodLayoutsCore(leaders, tasks, {
+    podW: POD_W,
+    podH: POD_H,
+    gapX: POD_GAP_X,
+    gapY: POD_GAP_Y,
+    padTop: PAD_TOP,
+    gridStartX,
+    gridCols
+  });
+
+  const contentLogicalH =
+    PAD_TOP + bento.totalRows * POD_H + Math.max(0, bento.totalRows - 1) * POD_GAP_Y + 48;
+  const contentCssH = Math.ceil(contentLogicalH * scale);
+  const needsVScroll = contentCssH > clientH;
+  const targetCssH = needsVScroll ? contentCssH : clientH;
+
+  const mapW = logicalW;
+  const mapH = targetCssH / scale;
+  const targetBufW = Math.max(1, Math.round(targetCssW * dpr));
+  const targetBufH = Math.max(1, Math.round(targetCssH * dpr));
+  const nextStyleW = needsHScroll ? `${targetCssW}px` : '100%';
+  const nextStyleH = needsVScroll ? `${targetCssH}px` : '100%';
+
+  const layMap = new Map<string, BentoLayoutRaw>();
+  for (const lay of bento.layouts) {
+    layMap.set(lay.leaderId, lay);
+  }
+
+  const tasksByPm = new Map<string, OfficeTask[]>();
+  for (const t of tasks) {
+    const bucket = tasksByPm.get(t.pmId);
+    if (bucket) {
+      bucket.push(t);
+    } else {
+      tasksByPm.set(t.pmId, [t]);
+    }
+  }
+
+  const groups: PreparedLeaderGroup[] = [];
+  const hitboxes: Hitbox[] = [];
+
+  leaders.forEach((leader, idx) => {
+    const lay = layMap.get(leader.id);
+    if (!lay) return;
+    const { x: bx, y: by, w: bw, h: bh, colSpan, desksPerRow, deskRows } = lay;
+    const pmTasks = tasksByPm.get(leader.id) ?? [];
+    const sortedTasks = [...pmTasks].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
+
+    let hasError = false;
+    let hasConfirm = false;
+    let hasDone = false;
+    let hasRunning = false;
+    for (const t of pmTasks) {
+      if (t.status === 'error') hasError = true;
+      else if (t.status === 'confirm') hasConfirm = true;
+      else if (t.status === 'done') hasDone = true;
+      else if (t.status === 'running') hasRunning = true;
+    }
+
+    const leaderStatus: PreparedLeaderGroup['leaderStatus'] = hasError
+      ? 'error'
+      : hasConfirm
+        ? 'confirm'
+        : hasDone
+          ? 'done'
+          : hasRunning
+            ? 'running'
+            : 'idle';
+    const hasQuickQa = Boolean(leader.quickQa);
+
+    groups.push({
+      leader,
+      idx,
+      lay,
+      sortedTasks,
+      hasError,
+      hasConfirm,
+      hasDone,
+      hasRunning,
+      leaderStatus,
+      hasQuickQa
+    });
+
+    const lx = bx + 6;
+    const ly = by + 19;
+    if (hasQuickQa) {
+      hitboxes.push({
+        type: 'leader',
+        id: leader.id,
+        pmId: leader.id,
+        x: bx + 2,
+        y: by + 2,
+        w: 26,
+        h: Math.min(bh - 4, 54)
+      });
+      hitboxes.push({
+        type: 'qa',
+        id: leader.id,
+        pmId: leader.id,
+        x: lx + 22,
+        y: ly - 4,
+        w: 15,
+        h: 32
+      });
+    } else {
+      hitboxes.push({
+        type: 'leader',
+        id: leader.id,
+        pmId: leader.id,
+        x: bx + 2,
+        y: by + 2,
+        w: 44,
+        h: Math.min(bh - 4, 54)
+      });
+    }
+
+    const totalDesks = desksPerRow * deskRows;
+    const stepX = colSpan === 2 ? 27 : 26;
+    const rowStrideY = 62;
+    for (let sIdx = 0; sIdx < totalDesks; sIdx++) {
+      const task = sortedTasks[sIdx];
+      if (!task) continue;
+      const rIdx = Math.floor(sIdx / desksPerRow);
+      const cIdx = sIdx % desksPerRow;
+      const dx = bx + 52 + cIdx * stepX;
+      const dy = by + 20 + rIdx * rowStrideY;
+      hitboxes.push({
+        type: 'task',
+        id: task.id,
+        pmId: leader.id,
+        x: dx - 2,
+        y: dy - 5,
+        w: 22,
+        h: 32
+      });
+    }
+
+    hitboxes.push({ type: 'pod', id: leader.id, pmId: leader.id, x: bx, y: by, w: bw, h: bh });
+  });
+
+  return {
+    leaders,
+    tasks,
+    pixelScale: scale,
+    clientW,
+    clientH,
+    dpr,
+    mapW,
+    mapH,
+    targetCssW,
+    targetCssH,
+    targetBufW,
+    targetBufH,
+    nextStyleW,
+    nextStyleH,
+    groups,
+    hitboxes
+  };
+}
+
+function createStaticBgCache(
+  bufW: number,
+  bufH: number,
+  mapW: number,
+  mapH: number,
+  scale: number,
+  dpr: number
+): StaticBgCache | null {
+  if (typeof document === 'undefined') return null;
+  const offscreen = document.createElement('canvas');
+  offscreen.width = bufW;
+  offscreen.height = bufH;
+  const offCtx = offscreen.getContext('2d');
+  if (!offCtx) return null;
+  offCtx.imageSmoothingEnabled = false;
+  offCtx.scale(scale * dpr, scale * dpr);
+  drawWoodFloor(offCtx, mapW, mapH);
+  drawBackWallStatic(offCtx, mapW);
+  return { canvas: offscreen, bufW, bufH, scale, dpr };
 }
 
 export interface PixelStudioCanvasProps {
@@ -72,11 +622,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
   return function PixelStudioCanvas(props: PixelStudioCanvasProps): ReactElementLike {
     const scrollRef = React.useRef<HTMLDivElement>(null);
     const canvasRef = React.useRef<HTMLCanvasElement>(null);
-    const hitboxesRef = React.useRef<Hitbox[]>([]);
+    const hitboxesRef = React.useRef<readonly Hitbox[]>([]);
     const hoveredRef = React.useRef<Hitbox | null>(null);
     const mapSizeRef = React.useRef<{ w: number; h: number }>({ w: 480, h: 320 });
-    const layoutsRef = React.useRef<Map<string, BentoLayoutRaw>>(new Map());
-    const tickRef = React.useRef<number>(0);
+    const requestRedrawRef = React.useRef<(() => void) | null>(null);
 
     const [hoverState, setHoverState] = React.useState<HoverState | null>(null);
 
@@ -85,397 +634,197 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const hasLeaders = props.leaders.length > 0;
 
     React.useEffect(() => {
-      if (!hasLeaders) return;
-      let rafId = 0;
+      if (!hasLeaders) {
+        requestRedrawRef.current = null;
+        return;
+      }
 
-      const render = () => {
+      let disposed = false;
+      let rafId = 0;
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      let isIntersecting = true;
+      let lastDrawAt = 0;
+      const startTimeMs = getNowMs();
+
+      let layoutCache: LayoutCache | null = null;
+      let bgCache: StaticBgCache | null = null;
+      let observedScroller: HTMLDivElement | null = null;
+      let resizeObserver: ResizeObserver | null = null;
+      let intersectionObserver: IntersectionObserver | null = null;
+
+      const syncObservedScroller = () => {
+        const nextScroller = scrollRef.current;
+        if (nextScroller === observedScroller) return;
+        if (observedScroller) {
+          resizeObserver?.unobserve(observedScroller);
+          intersectionObserver?.unobserve(observedScroller);
+        }
+        observedScroller = nextScroller;
+        isIntersecting = true;
+        if (nextScroller) {
+          resizeObserver?.observe(nextScroller);
+          intersectionObserver?.observe(nextScroller);
+        }
+      };
+
+      const isVisible = () =>
+        !disposed &&
+        isIntersecting &&
+        (typeof document === 'undefined' || !document.hidden);
+
+      const cancelScheduled = () => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      };
+
+      const scheduleNextTick = (delayMs?: number) => {
+        if (!isVisible() || rafId !== 0 || timerId !== null) return;
+        const waitMs =
+          delayMs ?? Math.max(16, ANIMATION_FRAME_INTERVAL_MS - (getNowMs() - lastDrawAt));
+        timerId = setTimeout(() => {
+          timerId = null;
+          if (!isVisible() || rafId !== 0) return;
+          rafId = requestAnimationFrame(renderFrame);
+        }, waitMs);
+      };
+
+      const requestImmediateDraw = () => {
+        syncObservedScroller();
+        if (!isVisible()) return;
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        if (rafId === 0) {
+          rafId = requestAnimationFrame(renderFrame);
+        }
+      };
+
+      const renderFrame = () => {
+        rafId = 0;
+        syncObservedScroller();
+        if (!isVisible()) return;
+
         const canvas = canvasRef.current;
-        if (!canvas) {
-          rafId = requestAnimationFrame(render);
+        const scroller = scrollRef.current;
+        if (!canvas || !scroller) {
+          scheduleNextTick(250);
           return;
         }
+
+        const clientW = scroller.clientWidth;
+        const clientH = scroller.clientHeight;
+        if (clientW <= 0 || clientH <= 0) {
+          if (typeof ResizeObserver === 'undefined') {
+            scheduleNextTick(400);
+          }
+          return;
+        }
+
         const ctx2d = canvas.getContext('2d');
         if (!ctx2d) return;
 
-        const px = (x: number, y: number, w: number, hgt: number, color: string) => {
-          ctx2d.fillStyle = color;
-          ctx2d.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(hgt));
-        };
-
-        const drawWoodFloor = (mapW: number, mapH: number) => {
-        const fullW = Math.ceil(mapW) + 2;
-        px(0, WALL_H, fullW, mapH - WALL_H + 2, '#241e22');
-        const plankColors = ['#262024', '#231d21', '#282226', '#251f23'];
-        for (let y = WALL_H; y < mapH + 6; y += 6) {
-          const r = Math.floor((y - WALL_H) / 6);
-          px(0, y, fullW, 5, plankColors[r % plankColors.length]!);
-          px(0, y + 5, fullW, 1, '#1c171b');
-          const offset = (r % 3) * 18;
-          for (let x = offset; x < fullW; x += 48) {
-            px(x, y, 1, 5, '#1c171b');
-            px(x + 1, y, 1, 5, 'rgba(255,235,215,0.025)');
-          }
-        }
-      };
-
-      const drawBackWall = (mapW: number, f: number) => {
-        const fullW = Math.ceil(mapW) + 2;
-        px(0, 0, fullW, WALL_H - 2, '#2a2634');
-        px(0, WALL_H - 4, fullW, 4, '#38303b');
-        px(0, WALL_H - 1, fullW, 1, '#1a151b');
-
-        const usableW = Math.max(0, mapW - 58);
-        let b = 0;
-        for (let wx = 12; wx + 44 < usableW; wx += 58) {
-          if (b === 2 && usableW > 190) {
-            px(wx, 6, 36, 15, '#4a3a35');
-            px(wx + 2, 8, 32, 11, '#e2e8f0');
-            px(wx + 5, 10, 10, 2, '#5b8def');
-            px(wx + 5, 14, 14, 2, '#34d399');
-            px(wx + 21, 10, 8, 2, '#f59e0b');
-            px(wx + 21, 14, 10, 2, '#a78bfa');
-          } else {
-            px(wx, 5, 36, 16, '#3f3848');
-            px(wx + 2, 7, 32, 12, '#121a2e');
-            px(wx + 17, 7, 2, 12, '#3f3848');
-            px(wx + 6, 10, 1, 1, '#fef08a');
-            px(wx + 27, 9, 1, 1, '#93c5fd');
-            px(wx + 4, 14, 6, 5, '#1a2642');
-            px(wx + 11, 13, 5, 6, '#223052');
-            px(wx + 21, 14, 6, 5, '#19243d');
-            px(wx + 28, 12, 5, 7, '#202e4d');
-            px(wx + 13, 15, 1, 1, '#fbbf24');
-            px(wx + 24, 16, 1, 1, '#60a5fa');
-            px(wx + 2, WALL_H, 32, 5, 'rgba(147, 197, 253, 0.035)');
-          }
-          const lx = wx + 44;
-          if (lx + 6 < usableW) {
-            px(lx, 10, 4, 5, '#fbbf24');
-            px(lx + 1, 11, 2, 3, '#fef3c7');
-            px(lx - 4, 7, 12, 13, 'rgba(251, 191, 36, 0.06)');
-          }
-          b++;
-        }
-
-        if (mapW >= 95) {
-          const cx = mapW - 54;
-          px(cx, 16, 24, 13, '#4b3832');
-          px(cx, 16, 24, 2, '#694e45');
-          px(cx + 3, 10, 8, 7, '#3c4358');
-          px(cx + 5, 12, 4, 3, '#171a24');
-          px(cx + 8, 11, 2, 1, Math.floor(f / 30) % 2 ? '#34d399' : '#065f46');
-          px(cx + 15, 13, 4, 3, '#f8fafc');
-
-          const sx = mapW - 24;
-          px(sx, 6, 18, 23, '#24293a');
-          px(sx + 2, 8, 14, 19, '#141724');
-          for (let r = 0; r < 5; r++) {
-            px(sx + 4, 10 + r * 3.5, 10, 2, '#282f46');
-            const on = (Math.floor(f / 20) + r) % 3 !== 0;
-            px(sx + 12, 10 + r * 3.5, 2, 2, on ? '#34d399' : '#18362f');
-          }
-        }
-      };
-
-      const drawSubagentPapers = (x: number, y: number, count: number) => {
-        const stacks = Math.min(3, count);
-        for (let i = 0; i < stacks; i++) {
-          const sy = y - i * 2;
-          px(x, sy, 5, 3, '#cbd5e1');
-          px(x + 1, sy, 4, 2, '#f8fafc');
-          px(x + 1, sy + 1, 3, 1, i % 2 === 0 ? '#5b8def' : '#34d399');
-        }
-      };
-
-      const drawMiniMonitor = (x: number, y: number, status: string, accent: string, f: number) => {
-        px(x + 3, y + 6, 3, 1, '#42475e');
-        px(x, y, 9, 6, '#2e3347');
-        px(
-          x + 1,
-          y + 1,
-          7,
-          4,
-          status === 'empty'
-            ? '#161924'
-            : status === 'error'
-              ? '#2c1217'
-              : status === 'done'
-                ? '#0c261d'
-                : '#0f1629'
-        );
-        if (status === 'running') {
-          const s = Math.floor(f / 16) % 3;
-          px(x + 2, y + 2, 3 + s, 1, accent);
-          px(x + 2, y + 4, 5 - (s % 2), 1, '#34d399');
-        } else if (status === 'confirm') {
-          px(x + 2, y + 2, 5, 1, '#facc15');
-          px(x + 2, y + 4, 4, 1, '#a16207');
-        } else if (status === 'error') {
-          px(x + 2, y + 2, 5, 1, '#f87171');
-          px(x + 2, y + 4, 5, 1, '#ef4444');
-        } else if (status === 'done') {
-          px(x + 2, y + 2, 5, 1, '#34d399');
-          px(x + 2, y + 4, 3, 1, '#6ee7b7');
-        } else if (status === 'idle') {
-          px(x + 2, y + 3, 4, 1, '#3f475c');
-        }
-      };
-
-      const drawGreenDoneBubble = (bx: number, by: number) => {
-        px(bx, by, 7, 7, '#16a34a');
-        px(bx + 1, by, 5, 1, '#4ade80');
-        px(bx + 1, by + 4, 1, 1, '#ffffff');
-        px(bx + 2, by + 5, 1, 1, '#ffffff');
-        px(bx + 3, by + 4, 1, 1, '#ffffff');
-        px(bx + 4, by + 3, 1, 1, '#ffffff');
-        px(bx + 5, by + 2, 1, 1, '#ffffff');
-      };
-
-      const drawDeskSurface = (dx: number, dy: number, task: OfficeTask | undefined) => {
-        if (!task) {
-          px(dx, dy + 13, 18, 7, '#3a3442');
-          px(dx, dy + 13, 18, 2, '#4e4659');
-          return;
-        }
-        if (task.worktree) {
-          const pal = getWorktreePalette(task.worktree.branch);
-          px(dx, dy + 13, 18, 7, pal.body);
-          px(dx, dy + 13, 18, 2, pal.top);
-          px(dx + 1, dy + 19, 16, 1, pal.badge);
-          px(dx + 14, dy + 15, 1, 3, pal.badge);
-          px(dx + 16, dy + 15, 1, 2, pal.badge);
-          px(dx + 15, dy + 17, 1, 1, pal.badge);
-        } else {
-          px(dx, dy + 13, 18, 7, '#523f2e');
-          px(dx, dy + 13, 18, 2, '#735a43');
-          px(dx + 1, dy + 19, 16, 1, '#9c7c5c');
-          px(dx + 1, dy + 15, 4, 3, '#efe6d5');
-          px(dx + 2, dy + 16, 2, 1, '#9c7c5c');
-        }
-      };
-
-      const drawSeatedChar = (
-        x: number,
-        y: number,
-        opts: {
-          isLeader: boolean;
-          skin: string;
-          hair: string;
-          shirt: string;
-          accent: string;
-          status: string;
-          isWorking: boolean;
-          raiseHand: boolean;
-        },
-        f: number
-      ) => {
-        const bob = opts.isWorking ? Math.floor(f / 12) % 2 : 0;
-        const cy = y + bob;
-        px(x - 1, y + 5, 9, 6, '#2a2d3d');
-        px(x, cy + 7, 7, 5, opts.shirt);
-        px(x + 1, cy + 7, 5, 1, opts.accent);
-
-        if (opts.raiseHand) {
-          px(x - 1, cy + 8, 1, 3, opts.skin);
-          px(x + 7, cy + 3, 1, 5, opts.shirt);
-          px(x + 7, cy + 1, 2, 2, opts.skin);
-        } else if (opts.isWorking) {
-          const a = Math.floor(f / 10) % 2;
-          px(x - 1, cy + 8 + a, 1, 2, opts.skin);
-          px(x + 7, cy + 9 - a, 1, 2, opts.skin);
-        } else {
-          px(x - 1, cy + 9, 1, 2, opts.skin);
-          px(x + 7, cy + 9, 1, 2, opts.skin);
-        }
-
-        px(x + 1, cy + 2, 5, 5, opts.skin);
-        px(x, cy + 1, 7, 2, opts.hair);
-        const blink = f % 340 > 334;
-        px(x + 2, cy + (blink ? 5 : 4), 1, 1, '#12131d');
-        px(x + 4, cy + (blink ? 5 : 4), 1, 1, '#12131d');
-
-        if (opts.isLeader) {
-          px(x + 1, cy - 1, 5, 1, '#facc15');
-          px(x + 1, cy - 2, 1, 1, '#fef08a');
-          px(x + 3, cy - 2, 1, 1, '#fef08a');
-          px(x + 5, cy - 2, 1, 1, '#fef08a');
-        } else {
-          px(x, cy + 3, 1, 2, opts.accent);
-          px(x + 6, cy + 3, 1, 2, opts.accent);
-        }
-
-        if (opts.status === 'error') {
-          px(x + 7, cy - 5, 7, 7, '#dc2626');
-          px(x + 8, cy - 5, 5, 1, '#f87171');
-          px(x + 10, cy - 4, 1, 3, '#ffffff');
-          px(x + 10, cy + 0, 1, 1, '#ffffff');
-        } else if (opts.status === 'confirm') {
-          px(x + 7, cy - 5, 7, 7, '#facc15');
-          px(x + 8, cy - 5, 5, 1, '#fef08a');
-          px(x + 9, cy - 4, 3, 1, '#1a1608');
-          px(x + 11, cy - 3, 1, 1, '#1a1608');
-          px(x + 10, cy - 2, 1, 1, '#1a1608');
-          px(x + 10, cy + 0, 1, 1, '#1a1608');
-        } else if (opts.raiseHand || opts.status === 'done') {
-          drawGreenDoneBubble(x + 7, cy - 5);
-        } else if (opts.status === 'running') {
-          const on = Math.floor(f / 22) % 2 === 0;
-          px(x + 8, cy - 1, 2, 2, on ? '#34d399' : '#1b7a58');
-        }
-      };
-
-      const drawStandingQuickQa = (
-        x: number,
-        y: number,
-        f: number,
-        isSelected: boolean,
-        isHover: boolean,
-        qaStatus: 'running' | 'done' | 'error'
-      ) => {
-        if (isSelected || isHover) {
-          px(x - 2, y - 6, 12, 24, 'rgba(56, 189, 248, 0.2)');
-          ctx2d.strokeStyle = '#38bdf8';
-          ctx2d.lineWidth = 0.75;
-          ctx2d.strokeRect(x - 1.5, y - 5.5, 11, 23);
-        }
-        px(x + 1, y + 15, 6, 2, 'rgba(0,0,0,0.4)');
-        px(x + 1, y + 12, 2, 4, '#334155');
-        px(x + 5, y + 12, 2, 4, '#334155');
-        px(x + 1, y + 7, 6, 5, '#cbd5e1');
-        px(x + 2, y + 8, 4, 2, '#38bdf8');
-        px(x, y + 8, 1, 3, '#f3c6a5');
-        px(x + 7, y + 8, 1, 3, '#f3c6a5');
-        px(x + 1, y + 2, 6, 5, '#f3c6a5');
-        px(x + 1, y + 1, 6, 2, '#1e293b');
-        px(x + 2, y + 4, 1, 1, '#0f172a');
-        if (qaStatus === 'done') {
-          px(x + 1, y - 6, 7, 7, '#10b981');
-          px(x + 2, y - 3, 1, 1, '#ffffff');
-          px(x + 3, y - 2, 1, 1, '#ffffff');
-          px(x + 4, y - 3, 1, 1, '#ffffff');
-          px(x + 5, y - 4, 1, 1, '#ffffff');
-          px(x + 6, y - 5, 1, 1, '#ffffff');
-        } else if (qaStatus === 'error') {
-          px(x + 1, y - 6, 7, 7, '#ef4444');
-          px(x + 4, y - 5, 1, 3, '#ffffff');
-          px(x + 4, y - 1, 1, 1, '#ffffff');
-        } else {
-          px(x - 1, y - 4, 8, 4, '#e0f2fe');
-          const d = Math.floor(f / 26) % 3;
-          px(x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
-          px(x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
-          px(x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
-        }
-      };
-
-        tickRef.current += 1;
-        const f = tickRef.current;
+        const now = getNowMs();
+        lastDrawAt = now;
+        const f = Math.floor((now - startTimeMs) / LEGACY_TICK_MS);
         const cur = propsRef.current;
         const scale = cur.pixelScale;
-        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        const dpr = Math.min(MAX_CANVAS_DPR, Math.max(1, rawDpr));
 
-        const scroller = scrollRef.current;
-        const clientW = scroller?.clientWidth ?? 0;
-        const clientH = scroller?.clientHeight ?? 0;
-        if (clientW <= 0 || clientH <= 0) {
-          rafId = requestAnimationFrame(render);
-          return;
+        if (
+          !layoutCache ||
+          layoutCache.leaders !== cur.leaders ||
+          layoutCache.tasks !== cur.tasks ||
+          layoutCache.pixelScale !== scale ||
+          layoutCache.clientW !== clientW ||
+          layoutCache.clientH !== clientH ||
+          layoutCache.dpr !== dpr
+        ) {
+          layoutCache = buildLayoutCache(cur.leaders, cur.tasks, scale, clientW, clientH, dpr);
+          mapSizeRef.current = { w: layoutCache.mapW, h: layoutCache.mapH };
+          hitboxesRef.current = layoutCache.hitboxes;
         }
 
-        const minContentLogicalW = PAD_X * 2 + POD_W;
-        const minContentCssW = Math.ceil(minContentLogicalW * scale);
-        const needsHScroll = clientW < minContentCssW;
-        const targetCssW = needsHScroll ? minContentCssW : clientW;
-        const logicalW = targetCssW / scale;
-
-        const gridCols = Math.max(1, Math.floor((logicalW - PAD_X * 2 + POD_GAP_X) / (POD_W + POD_GAP_X)));
-        const gridW = gridCols * POD_W + (gridCols - 1) * POD_GAP_X;
-        const gridStartX = Math.max(PAD_X, Math.floor((logicalW - gridW) / 2));
-
-        const bento = computeBentoPodLayoutsCore(cur.leaders, cur.tasks, {
-          podW: POD_W,
-          podH: POD_H,
-          gapX: POD_GAP_X,
-          gapY: POD_GAP_Y,
-          padTop: PAD_TOP,
-          gridStartX,
-          gridCols
-        });
-
-        const contentLogicalH =
-          PAD_TOP + bento.totalRows * POD_H + Math.max(0, bento.totalRows - 1) * POD_GAP_Y + 48;
-        const contentCssH = Math.ceil(contentLogicalH * scale);
-        const needsVScroll = contentCssH > clientH;
-        const targetCssH = needsVScroll ? contentCssH : clientH;
-
-        const mapW = logicalW;
-        const mapH = targetCssH / scale;
-        mapSizeRef.current = { w: mapW, h: mapH };
-
-        const targetBufW = Math.max(1, Math.round(targetCssW * dpr));
-        const targetBufH = Math.max(1, Math.round(targetCssH * dpr));
-        const nextStyleW = needsHScroll ? `${targetCssW}px` : '100%';
-        const nextStyleH = needsVScroll ? `${targetCssH}px` : '100%';
-
-        if (canvas.style.width !== nextStyleW) {
-          canvas.style.width = nextStyleW;
+        const lay = layoutCache;
+        if (canvas.style.width !== lay.nextStyleW) {
+          canvas.style.width = lay.nextStyleW;
         }
-        if (canvas.style.height !== nextStyleH) {
-          canvas.style.height = nextStyleH;
+        if (canvas.style.height !== lay.nextStyleH) {
+          canvas.style.height = lay.nextStyleH;
         }
-        if (canvas.width !== targetBufW || canvas.height !== targetBufH) {
-          canvas.width = targetBufW;
-          canvas.height = targetBufH;
+        if (canvas.width !== lay.targetBufW || canvas.height !== lay.targetBufH) {
+          canvas.width = lay.targetBufW;
+          canvas.height = lay.targetBufH;
         }
 
-        const layMap = new Map<string, BentoLayoutRaw>();
-        for (const lay of bento.layouts) {
-          layMap.set(lay.leaderId, lay);
+        if (
+          !bgCache ||
+          bgCache.bufW !== lay.targetBufW ||
+          bgCache.bufH !== lay.targetBufH ||
+          bgCache.scale !== scale ||
+          bgCache.dpr !== dpr
+        ) {
+          if (bgCache) {
+            bgCache.canvas.width = 0;
+            bgCache.canvas.height = 0;
+          }
+          bgCache = createStaticBgCache(
+            lay.targetBufW,
+            lay.targetBufH,
+            lay.mapW,
+            lay.mapH,
+            scale,
+            dpr
+          );
         }
-        layoutsRef.current = layMap;
-
-        const nextHitboxes: Hitbox[] = [];
 
         ctx2d.save();
+        ctx2d.setTransform(1, 0, 0, 1, 0, 0);
         ctx2d.imageSmoothingEnabled = false;
-        ctx2d.scale(scale * dpr, scale * dpr);
+        if (bgCache) {
+          ctx2d.drawImage(bgCache.canvas, 0, 0);
+          ctx2d.scale(scale * dpr, scale * dpr);
+        } else {
+          ctx2d.scale(scale * dpr, scale * dpr);
+          drawWoodFloor(ctx2d, lay.mapW, lay.mapH);
+          drawBackWallStatic(ctx2d, lay.mapW);
+        }
 
-        drawWoodFloor(mapW, mapH);
-        drawBackWall(mapW, f);
+        drawBackWallAnimatedLeds(ctx2d, lay.mapW, f);
 
         const hovered = hoveredRef.current;
 
-        cur.leaders.forEach((leader, idx) => {
-          const lay = layMap.get(leader.id);
-          if (!lay) return;
-          const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows } = lay;
-          const pmTasks = cur.tasks.filter((t) => t.pmId === leader.id);
-          const sortedTasks = [...pmTasks].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
+        for (const group of lay.groups) {
+          const {
+            leader,
+            idx,
+            lay: podLay,
+            sortedTasks,
+            hasError,
+            hasConfirm,
+            hasDone,
+            hasRunning,
+            leaderStatus,
+            hasQuickQa
+          } = group;
+          const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows } = podLay;
           const totalDesks = desksPerRow * deskRows;
-
-          const hasError = pmTasks.some((t) => t.status === 'error');
-          const hasConfirm = pmTasks.some((t) => t.status === 'confirm');
-          const hasDone = pmTasks.some((t) => t.status === 'done');
-          const hasRunning = pmTasks.some((t) => t.status === 'running');
-          const leaderStatus = hasError
-            ? 'error'
-            : hasConfirm
-              ? 'confirm'
-              : hasDone
-                ? 'done'
-                : hasRunning
-                  ? 'running'
-                  : 'idle';
 
           const isPodSelected = cur.activeTarget?.pmId === leader.id;
           const isPodHovered = hovered?.type === 'pod' && hovered.id === leader.id;
-          const hasQuickQa = Boolean(leader.quickQa);
 
-          px(bx, by, bw, bh, isPodSelected ? '#211f2c' : isPodHovered ? '#1f1d29' : '#1c1a24');
-          px(bx, by, bw, 2, isPodSelected || isPodHovered ? leader.accent : '#463a39');
-          px(bx, by + 2, 1, bh - 2, '#352c2e');
-          px(bx + bw - 1, by + 2, 1, bh - 2, '#352c2e');
-          px(bx, by + bh - 1, bw, 1, '#2b242a');
+          px(ctx2d, bx, by, bw, bh, isPodSelected ? '#211f2c' : isPodHovered ? '#1f1d29' : '#1c1a24');
+          px(ctx2d, bx, by, bw, 2, isPodSelected || isPodHovered ? leader.accent : '#463a39');
+          px(ctx2d, bx, by + 2, 1, bh - 2, '#352c2e');
+          px(ctx2d, bx + bw - 1, by + 2, 1, bh - 2, '#352c2e');
+          px(ctx2d, bx, by + bh - 1, bw, 1, '#2b242a');
 
           if (isPodSelected) {
             ctx2d.strokeStyle = leader.accent;
@@ -505,7 +854,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? '#5b8def'
                   : '#64748b';
           ctx2d.font = 'bold 5px monospace';
-          ctx2d.fillText(`${pmTasks.length}`, bx + bw - (pmTasks.length >= 10 ? 14 : 10), by + 9.5);
+          ctx2d.fillText(`${sortedTasks.length}`, bx + bw - (sortedTasks.length >= 10 ? 14 : 10), by + 9.5);
 
           const lx = bx + 6;
           const ly = by + 19;
@@ -513,15 +862,16 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           const qaSel = hasQuickQa && cur.activeTarget?.type === 'qa' && cur.activeTarget.pmId === leader.id;
           const qaHover = hasQuickQa && hovered?.type === 'qa' && hovered.id === leader.id;
           if (lHover || (cur.activeTarget?.type === 'leader' && cur.activeTarget.pmId === leader.id)) {
-            px(lx - 2, ly - 5, hasQuickQa ? 24 : 38, 35, `${leader.accent}1e`);
+            px(ctx2d, lx - 2, ly - 5, hasQuickQa ? 24 : 38, 35, `${leader.accent}1e`);
           }
 
-          px(lx, ly + 14, 21, 8, '#574138');
-          px(lx, ly + 14, 21, 2, '#73574b');
-          px(lx, ly + 22, 2, 3, '#3b2c26');
-          px(lx + 19, ly + 22, 2, 3, '#3b2c26');
+          px(ctx2d, lx, ly + 14, 21, 8, '#574138');
+          px(ctx2d, lx, ly + 14, 21, 2, '#73574b');
+          px(ctx2d, lx, ly + 22, 2, 3, '#3b2c26');
+          px(ctx2d, lx + 19, ly + 22, 2, 3, '#3b2c26');
 
           drawSeatedChar(
+            ctx2d,
             lx + 7,
             ly + 2,
             {
@@ -536,10 +886,11 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             },
             f + idx * 31
           );
-          drawMiniMonitor(lx + 2, ly + 12, leaderStatus, leader.accent, f + idx * 13);
+          drawMiniMonitor(ctx2d, lx + 2, ly + 12, leaderStatus, leader.accent, f + idx * 13);
 
           if (hasQuickQa) {
             drawStandingQuickQa(
+              ctx2d,
               lx + 24,
               ly + 8,
               f + idx * 19,
@@ -547,53 +898,26 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               qaHover,
               leader.quickQa?.status ?? 'done'
             );
-            nextHitboxes.push({
-              type: 'leader',
-              id: leader.id,
-              pmId: leader.id,
-              x: bx + 2,
-              y: by + 2,
-              w: 26,
-              h: Math.min(bh - 4, 54)
-            });
-            nextHitboxes.push({
-              type: 'qa',
-              id: leader.id,
-              pmId: leader.id,
-              x: lx + 22,
-              y: ly - 4,
-              w: 15,
-              h: 32
-            });
           } else {
-            px(lx + 25, ly + 20, 7, 4, 'rgba(255,255,255,0.03)');
-            nextHitboxes.push({
-              type: 'leader',
-              id: leader.id,
-              pmId: leader.id,
-              x: bx + 2,
-              y: by + 2,
-              w: 44,
-              h: Math.min(bh - 4, 54)
-            });
+            px(ctx2d, lx + 25, ly + 20, 7, 4, 'rgba(255,255,255,0.03)');
           }
 
           if (rowSpan >= 2) {
             const py = by + POD_H + 14;
-            px(lx + 1, py, 14, 16, '#363042');
-            px(lx + 2, py + 2, 12, 5, '#463e54');
-            px(lx + 6, py + 4, 4, 1, '#94a3b8');
-            px(lx + 2, py + 9, 12, 5, '#463e54');
-            px(lx + 6, py + 11, 4, 1, '#94a3b8');
-            px(lx + 22, py + 9, 7, 7, '#7c4d3a');
-            px(lx + 21, py + 8, 9, 2, '#9a5f48');
-            px(lx + 23, py + 3, 5, 5, '#22c55e');
-            px(lx + 21, py + 5, 3, 3, '#16a34a');
-            px(lx + 27, py + 4, 3, 4, '#4ade80');
+            px(ctx2d, lx + 1, py, 14, 16, '#363042');
+            px(ctx2d, lx + 2, py + 2, 12, 5, '#463e54');
+            px(ctx2d, lx + 6, py + 4, 4, 1, '#94a3b8');
+            px(ctx2d, lx + 2, py + 9, 12, 5, '#463e54');
+            px(ctx2d, lx + 6, py + 11, 4, 1, '#94a3b8');
+            px(ctx2d, lx + 22, py + 9, 7, 7, '#7c4d3a');
+            px(ctx2d, lx + 21, py + 8, 9, 2, '#9a5f48');
+            px(ctx2d, lx + 23, py + 3, 5, 5, '#22c55e');
+            px(ctx2d, lx + 21, py + 5, 3, 3, '#16a34a');
+            px(ctx2d, lx + 27, py + 4, 3, 4, '#4ade80');
           }
 
           for (let dy = by + 14; dy < by + bh - 4; dy += 4) {
-            px(bx + 47, dy, 1, 2, '#342e3d');
+            px(ctx2d, bx + 47, dy, 1, 2, '#342e3d');
           }
 
           const stepX = colSpan === 2 ? 27 : 26;
@@ -616,15 +940,16 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                     : task.status === 'done'
                       ? '#34d399'
                       : leader.accent;
-              px(dx - 2, dy - 5, 22, 32, `${hlColor}26`);
+              px(ctx2d, dx - 2, dy - 5, 22, 32, `${hlColor}26`);
               ctx2d.strokeStyle = hlColor;
               ctx2d.lineWidth = 0.8;
               ctx2d.strokeRect(dx - 1.5, dy - 4.5, 21, 31);
             }
-            drawDeskSurface(dx, dy, task);
+            drawDeskSurface(ctx2d, dx, dy, task);
 
             if (task) {
               drawSeatedChar(
+                ctx2d,
                 dx + 5,
                 dy + 1,
                 {
@@ -639,36 +964,77 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                 },
                 f + sIdx * 17
               );
-              drawMiniMonitor(dx + 4, dy + 11, task.status, leader.accent, f + sIdx * 11);
+              drawMiniMonitor(ctx2d, dx + 4, dy + 11, task.status, leader.accent, f + sIdx * 11);
               if (task.subagents > 0) {
-                drawSubagentPapers(dx + 12, dy + 16, task.subagents);
+                drawSubagentPapers(ctx2d, dx + 12, dy + 16, task.subagents);
               }
-              nextHitboxes.push({
-                type: 'task',
-                id: task.id,
-                pmId: leader.id,
-                x: dx - 2,
-                y: dy - 5,
-                w: 22,
-                h: 32
-              });
             } else {
-              px(dx + 5, dy + 7, 7, 5, '#25222f');
-              drawMiniMonitor(dx + 4, dy + 11, 'empty', leader.accent, f);
+              px(ctx2d, dx + 5, dy + 7, 7, 5, '#25222f');
+              drawMiniMonitor(ctx2d, dx + 4, dy + 11, 'empty', leader.accent, f);
             }
           }
-
-          nextHitboxes.push({ type: 'pod', id: leader.id, pmId: leader.id, x: bx, y: by, w: bw, h: bh });
-        });
+        }
 
         ctx2d.restore();
-        hitboxesRef.current = nextHitboxes;
-        rafId = requestAnimationFrame(render);
+        scheduleNextTick();
       };
 
-      rafId = requestAnimationFrame(render);
-      return () => cancelAnimationFrame(rafId);
+      requestRedrawRef.current = requestImmediateDraw;
+
+      const handleVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          cancelScheduled();
+        } else {
+          requestImmediateDraw();
+        }
+      };
+
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
+
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          requestImmediateDraw();
+        });
+      }
+
+      if (typeof IntersectionObserver !== 'undefined') {
+        intersectionObserver = new IntersectionObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          if (!entry || entry.target !== scrollRef.current) return;
+          isIntersecting = entry.isIntersecting;
+          if (!isIntersecting) {
+            cancelScheduled();
+          } else {
+            requestImmediateDraw();
+          }
+        });
+      }
+
+      syncObservedScroller();
+      requestImmediateDraw();
+
+      return () => {
+        disposed = true;
+        requestRedrawRef.current = null;
+        cancelScheduled();
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+        }
+        resizeObserver?.disconnect();
+        intersectionObserver?.disconnect();
+        if (bgCache) {
+          bgCache.canvas.width = 0;
+          bgCache.canvas.height = 0;
+          bgCache = null;
+        }
+      };
     }, [hasLeaders]);
+
+    React.useEffect(() => {
+      requestRedrawRef.current?.();
+    }, [props.leaders, props.tasks, props.activeTarget, props.pixelScale]);
 
     const hitTest = (clientX: number, clientY: number): Hitbox | null => {
       const canvas = canvasRef.current;
@@ -685,13 +1051,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     };
 
     const handleMouseMove = (ev: MouseEvent) => {
+      const prev = hoveredRef.current;
       const hit = hitTest(ev.clientX, ev.clientY);
       hoveredRef.current = hit;
+      if (prev?.type !== hit?.type || prev?.id !== hit?.id || prev?.pmId !== hit?.pmId) {
+        requestRedrawRef.current?.();
+      }
       if (canvasRef.current) {
         canvasRef.current.style.cursor = hit ? 'pointer' : 'default';
       }
       if (!hit || hit.type === 'pod') {
-        setHoverState(null);
+        setHoverState((cur) => (cur === null ? cur : null));
       } else {
         setHoverState({ hit, clientX: ev.clientX, clientY: ev.clientY });
       }
@@ -1005,8 +1375,11 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           ref: scrollRef,
           className: 'pm-studio-canvas-scroll',
           onMouseLeave: () => {
-            hoveredRef.current = null;
-            setHoverState(null);
+            if (hoveredRef.current !== null) {
+              hoveredRef.current = null;
+              requestRedrawRef.current?.();
+            }
+            setHoverState((cur) => (cur === null ? cur : null));
           }
         },
         props.leaders.length === 0
