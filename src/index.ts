@@ -13,6 +13,7 @@ export {
   PmPreferenceOverridesSchema,
   PmPreferencesSchema,
   PmSessionHistoryOptionSchema,
+  PmToolPolicySchema,
   PromptBudgetEntrySchema,
   QuickQaSessionSchema,
   RepoSourceRefSchema,
@@ -35,6 +36,7 @@ export {
   type PmPreferenceOverrides,
   type PmPreferences,
   type PmSessionHistoryOption,
+  type PmToolPolicy,
   type PromptBudgetEntry,
   type QuickQaSession,
   type RepoSourceRef,
@@ -62,3 +64,11 @@ export {
 export { WorktreeOrchestrator, detectDefaultBaseBranch, type MergePreflightResult } from './host/worktree-orchestrator.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
+export {
+  DEFAULT_PM_TOOL_POLICY,
+  QA_DENY_WRITE_TOOLS,
+  resolvePmAgentToolPolicy,
+  resolveQuickQaToolPolicy,
+  type PmAgentToolPolicyResolution,
+  type QuickQaToolPolicyResolution
+} from './host/tool-policy.js';

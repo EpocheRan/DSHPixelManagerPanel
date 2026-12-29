@@ -16,6 +16,7 @@ import {
   type PmPendingNote,
   type PmPreferenceOverrides,
   type PmPreferences,
+  type PmToolPolicy,
   type QuickQaSession,
   type RepoSourceRef,
   type TaskModelPreference,
@@ -31,8 +32,13 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   archivePolicy: 'on_read',
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
+  pmToolPolicy: 'full_access',
   taskModel: { mode: 'follow_pm' }
 };
+
+function sanitizePmToolPolicy(raw: unknown): PmToolPolicy | undefined {
+  return raw === 'full_access' || raw === 'dispatcher_only' ? raw : undefined;
+}
 
 function sanitizeTaskModelPreference(raw: unknown): TaskModelPreference | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -446,9 +452,10 @@ export class PmStore {
         ? { ...(parsed as Record<string, unknown>) }
         : {};
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
+      const migratedToolPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']) ?? 'full_access';
       return assertValidContract(
         PmPreferencesSchema,
-        { ...DEFAULT_GLOBAL_PREFERENCES, ...raw, taskModel: migratedTaskModel },
+        { ...DEFAULT_GLOBAL_PREFERENCES, ...raw, pmToolPolicy: migratedToolPolicy, taskModel: migratedTaskModel },
         'GlobalPreferences'
       );
     } catch {
@@ -1153,6 +1160,11 @@ export class PmStore {
         const sanitized = sanitizeTaskModelPreference(raw['taskModel']);
         if (sanitized) raw['taskModel'] = sanitized;
         else delete raw['taskModel'];
+      }
+      if ('pmToolPolicy' in raw) {
+        const sanitizedPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']);
+        if (sanitizedPolicy) raw['pmToolPolicy'] = sanitizedPolicy;
+        else delete raw['pmToolPolicy'];
       }
       return assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
     } catch {

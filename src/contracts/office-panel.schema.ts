@@ -111,6 +111,13 @@ const AvailableModelOptionSchema = Type.Object({
 
 export type AvailableModelOption = Static<typeof AvailableModelOptionSchema>;
 
+export const PmToolPolicySchema = Type.Union([
+  Type.Literal('full_access'),
+  Type.Literal('dispatcher_only')
+]);
+
+export type PmToolPolicy = Static<typeof PmToolPolicySchema>;
+
 export const PmPreferencesSchema = Type.Object({
   isolation: Type.Union([
     Type.Literal('worktree'),
@@ -138,6 +145,7 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('day_and_ctx'),
     Type.Literal('ctx_only')
   ]),
+  pmToolPolicy: PmToolPolicySchema,
   taskModel: TaskModelPreferenceSchema
 });
 
