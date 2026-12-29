@@ -419,7 +419,32 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
     // --- 3. PM Leader Workbench (Strictly 2 Tabs: 对话 | 项目状态, Native DSH Conversation) ---
     const leaderTasks = props.tasks.filter((t) => t.pmId === leader.id);
-    const pendingMerges = (leader.readyWorktrees ?? []).filter((w) => w.status === 'pending');
+    // A pending card whose owner worktree session is still running is only a
+    // provisional registration (e.g. after a hot reload/reconcile); keep it out
+    // of the actionable merge banner until the session settles and acceptance
+    // completes.
+    const busySessionIds = new Set(
+      leaderTasks
+        .filter(
+          (task) =>
+            (task.status === 'running' || task.status === 'confirm' || task.status === 'error') &&
+            task.sessionId
+        )
+        .map((task) => task.sessionId as string)
+    );
+    const busyBranches = new Set(
+      leaderTasks
+        .filter((task) => task.status === 'running' || task.status === 'confirm' || task.status === 'error')
+        .map((task) => task.worktree?.branch)
+        .filter((branch): branch is string => typeof branch === 'string' && branch.length > 0)
+    );
+    const pendingMerges = (leader.readyWorktrees ?? []).filter(
+      (w) =>
+        w.status === 'pending' &&
+        w.inProgress !== true &&
+        !busyBranches.has(w.branch) &&
+        !(w.sourceSessionId !== undefined && busySessionIds.has(w.sourceSessionId))
+    );
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];
     const prefOverrides = leader.prefOverrides ?? {};

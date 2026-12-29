@@ -311,6 +311,54 @@ async function testMergePendingCard() {
 
   tree = renderTree({
     ...baseProps,
+    leader: {
+      ...leader,
+      readyWorktrees: [{ ...readyWorktrees[0], inProgress: true }]
+    }
+  });
+  assert(
+    !textOf(tree).includes('合并到 main'),
+    'a pending card whose worktree session is still running must not render the merge action'
+  );
+  assert(
+    !findByData(tree, 'data-pm-merge-pending', 'true'),
+    'in-progress pending card must not expose merge pending UI'
+  );
+
+  tree = renderTree({
+    ...baseProps,
+    leader: {
+      ...leader,
+      readyWorktrees: [{ ...readyWorktrees[0], sourceSessionId: 'sess-running-client' }]
+    },
+    tasks: [
+      {
+        id: 'task-running-client',
+        pmId: 'pm-1',
+        sessionId: 'sess-running-client',
+        status: 'running',
+        subagents: 0,
+        title: 'Still fixing conflicts',
+        progress: 'solving merge conflict',
+        worktree: {
+          branch: 'pm/task-2b0li9',
+          path: 'D:/repo/.agents/worktrees/pm/task-2b0li9',
+          changedFiles: 15,
+          conflicts: 0,
+          testsPassed: true,
+          waitingMerge: false
+        },
+        logs: []
+      }
+    ]
+  });
+  assert(
+    !textOf(tree).includes('合并到 main'),
+    'client-side live running task must hide its pending merge card before the next SSE snapshot'
+  );
+
+  tree = renderTree({
+    ...baseProps,
     busy: true,
     pendingBranchAction: { pmId: 'pm-1', branch: 'pm/task-2b0li9', kind: 'keep' }
   });

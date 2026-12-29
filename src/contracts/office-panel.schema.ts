@@ -55,6 +55,10 @@ export const WorktreeInfoSchema = Type.Object({
   path: Type.String({ minLength: 1 }),
   baseBranch: Type.Optional(Type.String({ minLength: 1 })),
   changedFiles: Type.Integer({ minimum: 0 }),
+  /** Files changed on the branch relative to base (committed only). */
+  committedFiles: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Uncommitted/untracked entries currently present in the worktree. */
+  dirtyFiles: Type.Optional(Type.Integer({ minimum: 0 })),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
   waitingMerge: Type.Boolean()
@@ -195,6 +199,10 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   changedFiles: Type.Integer({ minimum: 0 }),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
+  /** Session that produced/owned this branch when registered from a turn settle. */
+  sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Snapshot-only flag: a related worktree session is still running. Never persisted as ready. */
+  inProgress: Type.Optional(Type.Boolean()),
   status: Type.Union([
     Type.Literal('pending'),
     Type.Literal('merged'),

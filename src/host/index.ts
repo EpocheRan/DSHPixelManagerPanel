@@ -883,12 +883,25 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const branch = String(body['branch'] ?? '');
+            if (runtimeHub.isBranchInProgress(ws.workspaceId, branch)) {
+              sendJson(res, 409, {
+                ok: false,
+                message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`,
+                snapshot: runtimeHub.getSnapshot()
+              });
+              return;
+            }
             const result = await worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
             // A failed preflight changed no state: skip the broadcast so an
             // error toast cannot be overwritten by a redundant SSE frame.
             // A conflict can refresh the card's `conflicts` count even though
             // the merge is rejected; broadcast only when state actually changed.
             const snapshot = result.ok || result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
+            if (result.ok) {
+              // A merge advances the base branch; re-check every other pending
+              // card so a previously zero-conflict snapshot cannot stay stale.
+              runtimeHub.scheduleReconcileCommittedWorktrees(true);
+            }
             sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
             return;
           }
@@ -897,6 +910,14 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const branch = String(body['branch'] ?? '');
+            if (runtimeHub.isBranchInProgress(ws.workspaceId, branch)) {
+              sendJson(res, 409, {
+                ok: false,
+                message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再决定是否保留`,
+                snapshot: runtimeHub.getSnapshot()
+              });
+              return;
+            }
             const result = worktreeOrchestrator.keepBranchUnmerged(archiveId, ws.name, branch);
             const snapshot = result.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 404, { ...result, snapshot });

@@ -297,6 +297,26 @@ function isInsideDir(candidatePath: string, parentDir: string): boolean {
   return normCandidate.startsWith(`${normParent}${path.sep}`);
 }
 
+function normalizeFsPath(candidatePath: string): string {
+  const resolved = path.resolve(candidatePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** True when a running session's cwd/path is the worktree root or a subdirectory of it. */
+function pathTouchesWorktree(candidatePath: string, worktreePath: string): boolean {
+  const candidate = normalizeFsPath(candidatePath);
+  const worktree = normalizeFsPath(worktreePath);
+  return candidate === worktree || isInsideDir(candidate, worktree);
+}
+
+function anyBusyPathOccupies(paths: ReadonlySet<string>, worktreePath: string | undefined): boolean {
+  if (!worktreePath) return false;
+  for (const candidate of paths) {
+    if (pathTouchesWorktree(candidate, worktreePath)) return true;
+  }
+  return false;
+}
+
 const RECONCILE_TTL_MS = 4000;
 
 export class WorktreeOrchestrator {
@@ -620,6 +640,8 @@ export class WorktreeOrchestrator {
         path: active.path,
         baseBranch,
         changedFiles: Math.max(committedFiles, dirtyFiles),
+        committedFiles,
+        dirtyFiles,
         conflicts: 0,
         testsPassed: true,
         waitingMerge: false
@@ -634,6 +656,53 @@ export class WorktreeOrchestrator {
       });
     }
     return info;
+  }
+
+  /**
+   * Snapshot of worktrees currently occupied by running sessions. Matching is
+   * by worktree path, current branch, and session id so a stale branch label
+   * (e.g. a temporary worktree branch recorded against a session that edits an
+   * older worktree) cannot let a merge card surface mid-flight.
+   */
+  public collectRunningWorktreeState(
+    repoRoot: string,
+    archiveId?: string
+  ): {
+    readonly branches: ReadonlySet<string>;
+    readonly paths: ReadonlySet<string>;
+    readonly sessionIds: ReadonlySet<string>;
+  } {
+    const branches = new Set<string>();
+    const paths = new Set<string>();
+    const sessionIds = new Set<string>();
+    const agents = this.ctx.get<HostAgentsService>('agents');
+    const workingDirectory = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+    if (!agents || typeof agents.list !== 'function') return { branches, paths, sessionIds };
+    let list: ReturnType<HostAgentsService['list']> = [];
+    try {
+      list = agents.list() ?? [];
+    } catch {
+      return { branches, paths, sessionIds };
+    }
+    for (const agent of list) {
+      if (agent?.status !== 'running' && agent?.status !== 'confirm' && agent?.status !== 'paused') continue;
+      const session = agent.session;
+      if (!session?.id) continue;
+      if (
+        session.header?.parentSession ||
+        session.header?.origin === 'side' ||
+        session.header?.origin === 'subagent'
+      ) {
+        continue;
+      }
+      sessionIds.add(session.id);
+      const cwd = workingDirectory?.get?.(session);
+      if (cwd) paths.add(normalizeFsPath(cwd));
+      const active = this.getCachedSessionWorktree(session, repoRoot, archiveId);
+      if (active?.branch) branches.add(active.branch);
+      if (active?.path) paths.add(normalizeFsPath(active.path));
+    }
+    return { branches, paths, sessionIds };
   }
 
   public getCachedSessionWorktree(
@@ -1046,7 +1115,8 @@ export class WorktreeOrchestrator {
     workspaceName: string,
     worktree: WorktreeInfo,
     preflight: MergePreflightResult,
-    taskTitle: string
+    taskTitle: string,
+    sourceSessionId?: string
   ): WorktreeAcceptanceCard {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const existing = meta?.readyWorktrees.find((w) => w.branch === worktree.branch);
@@ -1064,6 +1134,9 @@ export class WorktreeOrchestrator {
       changedFiles: preflight.changedFiles || worktree.changedFiles,
       conflicts: preflight.conflicts,
       testsPassed: worktree.testsPassed,
+      ...(existing?.sourceSessionId ?? sourceSessionId
+        ? { sourceSessionId: existing?.sourceSessionId ?? sourceSessionId }
+        : {}),
       status: 'pending',
       updatedAt: new Date().toISOString()
     };
@@ -1096,10 +1169,28 @@ export class WorktreeOrchestrator {
     workspaceName: string,
     repoRoot: string,
     worktree: WorktreeInfo,
-    taskTitle: string
-  ): Promise<WorktreeAcceptanceCard> {
+    taskTitle: string,
+    sourceSessionId?: string,
+    shouldAbort?: () => boolean
+  ): Promise<WorktreeAcceptanceCard | undefined> {
+    // A ready card is an acceptance request, not a progress marker: only a
+    // cleanly committed worktree may become pending. Dirty/zero-commit branches
+    // used to surface as "0 conflicts" cards and could merge unfinished work.
+    if ((worktree.dirtyFiles ?? 0) > 0) return undefined;
+    if ((worktree.committedFiles ?? 0) <= 0) return undefined;
+    if (shouldAbort?.()) return undefined;
     const preflight = await this.preflightMergeAsync(repoRoot, worktree.branch, worktree.baseBranch);
-    return this.upsertAcceptanceCardFromPreflight(archiveId, workspaceName, worktree, preflight, taskTitle);
+    if (preflight.changedFiles <= 0) return undefined;
+    // A queued followup may have resumed the session while git was running.
+    if (shouldAbort?.()) return undefined;
+    return this.upsertAcceptanceCardFromPreflight(
+      archiveId,
+      workspaceName,
+      worktree,
+      preflight,
+      taskTitle,
+      sourceSessionId
+    );
   }
 
   private async preflightMergeAsync(
@@ -1181,7 +1272,13 @@ export class WorktreeOrchestrator {
     archiveId: string,
     workspaceName: string,
     repoRoot: string,
-    opts?: { readonly force?: boolean; readonly excludeBranches?: ReadonlySet<string> }
+    opts?: {
+      readonly force?: boolean;
+      readonly excludeBranches?: ReadonlySet<string>;
+      readonly excludePaths?: ReadonlySet<string>;
+      /** Re-checked after async git work to close the preflight/run TOCTOU window. */
+      readonly isStillBusy?: (branch: string) => boolean;
+    }
   ): Promise<number> {
     if (!repoRoot || !fs.existsSync(repoRoot)) return 0;
     const pmPoolDir = path.resolve(repoRoot, '.agents', 'worktrees', 'pm');
@@ -1205,6 +1302,7 @@ export class WorktreeOrchestrator {
       const baseBranch = await detectDefaultBaseBranchAsync(repoRoot);
       const entries = parseGitWorktreeList(wtList.stdout);
       const meta = this.store.getMetaByArchiveId(archiveId);
+      const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
       let updatedCount = 0;
 
       for (const entry of entries) {
@@ -1212,6 +1310,11 @@ export class WorktreeOrchestrator {
         if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
         if (!isInsideDir(entry.path, pmPoolDir) || !fs.existsSync(entry.path)) continue;
         if (opts?.excludeBranches?.has(branch)) continue;
+        const entryPath = normalizeFsPath(entry.path);
+        if (opts?.excludePaths?.has(entryPath)) continue;
+        // Never surface a branch whose worktree is occupied by a running
+        // session, even if the caller's branch/path snapshot was stale.
+        if (busy.branches.has(branch) || anyBusyPathOccupies(busy.paths, entry.path)) continue;
 
         const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
         if (existing && (existing.status === 'merged' || existing.status === 'kept')) {
@@ -1233,6 +1336,17 @@ export class WorktreeOrchestrator {
 
         const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
         if (preflight.changedFiles <= 0) {
+          continue;
+        }
+        // The session may have resumed or moved while preflight was in flight;
+        // never write a pending card from a stale idle observation.
+        if (opts?.isStillBusy?.(branch)) continue;
+        const busyAfter = this.collectRunningWorktreeState(repoRoot, archiveId);
+        if (
+          busyAfter.branches.has(branch) ||
+          anyBusyPathOccupies(busyAfter.paths, entry.path) ||
+          (existing?.sourceSessionId !== undefined && busyAfter.sessionIds.has(existing.sourceSessionId))
+        ) {
           continue;
         }
 
@@ -1292,6 +1406,33 @@ export class WorktreeOrchestrator {
     try {
       const meta = this.store.getMetaByArchiveId(archiveId);
       const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+      const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
+      if (
+        busy.branches.has(branch) ||
+        anyBusyPathOccupies(busy.paths, existing?.worktreePath) ||
+        (existing?.sourceSessionId !== undefined && busy.sessionIds.has(existing.sourceSessionId))
+      ) {
+        return {
+          ok: false,
+          message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
+        };
+      }
+      // A pending card can become dirty after it was registered (e.g. a
+      // follow-up edit or an interrupted repair). Never merge that branch:
+      // `worktree remove` would otherwise discard uncommitted work.
+      if (
+        existing?.worktreePath &&
+        fs.existsSync(existing.worktreePath) &&
+        normalizeFsPath(existing.worktreePath) !== normalizeFsPath(repoRoot)
+      ) {
+        const statusRes = await runGitSafeAsync(existing.worktreePath, ['status', '--porcelain'], 3000);
+        if (!statusRes.ok || statusRes.stdout.trim().length > 0) {
+          return {
+            ok: false,
+            message: `分支 ${branch} 的工位仍有未提交修改，请先在工位提交或清理后再合并`
+          };
+        }
+      }
       const baseBranch = existing?.baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
       // Async preflight: git status/rev-parse/diff/merge-tree run in parallel
       // child processes, so the Host event loop (history follow, SSE, other
@@ -1350,6 +1491,7 @@ export class WorktreeOrchestrator {
         changedFiles: preflight.changedFiles,
         conflicts: 0,
         testsPassed: true,
+        ...(existing?.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
         status: 'merged',
         updatedAt: new Date().toISOString()
       };
