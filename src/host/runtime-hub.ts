@@ -14,6 +14,7 @@ import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
 import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
+import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import type {
   HostAgentDefaultModelService,
   HostAgentsService,
@@ -222,8 +223,17 @@ export class RuntimeHub {
     private readonly ctx: HostContext,
     private readonly store: PmStore,
     private readonly worktreeOrchestrator: WorktreeOrchestrator,
-    private readonly contextGovernor: ContextGovernor
+    private readonly contextGovernor: ContextGovernor,
+    private readonly waitGuard?: PmDispatchWaitGuard
   ) {}
+
+  public isSessionLiveRunning(sessionId: string): boolean {
+    if (this.runningSessions.has(sessionId) || this.pausedSessions.has(sessionId)) {
+      return true;
+    }
+    const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(sessionId);
+    return liveAgent?.status === 'running' && !this.completedSessions.has(sessionId) && !this.errorSessions.has(sessionId);
+  }
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
     this.workerSettledHandler = handler;
@@ -260,10 +270,76 @@ export class RuntimeHub {
       }
     };
 
+    const extractRequestSessionIds = (payload: unknown): string[] => {
+      if (!payload || typeof payload !== 'object') return [];
+      const rec = payload as { readonly sessionId?: unknown; readonly sessionIds?: unknown };
+      const out: string[] = [];
+      if (typeof rec.sessionId === 'string' && rec.sessionId) out.push(rec.sessionId);
+      if (Array.isArray(rec.sessionIds)) {
+        for (const item of rec.sessionIds) {
+          if (typeof item === 'string' && item) out.push(item);
+        }
+      }
+      return out;
+    };
+
+    const classifyPmMessageTrigger = (data: Record<string, unknown> | undefined): 'user' | 'auto_return' | 'unknown' => {
+      if (!data) return 'unknown';
+      const source = data['source'] as { readonly kind?: unknown } | undefined;
+      if (source?.kind === 'pixel-pm-worker-settled') return 'auto_return';
+      if (source?.kind === 'user') return 'user';
+      return 'unknown';
+    };
+
     on('session/event', (rawSession, rawEvent) => {
       const sess = rawSession as HostSession | undefined;
       const ev = rawEvent as HostSessionEvent | undefined;
       if (!sess?.id || !ev) return;
+
+      // Track PM Agent turn boundaries BEFORE skipping origin === 'side'
+      if (this.waitGuard && (ev.type === 'turn/start' || ev.type === 'turn/end' || ev.type === 'user/message')) {
+        const pmMeta = this.store.findMetaByPmSessionId(sess.id);
+        if (pmMeta) {
+          if (ev.type === 'turn/start') {
+            const turnId = typeof ev.data?.['turn'] === 'number' ? ev.data['turn'] : undefined;
+            this.waitGuard.onPmTurnStart(pmMeta.archiveId, sess.id, { turnId });
+          } else if (ev.type === 'turn/end') {
+            this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sess.id, 'session_turn_end');
+          } else if (ev.type === 'user/message') {
+            const trigger = classifyPmMessageTrigger(ev.data);
+            if (trigger !== 'unknown') {
+              this.waitGuard.updateActiveTurnTrigger(pmMeta.archiveId, sess.id, trigger);
+            }
+          }
+          return;
+        }
+      }
+
+      // Immediately unlock tracked worker sessions whose turn ended in error/aborted/blocked
+      if (ev.type === 'turn/end' && this.waitGuard) {
+        const reasonObj = ev.data?.['reason'] as { readonly kind?: unknown; readonly error?: { readonly message?: unknown } } | undefined;
+        const reasonKind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : '';
+        if (reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked') {
+          const isTracked =
+            this.waitGuard.hasAwaitingSession(sess.id) ||
+            Boolean(this.store.findDispatchedSession(sess.id)?.record.awaitingReport);
+          if (isTracked) {
+            const errMsg =
+              typeof reasonObj?.error?.message === 'string' && reasonObj.error.message
+                ? reasonObj.error.message
+                : reasonKind === 'aborted'
+                  ? '任务已中止'
+                  : reasonKind === 'blocked'
+                    ? '任务被阻断终止'
+                    : '任务执行异常结束';
+            this.runningSessions.delete(sess.id);
+            this.errorSessions.set(sess.id, errMsg);
+            void this.notifyDispatchedWorkerSettled(sess.id, errMsg);
+            this.scheduleBroadcast();
+          }
+        }
+      }
+
       if (sess.header?.origin === 'side' || sess.header?.origin === 'subagent') return;
       if (ev.type === 'session/title') {
         const nextTitle = typeof ev.data?.['title'] === 'string' ? ev.data['title'].trim() : '';
@@ -276,6 +352,33 @@ export class RuntimeHub {
       if (ev.type !== 'user/message') return;
       if (extractTextFromUserEvent(ev)) {
         void this.refreshCurrentTaskTitle(sess.id);
+      }
+    });
+
+    on('agent/inbox/claimed', (payload) => {
+      if (!this.waitGuard) return;
+      const p = payload as
+        | { readonly agent?: { readonly id?: string }; readonly message?: Record<string, unknown>; readonly turn?: number }
+        | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (!pmMeta) return;
+      const trigger = classifyPmMessageTrigger(p?.message);
+      this.waitGuard.onPmTurnStart(pmMeta.archiveId, sid, {
+        ...(typeof p?.turn === 'number' ? { turnId: p.turn } : {}),
+        trigger
+      });
+    });
+
+    on('agent/disposed', (payload) => {
+      if (!this.waitGuard) return;
+      const p = payload as { readonly agent?: { readonly id?: string } } | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (pmMeta) {
+        this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_disposed');
       }
     });
 
@@ -299,6 +402,7 @@ export class RuntimeHub {
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
+      this.waitGuard?.unlockSession(sid, 'session_removed');
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
     });
@@ -374,6 +478,12 @@ export class RuntimeHub {
       } else if (p?.status === 'idle') {
         const wasRunning = this.runningSessions.has(sid);
         this.runningSessions.delete(sid);
+        if (this.waitGuard) {
+          const pmMeta = this.store.findMetaByPmSessionId(sid);
+          if (pmMeta) {
+            this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_idle');
+          }
+        }
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
           void this.onSessionTurnSettled(sid);
@@ -392,6 +502,12 @@ export class RuntimeHub {
       const sid = p?.agent?.id;
       if (!sid) return;
       this.runningSessions.delete(sid);
+      if (this.waitGuard) {
+        const pmMeta = this.store.findMetaByPmSessionId(sid);
+        if (pmMeta) {
+          this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_error');
+        }
+      }
       const msg = p?.error instanceof Error ? p.error.message : String(p?.error ?? 'Agent 执行异常');
       this.errorSessions.set(sid, msg);
       void this.notifyDispatchedWorkerSettled(sid, msg);
@@ -426,8 +542,22 @@ export class RuntimeHub {
       this.worktreeOrchestrator.invalidateSessionWorktreeCache();
       this.scheduleBroadcast();
     });
-    on('workspace/session-archived', () => this.scheduleBroadcast());
-    on('workspace/session-deleted', () => this.scheduleBroadcast());
+    on('workspace/session-archived', (req) => {
+      if (this.waitGuard) {
+        for (const sid of extractRequestSessionIds(req)) {
+          this.waitGuard.unlockSession(sid, 'session_archived');
+        }
+      }
+      this.scheduleBroadcast();
+    });
+    on('workspace/session-deleted', (req) => {
+      if (this.waitGuard) {
+        for (const sid of extractRequestSessionIds(req)) {
+          this.waitGuard.unlockSession(sid, 'session_deleted');
+        }
+      }
+      this.scheduleBroadcast();
+    });
     on('domain/changed', (raw) => {
       const change = raw as
         | {
@@ -561,6 +691,8 @@ export class RuntimeHub {
       }
     }
 
+    if (this.disposed) return;
+    this.waitGuard?.reconcileFromStore((sid) => this.isSessionLiveRunning(sid));
     this.scheduleBroadcast();
   }
 
@@ -837,10 +969,18 @@ export class RuntimeHub {
       }
       if (!errorMsg && latestSeq !== undefined && record.lastReportedSeq === latestSeq) {
         this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
+        this.waitGuard?.unlockSession(sessionId, 'worker_already_reported', {
+          archiveId: meta.archiveId,
+          clearPersisted: false
+        });
         return;
       }
 
       this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
+      this.waitGuard?.unlockSession(sessionId, errorMsg ? 'worker_error' : 'worker_completed', {
+        archiveId: meta.archiveId,
+        clearPersisted: false
+      });
 
       // Update standing Quick Q&A status & summary logs for hover card and visual badge
       if (record.kind === 'qa' && meta.quickQaSessionId === sessionId && meta.quickQa) {
@@ -1139,7 +1279,8 @@ export class RuntimeHub {
         pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
         pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
-        quickQaSessionId: bundle.meta.quickQaSessionId ?? null
+        quickQaSessionId: bundle.meta.quickQaSessionId ?? null,
+        awaitingDispatches: this.waitGuard ? this.waitGuard.listAwaiting(bundle.meta.archiveId) : []
       });
 
       const readSet = new Set(bundle.meta.readCompletedSessionIds);
