@@ -538,7 +538,13 @@ export class RuntimeHub {
 
     if (sessionQuery && wsReg) {
       try {
-        const allIds = wsReg.list().flatMap((w) => [...w.sessionIds]);
+        const workspaceSessionIds = wsReg.list().flatMap((w) => [...w.sessionIds]);
+        const pmHistorySessionIds = this.store.listAllMetas().flatMap((meta) =>
+          [meta.pmSessionId, ...(meta.previousPmSessionIds ?? [])].filter(
+            (sessionId): sessionId is string => Boolean(sessionId)
+          )
+        );
+        const allIds = [...new Set([...workspaceSessionIds, ...pmHistorySessionIds])];
         if (allIds.length > 0) {
           const ac = new AbortController();
           const snaps = await sessionQuery.readTitleSnapshots(allIds, ac.signal);
