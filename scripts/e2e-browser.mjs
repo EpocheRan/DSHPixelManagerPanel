@@ -1925,8 +1925,13 @@ try {
   );
   const guardFn = host.registeredToolGuards.get(result.convSessionId);
   assert(
-    guardFn === undefined,
-    'PM agent must NOT register an unauthorized default tools.guard (full access unless user explicitly opts in)'
+    guardFn === undefined ||
+      (guardFn({ name: 'cua_run_code' }) === undefined &&
+        guardFn({ name: 'pwsh' }) === undefined &&
+        guardFn({ name: 'read' }) === undefined &&
+        guardFn({ name: 'write' }) === undefined &&
+        guardFn({ name: 'pixel_pm_studio' }) === undefined),
+    'Default full_access PM tools.guard must NOT block cua_run_code/pwsh/read/write/pixel_pm_studio (only post-dispatch anti-polling)'
   );
   const studioTool = host.getStudioTool();
   assert(studioTool, 'pixel_pm_studio tool must be registered on Host');
@@ -1972,11 +1977,12 @@ try {
     adoptJson.sessionId === result.convSessionId && adoptJson.created === false,
     `Existing live PM session MUST be adopted in place without creating a blank replacement! got: ${JSON.stringify(adoptJson)}`
   );
+  const adoptedGuard = host.registeredToolGuards.get(result.convSessionId);
   assert(
     host.registeredPromptSections.has(result.convSessionId) &&
       !host.registeredToolRestrictions.has(result.convSessionId) &&
-      !host.registeredToolGuards.has(result.convSessionId),
-    'Adopted PM session must regain controlled prompt while keeping default full tool access (zero unauthorized restrict/guard)'
+      (adoptedGuard === undefined || adoptedGuard({ name: 'cua_run_code' }) === undefined),
+    'Adopted PM session must regain controlled prompt while keeping default full tool access (zero unauthorized tool restriction)'
   );
   // 5. Regression: read-only research creates a FRESH workspace session every time AND auto-reports back to PM on completion
   const qa1 = await studioTool.execute({

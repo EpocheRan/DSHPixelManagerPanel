@@ -25,6 +25,7 @@
    - **管理态与只读问答正交切分**：PM 自身会话专注管理态交互；需要读取源码但不改文件的轻量问答隔离至桌旁站立小人（「简单问答」），支持「结束问答」或「转入工位」。
    - **工具权限「未授权=完全权限」原则**：未经用户显式授权的工具限制不得存在于插件层；PM 默认配置 `pmToolPolicy: 'full_access'`，不注入任何插件级 `tools.restrict` / `tools.guard`，继承 DSH 平台完整工具集（含 `cua_run_code`、`pwsh`、`read`/`write`、会话管理/归档工具与 `pixel_pm_studio`）并保持平台原有沙箱与审批策略；仅当用户在「PM 协作偏好 → PM 工具权限」显式开启「仅调度」（`dispatcher_only`）时生效受限边界且拒绝提示透明指明偏好开关与恢复路径；Quick Q&A 保留获 ADR-0003 §3 明确授权的只读限制并在「转入工位」时解除。
    - **自动回传内部载荷与用户对话隔离**：工位或只读调研完成后，Host 侧通过非 `'user'` 来源（`Agent.followup` 搭配 `source.kind = 'pixel-pm-worker-settled'` 与一行 `summary`）唤醒 PM Agent 总结汇报；PM 嵌入对话视图内隐藏所有新旧自动回传原文（含历史 `[系统自动回传·...]` 气泡与原始时间线提示词预览），绝不向用户露出会话 ID、未渲染 Markdown 或大段原始报告，同时保留 PM 中文摘要、时间线锚点与普通 DSH 原生会话不受干扰。
+   - **引擎级派发即止与等待回传护栏**：`dispatch_desk` / `followup_desk` / `start_quick_qa` 成功返回后，Host 侧 `PmDispatchWaitGuard` 通过 PM `tools.guard`、`pixel_pm_studio` 串行防御层与 `agent/pre-step` 失控熔断机制强制封口当前 PM 轮次（同轮内拒绝任何后续工具调用，返回 `PM_TURN_DISPATCH_SEALED`）；等待自动回传期间拒绝 `snapshot` / `read_file` 轮询（返回 `PM_AWAITING_WORKER_RETURN`）与同指纹重复派发（返回 `PM_DUPLICATE_AWAITING_DISPATCH`），但不阻断用户主动发起的新任务派发；按 `(archiveId, sessionId)` 精确对应多任务并行解锁，并在派发失败、目标异常/中止/移除、超时或重启恢复时自动清理，杜绝永久锁死。
 2. **后台零负担自治（水位 + 记忆沉淀均静默完成）**：
    - 上下文水位（`75%` 预警 / `80%` 决策 / `90%` 硬熔断及四维 Compact vs 摘要交接判据，含连续 Compact `>= 2` 次强制转交接并保留旧会话只读归档）全部由 PM 后台静默执行，UI 不暴露水位条与手动压缩按钮。
    - 常规明确口径自动写入 `memory.md`，客观进展自动更新 `project.md`；仅 PM **拿不准边界**（如存记忆还是提正式 Spec 变更）时才上浮至「待定口径」，且**严禁绕过流程直接修改 `openspec/specs/`**（仅允许路由至 `memory.md`、`project.md` 或派发正式变更任务）。

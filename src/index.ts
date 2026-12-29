@@ -6,6 +6,7 @@ export {
   HandoffPacketSchema,
   OfficeTaskSchema,
   PendingNoteTargetSchema,
+  PmAwaitingDispatchSchema,
   PmHistorySegmentSchema,
   PmLeaderSchema,
   PmMetaSchema,
@@ -29,6 +30,7 @@ export {
   type HandoffPacket,
   type OfficeTask,
   type PendingNoteTarget,
+  type PmAwaitingDispatch,
   type PmHistorySegment,
   type PmLeader,
   type PmMeta,
@@ -62,6 +64,12 @@ export {
   type ContextSignalInput
 } from './host/context-governor.js';
 export { WorktreeOrchestrator, detectDefaultBaseBranch, type MergePreflightResult } from './host/worktree-orchestrator.js';
+export {
+  PmDispatchWaitGuard,
+  type PmDispatchAction,
+  type PmGuardLogEntry,
+  type PmWaitGuardDecision
+} from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
 export {

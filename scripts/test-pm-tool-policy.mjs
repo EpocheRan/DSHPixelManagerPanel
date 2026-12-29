@@ -394,8 +394,8 @@ assert(
     assert(ensuredB.ok && ensuredB.sessionId, 'Failed to ensure PM B session');
 
     assert(
-      !h.registeredToolRestrictions.has(ensuredA.sessionId) && !h.registeredToolGuards.has(ensuredA.sessionId),
-      'Default PM session MUST have ZERO plugin-layer tools.restrict and tools.guard'
+      !h.registeredToolRestrictions.has(ensuredA.sessionId),
+      'Default PM session MUST have ZERO plugin-layer tools.restrict'
     );
 
     const fullAccessTools = [
@@ -445,7 +445,9 @@ assert(
     );
     // PM B (not overridden) must remain completely unrestricted!
     assert(
-      !h.registeredToolRestrictions.has(ensuredB.sessionId) && !h.registeredToolGuards.has(ensuredB.sessionId),
+      !h.registeredToolRestrictions.has(ensuredB.sessionId) &&
+        h.simulateToolCall(ensuredB.sessionId, 'cua_run_code').allowed &&
+        h.simulateToolCall(ensuredB.sessionId, 'pwsh').allowed,
       'Per-project opt-in on AlphaApp MUST NOT restrict BetaApp PM'
     );
 
@@ -456,8 +458,8 @@ assert(
     });
     assert(backRes.statusCode === 200 && backRes.json.ok, 'Failed to switch back to full_access');
     assert(
-      !h.registeredToolRestrictions.has(ensuredA.sessionId) && !h.registeredToolGuards.has(ensuredA.sessionId),
-      'Switching pmToolPolicy back to full_access must immediately remove restrict & guard from live PM agent'
+      !h.registeredToolRestrictions.has(ensuredA.sessionId),
+      'Switching pmToolPolicy back to full_access must immediately remove restrict from live PM agent'
     );
     assert(
       h.simulateToolCall(ensuredA.sessionId, 'cua_run_code').allowed &&
@@ -468,25 +470,28 @@ assert(
 
     // Opt in again, then reset project overrides -> must lift immediately
     await h.callApi('POST', '/prefs/set', { pmId: pmA.id, overrides: { pmToolPolicy: 'dispatcher_only' } });
-    assert(h.registeredToolGuards.has(ensuredA.sessionId), 'Expected guard after re-opt-in');
+    assert(!h.simulateToolCall(ensuredA.sessionId, 'cua_run_code').allowed, 'Expected denial after re-opt-in');
     await h.callApi('POST', '/prefs/reset', { pmId: pmA.id });
     assert(
-      !h.registeredToolRestrictions.has(ensuredA.sessionId) && !h.registeredToolGuards.has(ensuredA.sessionId),
-      'POST /prefs/reset must immediately lift opt-in restrict & guard back to global default full_access'
+      !h.registeredToolRestrictions.has(ensuredA.sessionId) &&
+        h.simulateToolCall(ensuredA.sessionId, 'cua_run_code').allowed &&
+        h.simulateToolCall(ensuredA.sessionId, 'pwsh').allowed,
+      'POST /prefs/reset must immediately lift opt-in restrict & policy guard back to global default full_access'
     );
 
     // Suite 5: Global promotion propagates to all live PMs and global revert lifts across all live PMs
     await h.callApi('POST', '/prefs/global', { preferences: { pmToolPolicy: 'dispatcher_only' } });
     assert(
-      h.registeredToolGuards.has(ensuredA.sessionId) && h.registeredToolGuards.has(ensuredB.sessionId),
+      !h.simulateToolCall(ensuredA.sessionId, 'cua_run_code').allowed &&
+        !h.simulateToolCall(ensuredB.sessionId, 'cua_run_code').allowed,
       'Global dispatcher_only must apply to all live PM agents'
     );
     await h.callApi('POST', '/prefs/global', { preferences: { pmToolPolicy: 'full_access' } });
     assert(
       !h.registeredToolRestrictions.has(ensuredA.sessionId) &&
-        !h.registeredToolGuards.has(ensuredA.sessionId) &&
         !h.registeredToolRestrictions.has(ensuredB.sessionId) &&
-        !h.registeredToolGuards.has(ensuredB.sessionId),
+        h.simulateToolCall(ensuredA.sessionId, 'cua_run_code').allowed &&
+        h.simulateToolCall(ensuredB.sessionId, 'cua_run_code').allowed,
       'Reverting global pmToolPolicy to full_access must immediately lift restrictions from all live PM agents'
     );
 
@@ -547,8 +552,9 @@ assert(
     assert(
       h.registeredPromptSections.has(ensuredA.sessionId) &&
         !h.registeredToolRestrictions.has(ensuredA.sessionId) &&
-        !h.registeredToolGuards.has(ensuredA.sessionId),
-      'Re-adopted PM session must keep default full access without injecting restrict/guard'
+        h.simulateToolCall(ensuredA.sessionId, 'cua_run_code').allowed &&
+        h.simulateToolCall(ensuredA.sessionId, 'pwsh').allowed,
+      'Re-adopted PM session must keep default full access without injecting tool restrictions'
     );
   } finally {
     h.cleanup();
