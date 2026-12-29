@@ -28,6 +28,11 @@ export interface PmWorkbenchProps {
   readonly unboundArchives: readonly UnboundArchiveSummary[];
   readonly busy: boolean;
   readonly statusMessage: string | null;
+  readonly pendingBranchAction?: {
+    readonly pmId: string;
+    readonly branch: string;
+    readonly kind: 'merge' | 'keep';
+  } | null;
   readonly verifiedPmSessionId?: string | null;
   readonly verifiedQaSessionId?: string | null;
   readonly SessionProvider?: SessionProviderComponent;
@@ -301,6 +306,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           loadingText: '正在启动原生简单问答会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
+          onOpenNativeSession: props.onOpenNativeSession,
+          onRetryResolve: () => props.onRecoverQaSession(leader.id),
           onSessionMissing: () => props.onRecoverQaSession(leader.id)
         })
       );
@@ -372,7 +379,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     '重试'
                   )
                 : null,
-              task.status === 'done'
+              task.status === 'done' && !task.read
                 ? h(
                     'button',
                     {
@@ -414,14 +421,40 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           role: 'desk',
           loadingText: '正在载入工位原生会话...',
           SessionProvider: props.SessionProvider,
-          renderSlot: props.renderSlot
+          renderSlot: props.renderSlot,
+          onOpenNativeSession: props.onOpenNativeSession
         })
       );
     }
 
     // --- 3. PM Leader Workbench (Strictly 2 Tabs: 对话 | 项目状态, Native DSH Conversation) ---
     const leaderTasks = props.tasks.filter((t) => t.pmId === leader.id);
-    const pendingMerges = (leader.readyWorktrees ?? []).filter((w) => w.status === 'pending');
+    // A pending card whose owner worktree session is still running is only a
+    // provisional registration (e.g. after a hot reload/reconcile); keep it out
+    // of the actionable merge banner until the session settles and acceptance
+    // completes.
+    const busySessionIds = new Set(
+      leaderTasks
+        .filter(
+          (task) =>
+            (task.status === 'running' || task.status === 'confirm' || task.status === 'error') &&
+            task.sessionId
+        )
+        .map((task) => task.sessionId as string)
+    );
+    const busyBranches = new Set(
+      leaderTasks
+        .filter((task) => task.status === 'running' || task.status === 'confirm' || task.status === 'error')
+        .map((task) => task.worktree?.branch)
+        .filter((branch): branch is string => typeof branch === 'string' && branch.length > 0)
+    );
+    const pendingMerges = (leader.readyWorktrees ?? []).filter(
+      (w) =>
+        w.status === 'pending' &&
+        w.inProgress !== true &&
+        !busyBranches.has(w.branch) &&
+        !(w.sourceSessionId !== undefined && busySessionIds.has(w.sourceSessionId))
+    );
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];
     const prefOverrides = leader.prefOverrides ?? {};
@@ -437,6 +470,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               { className: 'pm-studio-merge-banner' },
               ...pendingMerges.map((card) => {
                 const cardDomId = `pm-merge-${card.branch}`;
+                const isMerging =
+                  props.pendingBranchAction?.kind === 'merge' &&
+                  props.pendingBranchAction.pmId === leader.id &&
+                  props.pendingBranchAction.branch === card.branch;
+                const isKeeping =
+                  props.pendingBranchAction?.kind === 'keep' &&
+                  props.pendingBranchAction.pmId === leader.id &&
+                  props.pendingBranchAction.branch === card.branch;
+                const isPending = isMerging || isKeeping;
                 return h(
                   'div',
                   {
@@ -472,9 +514,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         type: 'button',
                         className: 'pm-studio-btn sm primary',
                         disabled: props.busy,
+                        'aria-busy': isMerging ? 'true' : undefined,
+                        'data-pm-merge-pending': isMerging ? 'true' : undefined,
                         onClick: () => props.onMergeBranch(leader.id, card.branch)
                       },
-                      `合并到 ${card.baseBranch}`
+                      isMerging ? '合并中…' : `合并到 ${card.baseBranch}`
                     ),
                     h(
                       'button',
@@ -482,11 +526,34 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         type: 'button',
                         className: 'pm-studio-btn sm',
                         disabled: props.busy,
+                        'aria-busy': isKeeping ? 'true' : undefined,
+                        'data-pm-keep-pending': isKeeping ? 'true' : undefined,
                         onClick: () => props.onKeepBranch(leader.id, card.branch)
                       },
-                      '暂不合并'
+                      isKeeping ? '处理中…' : '暂不合并'
                     )
-                  )
+                  ),
+                  card.conflicts > 0 && !isPending
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-merge-conflict-hint', 'data-pm-merge-conflict': 'true' },
+                        `检测到 ${card.conflicts} 处冲突：合并预检会拒绝，请先在工位解决冲突。`
+                      )
+                    : null,
+                  isPending
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-merge-progress', role: 'status', 'aria-live': 'polite' },
+                        h('span', { className: 'pm-studio-merge-spinner', 'aria-hidden': 'true' }),
+                        h(
+                          'span',
+                          null,
+                          isMerging
+                            ? '正在预检冲突并合并到目标分支，请稍候…'
+                            : '正在暂缓合并并保留 Worktree…'
+                        )
+                      )
+                    : null
                 );
               })
             )
@@ -554,6 +621,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
+          onOpenNativeSession: props.onOpenNativeSession,
+          onRetryResolve: () => props.onRecoverPmSession(leader.id),
           onSessionMissing: () => props.onRecoverPmSession(leader.id)
         })
       );
@@ -571,7 +640,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
       const runningCount = leaderTasks.filter((t) => t.status === 'running').length;
       const urgentCount = leaderTasks.filter((t) => t.status === 'error' || t.status === 'confirm').length;
-      const doneCount = leaderTasks.filter((t) => t.status === 'done').length;
+      const doneCount = leaderTasks.filter((t) => t.status === 'done' && !t.read).length;
 
       const summaryParts: string[] = [];
       if (runningCount > 0) summaryParts.push(`${runningCount} 进行中`);
@@ -724,13 +793,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             )
                           )
                         ),
-                        ...leaderTasks.map((t) => {
+                        ...leaderTasks
+                          .filter((t) => t.read !== true)
+                          .map((t) => {
                           const dotColor =
                             t.status === 'error'
                               ? '#f87171'
                               : t.status === 'confirm'
                                 ? '#facc15'
-                                : t.status === 'done'
+                                : t.status === 'done' && !t.read
                                   ? '#34d399'
                                   : '#4e8ef7';
                           return h(

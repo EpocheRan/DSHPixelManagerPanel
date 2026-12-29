@@ -154,11 +154,13 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
           observedElRef.current = null;
           return;
         }
-        sanitizePmAutoFeedbackDom(root);
         if (observedElRef.current === root && cleanupRef.current) return;
         cleanupRef.current?.();
         cleanupRef.current = null;
         observedElRef.current = root;
+        // Full sweep only on first bind / session switch. Subsequent renders
+        // are handled incrementally by the observer below.
+        sanitizePmAutoFeedbackDom(root);
 
         if (typeof MutationObserver === 'undefined') return;
 
@@ -304,16 +306,19 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
       };
     }, [bindPmSanitizer, props.sessionId]);
 
-    const handleContainerRef = (el: HTMLDivElement | null) => {
-      containerRef.current = el;
-      if (el && role === 'pm') {
-        queueMicrotask(() => {
-          if (containerRef.current === el) {
-            bindPmSanitizer(el);
-          }
-        });
-      }
-    };
+    const handleContainerRef = React.useCallback(
+      (el: HTMLDivElement | null) => {
+        containerRef.current = el;
+        if (el && role === 'pm') {
+          queueMicrotask(() => {
+            if (containerRef.current === el) {
+              bindPmSanitizer(el);
+            }
+          });
+        }
+      },
+      [bindPmSanitizer, role]
+    );
 
     return h(
       'div',
@@ -354,92 +359,292 @@ export interface NativeSessionPaneProps {
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
+  readonly onOpenNativeSession?: (sessionId: string) => void;
   readonly onSessionMissing?: (sessionId: string) => void;
+  /** Show the "slow" hint after this many milliseconds. */
+  readonly slowLoadMs?: number;
+  /** Stop waiting for the DSH history-open promise after this many milliseconds. */
+  readonly readyTimeoutMs?: number;
+  /** Keep recently used session references alive across view switches (default 5, 0 disables). */
+  readonly keepAliveLimit?: number;
+  /** Retry hook for the pre-session ensure phase (targetId is still null). */
+  readonly onRetryResolve?: () => void;
+}
+
+const DEFAULT_SLOW_LOAD_MS = 8_000;
+const DEFAULT_READY_TIMEOUT_MS = 20_000;
+const DEFAULT_KEEP_ALIVE_LIMIT = 5;
+const KEEP_ALIVE_TTL_MS = 5 * 60 * 1000;
+
+interface PooledSessionReference {
+  readonly ref: ClientSessionReference;
+  readonly at: number;
+}
+
+/**
+ * Small LRU of already-opened session references. Switching between the PM,
+ * a task desk and Quick Q&A must not tear down the DSH connection and force a
+ * fresh cold history page (which can be multi-megabyte) on every switch.
+ * References are released after a short TTL or when evicted; the plugin
+ * disposer calls `releaseRetainedSessionReferences()`.
+ */
+const retainedSessionPool = new Map<string, PooledSessionReference>();
+let sessionPoolClosed = false;
+let poolSweepTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePoolSweep(): void {
+  if (poolSweepTimer !== null || retainedSessionPool.size === 0) return;
+  poolSweepTimer = setTimeout(() => {
+    poolSweepTimer = null;
+    const now = Date.now();
+    for (const [id, entry] of retainedSessionPool) {
+      if (now - entry.at > KEEP_ALIVE_TTL_MS) {
+        retainedSessionPool.delete(id);
+        entry.ref.release();
+      }
+    }
+    if (retainedSessionPool.size > 0) schedulePoolSweep();
+  }, KEEP_ALIVE_TTL_MS + 1000);
+  const maybeUnref = poolSweepTimer as unknown as { unref?: () => void };
+  if (typeof maybeUnref.unref === 'function') maybeUnref.unref();
+}
+
+function takeRetainedReference(sessionId: string): ClientSessionReference | null {
+  const entry = retainedSessionPool.get(sessionId);
+  if (!entry) return null;
+  retainedSessionPool.delete(sessionId);
+  if (Date.now() - entry.at > KEEP_ALIVE_TTL_MS) {
+    entry.ref.release();
+    return null;
+  }
+  return entry.ref;
+}
+
+function parkRetainedReference(sessionId: string, ref: ClientSessionReference, limit: number): void {
+  if (limit <= 0 || sessionPoolClosed) {
+    ref.release();
+    return;
+  }
+  const existing = retainedSessionPool.get(sessionId);
+  if (existing && existing.ref !== ref) existing.ref.release();
+  retainedSessionPool.delete(sessionId);
+  retainedSessionPool.set(sessionId, { ref, at: Date.now() });
+  while (retainedSessionPool.size > limit) {
+    const oldest = retainedSessionPool.entries().next().value as [string, PooledSessionReference] | undefined;
+    if (!oldest) break;
+    retainedSessionPool.delete(oldest[0]);
+    if (oldest[1].ref !== ref) oldest[1].ref.release();
+  }
+  schedulePoolSweep();
+}
+
+/** Release every cached session reference (plugin dispose / hot reload). */
+export function releaseRetainedSessionReferences(): void {
+  sessionPoolClosed = true;
+  if (poolSweepTimer !== null) {
+    clearTimeout(poolSweepTimer);
+    poolSweepTimer = null;
+  }
+  for (const entry of retainedSessionPool.values()) entry.ref.release();
+  retainedSessionPool.clear();
+}
+
+function timelineSignature(timeline?: readonly PmHistorySegment[]): string {
+  if (!timeline || timeline.length === 0) return '';
+  let signature = '';
+  for (const segment of timeline) {
+    const first = segment.messages[0];
+    const last = segment.messages[segment.messages.length - 1];
+    signature += `${segment.id}\u0001${segment.title}\u0001${segment.messages.length}\u0001${
+      first?.id ?? ''
+    }:${first?.text.length ?? 0}\u0001${last?.id ?? ''}:${last?.text.length ?? 0}\u0002`;
+  }
+  return signature;
+}
+
+/**
+ * Native conversation props are mostly stable references from DSH slots.
+ * Compare the render-relevant fields (and a compact timeline signature) so an
+ * unrelated SSE/activity update never re-renders the mounted ChatView tree.
+ * Callbacks are intentionally ignored: they only run on user actions and stay
+ * functionally equivalent across parent renders.
+ */
+function nativeSessionPanePropsEqual(
+  previous: NativeSessionPaneProps,
+  next: NativeSessionPaneProps
+): boolean {
+  if (previous.sessionId !== next.sessionId) return false;
+  if (previous.headline !== next.headline) return false;
+  if ((previous.role ?? 'desk') !== (next.role ?? 'desk')) return false;
+  if ((previous.loadingText ?? '') !== (next.loadingText ?? '')) return false;
+  if (previous.SessionProvider !== next.SessionProvider) return false;
+  if (previous.renderSlot !== next.renderSlot) return false;
+  if (previous.slowLoadMs !== next.slowLoadMs || previous.readyTimeoutMs !== next.readyTimeoutMs) {
+    return false;
+  }
+  if (previous.keepAliveLimit !== next.keepAliveLimit) return false;
+  return timelineSignature(previous.timeline) === timelineSignature(next.timeline);
 }
 
 export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
+  sessionPoolClosed = false;
 
-  return function NativeSessionPane(props: NativeSessionPaneProps): ReactElementLike {
+  function NativeSessionPaneImpl(props: NativeSessionPaneProps): ReactElementLike {
     const [retained, setRetained] = React.useState<{
       readonly sessionId: string;
       readonly ref: ClientSessionReference;
     } | null>(null);
     const [retainError, setRetainError] = React.useState<string | null>(null);
+    const [readyFor, setReadyFor] = React.useState<string | null>(null);
+    const [phase, setPhase] = React.useState<'idle' | 'connecting' | 'slow' | 'timeout' | 'error'>('idle');
+    const [attempt, setAttempt] = React.useState(0);
+    const [now, setNow] = React.useState<number>(() => Date.now());
+    const startedAtRef = React.useRef<number | null>(null);
+    const timedOutRef = React.useRef(false);
     const heldRef = React.useRef<ClientSessionReference | null>(null);
     const recoveredRef = React.useRef<Set<string>>(new Set<string>());
     const onMissingRef = React.useRef(props.onSessionMissing);
     onMissingRef.current = props.onSessionMissing;
+    const slowLoadMs = props.slowLoadMs ?? DEFAULT_SLOW_LOAD_MS;
+    const readyTimeoutMs = props.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    const keepAliveLimitRef = React.useRef(props.keepAliveLimit ?? DEFAULT_KEEP_ALIVE_LIMIT);
+    keepAliveLimitRef.current = props.keepAliveLimit ?? DEFAULT_KEEP_ALIVE_LIMIT;
 
     React.useEffect(() => {
       const targetId = props.sessionId;
       if (!targetId) {
-        heldRef.current?.release();
+        const previous = heldRef.current;
         heldRef.current = null;
+        if (previous) {
+          if (timedOutRef.current) previous.release();
+          else parkRetainedReference(previous.sessionId, previous, keepAliveLimitRef.current);
+        }
         setRetained(null);
+        setReadyFor(null);
         setRetainError(null);
+        setPhase('idle');
+        startedAtRef.current = null;
         return;
+      }
+
+      if (heldRef.current && heldRef.current.sessionId !== targetId) {
+        const previous = heldRef.current;
+        heldRef.current = null;
+        if (timedOutRef.current) previous.release();
+        else parkRetainedReference(previous.sessionId, previous, keepAliveLimitRef.current);
+        setRetained(null);
       }
 
       const sessions = ctx.get<ClientSessionsService>('sessions');
       if (!sessions) {
         setRetainError('DSH sessions 服务未就绪');
+        setPhase('error');
         return;
       }
 
       let cancelled = false;
+      timedOutRef.current = false;
+      let slowTimer: ReturnType<typeof setTimeout> | null = null;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      let missingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearTimers = () => {
+        if (slowTimer !== null) clearTimeout(slowTimer);
+        if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+        if (missingRetryTimer !== null) clearTimeout(missingRetryTimer);
+        slowTimer = null;
+        timeoutTimer = null;
+        missingRetryTimer = null;
+      };
       setRetainError(null);
+      setReadyFor(null);
+      setPhase('connecting');
+      startedAtRef.current = Date.now();
+      setNow(Date.now());
+      slowTimer = setTimeout(() => {
+        if (!cancelled) setPhase((current) => (current === 'connecting' ? 'slow' : current));
+      }, slowLoadMs);
+      timeoutTimer = setTimeout(() => {
+        if (!cancelled) {
+          timedOutRef.current = true;
+          setPhase((current) => (current === 'connecting' || current === 'slow' ? 'timeout' : current));
+        }
+      }, readyTimeoutMs);
 
       const acquire = async () => {
         try {
-          let known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
-          if (!known && typeof sessions.refresh === 'function') {
-            await sessions.refresh();
-            if (cancelled) return;
-            known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
-          }
-          if (!known && typeof sessions.refresh === 'function') {
-            await new Promise((resolve) => setTimeout(resolve, 180));
-            if (cancelled) return;
-            await sessions.refresh();
-            if (cancelled) return;
-            known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
-          }
-          if (!known) {
-            if (onMissingRef.current && !recoveredRef.current.has(targetId)) {
-              recoveredRef.current.add(targetId);
-              onMissingRef.current(targetId);
-              return;
+          let nextRef = takeRetainedReference(targetId);
+          if (!nextRef) {
+            let known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
+            if (!known && typeof sessions.refresh === 'function') {
+              await sessions.refresh();
+              if (cancelled) return;
+              known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
             }
+            if (!known && typeof sessions.refresh === 'function') {
+              await new Promise((resolve) => setTimeout(resolve, 180));
+              if (cancelled) return;
+              await sessions.refresh();
+              if (cancelled) return;
+              known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
+            }
+            if (!known) {
+              if (onMissingRef.current && !recoveredRef.current.has(targetId)) {
+                recoveredRef.current.add(targetId);
+                onMissingRef.current(targetId);
+                // Parent recovery may resolve without changing sessionId prop;
+                // re-attempt once so a completed ensure can be picked up.
+                missingRetryTimer = setTimeout(() => {
+                  if (!cancelled) setAttempt((current) => current + 1);
+                }, 1500);
+                return;
+              }
+            }
+            nextRef = sessions.retain(targetId, {
+              source: 'controllerOperation',
+              connection: true,
+              facets: { conversation: true }
+            });
           }
-
-          const nextRef = sessions.retain(targetId, {
-            source: 'controllerOperation',
-            connection: true,
-            facets: { conversation: true }
-          });
           if (cancelled) {
-            nextRef.release();
+            parkRetainedReference(targetId, nextRef, keepAliveLimitRef.current);
             return;
           }
           const prev = heldRef.current;
           heldRef.current = nextRef;
           setRetained({ sessionId: targetId, ref: nextRef });
-          prev?.release();
+          if (prev) parkRetainedReference(prev.sessionId, prev, keepAliveLimitRef.current);
 
-          void nextRef.ready.catch((err: unknown) => {
-            if (!cancelled) {
+          void nextRef.ready.then(
+            () => {
+              if (cancelled || heldRef.current !== nextRef) return;
+              clearTimers();
+              timedOutRef.current = false;
+              setReadyFor(targetId);
+              setPhase('idle');
+            },
+            (err: unknown) => {
+              if (cancelled || heldRef.current !== nextRef) return;
+              clearTimers();
+              setPhase('error');
               setRetainError(err instanceof Error ? err.message : String(err));
+              heldRef.current = null;
+              nextRef.release();
             }
-          });
+          );
         } catch (err) {
           if (cancelled) return;
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes('unknown session') && onMissingRef.current && !recoveredRef.current.has(targetId)) {
             recoveredRef.current.add(targetId);
             onMissingRef.current(targetId);
+            missingRetryTimer = setTimeout(() => {
+              if (!cancelled) setAttempt((current) => current + 1);
+            }, 1500);
             return;
           }
+          clearTimers();
+          setPhase('error');
           setRetainError(msg);
         }
       };
@@ -448,25 +653,150 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
 
       return () => {
         cancelled = true;
+        clearTimers();
       };
-    }, [props.sessionId]);
+    }, [props.sessionId, attempt, readyTimeoutMs, slowLoadMs]);
 
     React.useEffect(() => {
       return () => {
-        heldRef.current?.release();
+        const held = heldRef.current;
         heldRef.current = null;
+        if (held) {
+          if (timedOutRef.current) held.release();
+          else parkRetainedReference(held.sessionId, held, keepAliveLimitRef.current);
+        }
       };
     }, []);
 
-    if (retainError) {
+    const targetId = props.sessionId;
+    const readyRef = targetId && retained?.sessionId === targetId && readyFor === targetId ? retained : null;
+    const ready = readyRef !== null;
+    const waiting = Boolean(targetId) && !ready && phase !== 'error' && phase !== 'timeout';
+    React.useEffect(() => {
+      if (!waiting) return;
+      const timer = setInterval(() => setNow(Date.now()), 1000);
+      return () => clearInterval(timer);
+    }, [waiting]);
+
+    const elapsedSeconds = () => {
+      const startedAt = startedAtRef.current;
+      if (startedAt === null) return 0;
+      return Math.max(0, Math.round((Math.max(now, startedAt) - startedAt) / 1000));
+    };
+
+    const retry = () => {
+      const held = heldRef.current;
+      heldRef.current = null;
+      held?.release();
+      setRetained(null);
+      setReadyFor(null);
+      setRetainError(null);
+      setPhase('idle');
+      startedAtRef.current = null;
+      recoveredRef.current.clear();
+      setAttempt((current) => current + 1);
+    };
+
+    const openNative = () => {
+      if (targetId && props.onOpenNativeSession) props.onOpenNativeSession(targetId);
+    };
+
+    const renderPending = (
+      state: 'loading' | 'slow' | 'timeout' | 'error',
+      title: string,
+      hint?: string,
+      onRetry?: () => void
+    ): ReactElementLike => {
+      const elapsed = state === 'error' ? 0 : elapsedSeconds();
       return h(
         'div',
-        { className: 'pm-studio-native-fallback' },
-        `原生会话加载失败：${retainError}`
+        {
+          className: 'pm-studio-native-fallback pm-studio-native-pending',
+          'data-pm-native-state': state
+        },
+        h(
+          'div',
+          { className: 'pm-studio-native-pending-card' },
+          h('div', { className: 'pm-studio-native-pending-title' }, title),
+          elapsed > 0 ? h('div', { className: 'pm-studio-native-pending-meta' }, `已等待 ${elapsed} 秒`) : null,
+          hint ? h('div', { className: 'pm-studio-native-pending-hint' }, hint) : null,
+          h(
+            'div',
+            { className: 'pm-studio-native-pending-actions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'pm-studio-btn sm',
+                'data-pm-native-retry': 'true',
+                onClick: onRetry ?? retry
+              },
+              '重试'
+            ),
+            props.onOpenNativeSession && targetId
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pm-studio-btn sm',
+                    'data-pm-native-open': 'true',
+                    onClick: openNative
+                  },
+                  '全屏打开'
+                )
+              : null
+          )
+        )
+      );
+    };
+
+    if (retainError) {
+      return renderPending(
+        'error',
+        `原生会话加载失败：${retainError}`,
+        '可重试，或全屏打开原生会话查看错误细节。'
       );
     }
 
-    if (!props.sessionId || !retained || retained.sessionId !== props.sessionId) {
+    if (!targetId) {
+      if (props.onRetryResolve) {
+        return renderPending(
+          'loading',
+          props.loadingText ?? '正在初始化原生会话…',
+          '正在等待 DSH 创建或恢复会话；若长时间无响应，可重试。',
+          props.onRetryResolve
+        );
+      }
+      return h(
+        'div',
+        { className: 'pm-studio-native-fallback' },
+        props.loadingText ?? '正在连接原生 DSH 对话...'
+      );
+    }
+
+    if (!ready) {
+      const elapsed = elapsedSeconds();
+      if (phase === 'timeout') {
+        return renderPending(
+          'timeout',
+          `会话历史载入超时（已等待 ${elapsed} 秒）`,
+          '会话历史较长或 DSH 宿主正忙；可重试重新打开，或全屏打开原生会话。'
+        );
+      }
+      if (phase === 'slow') {
+        return renderPending(
+          'slow',
+          `会话历史载入较慢…（已等待 ${elapsed} 秒）`,
+          '可能在等待宿主处理长历史或子会话流，可继续等待、重试或全屏打开。'
+        );
+      }
+      return renderPending(
+        'loading',
+        props.loadingText ?? '正在载入会话历史…',
+        '正在等待 DSH 打开会话历史窗口，完成后会自动显示对话。'
+      );
+    }
+    if (!readyRef) {
       return h(
         'div',
         { className: 'pm-studio-native-fallback' },
@@ -489,7 +819,7 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
       { className: 'pm-studio-native-host' },
       h(
         SessionProvider,
-        { session: retained.ref },
+        { session: readyRef.ref },
         renderSlot(PIXEL_STUDIO_CONV_SLOT, {
           headline: props.headline,
           role: props.role ?? 'desk',
@@ -497,5 +827,10 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
         })
       )
     );
-  };
+  }
+
+  const memo = React.memo;
+  return typeof memo === 'function'
+    ? memo(NativeSessionPaneImpl, nativeSessionPanePropsEqual)
+    : NativeSessionPaneImpl;
 }

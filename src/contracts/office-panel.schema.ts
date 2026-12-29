@@ -69,6 +69,10 @@ export const WorktreeInfoSchema = Type.Object({
   path: Type.String({ minLength: 1 }),
   baseBranch: Type.Optional(Type.String({ minLength: 1 })),
   changedFiles: Type.Integer({ minimum: 0 }),
+  /** Files changed on the branch relative to base (committed only). */
+  committedFiles: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Uncommitted/untracked entries currently present in the worktree. */
+  dirtyFiles: Type.Optional(Type.Integer({ minimum: 0 })),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
   waitingMerge: Type.Boolean()
@@ -81,6 +85,8 @@ export const OfficeTaskSchema = Type.Object({
   pmId: Type.String({ minLength: 1 }),
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   status: TaskStatusSchema,
+  /** Completed result already acknowledged as read (kept visible only while selected). */
+  read: Type.Optional(Type.Boolean()),
   subagents: Type.Integer({ minimum: 0, maximum: 32 }),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   taskTitle: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
@@ -217,6 +223,10 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   changedFiles: Type.Integer({ minimum: 0 }),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
+  /** Session that produced/owned this branch when registered from a turn settle. */
+  sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Snapshot-only flag: a related worktree session is still running. Never persisted as ready. */
+  inProgress: Type.Optional(Type.Boolean()),
   status: Type.Union([
     Type.Literal('pending'),
     Type.Literal('merged'),
@@ -242,6 +252,10 @@ export const PmMetaSchema = Type.Object({
   pendingNotes: Type.Array(PmPendingNoteSchema),
   readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
   readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  /** DSH completed-turn acknowledged per read session; lets newer completions raise unread. */
+  readCompletedSessionTurns: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 0 }))
+  ),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
@@ -305,7 +319,7 @@ export const PmLeaderSchema = Type.Object({
   hair: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   skin: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
-  chat: Type.Array(ChatMessageSchema),
+  chat: Type.Optional(Type.Array(ChatMessageSchema)),
   timeline: Type.Optional(Type.Array(PmHistorySegmentSchema)),
   projectFile: Type.Optional(Type.String()),
   memoryFile: Type.Optional(Type.String()),
@@ -313,6 +327,8 @@ export const PmLeaderSchema = Type.Object({
   repoSources: Type.Optional(Type.Array(RepoSourceRefSchema)),
   prefOverrides: Type.Optional(PmPreferenceOverridesSchema),
   readyWorktrees: Type.Optional(Type.Array(WorktreeAcceptanceCardSchema)),
+  /** Session IDs whose completed result has been explicitly acknowledged as read. */
+  readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmSessionHistory: Type.Optional(Type.Array(PmSessionHistoryOptionSchema)),

@@ -124,6 +124,8 @@ export interface HostSessionEvent {
 
 export interface HostSession {
   readonly id: string;
+  /** Next event sequence (the current log length), when exposed by the Host session. */
+  readonly seq?: number;
   readonly header?: {
     readonly id: string;
     readonly cwd?: string;
@@ -138,6 +140,17 @@ export interface HostSessionsService {
   get(id: string): HostSession | undefined;
   list(): HostSession[];
   flush?(session: HostSession): Promise<boolean>;
+}
+
+export interface HostSessionStatusService {
+  /** Host-owned shared reading records behind DSH's `sessionStatus` Remote. */
+  mark(
+    sessionId: string,
+    action:
+      | { readonly type: 'read'; readonly throughTurn: number }
+      | { readonly type: 'unread' }
+      | { readonly type: 'acknowledge'; readonly throughTurn: number }
+  ): Promise<void>;
 }
 
 interface HostAgentFollowupMessage {

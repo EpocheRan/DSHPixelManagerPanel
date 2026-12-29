@@ -5,6 +5,7 @@ import type {
 } from '../../contracts/office-panel.schema.js';
 import { computeBentoPodLayoutsCore, type BentoLayoutRaw } from '../../layout/bento-core.js';
 import { renderIcon } from '../icons.js';
+import { isUnreadDoneTask, taskVisualStatus } from '../session-selectors.js';
 import type { ActiveTarget, ReactElementLike, ReactRuntime } from '../types.js';
 import {
   buildWorktreePaletteMap,
@@ -461,7 +462,10 @@ function buildLayoutCache(
     if (!lay) return;
     const { x: bx, y: by, w: bw, h: bh, colSpan, desksPerRow, deskRows } = lay;
     const pmTasks = tasksByPm.get(leader.id) ?? [];
-    const sortedTasks = [...pmTasks].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
+    const sortedTasks = [...pmTasks].sort(
+      (a, b) =>
+        (a.read ? 10 : 0) + STATUS_RANK[a.status] - ((b.read ? 10 : 0) + STATUS_RANK[b.status])
+    );
 
     let hasError = false;
     let hasConfirm = false;
@@ -470,7 +474,7 @@ function buildLayoutCache(
     for (const t of pmTasks) {
       if (t.status === 'error') hasError = true;
       else if (t.status === 'confirm') hasConfirm = true;
-      else if (t.status === 'done') hasDone = true;
+      else if (isUnreadDoneTask(t)) hasDone = true;
       else if (t.status === 'running') hasRunning = true;
     }
 
@@ -816,6 +820,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           } = group;
           const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows } = podLay;
           const totalDesks = desksPerRow * deskRows;
+          const activeTaskCount = sortedTasks.filter((task) => task.read !== true).length;
 
           const isPodSelected = cur.activeTarget?.pmId === leader.id;
           const isPodHovered = hovered?.type === 'pod' && hovered.id === leader.id;
@@ -854,7 +859,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? '#5b8def'
                   : '#64748b';
           ctx2d.font = 'bold 5px monospace';
-          ctx2d.fillText(`${sortedTasks.length}`, bx + bw - (sortedTasks.length >= 10 ? 14 : 10), by + 9.5);
+          ctx2d.fillText(`${activeTaskCount}`, bx + bw - (activeTaskCount >= 10 ? 14 : 10), by + 9.5);
 
           const lx = bx + 6;
           const ly = by + 19;
@@ -937,7 +942,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? '#f87171'
                   : task.status === 'confirm'
                     ? '#facc15'
-                    : task.status === 'done'
+                    : isUnreadDoneTask(task)
                       ? '#34d399'
                       : leader.accent;
               px(ctx2d, dx - 2, dy - 5, 22, 32, `${hlColor}26`);
@@ -958,13 +963,20 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   hair: '#262b40',
                   shirt: '#394158',
                   accent: leader.accent,
-                  status: task.status,
+                  status: taskVisualStatus(task),
                   isWorking: task.status === 'running',
-                  raiseHand: task.status === 'done'
+                  raiseHand: isUnreadDoneTask(task)
                 },
                 f + sIdx * 17
               );
-              drawMiniMonitor(ctx2d, dx + 4, dy + 11, task.status, leader.accent, f + sIdx * 11);
+              drawMiniMonitor(
+                ctx2d,
+                dx + 4,
+                dy + 11,
+                taskVisualStatus(task),
+                leader.accent,
+                f + sIdx * 11
+              );
               if (task.subagents > 0) {
                 drawSubagentPapers(ctx2d, dx + 12, dy + 16, task.subagents);
               }
@@ -1100,7 +1112,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         top: `${Math.min(Math.max(44, clientY + 12), (typeof window !== 'undefined' ? window.innerHeight : 800) - 240)}px`
       };
 
-      const statusMeta = (status: TaskStatus) => {
+      const statusMeta = (status: TaskStatus, read = false) => {
+        if (read) return { icon: 'check' as const, color: '#9b9ba8', label: '已读' };
         if (status === 'error') return { icon: 'alert' as const, color: '#f87171', label: '报错' };
         if (status === 'confirm') return { icon: 'help' as const, color: '#facc15', label: '待确认' };
         if (status === 'done') return { icon: 'checkCircle' as const, color: '#34d399', label: '刚完成' };
@@ -1162,7 +1175,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       if (hit.type === 'task') {
         const task = props.tasks.find((t) => t.id === hit.id);
         if (!task) return null;
-        const sm = statusMeta(task.status);
+        const sm = statusMeta(task.status, task.read === true);
         return h(
           'div',
           { className: 'pm-studio-hover-card', style },
@@ -1200,15 +1213,21 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
       const pmTasks = props.tasks
         .filter((t) => t.pmId === leader.id)
-        .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
-      const totalCount = pmTasks.length + (leader.quickQa ? 1 : 0);
-      const urgentList = pmTasks.filter((t) => t.status !== 'running');
-      const runningList = pmTasks.filter((t) => t.status === 'running');
+        .sort(
+          (a, b) =>
+            (a.read ? 10 : 0) + STATUS_RANK[a.status] - ((b.read ? 10 : 0) + STATUS_RANK[b.status])
+        );
+      const activePmTasks = pmTasks.filter((t) => t.read !== true);
+      const totalCount = activePmTasks.length + (leader.quickQa ? 1 : 0);
+      const urgentList = activePmTasks.filter((t) => t.status !== 'running');
+      const runningList = activePmTasks.filter((t) => t.status === 'running');
 
       const renderHoverRow = (t: OfficeTask) => {
-        const sm = statusMeta(t.status);
+        const sm = statusMeta(t.status, t.read === true);
         const tag =
-          t.status === 'error'
+          t.read
+            ? h('span', { className: 'pm-studio-ph-tag' }, '已读')
+            : t.status === 'error'
             ? h('span', { className: 'pm-studio-ph-tag err' }, '报错')
             : t.status === 'confirm'
               ? h('span', { className: 'pm-studio-ph-tag warn' }, '待确认')
