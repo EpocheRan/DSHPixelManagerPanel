@@ -1,3 +1,4 @@
+import type { PmHistorySegment } from '../../contracts/office-panel.schema.js';
 import type {
   ClientContext,
   ClientSessionReference,
@@ -9,6 +10,7 @@ import type {
   RenderSlotFn,
   SessionProviderComponent
 } from '../types.js';
+import { createPmTimelineMinimap } from './PmTimelineMinimap.js';
 
 export const PIXEL_STUDIO_CONV_SLOT = 'pixel.studio.conversation';
 
@@ -59,14 +61,27 @@ function sanitizePmAutoFeedbackDom(root: HTMLElement): void {
   const listItems = root.querySelectorAll('li');
   for (let i = 0; i < listItems.length; i += 1) {
     const li = listItems[i];
-    if (!li || li.closest('[data-chat-flow-kind]')) continue;
+    if (!li || li.closest('[data-chat-flow-kind]') || li.closest('[data-pm-minimap="true"]')) continue;
     const isQueuedAuto = AUTO_FEEDBACK_TEXT_RE.test(li.textContent ?? '');
     setHiddenAttr(li, 'data-pm-auto-feedback-queue', isQueuedAuto);
+  }
+
+  // Suppress DSH's native left-side TurnNavigator inside PM embedded view so ultra-wide screens
+  // never render a duplicate rail alongside our right-side PmTimelineMinimap.
+  const navs = root.querySelectorAll('nav');
+  for (let i = 0; i < navs.length; i += 1) {
+    const nav = navs[i];
+    if (!nav || nav.getAttribute('data-pm-minimap') === 'true') continue;
+    if (nav.querySelector('button[data-index]')) {
+      const slotHost = nav.parentElement;
+      setHiddenAttr(slotHost && slotHost !== root ? slotHost : nav, 'data-pm-native-turn-nav', true);
+    }
   }
 }
 
 export function createEmbeddedConversationComponent(React: ReactRuntime) {
   const h = React.createElement;
+  const PmTimelineMinimap = createPmTimelineMinimap(React);
 
   function EmbeddedChatViews(viewProps: { readonly renderSlot: RenderSlotFn }) {
     return h(React.Fragment, null, viewProps.renderSlot('conversation.session', { view: 'chat' }));
@@ -78,28 +93,60 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
     const phase = settling ? 'settling' : 'active';
     const role: EmbeddedConversationRole = props.role ?? 'desk';
     const containerRef = React.useRef<HTMLDivElement | null>(null);
+    const observerRef = React.useRef<MutationObserver | null>(null);
+    const observedElRef = React.useRef<HTMLDivElement | null>(null);
+
+    const bindPmSanitizer = React.useCallback(
+      (root: HTMLDivElement | null) => {
+        if (role !== 'pm' || !root) {
+          observerRef.current?.disconnect();
+          observerRef.current = null;
+          observedElRef.current = null;
+          return;
+        }
+        sanitizePmAutoFeedbackDom(root);
+        if (observedElRef.current === root && observerRef.current) return;
+        observerRef.current?.disconnect();
+        observedElRef.current = root;
+        if (typeof MutationObserver === 'undefined') return;
+        const observer = new MutationObserver((records) => {
+          for (let i = 0; i < records.length; i += 1) {
+            const target = records[i]?.target;
+            if (target instanceof Element && target.closest('[data-pm-minimap="true"]')) continue;
+            sanitizePmAutoFeedbackDom(root);
+            return;
+          }
+        });
+        observer.observe(root, { childList: true, subtree: true, characterData: true });
+        observerRef.current = observer;
+      },
+      [role]
+    );
 
     React.useEffect(() => {
-      if (role !== 'pm') return;
-      const root = containerRef.current;
-      if (!root) return;
-
-      sanitizePmAutoFeedbackDom(root);
-
-      if (typeof MutationObserver === 'undefined') return;
-      const observer = new MutationObserver(() => {
-        sanitizePmAutoFeedbackDom(root);
-      });
-      observer.observe(root, { childList: true, subtree: true, characterData: true });
+      bindPmSanitizer(containerRef.current);
       return () => {
-        observer.disconnect();
+        observerRef.current?.disconnect();
+        observerRef.current = null;
+        observedElRef.current = null;
       };
-    }, [role, props.sessionId]);
+    }, [bindPmSanitizer, props.sessionId]);
+
+    const handleContainerRef = (el: HTMLDivElement | null) => {
+      containerRef.current = el;
+      if (el && role === 'pm') {
+        queueMicrotask(() => {
+          if (containerRef.current === el) {
+            bindPmSanitizer(el);
+          }
+        });
+      }
+    };
 
     return h(
       'div',
       {
-        ref: containerRef,
+        ref: handleContainerRef,
         className: 'pm-studio-native-conv',
         'data-pixel-studio-session': props.sessionId,
         'data-pixel-studio-role': role
@@ -115,7 +162,14 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         {
           slots: { views: EmbeddedChatViews }
         }
-      )
+      ),
+      role === 'pm'
+        ? h(PmTimelineMinimap, {
+            containerRef,
+            sessionId: props.sessionId,
+            timeline: props.timeline
+          })
+        : null
     );
   };
 }
@@ -124,6 +178,7 @@ export interface NativeSessionPaneProps {
   readonly sessionId: string | null;
   readonly headline: string;
   readonly role?: EmbeddedConversationRole;
+  readonly timeline?: readonly PmHistorySegment[];
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
@@ -263,7 +318,11 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
       h(
         SessionProvider,
         { session: retained.ref },
-        renderSlot(PIXEL_STUDIO_CONV_SLOT, { headline: props.headline, role: props.role ?? 'desk' })
+        renderSlot(PIXEL_STUDIO_CONV_SLOT, {
+          headline: props.headline,
+          role: props.role ?? 'desk',
+          timeline: props.timeline
+        })
       )
     );
   };

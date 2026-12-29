@@ -465,8 +465,9 @@ function buildHarnessHtml() {
   #app { display: flex; }
   #sidebar { width: 220px; padding: 12px; border-right: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 10px; }
   #main { flex: 1; min-width: 0; min-height: 0; display: flex; }
-  .mock-native-conv { flex: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 16px; }
-  .mock-native-composer { border: 1px solid rgba(255,255,255,0.16); border-radius: 12px; padding: 10px 12px; background: #212121; }
+  .mock-native-conv { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .mock-native-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 24px 12px 16px; }
+  .mock-native-composer { flex: none; margin: 0 12px 12px; border: 1px solid rgba(255,255,255,0.16); border-radius: 12px; padding: 10px 12px; background: #212121; }
   .mock-native-composer textarea { width: 100%; border: none; outline: none; background: transparent; color: #ececec; resize: none; font-size: 13px; }
 </style>
 </head>
@@ -626,8 +627,18 @@ const MiniReact = (() => {
       render() {
         const activeKeys = new Set();
         const dom = renderNode(renderFn(), 'root:' + container.id, activeKeys);
+        const prevScrollEl = container.querySelector('[data-conversation-scroll]');
+        const savedScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
+        const prevFlashed = container.querySelector('[data-pm-jump-flash="true"]');
+        const savedFlashRow = prevFlashed ? prevFlashed.getAttribute('data-e2e-row') : null;
         container.innerHTML = '';
         container.appendChild(dom);
+        const nextScrollEl = container.querySelector('[data-conversation-scroll]');
+        if (nextScrollEl && savedScrollTop > 0) nextScrollEl.scrollTop = savedScrollTop;
+        if (savedFlashRow) {
+          const nextFlashed = container.querySelector('[data-e2e-row="' + savedFlashRow + '"]');
+          if (nextFlashed) nextFlashed.setAttribute('data-pm-jump-flash', 'true');
+        }
         for (const [k, st] of [...compStates.entries()]) {
           if (k.startsWith('root:' + container.id) && !activeKeys.has(k)) {
             for (const h of st.hooks) { if (h && typeof h.cleanup === 'function') h.cleanup(); }
@@ -782,52 +793,93 @@ async function boot() {
         ? MiniReact.createElement('div', { 'data-e2e-hero-picker': 'true' }, '选择工作区')
         : MiniReact.createElement(
             'div',
-            { 'data-e2e-chat-flow': 'true', style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
-            MiniReact.createElement('div', { style: { fontSize: '12px', opacity: 0.65 } }, 'DSH 原生对话流已连接 · ' + sid),
+            { className: 'mock-native-scroll', 'data-conversation-scroll': '' },
             MiniReact.createElement(
               'div',
-              { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'normal-user' },
-              MiniReact.createElement('div', { 'data-message-bubble': '' }, '帮我修一下并行 Worktree 隔离')
+              { 'data-e2e-native-turn-nav-slot': 'true' },
+              MiniReact.createElement(
+                'nav',
+                { 'aria-label': 'Turn navigation', 'data-e2e-native-turn-nav': 'true' },
+                MiniReact.createElement('button', { type: 'button', 'data-index': '0' }, ''),
+                MiniReact.createElement('button', { type: 'button', 'data-index': '1' }, '')
+              )
             ),
             MiniReact.createElement(
               'div',
-              { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'historical-auto' },
+              { 'data-chat-flow': '', 'data-e2e-chat-flow': 'true', style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
+              MiniReact.createElement('div', { style: { fontSize: '12px', opacity: 0.65 } }, 'DSH 原生对话流已连接 · ' + sid),
               MiniReact.createElement(
                 'div',
-                { 'data-message-bubble': '' },
-                '[系统自动回传·工位任务已完成] 工位「并行隔离」（会话 9b42c1a0）已完成本轮执行：\\n### 改动\\n**完整内部报告** 禁止露出'
-              )
-            ),
-            MiniReact.createElement(
-              'div',
-              { 'data-chat-flow-kind': 'turn-trigger', 'data-e2e-row': 'new-trigger' },
+                { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'normal-user', style: { padding: '10px 12px', minHeight: '96px', borderRadius: '10px', background: '#26272f' } },
+                MiniReact.createElement('div', { 'data-message-bubble': '' }, '帮我修一下并行 Worktree 隔离')
+              ),
               MiniReact.createElement(
-                'section',
-                { 'data-turn-trigger': '' },
-                MiniReact.createElement('button', { type: 'button' }, '系统触发器（若未隐藏则可展开原始载荷）')
+                'div',
+                { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'historical-auto' },
+                MiniReact.createElement(
+                  'div',
+                  { 'data-message-bubble': '' },
+                  '[系统自动回传·工位任务已完成] 工位「并行隔离」（会话 9b42c1a0）已完成本轮执行：\\n### 改动\\n**完整内部报告** 禁止露出'
+                )
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'turn-trigger', 'data-e2e-row': 'new-trigger' },
+                MiniReact.createElement(
+                  'section',
+                  { 'data-turn-trigger': '' },
+                  MiniReact.createElement('button', { type: 'button' }, '系统触发器（若未隐藏则可展开原始载荷）')
+                )
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'context', 'data-e2e-row': 'mid-turn-context' },
+                MiniReact.createElement('span', { 'data-context-source': '' }, 'pixel-pm-worker-settled'),
+                MiniReact.createElement('div', { 'data-context-injection-body': '' }, '内部上下文载荷不应暴露')
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'assistant-step', 'data-e2e-row': 'pm-summary', style: { padding: '10px 12px', minHeight: '140px', borderRadius: '10px', background: '#1e1f26' } },
+                MiniReact.createElement('div', null, '并行 Worktree 隔离已修复并提交（31ef3d2）。')
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'turn-2', style: { padding: '10px 12px', minHeight: '120px', borderRadius: '10px', background: '#26272f' } },
+                MiniReact.createElement('div', { 'data-message-bubble': '' }, '把当前轮次的图片和文件附件透传给工位会话')
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'assistant-step', 'data-e2e-row': 'pm-reply-2', style: { padding: '10px 12px', minHeight: '140px', borderRadius: '10px', background: '#1e1f26' } },
+                MiniReact.createElement('div', null, '附件透传已完成并在目标模型不支持图片时安全降级（0eb08f9）。')
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'turn-3', style: { padding: '10px 12px', minHeight: '120px', borderRadius: '10px', background: '#26272f' } },
+                MiniReact.createElement('div', { 'data-message-bubble': '' }, '确认当前宽度下右侧对话快速跳转微缩条是否可见')
+              ),
+              MiniReact.createElement(
+                'div',
+                { 'data-chat-flow-kind': 'assistant-step', 'data-e2e-row': 'pm-reply-3', style: { padding: '10px 12px', minHeight: '140px', borderRadius: '10px', background: '#1e1f26' } },
+                MiniReact.createElement('div', null, '已排查并补齐窄窗自收敛与右侧紧凑微缩时间轴。')
+              ),
+              ...(window.__E2E_EXTRA_TURNS || []).map((txt, idx) =>
+                MiniReact.createElement(
+                  'div',
+                  { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'turn-extra-' + idx, style: { padding: '10px 12px', minHeight: '80px', borderRadius: '10px', background: '#26272f' } },
+                  MiniReact.createElement('div', { 'data-message-bubble': '' }, txt)
+                )
+              ),
+              MiniReact.createElement(
+                'div',
+                { role: 'tooltip', 'data-e2e-tooltip': 'historical' },
+                MiniReact.createElement('div', { 'data-e2e-tip-prompt': 'true' }, '[系统自动回传·工位任务已完成] 工位「并行隔离」…'),
+                MiniReact.createElement('div', { 'data-e2e-tip-response': 'true' }, '并行 Worktree 隔离已修复并提交（31ef3d2）。')
               )
-            ),
-            MiniReact.createElement(
-              'div',
-              { 'data-chat-flow-kind': 'context', 'data-e2e-row': 'mid-turn-context' },
-              MiniReact.createElement('span', { 'data-context-source': '' }, 'pixel-pm-worker-settled'),
-              MiniReact.createElement('div', { 'data-context-injection-body': '' }, '内部上下文载荷不应暴露')
-            ),
-            MiniReact.createElement(
-              'div',
-              { 'data-chat-flow-kind': 'assistant-step', 'data-e2e-row': 'pm-summary' },
-              MiniReact.createElement('div', null, '并行 Worktree 隔离已修复并提交（31ef3d2）。')
-            ),
-            MiniReact.createElement(
-              'div',
-              { role: 'tooltip', 'data-e2e-tooltip': 'historical' },
-              MiniReact.createElement('div', { 'data-e2e-tip-prompt': 'true' }, '[系统自动回传·工位任务已完成] 工位「并行隔离」…'),
-              MiniReact.createElement('div', { 'data-e2e-tip-response': 'true' }, '并行 Worktree 隔离已修复并提交（31ef3d2）。')
             )
           ),
       MiniReact.createElement(
         'div',
-        { className: 'mock-native-composer' },
+        { className: 'mock-native-composer', 'data-conversation-composer': '' },
         MiniReact.createElement('textarea', {
           'data-e2e-composer': 'true',
           disabled: inert,
@@ -845,6 +897,7 @@ async function boot() {
         sessionId: sid,
         headline: ownerProps?.headline,
         role: ownerProps?.role,
+        timeline: ownerProps?.timeline,
         useSession: (sel) => sel({ blank: Boolean(sObj?.blank), awaitingFirstTurn: Boolean(sObj?.blank), running: Boolean(sObj?.running), promptAttempted: false, openState: 'open' }),
         useConversation: (sel) => sel({ activeTargets: new Set() }),
         useSessions: (sel) => sel({ ids: sessionRows.map((s) => s.id), byId: toById(), phase: 'ready' }),
@@ -1399,6 +1452,214 @@ async function runCdpTest(baseUrl) {
       `PM auto-feedback hiding failed in Chrome DOM: ${JSON.stringify(pmAutoFeedbackCheck)}`
     );
     console.log('[E2E] PM auto-feedback DOM hiding passed (historical + new turn-trigger + context + live MutationObserver + tooltip).');
+
+    // Regression guard: PM right-side quick-jump minimap MUST be visible, unclipped, clear of composer,
+    // hover-expandable, click-to-scroll with flash highlight, active-synced, and live-updating across
+    // current plugin window widths (~700-800px), narrower (640px), and wider (1280px) viewports!
+    const inspectMinimapAtWidth = async (viewportWidth, viewportHeight, sidebarWidthPx) => {
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: viewportWidth,
+        height: viewportHeight,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      await evalJs(`(() => {
+        const sb = document.getElementById('sidebar');
+        if (sb) sb.style.width = '${sidebarWidthPx}px';
+        window.dispatchEvent(new Event('resize'));
+      })()`);
+      await new Promise((r) => setTimeout(r, 180));
+      return evalJs(`(() => {
+        const root = document.querySelector('.pm-studio-root');
+        const rightWrap = document.querySelector('.pm-studio-right-wrap');
+        const conv = document.querySelector('.pm-studio-native-conv');
+        const composer = conv && conv.querySelector('[data-conversation-composer]');
+        const minimap = conv && conv.querySelector('[data-pm-minimap="true"]');
+        const nativeNavSlot = conv && conv.querySelector('[data-e2e-native-turn-nav-slot]');
+        const dashes = minimap ? [...minimap.querySelectorAll('[data-pm-minimap-dash]')] : [];
+        if (!root || !rightWrap || !conv || !composer || !minimap) {
+          return { ok: false, reason: 'missing elements', hasMinimap: Boolean(minimap) };
+        }
+        const rootRect = root.getBoundingClientRect();
+        const rightRect = rightWrap.getBoundingClientRect();
+        const convRect = conv.getBoundingClientRect();
+        const composerRect = composer.getBoundingClientRect();
+        const mapRect = minimap.getBoundingClientRect();
+        const mapStyle = getComputedStyle(minimap);
+        const nativeSlotDisplay = nativeNavSlot ? getComputedStyle(nativeNavSlot).display : null;
+        return {
+          ok: true,
+          viewportWidth: window.innerWidth,
+          rootWidth: Math.round(rootRect.width),
+          rightWidth: Math.round(rightRect.width),
+          rightClippedPx: Math.round(rightRect.right - rootRect.right),
+          convWidth: Math.round(convRect.width),
+          minimapDisplay: mapStyle.display,
+          minimapCompact: minimap.getAttribute('data-pm-minimap-compact'),
+          dashCount: dashes.length,
+          mapRect: {
+            left: Math.round(mapRect.left),
+            right: Math.round(mapRect.right),
+            top: Math.round(mapRect.top),
+            bottom: Math.round(mapRect.bottom),
+            width: Math.round(mapRect.width),
+            height: Math.round(mapRect.height)
+          },
+          convRect: {
+            left: Math.round(convRect.left),
+            right: Math.round(convRect.right),
+            top: Math.round(convRect.top),
+            bottom: Math.round(convRect.bottom)
+          },
+          composerTop: Math.round(composerRect.top),
+          nativeSlotDisplay
+        };
+      })()`);
+    };
+
+    const widthCases = [
+      { label: 'current-760-wide-sidebar', w: 760, h: 720, sb: 220 },
+      { label: 'current-760-collapsed-sidebar', w: 760, h: 720, sb: 56 },
+      { label: 'narrow-640', w: 640, h: 680, sb: 56 },
+      { label: 'wide-1280', w: 1280, h: 800, sb: 220 }
+    ];
+
+    for (const tc of widthCases) {
+      const m = await inspectMinimapAtWidth(tc.w, tc.h, tc.sb);
+      assert(
+        m.ok &&
+          m.minimapDisplay !== 'none' &&
+          m.dashCount === 3 &&
+          m.rightClippedPx <= 1 &&
+          m.mapRect.width > 0 &&
+          m.mapRect.height > 0 &&
+          m.mapRect.right <= m.convRect.right + 1 &&
+          m.mapRect.left >= m.convRect.left &&
+          m.mapRect.top >= m.convRect.top - 1 &&
+          m.mapRect.bottom <= m.composerTop + 2 &&
+          m.nativeSlotDisplay === 'none',
+        `PM minimap visibility/layout check failed for ${tc.label}: ${JSON.stringify(m)}`
+      );
+      if (m.convWidth < 460) {
+        assert(m.minimapCompact === 'true', `Expected compact minimap at convWidth=${m.convWidth} (${tc.label})`);
+      }
+      console.log(
+        `[E2E] Minimap OK @ ${tc.label} (${tc.w}x${tc.h}, conv=${m.convWidth}px, compact=${m.minimapCompact}, dashes=${m.dashCount}, bottom=${m.mapRect.bottom}<=composerTop=${m.composerTop}).`
+      );
+    }
+
+    // Switch to current plugin window width (760x720, collapsed sidebar -> 704px studio root, ~460px workbench)
+    // and verify hover expand + click smooth scroll + flash highlight + active update + live message sync!
+    await inspectMinimapAtWidth(760, 720, 56);
+    const restingShotPath = process.env['E2E_MINIMAP_760_SHOT'];
+    if (restingShotPath) {
+      const restingShot = await send('Page.captureScreenshot', { format: 'png' });
+      if (restingShot?.data) {
+        fs.mkdirSync(path.dirname(restingShotPath), { recursive: true });
+        fs.writeFileSync(restingShotPath, Buffer.from(restingShot.data, 'base64'));
+        console.log(`[E2E] Saved 760px resting minimap screenshot: ${restingShotPath}`);
+      }
+    }
+
+    // Scroll to bottom first, confirm active dash updates to last turn, then hover & click first turn!
+    const interactionCheck = await evalJs(`(async () => {
+      let conv = document.querySelector('.pm-studio-native-conv');
+      let scroller = conv.querySelector('[data-conversation-scroll]');
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new Event('scroll'));
+      await new Promise((r) => setTimeout(r, 120));
+
+      conv = document.querySelector('.pm-studio-native-conv');
+      scroller = conv.querySelector('[data-conversation-scroll]');
+      const minimap = conv.querySelector('[data-pm-minimap="true"]');
+      const bottomScrollTop = scroller.scrollTop;
+      const activeAtBottom = minimap.querySelector('[data-pm-minimap-dash][aria-current="true"]')?.getAttribute('data-pm-minimap-dash') ?? null;
+
+      // Hover over minimap rail to expand popover
+      minimap.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      await new Promise((r) => setTimeout(r, 100));
+      conv = document.querySelector('.pm-studio-native-conv');
+      const pop = conv.querySelector('[data-pm-minimap-pop="true"]');
+      const popItems = pop ? [...pop.querySelectorAll('[data-pm-minimap-item]')] : [];
+      const popRect = pop ? pop.getBoundingClientRect() : null;
+      const convRect = conv.getBoundingClientRect();
+      const popText = pop ? pop.innerText : '';
+      return {
+        bottomScrollTop,
+        activeAtBottom,
+        hasPop: Boolean(pop),
+        popItemCount: popItems.length,
+        popInsideConv: Boolean(popRect && popRect.left >= convRect.left - 1 && popRect.right <= convRect.right + 1),
+        popContainsRealTurn: popText.includes('Worktree') && popText.includes('附件透传'),
+        popLeaksAutoFeedback: popText.includes('系统自动回传') || popText.includes('9b42c1a0')
+      };
+    })()`);
+    assert(
+      interactionCheck.bottomScrollTop > 50 &&
+        interactionCheck.hasPop &&
+        interactionCheck.popItemCount === 3 &&
+        interactionCheck.popInsideConv &&
+        interactionCheck.popContainsRealTurn &&
+        !interactionCheck.popLeaksAutoFeedback,
+      `PM minimap hover/popover check failed: ${JSON.stringify(interactionCheck)}`
+    );
+
+    const hoverShotPath = process.env['E2E_MINIMAP_760_HOVER_SHOT'];
+    if (hoverShotPath) {
+      const hoverShot = await send('Page.captureScreenshot', { format: 'png' });
+      if (hoverShot?.data) {
+        fs.mkdirSync(path.dirname(hoverShotPath), { recursive: true });
+        fs.writeFileSync(hoverShotPath, Buffer.from(hoverShot.data, 'base64'));
+        console.log(`[E2E] Saved 760px hover minimap screenshot: ${hoverShotPath}`);
+      }
+    }
+
+    const clickAndSyncCheck = await evalJs(`(async () => {
+      let conv = document.querySelector('.pm-studio-native-conv');
+      let scroller = conv.querySelector('[data-conversation-scroll]');
+      const firstItem = conv.querySelector('[data-pm-minimap-item]');
+      const firstItemId = firstItem?.getAttribute('data-pm-minimap-item') ?? null;
+      const beforeTop = scroller.scrollTop;
+      firstItem.click();
+      await new Promise((r) => setTimeout(r, 420));
+      conv = document.querySelector('.pm-studio-native-conv');
+      scroller = conv.querySelector('[data-conversation-scroll]');
+      const afterTop = scroller.scrollTop;
+      const firstRow = conv.querySelector('[data-e2e-row="normal-user"]');
+      const flashed = firstRow?.getAttribute('data-pm-jump-flash') === 'true';
+      const activeAfterClick = conv.querySelector('[data-pm-minimap-dash][aria-current="true"]')?.getAttribute('data-pm-minimap-dash') ?? null;
+
+      // Append a brand new real user turn via DOM mutation (without calling scheduleRender)
+      // and verify MutationObserver auto-syncs minimap count from 3 -> 4!
+      window.__E2E_EXTRA_TURNS = ['新增第四轮验证实时同步'];
+      const flow = conv.querySelector('[data-chat-flow]');
+      const newTurn = document.createElement('div');
+      newTurn.setAttribute('data-chat-flow-kind', 'user');
+      newTurn.setAttribute('data-e2e-row', 'turn-extra-0');
+      const bubble = document.createElement('div');
+      bubble.setAttribute('data-message-bubble', '');
+      bubble.textContent = '新增第四轮验证实时同步';
+      newTurn.appendChild(bubble);
+      flow.appendChild(newTurn);
+      await new Promise((r) => setTimeout(r, 150));
+      conv = document.querySelector('.pm-studio-native-conv');
+      const countAfterLiveAppend = conv.querySelectorAll('[data-pm-minimap-dash]').length;
+
+      return { beforeTop, afterTop, flashed, firstItemId, activeAfterClick, countAfterLiveAppend };
+    })()`);
+    assert(
+      clickAndSyncCheck.afterTop < clickAndSyncCheck.beforeTop &&
+        clickAndSyncCheck.flashed &&
+        clickAndSyncCheck.activeAfterClick === clickAndSyncCheck.firstItemId &&
+        clickAndSyncCheck.countAfterLiveAppend === 4,
+      `PM minimap click/flash/live-sync check failed: ${JSON.stringify(clickAndSyncCheck)}`
+    );
+    console.log(
+      `[E2E] PM minimap hover + click smooth scroll (${Math.round(clickAndSyncCheck.beforeTop)}->${Math.round(clickAndSyncCheck.afterTop)}) + flash highlight + live sync (3->4) passed!`
+    );
+
+    // Restore 1280x800 wide viewport for default screenshot
+    await inspectMinimapAtWidth(1280, 800, 220);
 
     const shot = await send('Page.captureScreenshot', { format: 'png' });
     const outPath = process.env['E2E_SCREENSHOT_PATH'];

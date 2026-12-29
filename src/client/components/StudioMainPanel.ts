@@ -70,18 +70,53 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [pixelScale, setPixelScale] = React.useState<number>(1.75);
     const [showWorkbench, setShowWorkbench] = React.useState<boolean>(true);
     const [workbenchWidth, setWorkbenchWidth] = React.useState<number>(() => readInitialWorkbenchWidth());
+    const [rootWidth, setRootWidth] = React.useState<number>(0);
     const [draggingSplit, setDraggingSplit] = React.useState<boolean>(false);
     const [busy, setBusy] = React.useState<boolean>(false);
     const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
     const [locallyReadIds, setLocallyReadIds] = React.useState<readonly string[]>([]);
 
+    React.useEffect(() => {
+      let ro: ResizeObserver | null = null;
+      let observed: HTMLDivElement | null = null;
+      const syncWidth = () => {
+        const el = rootRef.current;
+        if (!el) return;
+        if (typeof ResizeObserver !== 'undefined' && observed !== el) {
+          ro?.disconnect();
+          observed = el;
+          ro = new ResizeObserver(syncWidth);
+          ro.observe(el);
+        }
+        const measured = Math.round(el.clientWidth || el.getBoundingClientRect().width || 0);
+        if (measured > 0) {
+          setRootWidth((prev) => (prev === measured ? prev : measured));
+        }
+      };
+      syncWidth();
+      window.addEventListener('resize', syncWidth);
+      return () => {
+        ro?.disconnect();
+        window.removeEventListener('resize', syncWidth);
+      };
+    }, []);
+
+    const effectiveWorkbenchWidth = React.useMemo(() => {
+      if (rootWidth <= 0) return workbenchWidth;
+      const minLeftCanvas = rootWidth >= 760 ? 240 : rootWidth >= 560 ? 180 : 120;
+      const maxAllowed = Math.max(260, rootWidth - minLeftCanvas - 6);
+      const hardCap = Math.max(220, rootWidth - 6);
+      return Math.min(workbenchWidth, Math.min(maxAllowed, hardCap));
+    }, [workbenchWidth, rootWidth]);
+
     const startHorizontalDrag = (ev: MouseEvent) => {
       ev.preventDefault();
       const startX = ev.clientX;
-      const startW = workbenchWidth;
+      const startW = effectiveWorkbenchWidth;
       const rootW = rootRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
-      const minW = 340;
-      const maxW = Math.max(minW + 80, rootW - 280);
+      const minLeft = rootW >= 760 ? 240 : 140;
+      const minW = Math.min(340, Math.max(240, rootW - minLeft - 6));
+      const maxW = Math.max(minW, rootW - minLeft - 6);
       setDraggingSplit(true);
       document.body.style.userSelect = 'none';
       document.body.style.cursor = 'col-resize';
@@ -443,7 +478,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
               'div',
               {
                 className: 'pm-studio-right-wrap',
-                style: { width: `${workbenchWidth}px` }
+                style: { width: `${effectiveWorkbenchWidth}px` }
               },
               h(PmWorkbench, {
                 leader: activeLeader,

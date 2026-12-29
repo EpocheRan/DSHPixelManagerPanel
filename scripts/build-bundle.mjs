@@ -21,6 +21,7 @@ const clientEntries = [
   'src/client/styles.ts',
   'src/client/api.ts',
   'src/client/components/SidebarEntry.ts',
+  'src/client/components/PmTimelineMinimap.ts',
   'src/client/components/NativeConversationHost.ts',
   'src/client/components/PixelStudioCanvas.ts',
   'src/client/components/TaskDrawer.ts',

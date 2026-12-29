@@ -472,6 +472,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
           role: 'pm',
+          timeline: leader.timeline,
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,

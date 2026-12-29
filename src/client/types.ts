@@ -1,3 +1,5 @@
+import type { PmHistorySegment } from '../contracts/office-panel.schema.js';
+
 export interface ReactElementLike {
   readonly type: unknown;
   readonly props: Record<string, unknown>;
@@ -172,6 +174,7 @@ export interface EmbeddedConversationSlotProps {
   readonly sessionId: string;
   readonly headline?: string;
   readonly role?: EmbeddedConversationRole;
+  readonly timeline?: readonly PmHistorySegment[];
   readonly useSession: <T>(
     selector: (snap: {
       readonly blank: boolean;
