@@ -613,7 +613,8 @@ export function apply(ctx: HostContext): void {
 
         try {
           if (method === 'GET' && subPath === '/snapshot') {
-            sendJson(res, 200, runtimeHub.getSnapshot());
+            await runtimeHub.reconcileCommittedWorktreesAsync(true);
+            sendJson(res, 200, runtimeHub.buildSnapshot());
             return;
           }
 

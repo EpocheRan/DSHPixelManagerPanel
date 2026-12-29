@@ -565,6 +565,26 @@ export class RuntimeHub {
       );
       this.scheduleBroadcast();
     }
+    // Also reconcile any cleanly committed pm/* worktrees in this repo whose session binding was lost across restarts
+    const runningBranches = new Set<string>();
+    for (const sid of ws.sessionIds ?? []) {
+      if (sid === sessionId || !this.runningSessions.has(sid)) continue;
+      const otherWt = this.worktreeOrchestrator.getCachedSessionWorktree(
+        sessions?.get(sid),
+        wsPath,
+        bundle.meta.archiveId
+      );
+      if (otherWt?.branch) runningBranches.add(otherWt.branch);
+    }
+    const reconciled = await this.worktreeOrchestrator.reconcileCommittedPmWorktreesAsync(
+      bundle.meta.archiveId,
+      ws.title,
+      wsPath,
+      { force: true, excludeBranches: runningBranches }
+    );
+    if (reconciled > 0) {
+      this.scheduleBroadcast();
+    }
 
     // 2. Run silent background context governance (75% / 80% / 90%)
     const prefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
@@ -869,7 +889,41 @@ export class RuntimeHub {
     return changed;
   }
 
-  public buildSnapshot(): StudioSnapshot {
+  public async reconcileCommittedWorktreesAsync(force = true): Promise<number> {
+    const workspaces = this.listWorkspaces();
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    let total = 0;
+
+    for (const ws of workspaces) {
+      const bundle = this.store.ensureProjectArchive(ws);
+      const wsEntity = wsReg?.get(ws.workspaceId);
+      const runningBranches = new Set<string>();
+      for (const sid of wsEntity?.sessionIds ?? []) {
+        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) continue;
+        const liveAgent = agentsSvc?.get(sid);
+        const isRunning =
+          this.runningSessions.has(sid) || (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
+        if (!isRunning) continue;
+        const activeWt = this.worktreeOrchestrator.getCachedSessionWorktree(
+          sessionsSvc?.get(sid),
+          ws.path,
+          bundle.meta.archiveId
+        );
+        if (activeWt?.branch) runningBranches.add(activeWt.branch);
+      }
+      total += await this.worktreeOrchestrator.reconcileCommittedPmWorktreesAsync(
+        bundle.meta.archiveId,
+        ws.name,
+        ws.path,
+        { force, excludeBranches: runningBranches }
+      );
+    }
+    return total;
+  }
+
+  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
     this.sweepIdleQuickQa(Date.now(), false);
     const workspaces = this.listWorkspaces();
     this.store.syncSoftUnbinds(new Set(workspaces.map((w) => w.workspaceId)));
@@ -885,6 +939,29 @@ export class RuntimeHub {
 
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
+      const wsEntity = wsReg?.get(ws.workspaceId);
+      const runningBranches = new Set<string>();
+      for (const sid of wsEntity?.sessionIds ?? []) {
+        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) continue;
+        const liveAgent = agentsSvc?.get(sid);
+        const isRunning = this.runningSessions.has(sid) || (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
+        if (!isRunning) continue;
+        const activeWt = this.worktreeOrchestrator.getCachedSessionWorktree(
+          sessionsSvc?.get(sid),
+          ws.path,
+          bundle.meta.archiveId
+        );
+        if (activeWt?.branch) runningBranches.add(activeWt.branch);
+      }
+      this.worktreeOrchestrator.scheduleReconcileCommittedPmWorktrees(
+        bundle.meta.archiveId,
+        ws.name,
+        ws.path,
+        { force: opts?.forceReconcile, excludeBranches: runningBranches },
+        () => this.scheduleBroadcast()
+      );
+      const latestReadyWorktrees = bundle.meta.readyWorktrees;
+
       const pal = LEADER_PALETTES[hashIndex(ws.workspaceId, LEADER_PALETTES.length)] ?? LEADER_PALETTES[0]!;
       const pmId = `pm-${ws.workspaceId}`;
       const flatChat = bundle.timeline.flatMap((seg) => seg.messages);
@@ -918,7 +995,7 @@ export class RuntimeHub {
         pendingNotes: bundle.meta.pendingNotes,
         repoSources: bundle.repoSources,
         prefOverrides: bundle.prefOverrides,
-        readyWorktrees: bundle.meta.readyWorktrees,
+        readyWorktrees: latestReadyWorktrees,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
@@ -926,7 +1003,6 @@ export class RuntimeHub {
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null
       });
 
-      const wsEntity = wsReg?.get(ws.workspaceId);
       const readSet = new Set(bundle.meta.readCompletedSessionIds);
 
       for (const sid of wsEntity?.sessionIds ?? []) {
@@ -984,7 +1060,7 @@ export class RuntimeHub {
           () => this.scheduleBroadcast()
         );
         const hasPendingMerge = Boolean(
-          wt && bundle.meta.readyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
+          wt && latestReadyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
         );
         const enrichedWt = wt ? { ...wt, waitingMerge: hasPendingMerge } : undefined;
 

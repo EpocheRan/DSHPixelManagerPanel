@@ -1,3 +1,4 @@
+import type { PmHistorySegment } from '../../contracts/office-panel.schema.js';
 import type {
   ClientContext,
   ClientSessionReference,
@@ -9,6 +10,7 @@ import type {
   RenderSlotFn,
   SessionProviderComponent
 } from '../types.js';
+import { createPmTimelineMinimap } from './PmTimelineMinimap.js';
 
 export const PIXEL_STUDIO_CONV_SLOT = 'pixel.studio.conversation';
 
@@ -58,7 +60,7 @@ function sanitizeTooltip(tip: Element): void {
 }
 
 function sanitizeQueueListItem(li: Element): void {
-  if (li.closest('[data-chat-flow-kind]')) return;
+  if (li.closest('[data-chat-flow-kind]') || li.closest('[data-pm-minimap="true"]')) return;
   const isQueuedAuto = AUTO_FEEDBACK_TEXT_RE.test(li.textContent ?? '');
   setHiddenAttr(li, 'data-pm-auto-feedback-queue', isQueuedAuto);
 }
@@ -85,10 +87,22 @@ function sanitizePmAutoFeedbackDom(root: Element): void {
       if (li) sanitizeQueueListItem(li);
     }
   }
+
+  // Suppress DSH's native left-side TurnNavigator inside PM embedded view so ultra-wide screens
+  // never render a duplicate rail alongside our right-side PmTimelineMinimap.
+  const navs = root.querySelectorAll('nav');
+  for (let i = 0; i < navs.length; i += 1) {
+    const nav = navs[i];
+    if (!nav || nav.getAttribute('data-pm-minimap') === 'true') continue;
+    if (nav.querySelector('button[data-index]')) {
+      const slotHost = nav.parentElement;
+      setHiddenAttr(slotHost && slotHost !== root ? slotHost : nav, 'data-pm-native-turn-nav', true);
+    }
+  }
 }
 
 function sanitizeElementScope(el: Element): void {
-  if (!el.isConnected) return;
+  if (!el.isConnected || el.closest('[data-pm-minimap="true"]')) return;
 
   const flowRow = el.matches('[data-chat-flow-kind]') ? el : el.closest('[data-chat-flow-kind]');
   if (flowRow) {
@@ -116,6 +130,7 @@ function sanitizeElementScope(el: Element): void {
 
 export function createEmbeddedConversationComponent(React: ReactRuntime) {
   const h = React.createElement;
+  const PmTimelineMinimap = createPmTimelineMinimap(React);
 
   function EmbeddedChatViews(viewProps: { readonly renderSlot: RenderSlotFn }) {
     return h(React.Fragment, null, viewProps.renderSlot('conversation.session', { view: 'chat' }));
@@ -128,147 +143,182 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
     const phase = settling ? 'settling' : 'active';
     const role: EmbeddedConversationRole = props.role ?? 'desk';
     const containerRef = React.useRef<HTMLDivElement | null>(null);
+    const cleanupRef = React.useRef<(() => void) | null>(null);
+    const observedElRef = React.useRef<HTMLDivElement | null>(null);
 
-    React.useEffect(() => {
-      if (role !== 'pm') return;
-      const root = containerRef.current;
-      if (!root) return;
-
-      sanitizePmAutoFeedbackDom(root);
-
-      if (typeof MutationObserver === 'undefined') return;
-
-      let fullSweepPending = false;
-      const pendingNodes = new Set<Element>();
-      let flushRafId = 0;
-      let flushTimerId: ReturnType<typeof setTimeout> | null = null;
-
-      const flushPending = () => {
-        flushRafId = 0;
-        flushTimerId = null;
-        if (!root.isConnected) {
-          fullSweepPending = false;
-          pendingNodes.clear();
+    const bindPmSanitizer = React.useCallback(
+      (root: HTMLDivElement | null) => {
+        if (role !== 'pm' || !root) {
+          cleanupRef.current?.();
+          cleanupRef.current = null;
+          observedElRef.current = null;
           return;
         }
-        if (fullSweepPending) {
-          fullSweepPending = false;
-          pendingNodes.clear();
-          sanitizePmAutoFeedbackDom(root);
-          return;
-        }
-        if (pendingNodes.size === 0) return;
-        const batch = Array.from(pendingNodes);
-        pendingNodes.clear();
-        for (let i = 0; i < batch.length; i += 1) {
-          const el = batch[i];
-          if (el) sanitizeElementScope(el);
-        }
-      };
+        sanitizePmAutoFeedbackDom(root);
+        if (observedElRef.current === root && cleanupRef.current) return;
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+        observedElRef.current = root;
 
-      const scheduleFlush = () => {
-        if (flushRafId !== 0 || flushTimerId !== null) return;
-        if (typeof requestAnimationFrame === 'function') {
-          flushRafId = requestAnimationFrame(flushPending);
-        } else {
-          flushTimerId = setTimeout(flushPending, 16);
-        }
-      };
+        if (typeof MutationObserver === 'undefined') return;
 
-      const observer = new MutationObserver((records) => {
-        let queued = false;
-        for (let i = 0; i < records.length; i += 1) {
-          if (fullSweepPending) break;
-          const rec = records[i];
-          if (!rec) continue;
+        let fullSweepPending = false;
+        const pendingNodes = new Set<Element>();
+        let flushRafId = 0;
+        let flushTimerId: ReturnType<typeof setTimeout> | null = null;
 
-          if (rec.type === 'characterData') {
-            const parent = rec.target.parentElement;
-            if (!parent) continue;
-            const flow = parent.closest('[data-chat-flow-kind]');
-            if (flow) {
-              const kind = flow.getAttribute('data-chat-flow-kind');
-              if (kind && TARGET_FLOW_KINDS.has(kind)) {
-                pendingNodes.add(flow);
-                queued = true;
-              }
-              continue;
-            }
-            const tip = parent.closest('[role="tooltip"]');
-            if (tip) {
-              pendingNodes.add(tip);
-              queued = true;
-              continue;
-            }
-            const li = parent.closest('li');
-            if (li) {
-              pendingNodes.add(li);
-              queued = true;
-            }
-            continue;
+        const flushPending = () => {
+          flushRafId = 0;
+          flushTimerId = null;
+          if (!root.isConnected) {
+            fullSweepPending = false;
+            pendingNodes.clear();
+            return;
           }
+          if (fullSweepPending) {
+            fullSweepPending = false;
+            pendingNodes.clear();
+            sanitizePmAutoFeedbackDom(root);
+            return;
+          }
+          if (pendingNodes.size === 0) return;
+          const batch = Array.from(pendingNodes);
+          pendingNodes.clear();
+          for (let i = 0; i < batch.length; i += 1) {
+            const el = batch[i];
+            if (el) sanitizeElementScope(el);
+          }
+        };
 
-          if (rec.type === 'childList' && rec.addedNodes.length > 0) {
-            const targetEl = rec.target.nodeType === 1 ? (rec.target as Element) : null;
-            if (targetEl) {
-              const targetFlow = targetEl.closest('[data-chat-flow-kind]');
-              if (targetFlow) {
-                const kind = targetFlow.getAttribute('data-chat-flow-kind');
+        const scheduleFlush = () => {
+          if (flushRafId !== 0 || flushTimerId !== null) return;
+          if (typeof requestAnimationFrame === 'function') {
+            flushRafId = requestAnimationFrame(flushPending);
+          } else {
+            flushTimerId = setTimeout(flushPending, 16);
+          }
+        };
+
+        const observer = new MutationObserver((records) => {
+          let queued = false;
+          for (let i = 0; i < records.length; i += 1) {
+            if (fullSweepPending) break;
+            const rec = records[i];
+            if (!rec) continue;
+
+            if (rec.type === 'characterData') {
+              const parent = rec.target.parentElement;
+              if (!parent || parent.closest('[data-pm-minimap="true"]')) continue;
+              const flow = parent.closest('[data-chat-flow-kind]');
+              if (flow) {
+                const kind = flow.getAttribute('data-chat-flow-kind');
                 if (kind && TARGET_FLOW_KINDS.has(kind)) {
-                  pendingNodes.add(targetFlow);
+                  pendingNodes.add(flow);
                   queued = true;
                 }
                 continue;
               }
-              const targetTip = targetEl.closest('[role="tooltip"]');
-              if (targetTip) {
-                pendingNodes.add(targetTip);
+              const tip = parent.closest('[role="tooltip"]');
+              if (tip) {
+                pendingNodes.add(tip);
                 queued = true;
                 continue;
               }
+              const li = parent.closest('li');
+              if (li) {
+                pendingNodes.add(li);
+                queued = true;
+              }
+              continue;
             }
 
-            for (let j = 0; j < rec.addedNodes.length; j += 1) {
-              const added = rec.addedNodes[j];
-              if (!added || added.nodeType !== 1) continue;
-              const addedEl = added as Element;
-              const flowKind = addedEl.getAttribute('data-chat-flow-kind');
-              if (flowKind && !TARGET_FLOW_KINDS.has(flowKind)) {
-                continue;
+            if (rec.type === 'childList' && rec.addedNodes.length > 0) {
+              const targetEl = rec.target.nodeType === 1 ? (rec.target as Element) : null;
+              if (targetEl?.closest('[data-pm-minimap="true"]')) continue;
+              if (targetEl) {
+                const targetFlow = targetEl.closest('[data-chat-flow-kind]');
+                if (targetFlow) {
+                  const kind = targetFlow.getAttribute('data-chat-flow-kind');
+                  if (kind && TARGET_FLOW_KINDS.has(kind)) {
+                    pendingNodes.add(targetFlow);
+                    queued = true;
+                  }
+                  continue;
+                }
+                const targetTip = targetEl.closest('[role="tooltip"]');
+                if (targetTip) {
+                  pendingNodes.add(targetTip);
+                  queued = true;
+                  continue;
+                }
               }
-              pendingNodes.add(addedEl);
-              queued = true;
-              if (pendingNodes.size >= MAX_INCREMENTAL_PENDING_NODES) {
-                fullSweepPending = true;
-                pendingNodes.clear();
-                break;
+
+              for (let j = 0; j < rec.addedNodes.length; j += 1) {
+                const added = rec.addedNodes[j];
+                if (!added || added.nodeType !== 1) continue;
+                const addedEl = added as Element;
+                if (addedEl.matches('[data-pm-minimap="true"]') || addedEl.closest('[data-pm-minimap="true"]')) {
+                  continue;
+                }
+                const flowKind = addedEl.getAttribute('data-chat-flow-kind');
+                if (flowKind && !TARGET_FLOW_KINDS.has(flowKind)) {
+                  continue;
+                }
+                pendingNodes.add(addedEl);
+                queued = true;
+                if (pendingNodes.size >= MAX_INCREMENTAL_PENDING_NODES) {
+                  fullSweepPending = true;
+                  pendingNodes.clear();
+                  break;
+                }
               }
             }
           }
-        }
 
-        if (queued || fullSweepPending) {
-          scheduleFlush();
-        }
-      });
+          if (queued || fullSweepPending) {
+            scheduleFlush();
+          }
+        });
 
-      observer.observe(root, { childList: true, subtree: true, characterData: true });
+        observer.observe(root, { childList: true, subtree: true, characterData: true });
+        cleanupRef.current = () => {
+          observer.disconnect();
+          if (flushRafId !== 0 && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(flushRafId);
+          }
+          if (flushTimerId !== null) {
+            clearTimeout(flushTimerId);
+          }
+          pendingNodes.clear();
+        };
+      },
+      [role]
+    );
+
+    React.useEffect(() => {
+      bindPmSanitizer(containerRef.current);
       return () => {
-        observer.disconnect();
-        if (flushRafId !== 0 && typeof cancelAnimationFrame === 'function') {
-          cancelAnimationFrame(flushRafId);
-        }
-        if (flushTimerId !== null) {
-          clearTimeout(flushTimerId);
-        }
-        pendingNodes.clear();
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+        observedElRef.current = null;
       };
-    }, [role, props.sessionId]);
+    }, [bindPmSanitizer, props.sessionId]);
+
+    const handleContainerRef = (el: HTMLDivElement | null) => {
+      containerRef.current = el;
+      if (el && role === 'pm') {
+        queueMicrotask(() => {
+          if (containerRef.current === el) {
+            bindPmSanitizer(el);
+          }
+        });
+      }
+    };
 
     return h(
       'div',
       {
-        ref: containerRef,
+        ref: handleContainerRef,
         className: 'pm-studio-native-conv',
         'data-pixel-studio-session': props.sessionId,
         'data-pixel-studio-role': role
@@ -284,7 +334,14 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         {
           slots: { views: EmbeddedChatViews }
         }
-      )
+      ),
+      role === 'pm'
+        ? h(PmTimelineMinimap, {
+            containerRef,
+            sessionId: props.sessionId,
+            timeline: props.timeline
+          })
+        : null
     );
   };
 }
@@ -293,6 +350,7 @@ export interface NativeSessionPaneProps {
   readonly sessionId: string | null;
   readonly headline: string;
   readonly role?: EmbeddedConversationRole;
+  readonly timeline?: readonly PmHistorySegment[];
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
@@ -432,7 +490,11 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
       h(
         SessionProvider,
         { session: retained.ref },
-        renderSlot(PIXEL_STUDIO_CONV_SLOT, { headline: props.headline, role: props.role ?? 'desk' })
+        renderSlot(PIXEL_STUDIO_CONV_SLOT, {
+          headline: props.headline,
+          role: props.role ?? 'desk',
+          timeline: props.timeline
+        })
       )
     );
   };

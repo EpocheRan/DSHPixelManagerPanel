@@ -1,0 +1,752 @@
+import type { PmHistorySegment } from '../../contracts/office-panel.schema.js';
+import type { ReactElementLike, ReactRuntime } from '../types.js';
+
+export interface PmTimelineMinimapProps {
+  readonly containerRef: { current: HTMLDivElement | null };
+  readonly sessionId: string;
+  readonly timeline?: readonly PmHistorySegment[];
+}
+
+interface MinimapNode {
+  readonly id: string;
+  readonly kind: 'turn' | 'segment' | 'reply';
+  readonly indexLabel: string;
+  readonly dateLabel: string;
+  readonly title: string;
+  readonly subtext?: string;
+  readonly domEl: HTMLElement | null;
+  readonly ratioFallback: number;
+}
+
+interface MinimapLayout {
+  readonly compact: boolean;
+  readonly bandTopPx: number;
+  readonly bandMaxHeightPx: number;
+  readonly popMaxWidthPx: number;
+  readonly rightPx: number;
+}
+
+const AUTO_FEEDBACK_TEXT_RE = /^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/;
+const FLASH_ATTR = 'data-pm-jump-flash';
+const FLASH_DURATION_MS = 1400;
+
+function collapseText(raw: string | null | undefined, maxLen: number): string {
+  const clean = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+function isHiddenFlowRow(row: Element): boolean {
+  if (!(row instanceof HTMLElement)) return true;
+  if (row.getAttribute('data-pm-auto-feedback') === 'hidden') return true;
+  if (row.getAttribute('aria-hidden') === 'true') return true;
+  if (row.hasAttribute('hidden') || row.hasAttribute('data-chat-empty')) return true;
+  const kind = row.getAttribute('data-chat-flow-kind');
+  if (kind === 'turn-trigger' && row.querySelector('[data-turn-trigger]') !== null) return true;
+  if (kind === 'context') {
+    const src = row.querySelector('[data-context-source]')?.textContent?.trim() ?? '';
+    if (src === 'pixel-pm-worker-settled' || AUTO_FEEDBACK_TEXT_RE.test(row.textContent ?? '')) {
+      return true;
+    }
+  }
+  if (kind === 'user' || kind === 'steering') {
+    const bubble = row.querySelector('[data-message-bubble]');
+    const text = (bubble ?? row).textContent ?? '';
+    if (AUTO_FEEDBACK_TEXT_RE.test(text)) return true;
+  }
+  return false;
+}
+
+function extractRowDateLabel(row: HTMLElement, fallbackDate: string): string {
+  const timeEl = row.querySelector('time[datetime], time, [data-timestamp]');
+  const dt = timeEl?.getAttribute('datetime') ?? timeEl?.getAttribute('data-timestamp') ?? '';
+  if (dt) {
+    const d = new Date(dt);
+    if (!Number.isNaN(d.getTime())) {
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return `${mm}-${dd} ${hh}:${mi}`;
+    }
+  }
+  const timeText = collapseText(timeEl?.textContent, 16);
+  if (timeText) return timeText;
+  return fallbackDate;
+}
+
+function findScrollContainer(root: HTMLElement): HTMLElement {
+  const nativeScroll = root.querySelector('[data-conversation-scroll]');
+  if (nativeScroll instanceof HTMLElement) return nativeScroll;
+
+  const candidates = root.querySelectorAll('div, section, main');
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.closest('[data-pm-minimap="true"]')) continue;
+    if (el.scrollHeight > el.clientHeight + 4) {
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+      const oy = style?.overflowY ?? '';
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        return el;
+      }
+    }
+  }
+  return root;
+}
+
+function measureComposerHeight(root: HTMLElement, rootRect: DOMRect): number {
+  const scrollPort = root.querySelector('[data-conversation-scroll]');
+  if (scrollPort instanceof HTMLElement && typeof getComputedStyle === 'function') {
+    const rawVar = getComputedStyle(scrollPort).getPropertyValue('--dsh-composer-height').trim();
+    const parsed = Number.parseFloat(rawVar);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed < rootRect.height * 0.72) {
+      return parsed;
+    }
+  }
+
+  const composerHint =
+    root.querySelector('[data-conversation-composer], .mock-native-composer') ??
+    root.querySelector('textarea')?.closest('form, section, div');
+  if (composerHint instanceof HTMLElement) {
+    const rect = composerHint.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom >= rootRect.bottom - 36 && rect.height < rootRect.height * 0.72) {
+      return Math.max(rect.height, rootRect.bottom - rect.top);
+    }
+  }
+  return root.querySelector('textarea') ? 104 : 12;
+}
+
+function computeLayout(root: HTMLElement): MinimapLayout {
+  const rect = root.getBoundingClientRect();
+  const width = rect.width || root.clientWidth || 420;
+  const height = rect.height || root.clientHeight || 480;
+  const compact = width < 460;
+  const scrollEl = findScrollContainer(root);
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const scrollbarW = Math.max(0, Math.min(24, scrollEl.offsetWidth - scrollEl.clientWidth));
+  const scrollRightInset = Math.max(0, Math.min(24, rect.right - scrollRect.right));
+  const rightPx = Math.round(scrollbarW + scrollRightInset + (compact ? 4 : 7));
+  const composerH = measureComposerHeight(root, rect);
+  const topPad = 14;
+  const bottomPad = composerH + 14;
+  const visibleBand = Math.max(68, height - topPad - bottomPad);
+  const bandTopPx = Math.round(topPad + visibleBand / 2);
+  const bandMaxHeightPx = Math.round(Math.min(340, Math.max(56, visibleBand - 16)));
+  const popMaxWidthPx = Math.round(Math.max(150, Math.min(compact ? 216 : 252, width - rightPx - (compact ? 28 : 36))));
+  return { compact, bandTopPx, bandMaxHeightPx, popMaxWidthPx, rightPx };
+}
+
+function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegment[]): MinimapNode[] {
+  const latestSeg = timeline[timeline.length - 1];
+  const fallbackDate = latestSeg?.dateLabel ?? '今日';
+  const rows = Array.from(root.querySelectorAll('[data-chat-flow-kind]')).filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && !el.closest('[data-pm-minimap="true"]')
+  );
+
+  const visibleRows = rows.filter((row) => !isHiddenFlowRow(row));
+  const nodes: MinimapNode[] = [];
+
+  // Include prior archived rollover segments (before latest segment) as top-level segment anchors
+  if (timeline.length > 1) {
+    const topAnchor = visibleRows[0] ?? (root.querySelector('[data-chat-flow]') as HTMLElement | null);
+    for (let s = 0; s < timeline.length - 1; s += 1) {
+      const seg = timeline[s];
+      if (!seg) continue;
+      nodes.push({
+        id: `seg-${seg.id}`,
+        kind: 'segment',
+        indexLabel: '切段',
+        dateLabel: seg.dateLabel,
+        title: collapseText(seg.title || `${seg.dateLabel} 历史段`, 42),
+        subtext: collapseText(seg.summary ?? seg.messages[0]?.text, 54) || undefined,
+        domEl: topAnchor,
+        ratioFallback: 0
+      });
+    }
+  }
+
+  let turnSeq = 0;
+  for (let i = 0; i < visibleRows.length; i += 1) {
+    const row = visibleRows[i];
+    if (!row) continue;
+    const kind = row.getAttribute('data-chat-flow-kind');
+
+    if (kind === 'compaction' || kind === 'manual-compaction') {
+      const label = collapseText(row.textContent, 42) || '上下文轻装衔接';
+      nodes.push({
+        id: `dom-seg-${i}`,
+        kind: 'segment',
+        indexLabel: '衔接',
+        dateLabel: extractRowDateLabel(row, fallbackDate),
+        title: label,
+        domEl: row,
+        ratioFallback: visibleRows.length > 1 ? i / (visibleRows.length - 1) : 0
+      });
+      continue;
+    }
+
+    if (kind === 'user' || kind === 'steering') {
+      turnSeq += 1;
+      const bubble = row.querySelector('[data-message-bubble]');
+      const promptText = collapseText((bubble ?? row).textContent, 46) || `第 ${turnSeq} 轮提问`;
+
+      // Look ahead for the immediate PM reply snippet before the next user row
+      let replySnippet = '';
+      for (let j = i + 1; j < visibleRows.length; j += 1) {
+        const nextRow = visibleRows[j];
+        if (!nextRow) continue;
+        const nextKind = nextRow.getAttribute('data-chat-flow-kind');
+        if (nextKind === 'user' || nextKind === 'steering' || nextKind === 'compaction' || nextKind === 'manual-compaction') {
+          break;
+        }
+        const txt = collapseText(nextRow.textContent, 56);
+        if (txt) {
+          replySnippet = txt;
+          break;
+        }
+      }
+
+      nodes.push({
+        id: `dom-turn-${turnSeq}-${i}`,
+        kind: 'turn',
+        indexLabel: `#${turnSeq}`,
+        dateLabel: extractRowDateLabel(row, fallbackDate),
+        title: promptText,
+        subtext: replySnippet || undefined,
+        domEl: row,
+        ratioFallback: visibleRows.length > 1 ? i / (visibleRows.length - 1) : 1
+      });
+    }
+  }
+
+  // If no visible user turns exist yet (e.g. only PM summaries/greetings in DOM), index visible assistant rows
+  if (turnSeq === 0) {
+    let replySeq = 0;
+    for (let i = 0; i < visibleRows.length; i += 1) {
+      const row = visibleRows[i];
+      if (!row) continue;
+      const kind = row.getAttribute('data-chat-flow-kind');
+      if (kind === 'user' || kind === 'steering' || kind === 'compaction' || kind === 'manual-compaction') continue;
+      const txt = collapseText(row.textContent, 46);
+      if (!txt) continue;
+      replySeq += 1;
+      nodes.push({
+        id: `dom-reply-${replySeq}-${i}`,
+        kind: 'reply',
+        indexLabel: `PM ${replySeq}`,
+        dateLabel: extractRowDateLabel(row, fallbackDate),
+        title: txt,
+        domEl: row,
+        ratioFallback: visibleRows.length > 1 ? i / (visibleRows.length - 1) : 1
+      });
+    }
+  }
+
+  // Fallback to timeline metadata when native stream rows have not mounted yet
+  if (nodes.length === 0 && timeline.length > 0) {
+    for (let s = 0; s < timeline.length; s += 1) {
+      const seg = timeline[s];
+      if (!seg) continue;
+      const previewMsg =
+        seg.messages.find((m) => m.role === 'user') ??
+        seg.messages[seg.messages.length - 1];
+      nodes.push({
+        id: `timeline-seg-${seg.id}`,
+        kind: 'segment',
+        indexLabel: timeline.length > 1 ? `S${s + 1}` : '当前',
+        dateLabel: seg.dateLabel,
+        title: collapseText(seg.title || previewMsg?.text || '当前工作流', 44),
+        subtext: collapseText(seg.summary ?? previewMsg?.text, 54) || undefined,
+        domEl: null,
+        ratioFallback: timeline.length > 1 ? s / (timeline.length - 1) : 0
+      });
+    }
+  }
+
+  return nodes;
+}
+
+function detectActiveNodeId(nodes: readonly MinimapNode[], root: HTMLElement): string | null {
+  if (nodes.length === 0) return null;
+  const scrollEl = findScrollContainer(root);
+  const viewRect = scrollEl.getBoundingClientRect();
+  const rootRect = root.getBoundingClientRect();
+  const composerH = measureComposerHeight(root, rootRect);
+  const visibleBottom = Math.min(viewRect.bottom || rootRect.bottom, rootRect.bottom - composerH);
+  const visibleTop = Math.max(viewRect.top || rootRect.top, rootRect.top);
+  const focalY = visibleTop + Math.max(24, (visibleBottom - visibleTop) * 0.35);
+
+  let bestId: string | null = null;
+  let bestAboveDist = Number.POSITIVE_INFINITY;
+  let fallbackClosestId: string | null = null;
+  let fallbackClosestDist = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (!node?.domEl || !node.domEl.isConnected) continue;
+    const r = node.domEl.getBoundingClientRect();
+    if (r.height === 0 && r.width === 0) continue;
+    const centerY = r.top + r.height / 2;
+    const absDist = Math.abs(centerY - focalY);
+    if (absDist < fallbackClosestDist) {
+      fallbackClosestDist = absDist;
+      fallbackClosestId = node.id;
+    }
+    if (r.top <= focalY + 28) {
+      const dist = focalY + 28 - r.top;
+      if (dist <= bestAboveDist) {
+        bestAboveDist = dist;
+        bestId = node.id;
+      }
+    }
+  }
+
+  return bestId ?? fallbackClosestId ?? nodes[nodes.length - 1]?.id ?? null;
+}
+
+function sameMinimapNodes(a: readonly MinimapNode[], b: readonly MinimapNode[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y) return false;
+    if (
+      x.id !== y.id ||
+      x.kind !== y.kind ||
+      x.indexLabel !== y.indexLabel ||
+      x.dateLabel !== y.dateLabel ||
+      x.title !== y.title ||
+      x.subtext !== y.subtext
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function createPmTimelineMinimap(React: ReactRuntime) {
+  const h = React.createElement;
+
+  return function PmTimelineMinimap(props: PmTimelineMinimapProps): ReactElementLike | null {
+    const [nodes, setNodes] = React.useState<readonly MinimapNode[]>([]);
+    const [activeId, setActiveId] = React.useState<string | null>(null);
+    const [expanded, setExpanded] = React.useState<boolean>(false);
+    const [hoveredId, setHoveredId] = React.useState<string | null>(null);
+    const [layout, setLayout] = React.useState<MinimapLayout>({
+      compact: false,
+      bandTopPx: 220,
+      bandMaxHeightPx: 280,
+      popMaxWidthPx: 236,
+      rightPx: 10
+    });
+
+    const nodesRef = React.useRef<readonly MinimapNode[]>([]);
+    nodesRef.current = nodes;
+    const timelineRef = React.useRef<readonly PmHistorySegment[]>(props.timeline ?? []);
+    timelineRef.current = props.timeline ?? [];
+
+    const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const flashTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const flashedElRef = React.useRef<HTMLElement | null>(null);
+    const rafSyncRef = React.useRef<number | null>(null);
+    const rafScrollRef = React.useRef<number | null>(null);
+    const observedRootRef = React.useRef<HTMLDivElement | null>(null);
+    const rebindRef = React.useRef<(() => void) | null>(null);
+    const railRef = React.useRef<HTMLDivElement | null>(null);
+    const popListRef = React.useRef<HTMLDivElement | null>(null);
+
+    const cancelClose = React.useCallback(() => {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    }, []);
+
+    const scheduleClose = React.useCallback(() => {
+      cancelClose();
+      closeTimerRef.current = setTimeout(() => {
+        setExpanded(false);
+        setHoveredId(null);
+        closeTimerRef.current = null;
+      }, 150);
+    }, [cancelClose]);
+
+    const openPopover = React.useCallback(() => {
+      cancelClose();
+      setExpanded(true);
+    }, [cancelClose]);
+
+    const clearFlash = React.useCallback(() => {
+      if (flashTimerRef.current) {
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+      if (flashedElRef.current) {
+        flashedElRef.current.removeAttribute(FLASH_ATTR);
+        flashedElRef.current = null;
+      }
+    }, []);
+
+    const timelineKey = (props.timeline ?? [])
+      .map((s) => `${s.id}:${s.dateLabel}:${s.title}:${s.messages.length}`)
+      .join('|');
+
+    const jumpToNode = React.useCallback(
+      (node: MinimapNode) => {
+        const root = props.containerRef.current;
+        setActiveId(node.id);
+        if (!root) return;
+
+        const scrollEl = findScrollContainer(root);
+        const liveNode =
+          nodesRef.current.find((n) => n.id === node.id && n.domEl?.isConnected) ??
+          collectMinimapNodes(root, timelineRef.current).find((n) => n.id === node.id && n.domEl?.isConnected) ??
+          node;
+        const targetEl = liveNode.domEl && liveNode.domEl.isConnected ? liveNode.domEl : null;
+
+        if (targetEl) {
+          const canCustomScroll =
+            scrollEl !== root &&
+            scrollEl.scrollHeight > scrollEl.clientHeight + 2 &&
+            typeof scrollEl.scrollTo === 'function';
+
+          if (canCustomScroll) {
+            const sRect = scrollEl.getBoundingClientRect();
+            const tRect = targetEl.getBoundingClientRect();
+            const rootRect = root.getBoundingClientRect();
+            const composerH = measureComposerHeight(root, rootRect);
+            const visibleH = Math.max(80, Math.min(scrollEl.clientHeight, rootRect.height - composerH));
+            const desiredOffset = Math.round(visibleH * 0.28);
+            const nextTop = Math.max(0, scrollEl.scrollTop + (tRect.top - sRect.top) - desiredOffset);
+            scrollEl.scrollTo({ top: nextTop, behavior: 'smooth' });
+          } else if (typeof targetEl.scrollIntoView === 'function') {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+
+          clearFlash();
+          targetEl.setAttribute(FLASH_ATTR, 'true');
+          flashedElRef.current = targetEl;
+          flashTimerRef.current = setTimeout(() => {
+            targetEl.removeAttribute(FLASH_ATTR);
+            if (flashedElRef.current === targetEl) flashedElRef.current = null;
+            flashTimerRef.current = null;
+          }, FLASH_DURATION_MS);
+          return;
+        }
+
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        if (maxScroll > 0 && typeof scrollEl.scrollTo === 'function') {
+          scrollEl.scrollTo({ top: Math.round(maxScroll * node.ratioFallback), behavior: 'smooth' });
+        }
+      },
+      [props.containerRef, clearFlash]
+    );
+
+    // Sync nodes, layout geometry, scroll listener, MutationObserver & ResizeObserver
+    React.useEffect(() => {
+      let currentScrollEl: HTMLElement | null = null;
+      let mutationObserver: MutationObserver | null = null;
+      let resizeObserver: ResizeObserver | null = null;
+
+      const updateActiveOnScroll = () => {
+        if (rafScrollRef.current !== null) return;
+        rafScrollRef.current = requestAnimationFrame(() => {
+          rafScrollRef.current = null;
+          const root = props.containerRef.current;
+          if (!root) return;
+          const liveNodes =
+            nodesRef.current.length > 0 && nodesRef.current.some((n) => n.domEl?.isConnected)
+              ? nodesRef.current
+              : collectMinimapNodes(root, timelineRef.current);
+          nodesRef.current = liveNodes;
+          const nextActive = detectActiveNodeId(liveNodes, root);
+          if (nextActive) {
+            setActiveId((prev) => (prev === nextActive ? prev : nextActive));
+          }
+        });
+      };
+
+      const bindScrollTarget = (root: HTMLElement) => {
+        const nextScroll = findScrollContainer(root);
+        if (nextScroll === currentScrollEl) return;
+        if (currentScrollEl) {
+          currentScrollEl.removeEventListener('scroll', updateActiveOnScroll);
+        }
+        currentScrollEl = nextScroll;
+        currentScrollEl.addEventListener('scroll', updateActiveOnScroll, { passive: true });
+      };
+
+      const attachObservers = (root: HTMLDivElement) => {
+        if (observedRootRef.current === root && mutationObserver) return;
+        observedRootRef.current = root;
+        mutationObserver?.disconnect();
+        resizeObserver?.disconnect();
+        if (typeof MutationObserver !== 'undefined') {
+          mutationObserver = new MutationObserver((records) => {
+            for (let i = 0; i < records.length; i += 1) {
+              const target = records[i]?.target;
+              if (target instanceof Element && target.closest('[data-pm-minimap="true"]')) {
+                continue;
+              }
+              scheduleSync();
+              return;
+            }
+          });
+          mutationObserver.observe(root, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['data-pm-auto-feedback', 'hidden', 'aria-hidden', 'data-chat-flow-kind']
+          });
+        }
+        if (typeof ResizeObserver !== 'undefined') {
+          resizeObserver = new ResizeObserver(() => {
+            scheduleSync();
+          });
+          resizeObserver.observe(root);
+        }
+      };
+
+      const syncNow = () => {
+        const root = props.containerRef.current;
+        if (!root) return;
+        attachObservers(root);
+
+        const nextLayout = computeLayout(root);
+        setLayout((prev) =>
+          prev.compact === nextLayout.compact &&
+          Math.abs(prev.bandTopPx - nextLayout.bandTopPx) <= 1 &&
+          Math.abs(prev.bandMaxHeightPx - nextLayout.bandMaxHeightPx) <= 1 &&
+          Math.abs(prev.popMaxWidthPx - nextLayout.popMaxWidthPx) <= 1 &&
+          Math.abs(prev.rightPx - nextLayout.rightPx) <= 1
+            ? prev
+            : nextLayout
+        );
+
+        const nextNodes = collectMinimapNodes(root, timelineRef.current);
+        const changed = !sameMinimapNodes(nodesRef.current, nextNodes);
+        nodesRef.current = nextNodes;
+        if (changed) {
+          setNodes(nextNodes);
+        }
+        bindScrollTarget(root);
+        const detected = detectActiveNodeId(nextNodes, root);
+        setActiveId((prev) => {
+          if (detected) return detected;
+          if (prev && nextNodes.some((n) => n.id === prev)) return prev;
+          return nextNodes[nextNodes.length - 1]?.id ?? null;
+        });
+      };
+
+      const scheduleSync = () => {
+        if (rafSyncRef.current !== null) return;
+        rafSyncRef.current = requestAnimationFrame(() => {
+          rafSyncRef.current = null;
+          syncNow();
+        });
+      };
+
+      rebindRef.current = () => {
+        const root = props.containerRef.current;
+        if (!root) return;
+        attachObservers(root);
+        bindScrollTarget(root);
+      };
+
+      syncNow();
+      const delayedTimer = setTimeout(syncNow, 180);
+
+      const onWinResize = () => scheduleSync();
+      window.addEventListener('resize', onWinResize);
+
+      return () => {
+        rebindRef.current = null;
+        observedRootRef.current = null;
+        clearTimeout(delayedTimer);
+        if (rafSyncRef.current !== null) {
+          cancelAnimationFrame(rafSyncRef.current);
+          rafSyncRef.current = null;
+        }
+        if (rafScrollRef.current !== null) {
+          cancelAnimationFrame(rafScrollRef.current);
+          rafScrollRef.current = null;
+        }
+        mutationObserver?.disconnect();
+        resizeObserver?.disconnect();
+        window.removeEventListener('resize', onWinResize);
+        if (currentScrollEl) {
+          currentScrollEl.removeEventListener('scroll', updateActiveOnScroll);
+        }
+      };
+    }, [props.sessionId, timelineKey]);
+
+    if (props.containerRef.current && props.containerRef.current !== observedRootRef.current && rebindRef.current) {
+      queueMicrotask(() => {
+        rebindRef.current?.();
+      });
+    }
+
+    React.useEffect(() => {
+      return () => {
+        cancelClose();
+        clearFlash();
+      };
+    }, [cancelClose, clearFlash]);
+
+    const currentActiveId = activeId ?? nodes[nodes.length - 1]?.id ?? null;
+
+    // Keep the active dash centered inside long scrollable rails (e.g. 40+ turns)
+    React.useEffect(() => {
+      const rail = railRef.current;
+      if (!rail || !currentActiveId || expanded) return;
+      const activeBtn = rail.querySelector('[aria-current="true"]');
+      if (!(activeBtn instanceof HTMLElement)) return;
+      const targetTop = Math.max(0, activeBtn.offsetTop - rail.clientHeight / 2 + activeBtn.offsetHeight / 2);
+      if (Math.abs(rail.scrollTop - targetTop) > 12) {
+        rail.scrollTop = targetTop;
+      }
+    }, [currentActiveId, nodes.length, expanded]);
+
+    // When opening the popover on a long conversation, center the current active item in view
+    React.useEffect(() => {
+      if (!expanded || !currentActiveId) return;
+      const list = popListRef.current;
+      if (!list) return;
+      const activeItem = list.querySelector('[aria-current="true"]');
+      if (!(activeItem instanceof HTMLElement)) return;
+      const targetTop = Math.max(0, activeItem.offsetTop - list.clientHeight / 2 + activeItem.offsetHeight / 2);
+      list.scrollTop = targetTop;
+    }, [expanded, currentActiveId]);
+
+    if (nodes.length === 0) return null;
+
+    return h(
+      'nav',
+      {
+        className: `pm-studio-minimap${layout.compact ? ' compact' : ''}${expanded ? ' expanded' : ''}`,
+        'data-pm-minimap': 'true',
+        'data-pm-minimap-compact': layout.compact ? 'true' : 'false',
+        'data-pm-minimap-count': String(nodes.length),
+        'aria-label': '对话快速跳转',
+        style: {
+          top: `${layout.bandTopPx}px`,
+          right: `${layout.rightPx}px`,
+          maxHeight: `${layout.bandMaxHeightPx}px`
+        },
+        onMouseEnter: openPopover,
+        onMouseLeave: scheduleClose,
+        onFocus: openPopover,
+        onBlur: (ev: FocusEvent) => {
+          const next = ev.relatedTarget;
+          const cur = ev.currentTarget;
+          if (cur instanceof HTMLElement && next instanceof Node && cur.contains(next)) return;
+          scheduleClose();
+        }
+      },
+      h(
+        'div',
+        {
+          ref: railRef,
+          className: 'pm-studio-minimap-rail',
+          'data-pm-minimap-rail': 'true',
+          style: { maxHeight: `${layout.bandMaxHeightPx}px` }
+        },
+        ...nodes.map((node) => {
+          const isActive = node.id === currentActiveId;
+          const isHovered = node.id === hoveredId;
+          const isSegment = node.kind === 'segment';
+          const cls = [
+            'pm-studio-minimap-dash-btn',
+            isActive ? 'active' : '',
+            isHovered ? 'hovered' : '',
+            isSegment ? 'segment' : ''
+          ]
+            .filter(Boolean)
+            .join(' ');
+          return h(
+            'button',
+            {
+              key: node.id,
+              type: 'button',
+              className: cls,
+              'data-pm-minimap-dash': node.id,
+              'aria-label': `${node.dateLabel} ${node.indexLabel} ${node.title}`,
+              'aria-current': isActive ? 'true' : undefined,
+              title: `${node.dateLabel} · ${node.title}`,
+              onMouseEnter: () => {
+                openPopover();
+                setHoveredId(node.id);
+              },
+              onClick: () => jumpToNode(node)
+            },
+            h('span', { className: 'pm-studio-minimap-dash', 'aria-hidden': 'true' })
+          );
+        })
+      ),
+      expanded
+        ? h(
+            'div',
+            {
+              className: 'pm-studio-minimap-pop',
+              'data-pm-minimap-pop': 'true',
+              role: 'region',
+              'aria-label': '历史对话节点列表',
+              style: {
+                width: `${layout.popMaxWidthPx}px`,
+                maxHeight: `${Math.max(120, Math.min(280, layout.bandMaxHeightPx))}px`
+              },
+              onMouseEnter: openPopover,
+              onMouseLeave: scheduleClose
+            },
+            h(
+              'div',
+              { className: 'pm-studio-minimap-pop-head' },
+              h('span', { className: 'pm-studio-minimap-pop-title' }, '对话快速跳转'),
+              h('span', { className: 'pm-studio-minimap-pop-count' }, `${nodes.length} 条`)
+            ),
+            h(
+              'div',
+              { ref: popListRef, className: 'pm-studio-minimap-pop-list' },
+              ...nodes.map((node) => {
+                const isActive = node.id === currentActiveId;
+                const isHovered = node.id === hoveredId;
+                const isSegment = node.kind === 'segment';
+                const itemCls = [
+                  'pm-studio-minimap-item',
+                  isActive ? 'active' : '',
+                  isHovered ? 'hovered' : '',
+                  isSegment ? 'segment' : ''
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                return h(
+                  'button',
+                  {
+                    key: node.id,
+                    type: 'button',
+                    className: itemCls,
+                    'data-pm-minimap-item': node.id,
+                    'aria-current': isActive ? 'true' : undefined,
+                    onMouseEnter: () => setHoveredId(node.id),
+                    onClick: () => jumpToNode(node)
+                  },
+                  h(
+                    'div',
+                    { className: 'pm-studio-minimap-item-meta' },
+                    h('span', { className: 'pm-studio-minimap-item-badge' }, node.indexLabel),
+                    h('span', { className: 'pm-studio-minimap-item-date' }, node.dateLabel)
+                  ),
+                  h('div', { className: 'pm-studio-minimap-item-text' }, node.title),
+                  node.subtext
+                    ? h('div', { className: 'pm-studio-minimap-item-sub' }, node.subtext)
+                    : null
+                );
+              })
+            )
+          )
+        : null
+    );
+  };
+}

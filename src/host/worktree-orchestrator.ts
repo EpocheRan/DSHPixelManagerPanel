@@ -275,8 +275,53 @@ interface BindingCheckResult {
   readonly baseBranch?: string;
 }
 
+function parseGitWorktreeList(porcelain: string): Array<{ readonly path: string; readonly branch: string | null }> {
+  const entries: Array<{ path: string; branch: string | null }> = [];
+  let curPath: string | null = null;
+  let curBranch: string | null = null;
+
+  const flush = () => {
+    if (curPath) {
+      entries.push({ path: path.resolve(curPath), branch: curBranch });
+    }
+    curPath = null;
+    curBranch = null;
+  };
+
+  for (const rawLine of porcelain.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      flush();
+      curPath = line.slice('worktree '.length).trim();
+    } else if (line.startsWith('branch refs/heads/')) {
+      curBranch = line.slice('branch refs/heads/'.length).trim();
+    }
+  }
+  flush();
+  return entries;
+}
+
+function isInsideDir(candidatePath: string, parentDir: string): boolean {
+  const normCandidate = path.resolve(candidatePath);
+  const normParent = path.resolve(parentDir);
+  if (process.platform === 'win32') {
+    const a = normCandidate.toLowerCase();
+    const b = normParent.toLowerCase();
+    return a.startsWith(`${b}${path.sep}`) || a.startsWith(`${b}/`);
+  }
+  return normCandidate.startsWith(`${normParent}${path.sep}`);
+}
+
+const RECONCILE_TTL_MS = 4000;
+
 export class WorktreeOrchestrator {
   private readonly boundWorktrees = new Map<string, ActiveWorktreeBinding>();
+  private readonly lastReconcileAt = new Map<string, number>();
+  private readonly reconcileInflight = new Map<string, Promise<number>>();
   private readonly snapshotWorktreeCache = new Map<string, SnapshotWorktreeCacheEntry>();
   private readonly snapshotRefreshInflight = new Map<string, Promise<WorktreeInfo | undefined>>();
   private readonly snapshotCacheGen = new Map<string, number>();
@@ -1075,14 +1120,13 @@ export class WorktreeOrchestrator {
     };
   }
 
-  public recordBranchReadyForAcceptance(
+  private upsertAcceptanceCardFromPreflight(
     archiveId: string,
     workspaceName: string,
-    repoRoot: string,
     worktree: WorktreeInfo,
+    preflight: MergePreflightResult,
     taskTitle: string
   ): WorktreeAcceptanceCard {
-    const preflight = this.preflightMerge(repoRoot, worktree.branch, worktree.baseBranch);
     const meta = this.store.getMetaByArchiveId(archiveId);
     const existing = meta?.readyWorktrees.find((w) => w.branch === worktree.branch);
     const titles = existing
@@ -1124,6 +1168,202 @@ export class WorktreeOrchestrator {
     }
 
     return card;
+  }
+
+  public recordBranchReadyForAcceptance(
+    archiveId: string,
+    workspaceName: string,
+    repoRoot: string,
+    worktree: WorktreeInfo,
+    taskTitle: string
+  ): WorktreeAcceptanceCard {
+    const preflight = this.preflightMerge(repoRoot, worktree.branch, worktree.baseBranch);
+    return this.upsertAcceptanceCardFromPreflight(archiveId, workspaceName, worktree, preflight, taskTitle);
+  }
+
+  private async preflightMergeAsync(
+    repoRoot: string,
+    branch: string,
+    baseBranch?: string
+  ): Promise<MergePreflightResult> {
+    const targetBase = baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
+    const [statusMain, branchExists] = await Promise.all([
+      runGitSafeAsync(repoRoot, ['status', '--porcelain'], 3000),
+      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', branch], 3000)
+    ]);
+    const dirtyMain = Boolean(statusMain.ok && statusMain.stdout.length > 0);
+    if (!branchExists.ok) {
+      return {
+        ok: false,
+        baseBranch: targetBase,
+        branch,
+        changedFiles: 0,
+        conflicts: 0,
+        dirtyMain,
+        message: `未找到特性分支 ${branch}`
+      };
+    }
+
+    const [diffNames, probe] = await Promise.all([
+      runGitSafeAsync(repoRoot, ['diff', '--name-only', `${targetBase}...${branch}`], 3000),
+      runGitSafeAsync(repoRoot, ['merge-tree', '--write-tree', targetBase, branch], 4000)
+    ]);
+    const changedFiles =
+      diffNames.ok && diffNames.stdout ? diffNames.stdout.split(/\r?\n/).filter(Boolean).length : 0;
+    const hasConflicts = !probe.ok && /CONFLICT/i.test(`${probe.stdout}\n${probe.stderr}`);
+
+    if (dirtyMain) {
+      return {
+        ok: false,
+        baseBranch: targetBase,
+        branch,
+        changedFiles,
+        conflicts: hasConflicts ? 1 : 0,
+        dirtyMain: true,
+        message: `主工作区存在未提交改动，请先提交或暂存后再合并 ${branch} 到 ${targetBase}`
+      };
+    }
+    if (hasConflicts) {
+      return {
+        ok: false,
+        baseBranch: targetBase,
+        branch,
+        changedFiles,
+        conflicts: 1,
+        dirtyMain: false,
+        message: `预检发现 ${branch} 与 ${targetBase} 存在合并冲突，已中止自动合并`
+      };
+    }
+    return {
+      ok: true,
+      baseBranch: targetBase,
+      branch,
+      changedFiles,
+      conflicts: 0,
+      dirtyMain: false,
+      message: `预检通过：${changedFiles} 个文件变更，零冲突`
+    };
+  }
+
+  /**
+   * Non-blocking async reconciliation of PM-managed worktrees under `<repoRoot>/.agents/worktrees/pm/`
+   * that have clean commits ahead of the default base branch, recovering acceptance cards without
+   * ever blocking the Node event loop with synchronous git calls.
+   */
+  public async reconcileCommittedPmWorktreesAsync(
+    archiveId: string,
+    workspaceName: string,
+    repoRoot: string,
+    opts?: { readonly force?: boolean; readonly excludeBranches?: ReadonlySet<string> }
+  ): Promise<number> {
+    if (!repoRoot || !fs.existsSync(repoRoot)) return 0;
+    const pmPoolDir = path.resolve(repoRoot, '.agents', 'worktrees', 'pm');
+    if (!fs.existsSync(pmPoolDir)) return 0;
+
+    const existingInflight = this.reconcileInflight.get(archiveId);
+    if (existingInflight) {
+      return existingInflight;
+    }
+
+    const now = Date.now();
+    if (!opts?.force && now - (this.lastReconcileAt.get(archiveId) ?? 0) < RECONCILE_TTL_MS) {
+      return 0;
+    }
+    this.lastReconcileAt.set(archiveId, now);
+
+    const task = (async (): Promise<number> => {
+      const wtList = await runGitSafeAsync(repoRoot, ['worktree', 'list', '--porcelain'], 3000);
+      if (!wtList.ok || !wtList.stdout) return 0;
+
+      const baseBranch = await detectDefaultBaseBranchAsync(repoRoot);
+      const entries = parseGitWorktreeList(wtList.stdout);
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      let updatedCount = 0;
+
+      for (const entry of entries) {
+        const branch = entry.branch;
+        if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
+        if (!isInsideDir(entry.path, pmPoolDir) || !fs.existsSync(entry.path)) continue;
+        if (opts?.excludeBranches?.has(branch)) continue;
+
+        const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+        if (existing && (existing.status === 'merged' || existing.status === 'kept')) {
+          continue;
+        }
+
+        const [aheadRes, statusRes] = await Promise.all([
+          runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
+          runGitSafeAsync(entry.path, ['status', '--porcelain'], 2500)
+        ]);
+        const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : 0;
+        if (!Number.isFinite(aheadCount) || aheadCount <= 0) {
+          continue;
+        }
+        // Only surface cleanly committed worktrees, never half-edited dirty worktrees
+        if (!statusRes.ok || statusRes.stdout.trim().length > 0) {
+          continue;
+        }
+
+        const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
+        if (preflight.changedFiles <= 0) {
+          continue;
+        }
+
+        if (
+          existing &&
+          existing.status === 'pending' &&
+          existing.changedFiles === preflight.changedFiles &&
+          existing.conflicts === preflight.conflicts &&
+          existing.baseBranch === preflight.baseBranch &&
+          path.resolve(existing.worktreePath) === entry.path
+        ) {
+          continue;
+        }
+
+        const subjRes = await runGitSafeAsync(repoRoot, ['log', '-1', '--format=%s', branch], 2500);
+        const commitTitle = (subjRes.ok && subjRes.stdout.trim()) || branch;
+
+        this.upsertAcceptanceCardFromPreflight(
+          archiveId,
+          workspaceName,
+          {
+            branch,
+            path: entry.path,
+            baseBranch: preflight.baseBranch,
+            changedFiles: preflight.changedFiles,
+            conflicts: preflight.conflicts,
+            testsPassed: true,
+            waitingMerge: true
+          },
+          preflight,
+          commitTitle
+        );
+        updatedCount += 1;
+      }
+
+      return updatedCount;
+    })().finally(() => {
+      if (this.reconcileInflight.get(archiveId) === task) {
+        this.reconcileInflight.delete(archiveId);
+      }
+    });
+
+    this.reconcileInflight.set(archiveId, task);
+    return task;
+  }
+
+  public scheduleReconcileCommittedPmWorktrees(
+    archiveId: string,
+    workspaceName: string,
+    repoRoot: string,
+    opts?: { readonly force?: boolean; readonly excludeBranches?: ReadonlySet<string> },
+    onUpdated?: () => void
+  ): void {
+    void this.reconcileCommittedPmWorktreesAsync(archiveId, workspaceName, repoRoot, opts)
+      .then((count) => {
+        if (count > 0) onUpdated?.();
+      })
+      .catch(() => undefined);
   }
 
   public mergeApprovedBranch(
@@ -1177,6 +1417,7 @@ export class WorktreeOrchestrator {
     };
 
     this.store.upsertReadyWorktree(archiveId, updated);
+    this.lastReconcileAt.delete(archiveId);
     this.invalidateSessionWorktreeCache();
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
@@ -1213,6 +1454,7 @@ export class WorktreeOrchestrator {
       status: 'kept',
       updatedAt: new Date().toISOString()
     });
+    this.lastReconcileAt.delete(archiveId);
     this.invalidateSessionWorktreeCache();
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
