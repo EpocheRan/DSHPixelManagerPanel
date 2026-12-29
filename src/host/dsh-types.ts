@@ -61,6 +61,13 @@ export interface HostSessionControllerService {
   rename(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>;
 }
 
+export interface HostSessionEvent {
+  readonly type: string;
+  readonly seq?: number;
+  readonly time?: number;
+  readonly data?: Record<string, unknown>;
+}
+
 export interface HostSession {
   readonly id: string;
   readonly header?: {
@@ -69,6 +76,8 @@ export interface HostSession {
     readonly parentSession?: string;
     readonly origin?: string;
   };
+  readEvents?(fromSeq?: number, toSeqExclusive?: number): Promise<readonly HostSessionEvent[]>;
+  snapshotEvents?(fromSeq?: number, toSeqExclusive?: number): readonly HostSessionEvent[];
 }
 
 export interface HostSessionsService {

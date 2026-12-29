@@ -329,7 +329,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         y: number,
         f: number,
         isSelected: boolean,
-        isHover: boolean
+        isHover: boolean,
+        qaStatus: 'running' | 'done' | 'error'
       ) => {
         if (isSelected || isHover) {
           px(x - 2, y - 6, 12, 24, 'rgba(56, 189, 248, 0.2)');
@@ -347,11 +348,24 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         px(x + 1, y + 2, 6, 5, '#f3c6a5');
         px(x + 1, y + 1, 6, 2, '#1e293b');
         px(x + 2, y + 4, 1, 1, '#0f172a');
-        px(x - 1, y - 4, 8, 4, '#e0f2fe');
-        const d = Math.floor(f / 26) % 3;
-        px(x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
-        px(x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
-        px(x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
+        if (qaStatus === 'done') {
+          px(x + 1, y - 6, 7, 7, '#10b981');
+          px(x + 2, y - 3, 1, 1, '#ffffff');
+          px(x + 3, y - 2, 1, 1, '#ffffff');
+          px(x + 4, y - 3, 1, 1, '#ffffff');
+          px(x + 5, y - 4, 1, 1, '#ffffff');
+          px(x + 6, y - 5, 1, 1, '#ffffff');
+        } else if (qaStatus === 'error') {
+          px(x + 1, y - 6, 7, 7, '#ef4444');
+          px(x + 4, y - 5, 1, 3, '#ffffff');
+          px(x + 4, y - 1, 1, 1, '#ffffff');
+        } else {
+          px(x - 1, y - 4, 8, 4, '#e0f2fe');
+          const d = Math.floor(f / 26) % 3;
+          px(x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
+          px(x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
+          px(x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
+        }
       };
 
         tickRef.current += 1;
@@ -525,7 +539,14 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           drawMiniMonitor(lx + 2, ly + 12, leaderStatus, leader.accent, f + idx * 13);
 
           if (hasQuickQa) {
-            drawStandingQuickQa(lx + 24, ly + 8, f + idx * 19, qaSel, qaHover);
+            drawStandingQuickQa(
+              lx + 24,
+              ly + 8,
+              f + idx * 19,
+              qaSel,
+              qaHover,
+              leader.quickQa?.status ?? 'done'
+            );
             nextHitboxes.push({
               type: 'leader',
               id: leader.id,

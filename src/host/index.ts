@@ -177,10 +177,10 @@ export function apply(ctx: HostContext): void {
                     `pmId：${pmId}`,
                     `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`
                   ].join('\n')
-                : `当前工作区：${wsName}（只读简单问答模式，仅查阅与回答，禁止改写文件）`;
-              return [basePrompt, ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join(
-                '\n\n'
-              );
+                : `当前工作区：${wsName}（只读调研模式：可查阅源码与文档并给出清晰结论，严禁修改或写入任何文件）`;
+              return isPm
+                ? [basePrompt, ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join('\n\n')
+                : [ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join('\n\n');
             }
           })
         );
@@ -452,6 +452,42 @@ export function apply(ctx: HostContext): void {
       pmAgentHandles.delete(sid);
     });
 
+    runtimeHub.setWorkerSettledHandler(async (report) => {
+      const controller = ctx.get<HostSessionControllerService>('sessionController');
+      if (!controller) return;
+      const pmId = `pm-${report.workspaceId}`;
+      try {
+        const ensured = await ensureHiddenNativeSession(pmId, 'pm', false);
+        const shortId = report.sessionId.replace(/^session-/, '').slice(0, 8);
+        const clipped = report.outputText.length > 2600 ? `${report.outputText.slice(0, 2600)}\n...(已截断)` : report.outputText;
+        const wtNote =
+          report.worktreeBranch && (report.worktreeChangedFiles ?? 0) > 0
+            ? `，分支 \`${report.worktreeBranch}\` 有 ${report.worktreeChangedFiles} 个文件变更待验收`
+            : '';
+        let messageText: string;
+        if (report.errorMsg) {
+          const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
+          messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
+        } else if (report.kind === 'qa') {
+          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若有长期项目事实可顺手更新 project.md / memory.md）。`;
+        } else {
+          messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）已完成本轮执行：\n\n${clipped}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
+        }
+        const ac = new AbortController();
+        await controller.prompt(
+          {
+            requestId: randomUUID(),
+            sessionId: ensured.sessionId,
+            content: [{ type: 'text', text: messageText }],
+            mode: 'queue'
+          },
+          ac.signal
+        );
+      } catch {
+        // Best-effort PM auto-feedback; never crash host event loop
+      }
+    });
+
     return () => {
       offCreated();
       offDisposed();
@@ -617,7 +653,10 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/quick-qa/promote') {
             const body = await readJsonBody(req);
             const { ws, archiveId, tasks } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
-            const promoted = await pmEngine.promoteQuickQaToDesk(ws, archiveId, tasks);
+            const promoted = await pmEngine.promoteQuickQaToDesk(ws, archiveId, tasks, (sid) => {
+              agentPromptDisposers.get(sid)?.();
+              agentPromptDisposers.delete(sid);
+            });
             store.setQuickQaSessionId(archiveId, null);
             sendJson(res, 200, { ok: true, promoted, snapshot: runtimeHub.notifyChanged() });
             return;
@@ -854,7 +893,13 @@ export function apply(ctx: HostContext): void {
                 workspacePath: leader.workspacePath,
                 tasks: scopedTasks,
                 quickQa: leader.quickQa
-                  ? { title: leader.quickQa.title, updatedAt: leader.quickQa.updatedAt }
+                  ? {
+                      title: leader.quickQa.title,
+                      status: leader.quickQa.status ?? 'done',
+                      updatedAt: leader.quickQa.updatedAt,
+                      lastAnswer:
+                        [...leader.quickQa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
+                    }
                   : null,
                 pendingNotes: (leader.pendingNotes ?? []).map((n) => ({ id: n.id, text: n.text })),
                 readyWorktrees: (leader.readyWorktrees ?? []).map((w) => ({
@@ -881,7 +926,7 @@ export function apply(ctx: HostContext): void {
               workspaceName: ws.name,
               title,
               sessionId: dispatched?.sessionId ?? null,
-              nextStep: '工位已异步启动，禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+              nextStep: '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
@@ -905,6 +950,13 @@ export function apply(ctx: HostContext): void {
             },
             ac.signal
           );
+          const matchedTask = tasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
+          store.trackDispatchedSession(
+            archiveId,
+            targetSessionId,
+            'desk',
+            matchedTask?.title ?? String(args['title'] ?? promptText.slice(0, 28))
+          );
           runtimeHub.notifyChanged();
           return {
             ok: true,
@@ -912,7 +964,7 @@ export function apply(ctx: HostContext): void {
             action: 'followup_desk',
             workspaceName: ws.name,
             sessionId: targetSessionId,
-            nextStep: '指令已异步追加至原工位，禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+            nextStep: '指令已异步追加至原工位，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
           };
         }
         if (action === 'start_quick_qa') {
@@ -920,25 +972,14 @@ export function apply(ctx: HostContext): void {
           if (!question) {
             return { ok: false, error: 'text 不能为空' };
           }
-          const ensured = await ensureHiddenNativeSession(pmId, 'qa');
-          const qaTitle = question.slice(0, 28);
-          store.setQuickQa(archiveId, {
-            title: qaTitle,
-            updatedAt: new Date().toISOString(),
-            logs: []
-          });
-          const controller = ctx.get<HostSessionControllerService>('sessionController');
-          if (controller) {
-            const ac = new AbortController();
-            await controller.prompt(
-              {
-                requestId: randomUUID(),
-                sessionId: ensured.sessionId,
-                content: [{ type: 'text', text: question }],
-                mode: 'queue'
-              },
-              ac.signal
-            );
+          const qaTitle = String(args['title'] ?? question).trim().slice(0, 28) || '只读调研';
+          const research = await pmEngine.dispatchReadOnlyResearchSession(ws, archiveId, qaTitle, question);
+          if (!research) {
+            return { ok: false, error: 'sessionController 不可用，无法创建只读调研会话' };
+          }
+          const liveQaAgent = ctx.get<HostAgentsService>('agents')?.get(research.sessionId);
+          if (liveQaAgent?.ctx && !agentPromptDisposers.has(research.sessionId)) {
+            attachPmPromptToAgent(liveQaAgent.ctx, research.sessionId, archiveId, 'qa');
           }
           runtimeHub.notifyChanged();
           return {
@@ -946,9 +987,9 @@ export function apply(ctx: HostContext): void {
             async: true,
             action: 'start_quick_qa',
             workspaceName: ws.name,
-            title: qaTitle,
-            sessionId: ensured.sessionId,
-            nextStep: '桌旁只读简单问答小人已异步启动，用户点击桌旁小人即可看结果；禁止轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
+            title: research.title,
+            sessionId: research.sessionId,
+            nextStep: '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；禁止轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
           };
         }
         if (action === 'read_file') {

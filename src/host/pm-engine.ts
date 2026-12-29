@@ -176,7 +176,59 @@ export class PmEngine {
       controller.signal
     );
 
+    this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title);
     return { sessionId: created.sessionId, usedWorktree };
+  }
+
+  public async dispatchReadOnlyResearchSession(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    title: string,
+    question: string
+  ): Promise<{ readonly sessionId: string; readonly title: string } | null> {
+    const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
+    if (!sessionController) return null;
+
+    const cleanTitle = (title.trim() || question.trim() || '只读调研').replace(/\s+/g, ' ').slice(0, 28);
+    const controller = new AbortController();
+    const created = await sessionController.create(
+      ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
+    );
+
+    await sessionController
+      .rename({
+        sessionId: created.sessionId,
+        title: `[调研] ${cleanTitle}`.slice(0, 60)
+      })
+      .catch(() => undefined);
+
+    const now = new Date().toISOString();
+    this.store.setQuickQaSessionId(archiveId, created.sessionId);
+    this.store.setQuickQa(archiveId, {
+      title: cleanTitle,
+      updatedAt: now,
+      status: 'running',
+      logs: [{ role: 'user', text: question, timestamp: now }]
+    });
+    this.store.trackDispatchedSession(archiveId, created.sessionId, 'qa', cleanTitle);
+
+    const researchPrompt = [
+      '【只读调研任务】请仅查阅当前工作区源码、文档与事实并给出清晰结论，严禁修改或写入任何仓库文件。',
+      '',
+      question
+    ].join('\n');
+
+    await sessionController.prompt(
+      {
+        requestId: randomUUID(),
+        sessionId: created.sessionId,
+        content: [{ type: 'text', text: researchPrompt }],
+        mode: 'queue'
+      },
+      controller.signal
+    );
+
+    return { sessionId: created.sessionId, title: cleanTitle };
   }
 
   public async handlePmMessage(
@@ -320,32 +372,64 @@ export class PmEngine {
   public async promoteQuickQaToDesk(
     ws: WorkspaceDescriptor,
     archiveId: string,
-    activeTasks: readonly OfficeTask[]
+    activeTasks: readonly OfficeTask[],
+    onLiftReadOnlyGuard?: (sessionId: string) => void
   ): Promise<{ readonly sessionId: string | null; readonly title: string }> {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const qa = meta?.quickQa;
     if (!qa) {
       throw new Error('当前无进行中的简单问答');
     }
-    const transcript = qa.logs
-      .map((m) => `${m.role === 'user' ? '用户' : '问答'}：${m.text}`)
-      .join('\n');
-    const promptText = `由桌旁「简单问答」升格为正式开发工位。\n主题：${qa.title}\n\n背景对话：\n${transcript}\n\n请基于以上讨论继续在工作区落地实施。`;
-    const dispatched = await this.dispatchCodingSession(ws, archiveId, qa.title, promptText, activeTasks);
-    this.store.setQuickQa(archiveId, null);
+    const existingQaSid = meta.quickQaSessionId;
+    const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
+    const sessions = this.ctx.get<HostSessionsService>('sessions');
+    const existingLive = existingQaSid ? sessions?.get(existingQaSid) : undefined;
+    const isFirstClassWorkspaceSession = Boolean(
+      existingQaSid && existingLive && existingLive.header?.origin !== 'side' && existingLive.header?.origin !== 'subagent'
+    );
+
+    let targetSessionId: string | null = null;
+    if (isFirstClassWorkspaceSession && existingQaSid && sessionController) {
+      onLiftReadOnlyGuard?.(existingQaSid);
+      this.store.setQuickQa(archiveId, null);
+      this.store.setQuickQaSessionId(archiveId, null);
+      this.store.trackDispatchedSession(archiveId, existingQaSid, 'desk', qa.title);
+      const ac = new AbortController();
+      await sessionController
+        .prompt(
+          {
+            requestId: randomUUID(),
+            sessionId: existingQaSid,
+            content: [{ type: 'text', text: '已由只读调研转入正式开发工位，现解除只读限制，请基于以上调研继续落地实施。' }],
+            mode: 'queue'
+          },
+          ac.signal
+        )
+        .catch(() => undefined);
+      targetSessionId = existingQaSid;
+    } else {
+      const transcript = qa.logs
+        .map((m) => `${m.role === 'user' ? '用户' : '问答'}：${m.text}`)
+        .join('\n');
+      const promptText = `由桌旁「简单问答」升格为正式开发工位。\n主题：${qa.title}\n\n背景对话：\n${transcript}\n\n请基于以上讨论继续在工作区落地实施。`;
+      const dispatched = await this.dispatchCodingSession(ws, archiveId, qa.title, promptText, activeTasks);
+      this.store.setQuickQa(archiveId, null);
+      targetSessionId = dispatched?.sessionId ?? null;
+    }
+
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
       ws.name,
       {
         role: 'sys',
-        text: dispatched
-          ? `简单问答「${qa.title}」已转入正式开发工位 \`${dispatched.sessionId.slice(0, 8)}\`。`
-          : `简单问答「${qa.title}」已关闭。`
+        text: targetSessionId
+          ? `只读调研「${qa.title}」已转入正式开发工位 \`${targetSessionId.slice(0, 8)}\`。`
+          : `只读调研「${qa.title}」已关闭。`
       },
       prefs.pmRollover
     );
-    return { sessionId: dispatched?.sessionId ?? null, title: qa.title };
+    return { sessionId: targetSessionId, title: qa.title };
   }
 
   public async commitPendingNote(

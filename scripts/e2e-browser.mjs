@@ -90,6 +90,8 @@ async function startMockDshHost() {
   const registeredToolGuards = new Map();
   const registeredAgentOptions = new Map();
   const liveAgentCtxs = new Map();
+  const sessionEventLogs = new Map();
+  const promptCalls = [];
   let registeredStudioTool = null;
   let prefixHandler = null;
   let nextAgentSeq = 1;
@@ -146,7 +148,13 @@ async function startMockDshHost() {
     sessions: {
       get: (id) => {
         const s = liveSessions.get(id);
-        return s ? { id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } } : undefined;
+        return s
+          ? {
+              id: s.id,
+              header: { id: s.id, cwd: s.cwd, origin: s.origin },
+              readEvents: async () => sessionEventLogs.get(s.id) ?? []
+            }
+          : undefined;
       },
       list: () => [...liveSessions.values()].map((s) => ({ id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } }))
     },
@@ -180,6 +188,7 @@ async function startMockDshHost() {
         if (!req.sessionId || !req.mode) {
           throw new Error('session.prompt requires sessionId and mode');
         }
+        promptCalls.push(req);
         return { accepted: true };
       },
       rename: async () => ({ ok: true })
@@ -336,8 +345,10 @@ async function startMockDshHost() {
     registeredAgentOptions,
     getStudioTool: () => registeredStudioTool,
     liveSessions,
-    emitEvent: (event, payload) => {
-      for (const fn of listeners.get(event) ?? []) fn(payload);
+    sessionEventLogs,
+    promptCalls,
+    emitEvent: (event, ...args) => {
+      for (const fn of listeners.get(event) ?? []) fn(...args);
     },
     close: () => {
       server.close();
@@ -1162,7 +1173,100 @@ try {
     host.registeredPromptSections.has(result.convSessionId) && host.registeredToolGuards.has(result.convSessionId),
     'Adopted PM session must immediately regain controlled prompt + tool guard'
   );
-  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + dispatch_desk assertions passed! (total ${result.loadMs}ms)`);
+  // 5. Regression: read-only research creates a FRESH workspace session every time AND auto-reports back to PM on completion
+  const qa1 = await studioTool.execute({
+    action: 'start_quick_qa',
+    pmId: snapJson.leaders[0].id,
+    title: '调研子模块一',
+    text: '查一下 src/host 有哪些模块'
+  });
+  const qa2 = await studioTool.execute({
+    action: 'start_quick_qa',
+    pmId: snapJson.leaders[0].id,
+    title: '调研子模块二',
+    text: '查一下 src/client 有哪些模块'
+  });
+  assert(
+    qa1?.ok && qa2?.ok && qa1.sessionId && qa2.sessionId && qa1.sessionId !== qa2.sessionId,
+    `start_quick_qa MUST create a brand-new session every time! got qa1=${qa1?.sessionId}, qa2=${qa2?.sessionId}`
+  );
+  host.sessionEventLogs.set(qa2.sessionId, [
+    { type: 'user/message', seq: 1, data: { message: { role: 'user', content: [{ type: 'text', text: '查一下 src/client' }] } } },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      data: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: 'internal thinking should not leak' },
+            { type: 'text', text: 'src/client 包含 StudioMainPanel、PmWorkbench、PixelStudioCanvas 三个核心视图。' }
+          ]
+        }
+      }
+    }
+  ]);
+  const promptsBeforeQa = host.promptCalls.length;
+  host.emitEvent('api-session/status', qa2.sessionId, true);
+  host.emitEvent('api-session/status', qa2.sessionId, false);
+  await new Promise((r) => setTimeout(r, 80));
+  const qaFeedback = host.promptCalls.slice(promptsBeforeQa).find((p) => p.sessionId === result.convSessionId);
+  assert(
+    qaFeedback &&
+      qaFeedback.content[0].text.includes('[系统自动回传·只读调研已完成]') &&
+      qaFeedback.content[0].text.includes('StudioMainPanel') &&
+      !qaFeedback.content[0].text.includes('internal thinking should not leak'),
+    `QA completion MUST auto-feedback final text (excluding reasoning) to PM! got: ${JSON.stringify(qaFeedback)}`
+  );
+
+  // 6. Regression: coding desk (dispatch_desk) completion ALSO auto-reports to PM, deduplicates, and unrelated sessions never spam PM
+  host.sessionEventLogs.set(dispatchResult.sessionId, [
+    { type: 'user/message', seq: 1, data: { message: { role: 'user', content: [{ type: 'text', text: '缩短工作区短名' }] } } },
+    {
+      type: 'assistant/message',
+      seq: 5,
+      data: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: '已将底部抽屉当前工作区短名上限调整为 10 字符并通过单测。' }]
+        }
+      }
+    }
+  ]);
+  const promptsBeforeDesk = host.promptCalls.length;
+  host.emitEvent('api-session/status', dispatchResult.sessionId, true);
+  host.emitEvent('api-session/status', dispatchResult.sessionId, false);
+  await new Promise((r) => setTimeout(r, 80));
+  const deskFeedbacks = host.promptCalls.slice(promptsBeforeDesk).filter((p) => p.sessionId === result.convSessionId);
+  assert(
+    deskFeedbacks.length === 1 &&
+      deskFeedbacks[0].content[0].text.includes('[系统自动回传·工位任务已完成]') &&
+      deskFeedbacks[0].content[0].text.includes('10 字符'),
+    `Coding desk completion MUST auto-feedback to PM exactly once! got: ${JSON.stringify(deskFeedbacks)}`
+  );
+  // Duplicate idle event must NOT re-send
+  host.emitEvent('api-session/status', dispatchResult.sessionId, false);
+  await new Promise((r) => setTimeout(r, 50));
+  assert(
+    host.promptCalls.slice(promptsBeforeDesk).filter((p) => p.sessionId === result.convSessionId).length === 1,
+    'Duplicate idle event must NOT trigger a second PM auto-report'
+  );
+  // Unrelated user session finishing must NOT spam PM
+  const unrelatedSid = snapJson.tasks[0]?.sessionId;
+  if (unrelatedSid) {
+    host.sessionEventLogs.set(unrelatedSid, [
+      { type: 'assistant/message', seq: 9, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'unrelated user chat' }] } } }
+    ]);
+    const beforeUnrelated = host.promptCalls.length;
+    host.emitEvent('api-session/status', unrelatedSid, true);
+    host.emitEvent('api-session/status', unrelatedSid, false);
+    await new Promise((r) => setTimeout(r, 50));
+    assert(
+      host.promptCalls.slice(beforeUnrelated).filter((p) => p.sessionId === result.convSessionId).length === 0,
+      'Unrelated non-PM-dispatched workspace session must NOT spam PM'
+    );
+  }
+  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + fresh-qa + auto-feedback assertions passed! (total ${result.loadMs}ms)`);
 } finally {
   host.close();
 }

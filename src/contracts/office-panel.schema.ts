@@ -28,10 +28,27 @@ export type ChatMessage = Static<typeof ChatMessageSchema>;
 export const QuickQaSessionSchema = Type.Object({
   title: Type.String({ minLength: 1, maxLength: 80 }),
   updatedAt: Type.String({ minLength: 1 }),
+  status: Type.Optional(
+    Type.Union([
+      Type.Literal('running'),
+      Type.Literal('done'),
+      Type.Literal('error')
+    ])
+  ),
   logs: Type.Array(ChatMessageSchema)
 });
 
 export type QuickQaSession = Static<typeof QuickQaSessionSchema>;
+
+const PmDispatchedSessionRecordSchema = Type.Object({
+  kind: Type.Union([Type.Literal('qa'), Type.Literal('desk')]),
+  title: Type.String({ minLength: 1, maxLength: 120 }),
+  awaitingReport: Type.Boolean(),
+  lastReportedSeq: Type.Optional(Type.Integer({ minimum: -1 })),
+  dispatchedAt: Type.String({ minLength: 1 })
+});
+
+export type PmDispatchedSessionRecord = Static<typeof PmDispatchedSessionRecordSchema>;
 
 export const WorktreeInfoSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
@@ -174,7 +191,10 @@ export const PmMetaSchema = Type.Object({
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
-  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  dispatchedSessions: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), PmDispatchedSessionRecordSchema)
+  )
 });
 
 export type PmMeta = Static<typeof PmMetaSchema>;

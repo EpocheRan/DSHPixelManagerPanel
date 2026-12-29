@@ -13,12 +13,64 @@ import type {
   HostContext,
   HostProfileContextService,
   HostSessionControllerService,
+  HostSessionEvent,
   HostSessionQueryService,
   HostSessionSummary,
   HostSessionsService,
   WorkspaceRegistryService
 } from './dsh-types.js';
 import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
+
+export interface WorkerSettledPayload {
+  readonly archiveId: string;
+  readonly workspaceId: string;
+  readonly workspaceName: string;
+  readonly sessionId: string;
+  readonly kind: 'qa' | 'desk';
+  readonly title: string;
+  readonly outputText: string;
+  readonly errorMsg?: string;
+  readonly worktreeBranch?: string;
+  readonly worktreeChangedFiles?: number;
+}
+
+function extractTextFromAssistantEvent(ev: HostSessionEvent): string {
+  const data = ev.data;
+  if (!data || typeof data !== 'object') return '';
+  const msg = data['message'] as { readonly content?: unknown } | undefined;
+  const content = msg?.content;
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    const rec = part as { readonly type?: unknown; readonly text?: unknown };
+    if (rec.type === 'text' && typeof rec.text === 'string' && rec.text.trim()) {
+      parts.push(rec.text.trim());
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function extractLatestAssistantTurnOutput(events: readonly HostSessionEvent[]): {
+  readonly text: string;
+  readonly seq?: number;
+} {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev) continue;
+    if (ev.type === 'user/message') {
+      break;
+    }
+    if (ev.type === 'assistant/message') {
+      const text = extractTextFromAssistantEvent(ev);
+      if (text) {
+        return { text, seq: typeof ev.seq === 'number' ? ev.seq : undefined };
+      }
+    }
+  }
+  return { text: '' };
+}
 
 const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; skin: string }[] = [
   { accent: '#5b8def', shirt: '#3a66c4', hair: '#2a2232', skin: '#f3c6a5' },
@@ -54,6 +106,8 @@ export class RuntimeHub {
   private readonly subagentCounts = new Map<string, number>();
   private readonly sessionTitles = new Map<string, string>();
   private readonly sessionUpdatedAt = new Map<string, number>();
+  private readonly reportingSessions = new Set<string>();
+  private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSnapshot: StudioSnapshot | null = null;
 
@@ -63,6 +117,10 @@ export class RuntimeHub {
     private readonly worktreeOrchestrator: WorktreeOrchestrator,
     private readonly contextGovernor: ContextGovernor
   ) {}
+
+  public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
+    this.workerSettledHandler = handler;
+  }
 
   public attachHostEvents(): () => void {
     const disposers: (() => void)[] = [];
@@ -109,6 +167,9 @@ export class RuntimeHub {
           this.completedSessions.add(sid);
           this.onSessionTurnSettled(sid);
         }
+        if (!this.errorSessions.has(sid)) {
+          void this.notifyDispatchedWorkerSettled(sid);
+        }
       }
       this.scheduleBroadcast();
     });
@@ -123,7 +184,9 @@ export class RuntimeHub {
     on('api-session/error', (sid, message) => {
       if (typeof sid !== 'string') return;
       this.runningSessions.delete(sid);
-      this.errorSessions.set(sid, typeof message === 'string' && message ? message : '执行出错');
+      const errText = typeof message === 'string' && message ? message : '执行出错';
+      this.errorSessions.set(sid, errText);
+      void this.notifyDispatchedWorkerSettled(sid, errText);
       this.scheduleBroadcast();
     });
 
@@ -150,6 +213,7 @@ export class RuntimeHub {
       this.runningSessions.delete(sid);
       const msg = p?.error instanceof Error ? p.error.message : String(p?.error ?? 'Agent 执行异常');
       this.errorSessions.set(sid, msg);
+      void this.notifyDispatchedWorkerSettled(sid, msg);
       this.scheduleBroadcast();
     });
 
@@ -300,6 +364,90 @@ export class RuntimeHub {
     );
   }
 
+  private async notifyDispatchedWorkerSettled(sessionId: string, errorMsg?: string): Promise<void> {
+    if (this.reportingSessions.has(sessionId)) return;
+    const tracked = this.store.findDispatchedSession(sessionId);
+    if (!tracked || !tracked.record.awaitingReport) return;
+    const { meta, record } = tracked;
+    if (!meta.workspaceId) return;
+
+    this.reportingSessions.add(sessionId);
+    try {
+      let outputText = '';
+      let latestSeq: number | undefined;
+      const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+      const liveSession = sessionsSvc?.get(sessionId);
+      if (liveSession) {
+        let events: readonly HostSessionEvent[] = [];
+        try {
+          if (typeof liveSession.readEvents === 'function') {
+            events = await liveSession.readEvents();
+          } else if (typeof liveSession.snapshotEvents === 'function') {
+            events = liveSession.snapshotEvents();
+          }
+        } catch {
+          // fall back to empty output
+        }
+        const extracted = extractLatestAssistantTurnOutput(events);
+        outputText = extracted.text;
+        latestSeq = extracted.seq;
+      }
+
+      // If no error and no assistant text yet, the worker hasn't finished its turn yet (e.g. initial creation idle).
+      if (!errorMsg && !outputText) {
+        return;
+      }
+      if (!errorMsg && latestSeq !== undefined && record.lastReportedSeq === latestSeq) {
+        this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
+        return;
+      }
+
+      this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
+
+      // Update standing Quick Q&A status & summary logs for hover card and visual badge
+      if (record.kind === 'qa' && meta.quickQaSessionId === sessionId && meta.quickQa) {
+        const now = new Date().toISOString();
+        const clipped = (errorMsg ? `执行异常：${errorMsg}` : outputText).slice(0, 600);
+        this.store.setQuickQa(meta.archiveId, {
+          title: meta.quickQa.title,
+          updatedAt: now,
+          status: errorMsg ? 'error' : 'done',
+          logs: [
+            ...meta.quickQa.logs.slice(-6),
+            { role: errorMsg ? 'err' : 'ai', text: clipped, timestamp: now }
+          ]
+        });
+        this.scheduleBroadcast();
+      }
+
+      let worktreeBranch: string | undefined;
+      let worktreeChangedFiles: number | undefined;
+      if (record.kind === 'desk' && liveSession && meta.lastPath) {
+        const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, meta.lastPath);
+        if (wt) {
+          worktreeBranch = wt.branch;
+          worktreeChangedFiles = wt.changedFiles;
+        }
+      }
+
+      if (this.workerSettledHandler) {
+        await this.workerSettledHandler({
+          archiveId: meta.archiveId,
+          workspaceId: meta.workspaceId,
+          workspaceName: meta.workspaceName,
+          sessionId,
+          kind: record.kind,
+          title: record.title,
+          outputText,
+          ...(errorMsg ? { errorMsg } : {}),
+          ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {})
+        });
+      }
+    } finally {
+      this.reportingSessions.delete(sessionId);
+    }
+  }
+
   private resolveWorkspacePath(envId: string): string {
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     try {
@@ -347,7 +495,17 @@ export class RuntimeHub {
         shirt: pal.shirt,
         hair: pal.hair,
         skin: pal.skin,
-        quickQa: bundle.meta.quickQa,
+        quickQa: bundle.meta.quickQa
+          ? {
+              ...bundle.meta.quickQa,
+              status:
+                bundle.meta.quickQaSessionId && this.runningSessions.has(bundle.meta.quickQaSessionId)
+                  ? 'running'
+                  : bundle.meta.quickQaSessionId && this.errorSessions.has(bundle.meta.quickQaSessionId)
+                    ? 'error'
+                    : (bundle.meta.quickQa.status ?? 'done')
+            }
+          : null,
         chat: flatChat,
         timeline: bundle.timeline,
         projectFile: bundle.projectMd,
@@ -366,6 +524,9 @@ export class RuntimeHub {
       const readSet = new Set(bundle.meta.readCompletedSessionIds);
 
       for (const sid of wsEntity?.sessionIds ?? []) {
+        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) {
+          continue;
+        }
         const liveSession = sessionsSvc?.get(sid);
         // Only surface top-level workspace development sessions (skip subagents/side sessions)
         if (

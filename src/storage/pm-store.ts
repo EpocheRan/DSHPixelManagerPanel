@@ -10,6 +10,7 @@ import {
   PmPreferencesSchema,
   type ChatMessage,
   type PendingNoteTarget,
+  type PmDispatchedSessionRecord,
   type PmHistorySegment,
   type PmMeta,
   type PmPendingNote,
@@ -653,6 +654,90 @@ export class PmStore {
 
   public findMetaByQuickQaSessionId(sessionId: string): PmMeta | null {
     return this.listAllMetas().find((m) => m.quickQaSessionId === sessionId) ?? null;
+  }
+
+  public trackDispatchedSession(
+    archiveId: string,
+    sessionId: string,
+    kind: 'qa' | 'desk',
+    title: string
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const existingMap = meta.dispatchedSessions ?? {};
+    const prev = existingMap[sessionId];
+    const now = new Date().toISOString();
+    const nextEntries = Object.entries({
+      ...existingMap,
+      [sessionId]: {
+        kind,
+        title: title.slice(0, 120) || (kind === 'qa' ? '只读调研' : '开发任务'),
+        awaitingReport: true,
+        ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
+        dispatchedAt: now
+      }
+    })
+      .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt))
+      .slice(0, 50);
+    return this.saveMeta({
+      ...meta,
+      dispatchedSessions: Object.fromEntries(nextEntries),
+      updatedAt: now
+    });
+  }
+
+  public findDispatchedSession(
+    sessionId: string
+  ): { readonly meta: PmMeta; readonly record: PmDispatchedSessionRecord } | null {
+    for (const meta of this.listAllMetas()) {
+      const rec = meta.dispatchedSessions?.[sessionId];
+      if (rec) {
+        return { meta, record: rec };
+      }
+      if (meta.quickQaSessionId === sessionId && meta.quickQa) {
+        return {
+          meta,
+          record: {
+            kind: 'qa',
+            title: meta.quickQa.title,
+            awaitingReport: meta.quickQa.status !== 'done',
+            dispatchedAt: meta.quickQa.updatedAt
+          }
+        };
+      }
+    }
+    return null;
+  }
+
+  public markDispatchedSessionReported(
+    archiveId: string,
+    sessionId: string,
+    lastReportedSeq?: number
+  ): void {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return;
+    const existingMap = meta.dispatchedSessions ?? {};
+    const cur = existingMap[sessionId];
+    const now = new Date().toISOString();
+    const nextRecord: PmDispatchedSessionRecord = {
+      kind: cur?.kind ?? (meta.quickQaSessionId === sessionId ? 'qa' : 'desk'),
+      title: cur?.title ?? meta.quickQa?.title ?? '任务',
+      awaitingReport: false,
+      ...(lastReportedSeq !== undefined
+        ? { lastReportedSeq }
+        : cur?.lastReportedSeq !== undefined
+          ? { lastReportedSeq: cur.lastReportedSeq }
+          : {}),
+      dispatchedAt: cur?.dispatchedAt ?? now
+    };
+    this.saveMeta({
+      ...meta,
+      dispatchedSessions: {
+        ...existingMap,
+        [sessionId]: nextRecord
+      },
+      updatedAt: now
+    });
   }
 
   public markSessionCompletedRead(archiveId: string, sessionId: string): PmMeta {
