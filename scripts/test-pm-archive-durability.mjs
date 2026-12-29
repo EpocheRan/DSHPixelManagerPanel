@@ -1365,12 +1365,12 @@ async function testMergePreflightRejectsZeroDiff(imports, tmpRoot) {
   );
   git(repo.path, ['branch', 'pm/zero']);
 
-  const zeroPreflight = harness.orchestrator.preflightMerge(repo.path, 'pm/zero', 'main');
+  const zeroPreflight = await harness.orchestrator.preflightMergeAsync(repo.path, 'pm/zero', 'main');
   assert(zeroPreflight.ok === false, 'zero-diff branch passed merge preflight');
   assert(zeroPreflight.changedFiles === 0, 'zero-diff preflight reported changed files');
   assert(/没有可合并的提交变更/.test(zeroPreflight.message), `unexpected zero-diff message: ${zeroPreflight.message}`);
 
-  const zeroMerge = harness.orchestrator.mergeApprovedBranch(
+  const zeroMerge = await harness.orchestrator.mergeApprovedBranch(
     archiveId,
     workspaceDef.title,
     repo.path,
@@ -1392,7 +1392,7 @@ async function testMergePreflightRejectsZeroDiff(imports, tmpRoot) {
   git(repo.path, ['checkout', '-b', 'pm/real']);
   commitNewFile(repo.path, 'REAL_CHANGE.md', '# real change\n', 'feat: real merge candidate');
   git(repo.path, ['checkout', 'main']);
-  const realPreflight = harness.orchestrator.preflightMerge(repo.path, 'pm/real', 'main');
+  const realPreflight = await harness.orchestrator.preflightMergeAsync(repo.path, 'pm/real', 'main');
   assert(realPreflight.ok === true && realPreflight.changedFiles > 0, 'real branch did not pass merge preflight');
 }
 

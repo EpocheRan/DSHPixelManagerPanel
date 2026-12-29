@@ -61,7 +61,7 @@ export {
   formatHandoffPacketMarkdown,
   type ContextSignalInput
 } from './host/context-governor.js';
-export { WorktreeOrchestrator, detectDefaultBaseBranch, type MergePreflightResult } from './host/worktree-orchestrator.js';
+export { WorktreeOrchestrator, type MergePreflightResult } from './host/worktree-orchestrator.js';
 export {
   PmDispatchWaitGuard,
   type PmDispatchAction,

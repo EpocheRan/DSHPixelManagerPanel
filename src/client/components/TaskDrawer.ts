@@ -168,17 +168,18 @@ export function createTaskDrawer(React: ReactRuntime) {
       ? props.tasks.filter((t) => t.pmId === activeLeader.id)
       : [];
     const scopedTasks = scope === 'current' && activeLeader ? activePmTasks : props.tasks;
+    const visibleTasks = scopedTasks.filter((task) => task.read !== true);
 
     const counts: Record<'all' | TaskStatus, number> = {
-      all: scopedTasks.length,
-      error: scopedTasks.filter((t) => t.status === 'error').length,
-      confirm: scopedTasks.filter((t) => t.status === 'confirm').length,
-      done: scopedTasks.filter((t) => t.status === 'done').length,
-      running: scopedTasks.filter((t) => t.status === 'running').length
+      all: visibleTasks.length,
+      error: visibleTasks.filter((t) => t.status === 'error').length,
+      confirm: visibleTasks.filter((t) => t.status === 'confirm').length,
+      done: visibleTasks.filter((t) => t.status === 'done').length,
+      running: visibleTasks.filter((t) => t.status === 'running').length
     };
 
     const q = search.trim().toLowerCase();
-    const filteredTasks = scopedTasks
+    const filteredTasks = visibleTasks
       .filter((t) => statusFilter === 'all' || t.status === statusFilter)
       .filter((t) => {
         if (!q) return true;
@@ -199,7 +200,7 @@ export function createTaskDrawer(React: ReactRuntime) {
       .sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
 
     const countWorktreePeers = (pmId: string, branch: string): number =>
-      props.tasks.filter((t) => t.pmId === pmId && t.worktree?.branch === branch).length;
+      props.tasks.filter((t) => t.pmId === pmId && !t.read && t.worktree?.branch === branch).length;
 
     return h(
       'div',
@@ -373,7 +374,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                         ? ' err'
                         : task.status === 'confirm'
                           ? ' warn'
-                          : task.status === 'done'
+                          : task.status === 'done' && !task.read
                             ? ' ok'
                             : '';
                     const detailText = task.errorMsg || task.question || task.progress;
@@ -390,7 +391,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                       'div',
                       {
                         key: task.id,
-                        className: `pm-studio-task-row${task.status === 'done' ? ' row-done' : ''}`,
+                        className: `pm-studio-task-row${task.status === 'done' && !task.read ? ' row-done' : ''}`,
                         onClick: () => props.onSelectTask(task)
                       },
                       h(
@@ -466,7 +467,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                               h('span', null, '重试')
                             )
                           : null,
-                        task.status === 'done' && task.worktree
+                        task.status === 'done' && !task.read && task.worktree
                           ? h(
                               React.Fragment,
                               null,
@@ -492,7 +493,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 h('span', null, '已读')
                               )
                             )
-                          : task.status === 'done'
+                          : task.status === 'done' && !task.read
                             ? h(
                                 'button',
                                 {
