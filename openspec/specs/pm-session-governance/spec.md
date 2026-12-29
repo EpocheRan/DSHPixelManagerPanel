@@ -59,6 +59,10 @@ PM SHALL 将开发任务落地为工作区一级会话（而非嵌套在 PM 下�
 - **WHEN** 某工作区会话在 DSH `worktrees.sessionState` 中存在未恢复的 Worktree 创建失败挂起状态
 - **THEN** 工作室快照将其显式上浮为 `error` 状态工位并携带失败原因，不使其因 `blank` 或未进入 `running` 而从工位与抽屉静默消失
 
+#### Scenario: 重启丢失 Worktree 绑定后已提交的 PM 隔离分支仍自动恢复待合并验收卡
+- **WHEN** 宿主重启或会话投影失配导致某个已在 `.agents/worktrees/pm/` 内完成干净提交且领先主分支的 `pm/*` 分支未被 `inspectSessionWorktree` 命中
+- **THEN** `WorktreeOrchestrator` 基于真实 Git 工作树与 `git merge-tree` 预检自动补登或刷新其 `pending` 验收卡至 `readyWorktrees`（空分支与未提交脏工作树不误登，已合并/已保留分支不复活），使 PM 对话展示真实的「合并到 main」请求卡片
+
 ### Requirement: PM 自身会话隐身自治与无缝连续历史流
 用户与 PM 的对话会话 MUST NOT 出现在 DSH 原生左侧边栏的普通开发会话树中；PM 底层 SHALL 按时间间隔与上下文水位静默轮换会话以控制成本，但表层 MUST 对用户呈现为一条可无限向上滚动的连续历史对话流（禁止要求用户通过下拉框手动切换或新建 PM 会话）；每次后台切段 MUST 在流内插入低调可展开摘要的衔接分割线，历史定位 SHALL 采用 DSH 同款右侧悬浮微缩条（一杠一杠，悬停展开节点列表、点击平滑滚动定位）而不占用顶部垂直空间；PM 自身会话 SHALL 专职管理态对话，需读取源码但不改文件的只读调研问答 SHALL 每次创建独立的新工作区只读会话（并挂载最新会话于桌旁站立小人），且所有由 PM 派发的只读调研与工位编码会话在完成后 MUST 自动将最终结论回流至 PM 会话。
 

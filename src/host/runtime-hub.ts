@@ -535,7 +535,7 @@ export class RuntimeHub {
     const title = this.sessionTitles.get(sessionId) ?? `会话 ${sessionId.slice(0, 8)}`;
 
     // 1. If running in a Git Worktree, create/update a Branch Acceptance Card inside PM stream
-    const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, wsPath);
+    const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, wsPath, bundle.meta.archiveId);
     if (wt && wt.changedFiles > 0) {
       this.worktreeOrchestrator.recordBranchReadyForAcceptance(
         bundle.meta.archiveId,
@@ -545,6 +545,17 @@ export class RuntimeHub {
         title
       );
     }
+    // Also reconcile any cleanly committed pm/* worktrees in this repo whose session binding was lost across restarts
+    const runningBranches = new Set<string>();
+    for (const sid of ws.sessionIds ?? []) {
+      if (sid === sessionId || !this.runningSessions.has(sid)) continue;
+      const otherWt = this.worktreeOrchestrator.inspectSessionWorktree(sessions?.get(sid), wsPath, bundle.meta.archiveId);
+      if (otherWt?.branch) runningBranches.add(otherWt.branch);
+    }
+    this.worktreeOrchestrator.reconcileCommittedPmWorktrees(bundle.meta.archiveId, ws.title, wsPath, {
+      force: true,
+      excludeBranches: runningBranches
+    });
 
     // 2. Run silent background context governance (75% / 80% / 90%)
     const prefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
@@ -845,7 +856,7 @@ export class RuntimeHub {
     return changed;
   }
 
-  public buildSnapshot(): StudioSnapshot {
+  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
     this.sweepIdleQuickQa(Date.now(), false);
     const workspaces = this.listWorkspaces();
     this.store.syncSoftUnbinds(new Set(workspaces.map((w) => w.workspaceId)));
@@ -861,6 +872,27 @@ export class RuntimeHub {
 
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
+      const wsEntity = wsReg?.get(ws.workspaceId);
+      const runningBranches = new Set<string>();
+      for (const sid of wsEntity?.sessionIds ?? []) {
+        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) continue;
+        const liveAgent = agentsSvc?.get(sid);
+        const isRunning = this.runningSessions.has(sid) || (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
+        if (!isRunning) continue;
+        const activeWt = this.worktreeOrchestrator.inspectSessionWorktree(sessionsSvc?.get(sid), ws.path, bundle.meta.archiveId);
+        if (activeWt?.branch) runningBranches.add(activeWt.branch);
+      }
+      const reconciledCount = this.worktreeOrchestrator.reconcileCommittedPmWorktrees(
+        bundle.meta.archiveId,
+        ws.name,
+        ws.path,
+        { force: opts?.forceReconcile, excludeBranches: runningBranches }
+      );
+      const latestReadyWorktrees =
+        reconciledCount > 0
+          ? (this.store.getMetaByArchiveId(bundle.meta.archiveId)?.readyWorktrees ?? bundle.meta.readyWorktrees)
+          : bundle.meta.readyWorktrees;
+
       const pal = LEADER_PALETTES[hashIndex(ws.workspaceId, LEADER_PALETTES.length)] ?? LEADER_PALETTES[0]!;
       const pmId = `pm-${ws.workspaceId}`;
       const flatChat = bundle.timeline.flatMap((seg) => seg.messages);
@@ -894,7 +926,7 @@ export class RuntimeHub {
         pendingNotes: bundle.meta.pendingNotes,
         repoSources: bundle.repoSources,
         prefOverrides: bundle.prefOverrides,
-        readyWorktrees: bundle.meta.readyWorktrees,
+        readyWorktrees: latestReadyWorktrees,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
@@ -902,7 +934,6 @@ export class RuntimeHub {
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null
       });
 
-      const wsEntity = wsReg?.get(ws.workspaceId);
       const readSet = new Set(bundle.meta.readCompletedSessionIds);
 
       for (const sid of wsEntity?.sessionIds ?? []) {
@@ -955,7 +986,7 @@ export class RuntimeHub {
 
         const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path, bundle.meta.archiveId);
         const hasPendingMerge = Boolean(
-          wt && bundle.meta.readyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
+          wt && latestReadyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
         );
         const enrichedWt = wt ? { ...wt, waitingMerge: hasPendingMerge } : undefined;
 

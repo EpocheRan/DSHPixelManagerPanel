@@ -611,7 +611,7 @@ export function apply(ctx: HostContext): void {
 
         try {
           if (method === 'GET' && subPath === '/snapshot') {
-            sendJson(res, 200, runtimeHub.getSnapshot());
+            sendJson(res, 200, runtimeHub.buildSnapshot({ forceReconcile: true }));
             return;
           }
 

@@ -905,7 +905,82 @@ async function run() {
     }
   }
 
-  console.log('[OK] All 10 parallel Git Worktree isolation & visibility test suites passed!');
+  // =========================================================================
+  // 11. Reconcile orphaned committed pm/* worktrees into readyWorktrees without faking empty/dirty ones
+  // =========================================================================
+  {
+    const h = await createHarness({
+      workspacesSpec: [
+        {
+          id: 'ws-reconcile',
+          title: 'ReconcileWorktreeRepo',
+          git: 'committed',
+          initialSessions: []
+        }
+      ]
+    });
+
+    try {
+      const repoDir = h.envPaths['env-ws-reconcile'];
+      const pmPool = path.join(repoDir, '.agents', 'worktrees', 'pm');
+      fs.mkdirSync(pmPool, { recursive: true });
+
+      const orphanDir = path.join(pmPool, 'task-orphan1');
+      const emptyDir = path.join(pmPool, 'task-empty2');
+      const dirtyDir = path.join(pmPool, 'task-dirty3');
+
+      execFileSync('git', ['worktree', 'add', '-b', 'pm/task-orphan1', orphanDir, 'HEAD'], { cwd: repoDir, stdio: 'pipe' });
+      execFileSync('git', ['worktree', 'add', '-b', 'pm/task-empty2', emptyDir, 'HEAD'], { cwd: repoDir, stdio: 'pipe' });
+      execFileSync('git', ['worktree', 'add', '-b', 'pm/task-dirty3', dirtyDir, 'HEAD'], { cwd: repoDir, stdio: 'pipe' });
+
+      // 1. Cleanly committed change on pm/task-orphan1
+      fs.writeFileSync(path.join(orphanDir, 'minimap-fix.txt'), 'fixed\n', 'utf8');
+      execFileSync('git', ['add', 'minimap-fix.txt'], { cwd: orphanDir, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'fix: orphan committed worktree'], { cwd: orphanDir, stdio: 'pipe' });
+
+      // 2. Dirty uncommitted change on pm/task-dirty3 (even with a commit, dirty working tree must NOT be surfaced)
+      fs.writeFileSync(path.join(dirtyDir, 'committed.txt'), 'a\n', 'utf8');
+      execFileSync('git', ['add', 'committed.txt'], { cwd: dirtyDir, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'wip: committed part'], { cwd: dirtyDir, stdio: 'pipe' });
+      fs.writeFileSync(path.join(dirtyDir, 'uncommitted.txt'), 'wip\n', 'utf8');
+
+      const snapRes = await h.callApi('GET', '/snapshot');
+      const leader = snapRes.json.leaders.find((l) => l.workspaceId === 'ws-reconcile');
+      const ready = leader?.readyWorktrees ?? [];
+      const orphanCard = ready.find((w) => w.branch === 'pm/task-orphan1');
+      const emptyCard = ready.find((w) => w.branch === 'pm/task-empty2');
+      const dirtyCard = ready.find((w) => w.branch === 'pm/task-dirty3');
+
+      assert(
+        orphanCard &&
+          orphanCard.status === 'pending' &&
+          orphanCard.changedFiles === 1 &&
+          orphanCard.conflicts === 0 &&
+          orphanCard.baseBranch === 'main' &&
+          orphanCard.titles.includes('fix: orphan committed worktree'),
+        `Scenario 11 must reconcile cleanly committed orphan pm/* worktree: ${JSON.stringify(ready)}`
+      );
+      assert(!emptyCard, `Scenario 11 must NOT surface empty 0-commit worktree: ${JSON.stringify(emptyCard)}`);
+      assert(!dirtyCard, `Scenario 11 must NOT surface dirty uncommitted worktree: ${JSON.stringify(dirtyCard)}`);
+
+      // Keeping the branch must NOT be resurrected back to pending on subsequent snapshot
+      const keepRes = await h.callApi('POST', '/worktree/keep', {
+        pmId: leader.id,
+        branch: 'pm/task-orphan1'
+      });
+      assert(keepRes.statusCode === 200, `Scenario 11 keep failed: ${JSON.stringify(keepRes)}`);
+      const snapAfterKeep = await h.callApi('GET', '/snapshot');
+      const leaderAfterKeep = snapAfterKeep.json.leaders.find((l) => l.workspaceId === 'ws-reconcile');
+      const keptCard = (leaderAfterKeep?.readyWorktrees ?? []).find((w) => w.branch === 'pm/task-orphan1');
+      assert(keptCard && keptCard.status === 'kept', `Scenario 11 kept branch must remain kept: ${JSON.stringify(keptCard)}`);
+
+      console.log('[PASS] Scenario 11 (reconcile orphaned committed pm/* worktrees without faking empty/dirty/kept)');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  console.log('[OK] All 11 parallel Git Worktree isolation & visibility test suites passed!');
 }
 
 run().catch((err) => {

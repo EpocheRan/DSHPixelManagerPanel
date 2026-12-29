@@ -197,8 +197,52 @@ export function detectDefaultBaseBranch(repoRoot: string): string {
   return cur.ok && cur.stdout ? cur.stdout : 'main';
 }
 
+function parseGitWorktreeList(porcelain: string): Array<{ readonly path: string; readonly branch: string | null }> {
+  const entries: Array<{ path: string; branch: string | null }> = [];
+  let curPath: string | null = null;
+  let curBranch: string | null = null;
+
+  const flush = () => {
+    if (curPath) {
+      entries.push({ path: path.resolve(curPath), branch: curBranch });
+    }
+    curPath = null;
+    curBranch = null;
+  };
+
+  for (const rawLine of porcelain.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      flush();
+      curPath = line.slice('worktree '.length).trim();
+    } else if (line.startsWith('branch refs/heads/')) {
+      curBranch = line.slice('branch refs/heads/'.length).trim();
+    }
+  }
+  flush();
+  return entries;
+}
+
+function isInsideDir(candidatePath: string, parentDir: string): boolean {
+  const normCandidate = path.resolve(candidatePath);
+  const normParent = path.resolve(parentDir);
+  if (process.platform === 'win32') {
+    const a = normCandidate.toLowerCase();
+    const b = normParent.toLowerCase();
+    return a.startsWith(`${b}${path.sep}`) || a.startsWith(`${b}/`);
+  }
+  return normCandidate.startsWith(`${normParent}${path.sep}`);
+}
+
+const RECONCILE_TTL_MS = 4000;
+
 export class WorktreeOrchestrator {
   private readonly boundWorktrees = new Map<string, ActiveWorktreeBinding>();
+  private readonly lastReconcileAt = new Map<string, number>();
 
   constructor(
     private readonly ctx: HostContext,
@@ -866,6 +910,98 @@ export class WorktreeOrchestrator {
     return card;
   }
 
+  /**
+   * Reconcile PM-managed worktrees under `<repoRoot>/.agents/worktrees/pm/` that have clean
+   * commits ahead of the default base branch, recovering acceptance cards even when a host
+   * restart or session binding mismatch causes `inspectSessionWorktree` to miss the branch.
+   * Empty, dirty, merged, kept, or currently-running branches are never falsely surfaced.
+   */
+  public reconcileCommittedPmWorktrees(
+    archiveId: string,
+    workspaceName: string,
+    repoRoot: string,
+    opts?: { readonly force?: boolean; readonly excludeBranches?: ReadonlySet<string> }
+  ): number {
+    if (!repoRoot || !fs.existsSync(repoRoot)) return 0;
+    const pmPoolDir = path.resolve(repoRoot, '.agents', 'worktrees', 'pm');
+    if (!fs.existsSync(pmPoolDir)) return 0;
+    const now = Date.now();
+    if (!opts?.force && now - (this.lastReconcileAt.get(archiveId) ?? 0) < RECONCILE_TTL_MS) {
+      return 0;
+    }
+    this.lastReconcileAt.set(archiveId, now);
+
+    const wtList = runGitSafe(repoRoot, ['worktree', 'list', '--porcelain'], 3000);
+    if (!wtList.ok || !wtList.stdout) return 0;
+
+    const baseBranch = detectDefaultBaseBranch(repoRoot);
+    const entries = parseGitWorktreeList(wtList.stdout);
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    let updatedCount = 0;
+
+    for (const entry of entries) {
+      const branch = entry.branch;
+      if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
+      if (!isInsideDir(entry.path, pmPoolDir) || !fs.existsSync(entry.path)) continue;
+      if (opts?.excludeBranches?.has(branch)) continue;
+
+      const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+      if (existing && (existing.status === 'merged' || existing.status === 'kept')) {
+        continue;
+      }
+
+      const aheadRes = runGitSafe(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500);
+      const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : 0;
+      if (!Number.isFinite(aheadCount) || aheadCount <= 0) {
+        continue;
+      }
+
+      // Only surface cleanly committed worktrees, never half-edited dirty worktrees
+      const statusRes = runGitSafe(entry.path, ['status', '--porcelain'], 2500);
+      if (!statusRes.ok || statusRes.stdout.trim().length > 0) {
+        continue;
+      }
+
+      const preflight = this.preflightMerge(repoRoot, branch, baseBranch);
+      if (preflight.changedFiles <= 0) {
+        continue;
+      }
+
+      if (
+        existing &&
+        existing.status === 'pending' &&
+        existing.changedFiles === preflight.changedFiles &&
+        existing.conflicts === preflight.conflicts &&
+        existing.baseBranch === preflight.baseBranch &&
+        path.resolve(existing.worktreePath) === entry.path
+      ) {
+        continue;
+      }
+
+      const subjRes = runGitSafe(repoRoot, ['log', '-1', '--format=%s', branch], 2500);
+      const commitTitle = (subjRes.ok && subjRes.stdout.trim()) || branch;
+
+      this.recordBranchReadyForAcceptance(
+        archiveId,
+        workspaceName,
+        repoRoot,
+        {
+          branch,
+          path: entry.path,
+          baseBranch: preflight.baseBranch,
+          changedFiles: preflight.changedFiles,
+          conflicts: preflight.conflicts,
+          testsPassed: true,
+          waitingMerge: true
+        },
+        commitTitle
+      );
+      updatedCount += 1;
+    }
+
+    return updatedCount;
+  }
+
   public mergeApprovedBranch(
     archiveId: string,
     workspaceName: string,
@@ -917,6 +1053,7 @@ export class WorktreeOrchestrator {
     };
 
     this.store.upsertReadyWorktree(archiveId, updated);
+    this.lastReconcileAt.delete(archiveId);
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
@@ -952,6 +1089,7 @@ export class WorktreeOrchestrator {
       status: 'kept',
       updatedAt: new Date().toISOString()
     });
+    this.lastReconcileAt.delete(archiveId);
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
