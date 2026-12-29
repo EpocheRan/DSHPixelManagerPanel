@@ -4,17 +4,39 @@ import {
 } from './components/NativeConversationHost.js';
 import { createSidebarEntryComponent, STUDIO_PANEL_ID } from './components/SidebarEntry.js';
 import { createStudioMainPanel } from './components/StudioMainPanel.js';
+import { installStudioSidebarRightBridge } from './sidebar-right-bridge.js';
 import { STUDIO_CSS } from './styles.js';
 import type { ClientContext, ClientLayoutService, ReactRuntime } from './types.js';
 
 const RELOAD_RESTORE_PANEL_KEY = 'dsh.pixel-studio.reload-restore-at';
 const RELOAD_RESTORE_TTL_MS = 15_000;
 
+interface InjectableClientContext extends ClientContext {
+  inject?(deps: readonly string[], callback: (scope: ClientContext) => void): unknown;
+}
+
 export function createClientPlugin(React: ReactRuntime) {
   return {
     inject: ['slots'],
     apply(ctx: ClientContext) {
+      const injectableCtx = ctx as InjectableClientContext;
+      const hasContextInject = typeof injectableCtx.inject === 'function';
+      if (hasContextInject) {
+        injectableCtx.inject?.(['sidebarRight'], (scope) => {
+          scope.effect(
+            () =>
+              installStudioSidebarRightBridge(scope, {
+                studioPanelId: STUDIO_PANEL_ID
+              }),
+            'dsh-pixel-manager-panel-sidebar-right-bridge'
+          );
+        });
+      }
+
       ctx.effect(() => {
+        const disposeSidebarRightBridge = hasContextInject
+          ? () => undefined
+          : installStudioSidebarRightBridge(ctx, { studioPanelId: STUDIO_PANEL_ID });
         const styleEl = document.createElement('style');
         styleEl.dataset['plugin'] = 'dsh-pixel-manager-panel';
         styleEl.textContent = STUDIO_CSS;
@@ -88,6 +110,7 @@ export function createClientPlugin(React: ReactRuntime) {
           } catch {
             // ignore storage errors
           }
+          disposeSidebarRightBridge();
           disposeConv();
           disposeSidebar();
           disposeMain();

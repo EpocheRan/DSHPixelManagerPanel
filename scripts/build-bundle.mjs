@@ -20,6 +20,7 @@ const clientEntries = [
   'src/client/icons.ts',
   'src/client/styles.ts',
   'src/client/api.ts',
+  'src/client/sidebar-right-bridge.ts',
   'src/client/components/SidebarEntry.ts',
   'src/client/components/NativeConversationHost.ts',
   'src/client/components/PixelStudioCanvas.ts',
