@@ -39,6 +39,7 @@ export interface PmWorkbenchProps {
   readonly renderSlot?: RenderSlotFn;
   readonly onSelectTarget: (target: ActiveTarget) => void;
   readonly onOpenNativeSession: (sessionId: string) => void;
+  readonly onSwitchPmSession?: (pmId: string, sessionId: string) => void;
   readonly onRecoverPmSession: (pmId: string) => void;
   readonly onRecoverQaSession: (pmId: string) => void;
   readonly onCloseQuickQa: (pmId: string) => void;
@@ -553,6 +554,54 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               'div',
               { style: { padding: '5px 12px', fontSize: '11.5px', color: 'var(--dsw-alias-state-warn-primary, #facc15)' } },
               props.statusMessage
+            )
+          : null,
+        (leader.pmSessionHistory?.length ?? 0) > 1
+          ? h(
+              'div',
+              { className: 'pm-studio-pm-history' },
+              h(
+                'div',
+                { className: 'pm-studio-pm-history-label' },
+                renderIcon(React, 'restore', 12, '#93c5fd'),
+                h('span', null, 'PM 会话历史')
+              ),
+              h(
+                'div',
+                { className: 'pm-studio-pm-history-chips' },
+                ...(leader.pmSessionHistory ?? []).map((option) => {
+                  const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
+                  const label = option.current
+                    ? '当前会话'
+                    : `历史会话 · ${option.title?.trim() || shortId}`;
+                  const time = option.updatedAt
+                    ? new Date(option.updatedAt).toLocaleTimeString('zh-CN', {
+                        hour12: false,
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })
+                    : '';
+                  return h(
+                    'button',
+                    {
+                      type: 'button',
+                      key: option.sessionId,
+                      className: `pm-studio-pm-history-chip${option.current ? ' active' : ''}`,
+                      disabled: props.busy,
+                      title: option.current
+                        ? '当前正在使用的 PM 原生会话'
+                        : `切换到该历史会话查看完整对话${time ? `（最后活动 ${time}）` : ''}；不会改变档案、任务或验收分支`,
+                      onClick: () => {
+                        if (!option.current) props.onSwitchPmSession?.(leader.id, option.sessionId);
+                      }
+                    },
+                    h('span', { className: 'pm-studio-pm-history-chip-text' }, label),
+                    !option.current && time
+                      ? h('span', { className: 'pm-studio-pm-history-chip-time' }, time)
+                      : null
+                  );
+                })
+              )
             )
           : null,
         h(NativeSessionPane, {

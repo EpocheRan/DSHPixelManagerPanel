@@ -14,11 +14,13 @@ import type {
   HostContext,
   HostLlmService,
   HostSessionControllerService,
+  HostSessionQueryService,
   HostSessionsService,
   HostSystemPromptService,
   HostToolsService,
   HostWebServerService
 } from './dsh-types.js';
+import { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import { type CodingDispatchResult, type IsolationOverride, PmEngine } from './pm-engine.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
@@ -50,9 +52,10 @@ export function apply(ctx: HostContext): void {
   verifyAllManagedPrompts();
 
   const store = new PmStore();
+  const waitGuard = new PmDispatchWaitGuard(store);
   const worktreeOrchestrator = new WorktreeOrchestrator(ctx, store);
   const contextGovernor = new ContextGovernor(ctx, store);
-  const runtimeHub = new RuntimeHub(ctx, store, worktreeOrchestrator, contextGovernor);
+  const runtimeHub = new RuntimeHub(ctx, store, worktreeOrchestrator, contextGovernor, waitGuard);
   const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator);
 
   const sseClients = new Set<ServerResponse>();
@@ -134,18 +137,90 @@ export function apply(ctx: HostContext): void {
         }
       }
       // Agent-scoped tools like cua_run_code register inside the agent scope and bypass restrict();
-      // register a hard monotonic guard so PM can ONLY execute pixel_pm_studio.
+      // register a hard monotonic guard so PM can ONLY execute pixel_pm_studio AND cannot poll/re-dispatch
+      // after async dispatch or while awaiting worker auto-return.
       if (isPm && agentTools && typeof agentTools.guard === 'function') {
         try {
           disposers.push(
-            agentTools.guard((execution) =>
-              execution.name !== 'pixel_pm_studio'
-                ? 'PM 仅允许调用 pixel_pm_studio 调度工位或桌旁简单问答，禁止直接执行代码/脚本/读文件工具。请立即调用 pixel_pm_studio(action: "dispatch_desk" | "followup_desk" | "start_quick_qa") 派活并直接向用户汇报。'
-                : undefined
-            )
+            agentTools.guard((execution) => {
+              if (execution.name !== 'pixel_pm_studio') {
+                return 'PM 仅允许调用 pixel_pm_studio 调度工位或桌旁简单问答，禁止直接执行代码/脚本/读文件工具。请立即调用 pixel_pm_studio(action: "dispatch_desk" | "followup_desk" | "start_quick_qa") 派活并直接向用户汇报。';
+              }
+              const rawArgs =
+                execution.arguments && typeof execution.arguments === 'object'
+                  ? (execution.arguments as Record<string, unknown>)
+                  : undefined;
+              const action = typeof rawArgs?.['action'] === 'string' ? rawArgs['action'] : undefined;
+              const meta = store.getMetaByArchiveId(archiveId);
+              const pmId = meta?.workspaceId ? `pm-${meta.workspaceId}` : undefined;
+              const decision = waitGuard.evaluateToolCall({
+                archiveId,
+                ...(pmId ? { pmId } : {}),
+                pmSessionId: agentId,
+                toolName: execution.name,
+                ...(action ? { action } : {}),
+                ...(rawArgs ? { args: rawArgs } : {}),
+                isPmAgentCaller: true,
+                isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid)
+              });
+              if (!decision.allowed) {
+                return {
+                  reason: decision.reason,
+                  info: {
+                    name: 'PmDispatchWaitGuardError',
+                    code: decision.code,
+                    reason: decision.reason
+                  }
+                };
+              }
+              return undefined;
+            })
           );
         } catch {
           // ignore if scope does not support guard
+        }
+      }
+
+      // Runaway-loop safety fuse: if a model repeatedly ignores post-dispatch guard denials within
+      // the same sealed turn, cleanly reject the extra step via DSH's agent/pre-step waterfall.
+      if (isPm && typeof agentCtx.on === 'function') {
+        try {
+          disposers.push(
+            agentCtx.on('agent/pre-step', (rawPayload, rawNext) => {
+              const payload = rawPayload as
+                | {
+                    readonly turn?: number;
+                    readonly step?: number;
+                    readonly messages?: readonly Record<string, unknown>[];
+                  }
+                | undefined;
+              const next = typeof rawNext === 'function' ? (rawNext as () => Promise<unknown>) : undefined;
+              if (payload?.step === 1) {
+                let trigger: 'user' | 'auto_return' | 'unknown' = 'unknown';
+                for (const msg of payload.messages ?? []) {
+                  const src = msg['source'] as { readonly kind?: unknown } | undefined;
+                  if (src?.kind === 'pixel-pm-worker-settled') {
+                    trigger = 'auto_return';
+                    break;
+                  }
+                  if (src?.kind === 'user') {
+                    trigger = 'user';
+                  }
+                }
+                waitGuard.onPmTurnStart(archiveId, agentId, {
+                  ...(typeof payload.turn === 'number' ? { turnId: payload.turn } : {}),
+                  trigger
+                });
+              } else if (payload && typeof payload.step === 'number' && payload.step > 1) {
+                if (waitGuard.shouldAbortRunawaySealedTurn(archiveId)) {
+                  return Promise.resolve({ kind: 'reject' });
+                }
+              }
+              return next ? next() : undefined;
+            })
+          );
+        } catch {
+          // Optional event in mock/minimal harnesses
         }
       }
 
@@ -171,11 +246,22 @@ export function apply(ctx: HostContext): void {
                 .filter((t) => t.pmId === pmId)
                 .map((t) => `- [${t.status}] sessionId=${t.sessionId ?? t.id} | ${t.title}（${t.progress}）`)
                 .join('\n');
+              const awaitingDispatches = waitGuard.listAwaiting(archiveId);
+              const awaitingBlock =
+                awaitingDispatches.length > 0
+                  ? `当前等待自动回传（严禁调 snapshot/read_file 轮询，仅基于以下事实作答）：\n${awaitingDispatches
+                      .map(
+                        (a) =>
+                          `- [等待自动回传] sessionId=${a.sessionId} | ${a.title}（${a.action}，派发于 ${a.dispatchedAt}）`
+                      )
+                      .join('\n')}`
+                  : '';
               const ctxBlock = isPm
                 ? [
                     `当前工作区：${wsName}`,
                     `pmId：${pmId}`,
-                    `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`
+                    `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`,
+                    ...(awaitingBlock ? [awaitingBlock] : [])
                   ].join('\n')
                 : `当前工作区：${wsName}（只读调研模式：可查阅源码与文档并给出清晰结论，严禁修改或写入任何文件）`;
               return isPm
@@ -227,6 +313,18 @@ export function apply(ctx: HostContext): void {
         }
       } catch {
         // fall through to recreate
+      }
+    }
+    const sessionQuery = ctx.get<HostSessionQueryService>('sessionQuery');
+    if (sessionQuery) {
+      try {
+        const ac = new AbortController();
+        const snaps = await sessionQuery.readTitleSnapshots([sessionId], ac.signal);
+        if (snaps.some((snap) => (snap.sessionId ?? snap.header?.id) === sessionId)) {
+          return true;
+        }
+      } catch {
+        // Fall through to false: unknown or unreadable session.
       }
     }
     return false;
@@ -571,6 +669,10 @@ export function apply(ctx: HostContext): void {
     const keepAliveTimer = setInterval(() => {
       try {
         runtimeHub.sweepIdleQuickQa();
+        const expiredAwaiting = waitGuard.sweepExpiredAndStale((sid) => runtimeHub.isSessionLiveRunning(sid));
+        if (expiredAwaiting.length > 0) {
+          runtimeHub.notifyChanged();
+        }
       } catch {
         // non-fatal idle cleanup
       }
@@ -628,6 +730,37 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'GET' && subPath === '/guard/status') {
+            const pmIdParam = url.searchParams.get('pmId') ?? '';
+            const snap = runtimeHub.getSnapshot();
+            if (pmIdParam) {
+              const leader = snap.leaders.find((l) => l.id === pmIdParam);
+              if (!leader || !leader.archiveId) {
+                sendJson(res, 404, { ok: false, error: `未找到 pmId=${pmIdParam}` });
+                return;
+              }
+              sendJson(res, 200, {
+                ok: true,
+                pmId: leader.id,
+                archiveId: leader.archiveId,
+                awaitingDispatches: waitGuard.listAwaiting(leader.archiveId),
+                recentLogs: waitGuard.getRecentLogs(leader.archiveId)
+              });
+              return;
+            }
+            const awaitingByPm = Object.fromEntries(
+              snap.leaders
+                .filter((l) => Boolean(l.archiveId))
+                .map((l) => [l.id, waitGuard.listAwaiting(l.archiveId!)])
+            );
+            sendJson(res, 200, {
+              ok: true,
+              awaitingByPm,
+              recentLogs: waitGuard.getRecentLogs()
+            });
+            return;
+          }
+
           if (method === 'GET' && subPath === '/events') {
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
@@ -638,6 +771,78 @@ export function apply(ctx: HostContext): void {
             res.write(`event: snapshot\ndata: ${JSON.stringify(runtimeHub.getSnapshot())}\n\n`);
             req.on('close', () => {
               sseClients.delete(res);
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pm/switch-session') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const sessionId = String(body['sessionId'] ?? '').trim();
+            if (!pmId || !sessionId) {
+              sendJson(res, 400, { error: 'pmId 和 sessionId 不能为空' });
+              return;
+            }
+            const inflightEnsure = ensureSessionInflight.get(`${pmId}:pm`);
+            if (inflightEnsure) {
+              try {
+                await inflightEnsure;
+              } catch {
+                // A failed previous ensure must not block an explicit session switch.
+              }
+            }
+            const { archiveId } = findWorkspaceAndLeader(pmId);
+            const before = store.getMetaByArchiveId(archiveId);
+            if (!before?.pmSessionId) {
+              sendJson(res, 409, { error: '当前档案没有可切换的 PM 会话' });
+              return;
+            }
+            if (before.pmSessionId === sessionId) {
+              sendJson(res, 200, { ok: true, sessionId, snapshot: runtimeHub.getSnapshot() });
+              return;
+            }
+            const knownSessionIds = new Set(
+              [before.pmSessionId, ...(before.previousPmSessionIds ?? [])].filter(Boolean)
+            );
+            if (!knownSessionIds.has(sessionId)) {
+              sendJson(res, 400, { error: '目标会话不属于当前 PM 档案的历史会话' });
+              return;
+            }
+            if (!(await isKnownDshSession(sessionId))) {
+              sendJson(res, 404, { error: '历史 PM 会话不存在或无法恢复' });
+              return;
+            }
+            const previousSessionId = before.pmSessionId;
+            store.switchPmSession(archiveId, sessionId);
+            let ensured: { readonly sessionId: string; readonly created: boolean };
+            try {
+              ensured = await ensureHiddenNativeSession(pmId, 'pm', false);
+              if (ensured.sessionId !== sessionId) {
+                throw new Error(`历史 PM 会话恢复后身份不一致（期望 ${sessionId}，实际 ${ensured.sessionId}）`);
+              }
+              const liveAgent = ctx.get<HostAgentsService>('agents')?.get(sessionId);
+              if (liveAgent?.ctx) {
+                // A live PM agent adopted from a merged archive may still carry the old archive-bound
+                // prompt section. Rebind it so project.md/memory.md and tool guards read the current archive.
+                agentPromptDisposers.get(sessionId)?.();
+                agentPromptDisposers.delete(sessionId);
+                attachPmPromptToAgent(liveAgent.ctx, sessionId, archiveId, 'pm');
+              }
+            } catch (err) {
+              try {
+                store.switchPmSession(archiveId, previousSessionId);
+              } catch {
+                // Best-effort rollback; preserve the original error.
+              }
+              runtimeHub.notifyChanged();
+              throw err;
+            }
+            waitGuard.onPmTurnEnd(archiveId, previousSessionId, 'pm_session_switched');
+            sendJson(res, 200, {
+              ok: true,
+              sessionId,
+              ...(ensured.created ? { created: true } : {}),
+              snapshot: runtimeHub.notifyChanged()
             });
             return;
           }
@@ -981,10 +1186,51 @@ export function apply(ctx: HostContext): void {
           return [{ type: 'text', text: JSON.stringify(value, null, 2) }];
         }
       },
-      execute: async (args) => {
+      isConcurrencySafe: () => false,
+      execute: async (args, exec) => {
         const action = String(args['action'] ?? '');
         const pmId = String(args['pmId'] ?? '');
         const scope = args['scope'] === 'all' ? 'all' : 'workspace';
+        const execAgentId = (exec as { readonly agent?: { readonly id?: string } } | undefined)?.agent?.id;
+        const callingAgentId = execAgentId ?? ctx.get<HostAgentsService>('agents')?.currentInitiator?.()?.id;
+        const callerPmMeta = callingAgentId ? store.findMetaByPmSessionId(callingAgentId) : null;
+        const isPmAgentCaller = Boolean(callerPmMeta);
+        const targetArchiveId =
+          callerPmMeta?.archiveId ??
+          (pmId ? runtimeHub.getSnapshot().leaders.find((l) => l.id === pmId)?.archiveId : undefined);
+        const resolvedPmIdForGuard =
+          pmId || (callerPmMeta?.workspaceId ? `pm-${callerPmMeta.workspaceId}` : '');
+
+        if (targetArchiveId && (isPmAgentCaller || action === 'snapshot' || action === 'read_file')) {
+          const decision = waitGuard.evaluateToolCall({
+            archiveId: targetArchiveId,
+            ...(resolvedPmIdForGuard ? { pmId: resolvedPmIdForGuard } : {}),
+            ...(callingAgentId ? { pmSessionId: callingAgentId } : {}),
+            toolName: 'pixel_pm_studio',
+            action,
+            args,
+            isPmAgentCaller,
+            isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid)
+          });
+          if (!decision.allowed) {
+            return JSON.parse(
+              JSON.stringify({
+                ok: false,
+                blocked: true,
+                async: false,
+                action,
+                code: decision.code,
+                error: decision.reason,
+                awaitingReturn: decision.awaitingSessionIds.length > 0,
+                awaitingSessionIds: decision.awaitingSessionIds,
+                awaitingSessions: decision.awaitingSessions,
+                blockedCount: decision.blockedCount,
+                nextStep: decision.reason
+              })
+            ) as Record<string, unknown>;
+          }
+        }
+
         if (action === 'snapshot') {
           const full = runtimeHub.getSnapshot();
           if (pmId && scope !== 'all') {
@@ -1048,8 +1294,8 @@ export function apply(ctx: HostContext): void {
             getLatestWorkspaceTasks,
             { isolationOverride, forwardPmAttachments }
           );
-          runtimeHub.notifyChanged();
           if (!dispatched.ok) {
+            runtimeHub.notifyChanged();
             return JSON.parse(
               JSON.stringify({
                 ok: false,
@@ -1068,6 +1314,18 @@ export function apply(ctx: HostContext): void {
               })
             ) as Record<string, unknown>;
           }
+          const awaitingSessions = waitGuard.recordDispatchSuccess({
+            archiveId,
+            pmId,
+            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
+            sessionId: dispatched.sessionId,
+            kind: 'desk',
+            action: 'dispatch_desk',
+            title,
+            args,
+            sealTurn: isPmAgentCaller
+          });
+          runtimeHub.notifyChanged();
           const notices: string[] = [];
           if (dispatched.modelWarning) notices.push(dispatched.modelWarning);
           if (dispatched.forwardedAttachments?.warning) notices.push(dispatched.forwardedAttachments.warning);
@@ -1079,6 +1337,10 @@ export function apply(ctx: HostContext): void {
               workspaceName: ws.name,
               title,
               sessionId: dispatched.sessionId,
+              turnSealed: isPmAgentCaller,
+              awaitingReturn: true,
+              awaitingSessionId: dispatched.sessionId,
+              awaitingSessions,
               usedWorktree: dispatched.usedWorktree,
               worktreeBranch: dispatched.worktreeBranch ?? null,
               appliedModel: dispatched.appliedModel ?? null,
@@ -1087,8 +1349,8 @@ export function apply(ctx: HostContext): void {
               ...(dispatched.forwardedAttachments ? { forwardedAttachments: dispatched.forwardedAttachments } : {}),
               nextStep:
                 notices.length > 0
-                  ? `工位已异步启动但触发以下提醒（${notices.join('；')}）；请用 1~2 句告知用户派发结果与提醒，禁止轮询 snapshot。`
-                  : '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+                  ? `工位已异步启动但触发以下提醒（${notices.join('；')}）；本轮派发已收尾，请用 1~2 句告知用户派发结果与提醒，禁止轮询 snapshot。`
+                  : '工位已异步启动，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
@@ -1108,8 +1370,8 @@ export function apply(ctx: HostContext): void {
             getLatestWorkspaceTasks,
             { title: taskTitle, isolationOverride, forwardPmAttachments }
           );
-          runtimeHub.notifyChanged();
           if (!followed.ok) {
+            runtimeHub.notifyChanged();
             return JSON.parse(
               JSON.stringify({
                 ok: false,
@@ -1127,6 +1389,18 @@ export function apply(ctx: HostContext): void {
               })
             ) as Record<string, unknown>;
           }
+          const awaitingSessions = waitGuard.recordDispatchSuccess({
+            archiveId,
+            pmId,
+            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
+            sessionId: targetSessionId,
+            kind: 'desk',
+            action: 'followup_desk',
+            title: taskTitle,
+            args,
+            sealTurn: isPmAgentCaller
+          });
+          runtimeHub.notifyChanged();
           const followupAttachmentWarning = followed.forwardedAttachments?.warning;
           return JSON.parse(
             JSON.stringify({
@@ -1135,13 +1409,17 @@ export function apply(ctx: HostContext): void {
               action: 'followup_desk',
               workspaceName: ws.name,
               sessionId: targetSessionId,
+              turnSealed: isPmAgentCaller,
+              awaitingReturn: true,
+              awaitingSessionId: targetSessionId,
+              awaitingSessions,
               usedWorktree: followed.usedWorktree,
               worktreeReused: Boolean(followed.worktreeReused),
               worktreeBranch: followed.worktreeBranch ?? null,
               ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
               nextStep: followupAttachmentWarning
-                ? `指令已异步追加至原工位但触发附件提醒（${followupAttachmentWarning}）；请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
-                : '指令已异步追加至原工位，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+                ? `指令已异步追加至原工位但触发附件提醒（${followupAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
+                : '指令已异步追加至原工位，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
@@ -1161,6 +1439,17 @@ export function apply(ctx: HostContext): void {
           if (liveQaAgent?.ctx && !agentPromptDisposers.has(research.sessionId)) {
             attachPmPromptToAgent(liveQaAgent.ctx, research.sessionId, archiveId, 'qa');
           }
+          const awaitingSessions = waitGuard.recordDispatchSuccess({
+            archiveId,
+            pmId,
+            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
+            sessionId: research.sessionId,
+            kind: 'qa',
+            action: 'start_quick_qa',
+            title: research.title,
+            args,
+            sealTurn: isPmAgentCaller
+          });
           runtimeHub.notifyChanged();
           const qaAttachmentWarning = research.forwardedAttachments?.warning;
           return {
@@ -1170,10 +1459,14 @@ export function apply(ctx: HostContext): void {
             workspaceName: ws.name,
             title: research.title,
             sessionId: research.sessionId,
+            turnSealed: isPmAgentCaller,
+            awaitingReturn: true,
+            awaitingSessionId: research.sessionId,
+            awaitingSessions,
             ...(research.forwardedAttachments ? { forwardedAttachments: research.forwardedAttachments } : {}),
             nextStep: qaAttachmentWarning
-              ? `已新建独立只读调研会话并异步启动，但触发附件提醒（${qaAttachmentWarning}）；请用 1~2 句告知用户并结束本轮，禁止轮询 snapshot。`
-              : '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；禁止轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
+              ? `已新建独立只读调研会话并异步启动，但触发附件提醒（${qaAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户并结束本轮，禁止轮询 snapshot。`
+              : '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
           };
         }
         if (action === 'read_file') {

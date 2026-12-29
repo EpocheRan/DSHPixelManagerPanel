@@ -5,6 +5,12 @@ import type {
 } from '../../contracts/office-panel.schema.js';
 import { renderIcon, type IconName } from '../icons.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
+import {
+  buildWorktreePaletteMap,
+  getWorktreeChipPresentation,
+  resolveWorktreePalette,
+  type WorktreePaletteMap
+} from '../worktree-palette.js';
 
 const DRAWER_MIN = 44;
 const DRAWER_DEFAULT_OPEN = 250;
@@ -49,24 +55,10 @@ const FILTER_DEFS: readonly {
   { key: 'running', label: '工作中', iconName: 'activity', color: '#5b8def' }
 ];
 
-const WT_PALETTES: readonly { readonly body: string; readonly badge: string }[] = [
-  { body: '#24414f', badge: '#38bdf8' },
-  { body: '#352b4f', badge: '#a78bfa' },
-  { body: '#1e4037', badge: '#34d399' },
-  { body: '#4a3a22', badge: '#fbbf24' }
-];
-
-function getWorktreePalette(branch: string): { readonly body: string; readonly badge: string } {
-  let h = 0;
-  for (let i = 0; i < branch.length; i++) {
-    h = (h * 33 + branch.charCodeAt(i)) >>> 0;
-  }
-  return WT_PALETTES[h % WT_PALETTES.length] ?? WT_PALETTES[0]!;
-}
-
 export interface TaskDrawerProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly worktreePalettes?: WorktreePaletteMap;
   readonly activePmId: string | null;
   readonly onSelectTask: (task: OfficeTask) => void;
   readonly onOpenNativeSession: (sessionId: string) => void;
@@ -101,6 +93,10 @@ export function createTaskDrawer(React: ReactRuntime) {
 
     const expanded = height > DRAWER_MIN + 14;
     const activeLeader = props.leaders.find((l) => l.id === props.activePmId) ?? props.leaders[0] ?? null;
+    const worktreePalettes = React.useMemo(
+      () => props.worktreePalettes ?? buildWorktreePaletteMap(props.tasks),
+      [props.worktreePalettes, props.tasks]
+    );
 
     const getMaxHeight = (): number => {
       const parentH = drawerRef.current?.parentElement?.clientHeight ?? 0;
@@ -382,25 +378,14 @@ export function createTaskDrawer(React: ReactRuntime) {
                             ? ' ok'
                             : '';
                     const detailText = task.errorMsg || task.question || task.progress;
-                    const wtPal = task.worktree ? getWorktreePalette(task.worktree.branch) : null;
+                    const wtPal = task.worktree
+                      ? resolveWorktreePalette(worktreePalettes, task.pmId, task.worktree.branch)
+                      : null;
                     const peers = task.worktree ? countWorktreePeers(task.pmId, task.worktree.branch) : 0;
-                    const wtChipClass = task.worktree
-                      ? `pm-studio-drawer-wt-chip${
-                          task.worktree.conflicts
-                            ? ' conflict'
-                            : task.worktree.waitingMerge
-                              ? ' merge'
-                              : ''
-                        }`
-                      : '';
-                    const wtInlineStyle =
-                      task.worktree && !task.worktree.conflicts && !task.worktree.waitingMerge && wtPal
-                        ? {
-                            borderColor: `${wtPal.badge}55`,
-                            color: wtPal.badge,
-                            background: `${wtPal.body}88`
-                          }
-                        : undefined;
+                    const wtChip =
+                      task.worktree && wtPal ? getWorktreeChipPresentation(wtPal, task.worktree) : null;
+                    const wtChipClass = wtChip?.className ?? '';
+                    const wtInlineStyle = wtChip?.style;
 
                     return h(
                       'div',

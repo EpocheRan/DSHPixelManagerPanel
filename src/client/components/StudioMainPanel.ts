@@ -26,6 +26,7 @@ import { synthesizeDeskTasks } from '../task-synthesis.js';
 import { createPixelStudioCanvas } from './PixelStudioCanvas.js';
 import { createPmWorkbench } from './PmWorkbench.js';
 import { createTaskDrawer } from './TaskDrawer.js';
+import { buildWorktreePaletteMap } from '../worktree-palette.js';
 
 const ACTIVE_TARGET_KEY = 'dsh.pixel-studio.active-target';
 
@@ -303,6 +304,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       });
     }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, activeTarget]);
 
+    const worktreePalettes = React.useMemo(() => buildWorktreePaletteMap(tasks), [tasks]);
+
     const activeLeader = activeTarget
       ? leaders.find((l) => l.id === activeTarget.pmId) ?? leaders[0] ?? null
       : leaders[0] ?? null;
@@ -460,6 +463,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         h(PixelStudioCanvas, {
           leaders,
           tasks,
+          worktreePalettes,
           activeTarget,
           loading: snapshot === null,
           pixelScale,
@@ -475,6 +479,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         h(TaskDrawer, {
           leaders,
           tasks,
+          worktreePalettes,
           activePmId: activeLeader?.id ?? null,
           onSelectTask: (task) => {
             setActiveTarget({ type: 'task', taskId: task.id, pmId: task.pmId });
@@ -522,6 +527,19 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 renderSlot: props.renderSlot,
                 onSelectTarget: setActiveTarget,
                 onOpenNativeSession: handleOpenNativeSession,
+                onSwitchPmSession: (pmId, sessionId) => {
+                  void runAction(async () => {
+                    const res = await api.switchPmSession(pmId, sessionId);
+                    verifiedPmSessionRef.current.delete(pmId);
+                    setVerifiedPmSessions((cur) => {
+                      if (!(pmId in cur)) return cur;
+                      const next = { ...cur };
+                      delete next[pmId];
+                      return next;
+                    });
+                    return res;
+                  });
+                },
                 onRecoverPmSession: (pmId) => {
                   ensuringPmRef.current.delete(pmId);
                   verifiedPmSessionRef.current.delete(pmId);

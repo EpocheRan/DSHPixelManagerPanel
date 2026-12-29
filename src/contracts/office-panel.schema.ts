@@ -50,6 +50,20 @@ const PmDispatchedSessionRecordSchema = Type.Object({
 
 export type PmDispatchedSessionRecord = Static<typeof PmDispatchedSessionRecordSchema>;
 
+export const PmAwaitingDispatchSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  kind: Type.Union([Type.Literal('qa'), Type.Literal('desk')]),
+  action: Type.Union([
+    Type.Literal('dispatch_desk'),
+    Type.Literal('followup_desk'),
+    Type.Literal('start_quick_qa')
+  ]),
+  title: Type.String({ minLength: 1, maxLength: 120 }),
+  dispatchedAt: Type.String({ minLength: 1 })
+});
+
+export type PmAwaitingDispatch = Static<typeof PmAwaitingDispatchSchema>;
+
 export const WorktreeInfoSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   path: Type.String({ minLength: 1 }),
@@ -240,6 +254,18 @@ export const PmMetaSchema = Type.Object({
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   dispatchedSessions: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), PmDispatchedSessionRecordSchema)
+  ),
+  mergedFromArchiveIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  previousPmSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  mergedIntoArchiveId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  mergedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  unboundBy: Type.Optional(
+    Type.Union([
+      Type.Literal('manual'),
+      Type.Literal('workspace_deleted'),
+      Type.Literal('merged'),
+      Type.Null()
+    ])
   )
 });
 
@@ -263,6 +289,15 @@ export const UnboundArchiveSummarySchema = Type.Object({
 });
 
 export type UnboundArchiveSummary = Static<typeof UnboundArchiveSummarySchema>;
+
+export const PmSessionHistoryOptionSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  title: Type.Optional(Type.String({ minLength: 1 })),
+  updatedAt: Type.Optional(Type.String({ minLength: 1 })),
+  current: Type.Boolean()
+});
+
+export type PmSessionHistoryOption = Static<typeof PmSessionHistoryOptionSchema>;
 
 export const PmLeaderSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
@@ -288,6 +323,7 @@ export const PmLeaderSchema = Type.Object({
   readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmSessionHistory: Type.Optional(Type.Array(PmSessionHistoryOptionSchema)),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelSelection: Type.Optional(
     Type.Union([
@@ -299,7 +335,8 @@ export const PmLeaderSchema = Type.Object({
       Type.Null()
     ])
   ),
-  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema))
 });
 
 export type PmLeader = Static<typeof PmLeaderSchema>;
