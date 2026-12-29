@@ -114,8 +114,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       cachedStudioSnapshot = next;
       setSnapshot(next);
       setActiveTarget((cur) => {
-        if (cur && next.leaders.some((l) => l.id === cur.pmId)) {
-          return cur;
+        if (cur) {
+          const matchedLeader = next.leaders.find((l) => l.id === cur.pmId);
+          if (matchedLeader) {
+            if (cur.type === 'qa' && !matchedLeader.quickQa && !matchedLeader.quickQaSessionId) {
+              return { type: 'leader', pmId: matchedLeader.id };
+            }
+            return cur;
+          }
         }
         const first = next.leaders[0];
         return first ? { type: 'leader', pmId: first.id } : null;

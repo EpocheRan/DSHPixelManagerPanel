@@ -81,6 +81,17 @@ const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; s
   { accent: '#38bdf8', shirt: '#2178a8', hair: '#1d2636', skin: '#ecc09f' }
 ];
 
+const DEFAULT_QUICK_QA_IDLE_DISMISS_MS = 10 * 60 * 1000;
+
+function resolveQuickQaIdleDismissMs(): number {
+  const raw = process.env['PIXEL_PM_QA_IDLE_MS'];
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_QUICK_QA_IDLE_DISMISS_MS;
+}
+
 function shortenName(name: string): string {
   const clean = name.trim();
   return clean.length <= 14 ? clean : `${clean.slice(0, 13)}~`;
@@ -467,7 +478,35 @@ export class RuntimeHub {
     }));
   }
 
+  public sweepIdleQuickQa(nowMs = Date.now(), broadcastOnChange = true): boolean {
+    const idleMs = resolveQuickQaIdleDismissMs();
+    let changed = false;
+    for (const meta of this.store.listAllMetas()) {
+      if (!meta.quickQa && !meta.quickQaSessionId) continue;
+      const qaSid = meta.quickQaSessionId ?? null;
+      if (qaSid && this.runningSessions.has(qaSid)) continue;
+
+      const updatedTs = meta.quickQa?.updatedAt ? Date.parse(meta.quickQa.updatedAt) : 0;
+      const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
+      const lastActiveMs = Math.max(Number.isFinite(updatedTs) ? updatedTs : 0, activityTs);
+      if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
+
+      if (qaSid) {
+        this.store.markSessionCompletedRead(meta.archiveId, qaSid);
+        this.completedSessions.delete(qaSid);
+      }
+      this.store.setQuickQa(meta.archiveId, null);
+      this.store.setQuickQaSessionId(meta.archiveId, null);
+      changed = true;
+    }
+    if (changed && broadcastOnChange) {
+      this.scheduleBroadcast();
+    }
+    return changed;
+  }
+
   public buildSnapshot(): StudioSnapshot {
+    this.sweepIdleQuickQa(Date.now(), false);
     const workspaces = this.listWorkspaces();
     this.store.syncSoftUnbinds(new Set(workspaces.map((w) => w.workspaceId)));
 

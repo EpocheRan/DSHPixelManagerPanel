@@ -528,6 +528,11 @@ export function apply(ctx: HostContext): void {
     }, 20);
 
     const keepAliveTimer = setInterval(() => {
+      try {
+        runtimeHub.sweepIdleQuickQa();
+      } catch {
+        // non-fatal idle cleanup
+      }
       for (const client of sseClients) {
         try {
           client.write(': ping\n\n');
@@ -644,6 +649,10 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/quick-qa/close') {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const prevQaSid = store.getMetaByArchiveId(archiveId)?.quickQaSessionId;
+            if (prevQaSid) {
+              store.markSessionCompletedRead(archiveId, prevQaSid);
+            }
             store.setQuickQa(archiveId, null);
             store.setQuickQaSessionId(archiveId, null);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });

@@ -1266,7 +1266,26 @@ try {
       'Unrelated non-PM-dispatched workspace session must NOT spam PM'
     );
   }
-  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + fresh-qa + auto-feedback assertions passed! (total ${result.loadMs}ms)`);
+  // 7. Regression: idle finished standing QuickQA auto-clears from canvas after TTL without bouncing to a coding desk
+  const prevIdleMs = process.env['PIXEL_PM_QA_IDLE_MS'];
+  process.env['PIXEL_PM_QA_IDLE_MS'] = '40';
+  try {
+    await new Promise((r) => setTimeout(r, 70));
+    const afterIdleSnap = await (await fetch(`${host.baseUrl}/api/pixel-office-pm/snapshot`)).json();
+    const firstLeaderAfterIdle = afterIdleSnap.leaders.find((l) => l.id === snapJson.leaders[0].id);
+    assert(
+      firstLeaderAfterIdle && firstLeaderAfterIdle.quickQa === null && firstLeaderAfterIdle.quickQaSessionId === null,
+      `Idle standing QuickQA MUST auto-clear from canvas after TTL! got: ${JSON.stringify(firstLeaderAfterIdle?.quickQa)}`
+    );
+    assert(
+      !afterIdleSnap.tasks.some((t) => (t.sessionId ?? t.id) === qa2.sessionId),
+      'Cleared idle QuickQA session must NOT bounce onto a coding desk'
+    );
+  } finally {
+    if (prevIdleMs === undefined) delete process.env['PIXEL_PM_QA_IDLE_MS'];
+    else process.env['PIXEL_PM_QA_IDLE_MS'] = prevIdleMs;
+  }
+  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + fresh-qa + auto-feedback + qa-idle-dismiss assertions passed! (total ${result.loadMs}ms)`);
 } finally {
   host.close();
 }
