@@ -452,37 +452,76 @@ export function apply(ctx: HostContext): void {
       pmAgentHandles.delete(sid);
     });
 
+    const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
+
     runtimeHub.setWorkerSettledHandler(async (report) => {
       const controller = ctx.get<HostSessionControllerService>('sessionController');
-      if (!controller) return;
+      const agents = ctx.get<HostAgentsService>('agents');
+      const sessions = ctx.get<HostSessionsService>('sessions');
+      if (!controller && !agents) return;
       const pmId = `pm-${report.workspaceId}`;
       try {
         const ensured = await ensureHiddenNativeSession(pmId, 'pm', false);
         const shortId = report.sessionId.replace(/^session-/, '').slice(0, 8);
+        const cleanTitle = report.title.replace(/\s+/g, ' ').trim().slice(0, 40) || (report.kind === 'qa' ? '只读调研' : '工位任务');
         const clipped = report.outputText.length > 2600 ? `${report.outputText.slice(0, 2600)}\n...(已截断)` : report.outputText;
         const wtNote =
           report.worktreeBranch && (report.worktreeChangedFiles ?? 0) > 0
             ? `，分支 \`${report.worktreeBranch}\` 有 ${report.worktreeChangedFiles} 个文件变更待验收`
             : '';
+        let summary: string;
         let messageText: string;
         if (report.errorMsg) {
           const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
+          summary = `${kindLabel}「${cleanTitle}」执行异常`;
           messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
         } else if (report.kind === 'qa') {
+          summary = `只读调研「${cleanTitle}」已完成`;
           messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若有长期项目事实可顺手更新 project.md / memory.md）。`;
         } else {
+          summary = `工位「${cleanTitle}」已完成`;
           messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）已完成本轮执行：\n\n${clipped}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
         }
-        const ac = new AbortController();
-        await controller.prompt(
-          {
-            requestId: randomUUID(),
-            sessionId: ensured.sessionId,
-            content: [{ type: 'text', text: messageText }],
-            mode: 'queue'
-          },
-          ac.signal
-        );
+
+        // Prefer DSH native Agent.followup with a non-'user' source so the PM Agent receives full
+        // completion facts without creating a human user bubble, faking user activity, or polluting turnOutline.
+        let liveAgent = agents?.get(ensured.sessionId);
+        if (!liveAgent && controller && typeof controller.resolveAgent === 'function') {
+          const resolved = await controller.resolveAgent(ensured.sessionId).catch(() => undefined);
+          if (resolved && 'agent' in resolved && resolved.agent) {
+            liveAgent = resolved.agent;
+          }
+        }
+        if (liveAgent && typeof liveAgent.followup === 'function') {
+          const noticeMessage = Object.freeze({
+            id: randomUUID(),
+            role: 'user' as const,
+            content: Object.freeze([Object.freeze({ type: 'text' as const, text: messageText })]),
+            source: Object.freeze({
+              kind: PM_AUTO_FEEDBACK_SOURCE_KIND,
+              form: 'notice' as const,
+              summary: summary.slice(0, 120)
+            })
+          });
+          liveAgent.followup(noticeMessage);
+          if (liveAgent.session && typeof sessions?.flush === 'function') {
+            await sessions.flush(liveAgent.session).catch(() => undefined);
+          }
+          return;
+        }
+
+        if (controller) {
+          const ac = new AbortController();
+          await controller.prompt(
+            {
+              requestId: randomUUID(),
+              sessionId: ensured.sessionId,
+              content: [{ type: 'text', text: messageText }],
+              mode: 'queue'
+            },
+            ac.signal
+          );
+        }
       } catch {
         // Best-effort PM auto-feedback; never crash host event loop
       }

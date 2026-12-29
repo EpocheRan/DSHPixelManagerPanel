@@ -2,6 +2,7 @@ import type {
   ClientContext,
   ClientSessionReference,
   ClientSessionsService,
+  EmbeddedConversationRole,
   EmbeddedConversationSlotProps,
   ReactElementLike,
   ReactRuntime,
@@ -10,6 +11,59 @@ import type {
 } from '../types.js';
 
 export const PIXEL_STUDIO_CONV_SLOT = 'pixel.studio.conversation';
+
+const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
+const AUTO_FEEDBACK_TEXT_RE = /^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/;
+
+function setHiddenAttr(el: Element, attr: string, hidden: boolean): void {
+  if (hidden) {
+    if (el.getAttribute(attr) !== 'hidden') el.setAttribute(attr, 'hidden');
+    if (el.getAttribute('aria-hidden') !== 'true') el.setAttribute('aria-hidden', 'true');
+  } else {
+    if (el.hasAttribute(attr)) el.removeAttribute(attr);
+    if (el.getAttribute('aria-hidden') === 'true') el.removeAttribute('aria-hidden');
+  }
+}
+
+function sanitizePmAutoFeedbackDom(root: HTMLElement): void {
+  const rows = root.querySelectorAll('[data-chat-flow-kind]');
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row) continue;
+    const kind = row.getAttribute('data-chat-flow-kind');
+    let shouldHide = false;
+    if (kind === 'turn-trigger') {
+      shouldHide = row.querySelector('[data-turn-trigger]') !== null;
+    } else if (kind === 'context') {
+      const sourceText = row.querySelector('[data-context-source]')?.textContent?.trim() ?? '';
+      shouldHide = sourceText === PM_AUTO_FEEDBACK_SOURCE_KIND || AUTO_FEEDBACK_TEXT_RE.test(row.textContent ?? '');
+    } else if (kind === 'user' || kind === 'steering') {
+      const bubble = row.querySelector('[data-message-bubble]');
+      const rawText = (bubble ?? row).textContent ?? '';
+      shouldHide = AUTO_FEEDBACK_TEXT_RE.test(rawText);
+    }
+    setHiddenAttr(row, 'data-pm-auto-feedback', shouldHide);
+  }
+
+  // Hide raw historical `[系统自动回传...]` prompt previews inside TurnNavigator tooltips while keeping PM response previews
+  const tooltips = root.querySelectorAll('[role="tooltip"]');
+  for (let i = 0; i < tooltips.length; i += 1) {
+    const tip = tooltips[i];
+    const firstChild = tip?.firstElementChild;
+    if (!firstChild) continue;
+    const isAutoPreview = AUTO_FEEDBACK_TEXT_RE.test(firstChild.textContent ?? '');
+    setHiddenAttr(firstChild, 'data-pm-auto-feedback-preview', isAutoPreview);
+  }
+
+  // Hide transient queued auto-feedback items in composer QueueDock if a worker settles mid-turn
+  const listItems = root.querySelectorAll('li');
+  for (let i = 0; i < listItems.length; i += 1) {
+    const li = listItems[i];
+    if (!li || li.closest('[data-chat-flow-kind]')) continue;
+    const isQueuedAuto = AUTO_FEEDBACK_TEXT_RE.test(li.textContent ?? '');
+    setHiddenAttr(li, 'data-pm-auto-feedback-queue', isQueuedAuto);
+  }
+}
 
 export function createEmbeddedConversationComponent(React: ReactRuntime) {
   const h = React.createElement;
@@ -22,10 +76,34 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
     const session = props.useSession((s) => s);
     const settling = !session.promptAttempted && session.openState === 'loading' && !session.blank;
     const phase = settling ? 'settling' : 'active';
+    const role: EmbeddedConversationRole = props.role ?? 'desk';
+    const containerRef = React.useRef<HTMLDivElement | null>(null);
+
+    React.useEffect(() => {
+      if (role !== 'pm') return;
+      const root = containerRef.current;
+      if (!root) return;
+
+      sanitizePmAutoFeedbackDom(root);
+
+      if (typeof MutationObserver === 'undefined') return;
+      const observer = new MutationObserver(() => {
+        sanitizePmAutoFeedbackDom(root);
+      });
+      observer.observe(root, { childList: true, subtree: true, characterData: true });
+      return () => {
+        observer.disconnect();
+      };
+    }, [role, props.sessionId]);
 
     return h(
       'div',
-      { className: 'pm-studio-native-conv', 'data-pixel-studio-session': props.sessionId },
+      {
+        ref: containerRef,
+        className: 'pm-studio-native-conv',
+        'data-pixel-studio-session': props.sessionId,
+        'data-pixel-studio-role': role
+      },
       props.renderFactorySlot(
         'conversation.content',
         {
@@ -45,6 +123,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
 export interface NativeSessionPaneProps {
   readonly sessionId: string | null;
   readonly headline: string;
+  readonly role?: EmbeddedConversationRole;
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
@@ -184,7 +263,7 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
       h(
         SessionProvider,
         { session: retained.ref },
-        renderSlot(PIXEL_STUDIO_CONV_SLOT, { headline: props.headline })
+        renderSlot(PIXEL_STUDIO_CONV_SLOT, { headline: props.headline, role: props.role ?? 'desk' })
       )
     );
   };

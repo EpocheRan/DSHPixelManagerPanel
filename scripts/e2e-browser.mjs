@@ -93,6 +93,8 @@ async function startMockDshHost() {
   const sessionEventLogs = new Map();
   const sessionWorktreeState = new Map();
   const promptCalls = [];
+  const followupCalls = [];
+  const flushedSessions = [];
   const auxSlotCalls = [];
   class MockAuxiliaryModel {
     static bindSlot(_ctx, task) {
@@ -179,7 +181,11 @@ async function startMockDshHost() {
             }
           : undefined;
       },
-      list: () => [...liveSessions.values()].map((s) => ({ id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } }))
+      list: () => [...liveSessions.values()].map((s) => ({ id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } })),
+      flush: async (session) => {
+        flushedSessions.push(session?.id ?? 'unknown');
+        return true;
+      }
     },
     sessionController: {
       list: async () => ({
@@ -244,8 +250,22 @@ async function startMockDshHost() {
           }))
     },
     agents: {
-      list: () => [...liveSessions.values()].map((s) => ({ id: s.id, ctx: liveAgentCtxs.get(s.id) })),
-      get: (id) => (liveSessions.has(id) ? { id, ctx: liveAgentCtxs.get(id) } : undefined),
+      list: () =>
+        [...liveSessions.values()].map((s) => ({
+          id: s.id,
+          session: services.sessions.get(s.id),
+          ctx: liveAgentCtxs.get(s.id),
+          followup: (message) => followupCalls.push({ sessionId: s.id, message })
+        })),
+      get: (id) =>
+        liveSessions.has(id)
+          ? {
+              id,
+              session: services.sessions.get(id),
+              ctx: liveAgentCtxs.get(id),
+              followup: (message) => followupCalls.push({ sessionId: id, message })
+            }
+          : undefined,
       create: async (opts = {}) => {
         const id = `pm-live-session-${nextAgentSeq++}`;
         registeredAgentOptions.set(id, {
@@ -294,7 +314,12 @@ async function startMockDshHost() {
           }
         };
         liveAgentCtxs.set(id, agentCtx);
-        const agent = { id, ctx: agentCtx };
+        const agent = {
+          id,
+          session: services.sessions.get(id),
+          ctx: agentCtx,
+          followup: (message) => followupCalls.push({ sessionId: id, message })
+        };
         if (typeof opts.setup === 'function') {
           opts.setup(agentCtx, agent);
         }
@@ -387,6 +412,8 @@ async function startMockDshHost() {
     liveSessions,
     sessionEventLogs,
     promptCalls,
+    followupCalls,
+    flushedSessions,
     auxSlotCalls,
     emitEvent: (event, ...args) => {
       for (const fn of listeners.get(event) ?? []) fn(...args);
@@ -735,7 +762,51 @@ async function boot() {
       { className: 'mock-native-conv', 'data-e2e-native-conv': sid, 'data-e2e-inert': String(inert), 'data-e2e-hero': String(Boolean(input.hero)) },
       input.hero
         ? MiniReact.createElement('div', { 'data-e2e-hero-picker': 'true' }, '选择工作区')
-        : MiniReact.createElement('div', { style: { fontSize: '12px', opacity: 0.65 } }, 'DSH 原生对话流已连接 · ' + sid),
+        : MiniReact.createElement(
+            'div',
+            { 'data-e2e-chat-flow': 'true', style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+            MiniReact.createElement('div', { style: { fontSize: '12px', opacity: 0.65 } }, 'DSH 原生对话流已连接 · ' + sid),
+            MiniReact.createElement(
+              'div',
+              { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'normal-user' },
+              MiniReact.createElement('div', { 'data-message-bubble': '' }, '帮我修一下并行 Worktree 隔离')
+            ),
+            MiniReact.createElement(
+              'div',
+              { 'data-chat-flow-kind': 'user', 'data-e2e-row': 'historical-auto' },
+              MiniReact.createElement(
+                'div',
+                { 'data-message-bubble': '' },
+                '[系统自动回传·工位任务已完成] 工位「并行隔离」（会话 9b42c1a0）已完成本轮执行：\\n### 改动\\n**完整内部报告** 禁止露出'
+              )
+            ),
+            MiniReact.createElement(
+              'div',
+              { 'data-chat-flow-kind': 'turn-trigger', 'data-e2e-row': 'new-trigger' },
+              MiniReact.createElement(
+                'section',
+                { 'data-turn-trigger': '' },
+                MiniReact.createElement('button', { type: 'button' }, '系统触发器（若未隐藏则可展开原始载荷）')
+              )
+            ),
+            MiniReact.createElement(
+              'div',
+              { 'data-chat-flow-kind': 'context', 'data-e2e-row': 'mid-turn-context' },
+              MiniReact.createElement('span', { 'data-context-source': '' }, 'pixel-pm-worker-settled'),
+              MiniReact.createElement('div', { 'data-context-injection-body': '' }, '内部上下文载荷不应暴露')
+            ),
+            MiniReact.createElement(
+              'div',
+              { 'data-chat-flow-kind': 'assistant-step', 'data-e2e-row': 'pm-summary' },
+              MiniReact.createElement('div', null, '并行 Worktree 隔离已修复并提交（31ef3d2）。')
+            ),
+            MiniReact.createElement(
+              'div',
+              { role: 'tooltip', 'data-e2e-tooltip': 'historical' },
+              MiniReact.createElement('div', { 'data-e2e-tip-prompt': 'true' }, '[系统自动回传·工位任务已完成] 工位「并行隔离」…'),
+              MiniReact.createElement('div', { 'data-e2e-tip-response': 'true' }, '并行 Worktree 隔离已修复并提交（31ef3d2）。')
+            )
+          ),
       MiniReact.createElement(
         'div',
         { className: 'mock-native-composer' },
@@ -755,6 +826,7 @@ async function boot() {
       return MiniReact.createElement(convEntry, {
         sessionId: sid,
         headline: ownerProps?.headline,
+        role: ownerProps?.role,
         useSession: (sel) => sel({ blank: Boolean(sObj?.blank), awaitingFirstTurn: Boolean(sObj?.blank), running: Boolean(sObj?.running), promptAttempted: false, openState: 'open' }),
         useConversation: (sel) => sel({ activeTargets: new Set() }),
         useSessions: (sel) => sel({ ids: sessionRows.map((s) => s.id), byId: toById(), phase: 'ready' }),
@@ -1114,6 +1186,83 @@ async function runCdpTest(baseUrl) {
     })()`);
     await new Promise((r) => setTimeout(r, 150));
 
+    // Regression guard: PM conversation MUST hide BOTH historical user-bubble auto-feedback AND new turn-trigger/context
+    // auto-feedback (plus dynamic MutationObserver arrivals & historical tooltip prompts), while keeping real user messages & PM summaries visible!
+    const pmAutoFeedbackCheck = await evalJs(`(async () => {
+      const conv = document.querySelector('.pm-studio-native-conv');
+      const flow = conv && conv.querySelector('[data-e2e-chat-flow]');
+      if (!conv || !flow) return { ok: false, reason: 'missing conv/flow' };
+
+      // Dynamically append a live auto-feedback row AFTER mount to prove MutationObserver hides live arrivals too
+      const liveRow = document.createElement('div');
+      liveRow.setAttribute('data-chat-flow-kind', 'user');
+      liveRow.setAttribute('data-e2e-row', 'live-auto');
+      const liveBubble = document.createElement('div');
+      liveBubble.setAttribute('data-message-bubble', '');
+      liveBubble.textContent = '[系统自动回传·只读调研已完成] 调研「架构核查」（会话 abcd1234）已输出结论：### 内部原文';
+      liveRow.appendChild(liveBubble);
+      flow.appendChild(liveRow);
+
+      await new Promise((r) => setTimeout(r, 40));
+
+      const measure = (sel) => {
+        const el = conv.querySelector(sel);
+        if (!el) return null;
+        const rect = el.getBoundingClientRect();
+        const firstChild = el.firstElementChild;
+        return {
+          hiddenAttr: el.getAttribute('data-pm-auto-feedback'),
+          ariaHidden: el.getAttribute('aria-hidden'),
+          height: rect.height,
+          childDisplay: firstChild ? getComputedStyle(firstChild).display : null
+        };
+      };
+
+      const tipPrompt = conv.querySelector('[data-e2e-tip-prompt]');
+      const tipResponse = conv.querySelector('[data-e2e-tip-response]');
+      const visibleText = conv.innerText || '';
+
+      return {
+        ok: true,
+        role: conv.getAttribute('data-pixel-studio-role'),
+        normalUser: measure('[data-e2e-row="normal-user"]'),
+        pmSummary: measure('[data-e2e-row="pm-summary"]'),
+        historicalAuto: measure('[data-e2e-row="historical-auto"]'),
+        newTrigger: measure('[data-e2e-row="new-trigger"]'),
+        midTurnContext: measure('[data-e2e-row="mid-turn-context"]'),
+        liveAuto: measure('[data-e2e-row="live-auto"]'),
+        tipPromptDisplay: tipPrompt ? getComputedStyle(tipPrompt).display : null,
+        tipResponseDisplay: tipResponse ? getComputedStyle(tipResponse).display : null,
+        visibleText
+      };
+    })()`);
+    assert(
+      pmAutoFeedbackCheck.ok &&
+        pmAutoFeedbackCheck.role === 'pm' &&
+        pmAutoFeedbackCheck.normalUser.height > 0 &&
+        pmAutoFeedbackCheck.normalUser.hiddenAttr === null &&
+        pmAutoFeedbackCheck.pmSummary.height > 0 &&
+        pmAutoFeedbackCheck.historicalAuto.hiddenAttr === 'hidden' &&
+        pmAutoFeedbackCheck.historicalAuto.height === 0 &&
+        pmAutoFeedbackCheck.historicalAuto.childDisplay === 'none' &&
+        pmAutoFeedbackCheck.newTrigger.height === 0 &&
+        pmAutoFeedbackCheck.newTrigger.childDisplay === 'none' &&
+        pmAutoFeedbackCheck.midTurnContext.hiddenAttr === 'hidden' &&
+        pmAutoFeedbackCheck.midTurnContext.height === 0 &&
+        pmAutoFeedbackCheck.liveAuto.hiddenAttr === 'hidden' &&
+        pmAutoFeedbackCheck.liveAuto.height === 0 &&
+        pmAutoFeedbackCheck.tipPromptDisplay === 'none' &&
+        pmAutoFeedbackCheck.tipResponseDisplay !== 'none' &&
+        pmAutoFeedbackCheck.visibleText.includes('帮我修一下并行 Worktree 隔离') &&
+        pmAutoFeedbackCheck.visibleText.includes('并行 Worktree 隔离已修复并提交') &&
+        !pmAutoFeedbackCheck.visibleText.includes('[系统自动回传') &&
+        !pmAutoFeedbackCheck.visibleText.includes('9b42c1a0') &&
+        !pmAutoFeedbackCheck.visibleText.includes('abcd1234') &&
+        !pmAutoFeedbackCheck.visibleText.includes('### 改动'),
+      `PM auto-feedback hiding failed in Chrome DOM: ${JSON.stringify(pmAutoFeedbackCheck)}`
+    );
+    console.log('[E2E] PM auto-feedback DOM hiding passed (historical + new turn-trigger + context + live MutationObserver + tooltip).');
+
     const shot = await send('Page.captureScreenshot', { format: 'png' });
     const outPath = process.env['E2E_SCREENSHOT_PATH'];
     if (outPath && shot?.data) {
@@ -1253,20 +1402,31 @@ try {
       }
     }
   ]);
+  const followupsBeforeQa = host.followupCalls.length;
   const promptsBeforeQa = host.promptCalls.length;
   host.emitEvent('api-session/status', qa2.sessionId, true);
   host.emitEvent('api-session/status', qa2.sessionId, false);
   await new Promise((r) => setTimeout(r, 80));
-  const qaFeedback = host.promptCalls.slice(promptsBeforeQa).find((p) => p.sessionId === result.convSessionId);
+  const qaFeedback = host.followupCalls.slice(followupsBeforeQa).find((f) => f.sessionId === result.convSessionId);
   assert(
     qaFeedback &&
-      qaFeedback.content[0].text.includes('[系统自动回传·只读调研已完成]') &&
-      qaFeedback.content[0].text.includes('StudioMainPanel') &&
-      !qaFeedback.content[0].text.includes('internal thinking should not leak'),
-    `QA completion MUST auto-feedback final text (excluding reasoning) to PM! got: ${JSON.stringify(qaFeedback)}`
+      host.promptCalls.slice(promptsBeforeQa).filter((p) => p.sessionId === result.convSessionId).length === 0 &&
+      qaFeedback.message.source?.kind === 'pixel-pm-worker-settled' &&
+      qaFeedback.message.source?.form === 'notice' &&
+      typeof qaFeedback.message.source?.summary === 'string' &&
+      qaFeedback.message.source.summary.includes('调研子模块二') &&
+      !qaFeedback.message.source.summary.includes(qa2.sessionId) &&
+      qaFeedback.message.content[0].text.includes('[系统自动回传·只读调研已完成]') &&
+      qaFeedback.message.content[0].text.includes('StudioMainPanel') &&
+      !qaFeedback.message.content[0].text.includes('internal thinking should not leak'),
+    `QA completion MUST auto-feedback via non-user Agent.followup notice (not user prompt) with full text! got: ${JSON.stringify(qaFeedback)}`
+  );
+  assert(
+    host.flushedSessions.includes(result.convSessionId),
+    'Host must flush PM session after Agent.followup auto-feedback'
   );
 
-  // 6. Regression: coding desk (dispatch_desk) completion ALSO auto-reports to PM, deduplicates, and unrelated sessions never spam PM
+  // 6. Regression: coding desk (dispatch_desk) completion ALSO auto-reports to PM via non-user Agent.followup, deduplicates, and unrelated sessions never spam PM
   host.sessionEventLogs.set(dispatchResult.sessionId, [
     { type: 'user/message', seq: 1, data: { message: { role: 'user', content: [{ type: 'text', text: '缩短工作区短名' }] } } },
     {
@@ -1280,22 +1440,27 @@ try {
       }
     }
   ]);
+  const followupsBeforeDesk = host.followupCalls.length;
   const promptsBeforeDesk = host.promptCalls.length;
   host.emitEvent('api-session/status', dispatchResult.sessionId, true);
   host.emitEvent('api-session/status', dispatchResult.sessionId, false);
   await new Promise((r) => setTimeout(r, 80));
-  const deskFeedbacks = host.promptCalls.slice(promptsBeforeDesk).filter((p) => p.sessionId === result.convSessionId);
+  const deskFeedbacks = host.followupCalls.slice(followupsBeforeDesk).filter((f) => f.sessionId === result.convSessionId);
   assert(
     deskFeedbacks.length === 1 &&
-      deskFeedbacks[0].content[0].text.includes('[系统自动回传·工位任务已完成]') &&
-      deskFeedbacks[0].content[0].text.includes('10 字符'),
-    `Coding desk completion MUST auto-feedback to PM exactly once! got: ${JSON.stringify(deskFeedbacks)}`
+      host.promptCalls.slice(promptsBeforeDesk).filter((p) => p.sessionId === result.convSessionId).length === 0 &&
+      deskFeedbacks[0].message.source?.kind === 'pixel-pm-worker-settled' &&
+      deskFeedbacks[0].message.source?.form === 'notice' &&
+      deskFeedbacks[0].message.source?.summary === '工位「缩短工作区短名」已完成' &&
+      deskFeedbacks[0].message.content[0].text.includes('[系统自动回传·工位任务已完成]') &&
+      deskFeedbacks[0].message.content[0].text.includes('10 字符'),
+    `Coding desk completion MUST auto-feedback to PM exactly once via non-user Agent.followup! got: ${JSON.stringify(deskFeedbacks)}`
   );
   // Duplicate idle event must NOT re-send
   host.emitEvent('api-session/status', dispatchResult.sessionId, false);
   await new Promise((r) => setTimeout(r, 50));
   assert(
-    host.promptCalls.slice(promptsBeforeDesk).filter((p) => p.sessionId === result.convSessionId).length === 1,
+    host.followupCalls.slice(followupsBeforeDesk).filter((f) => f.sessionId === result.convSessionId).length === 1,
     'Duplicate idle event must NOT trigger a second PM auto-report'
   );
   // Unrelated user session finishing must NOT spam PM
@@ -1304,12 +1469,12 @@ try {
     host.sessionEventLogs.set(unrelatedSid, [
       { type: 'assistant/message', seq: 9, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'unrelated user chat' }] } } }
     ]);
-    const beforeUnrelated = host.promptCalls.length;
+    const beforeUnrelated = host.followupCalls.length;
     host.emitEvent('api-session/status', unrelatedSid, true);
     host.emitEvent('api-session/status', unrelatedSid, false);
     await new Promise((r) => setTimeout(r, 50));
     assert(
-      host.promptCalls.slice(beforeUnrelated).filter((p) => p.sessionId === result.convSessionId).length === 0,
+      host.followupCalls.slice(beforeUnrelated).filter((f) => f.sessionId === result.convSessionId).length === 0,
       'Unrelated non-PM-dispatched workspace session must NOT spam PM'
     );
   }

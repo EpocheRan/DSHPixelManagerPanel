@@ -87,6 +87,14 @@ export interface HostSession {
 export interface HostSessionsService {
   get(id: string): HostSession | undefined;
   list(): HostSession[];
+  flush?(session: HostSession): Promise<boolean>;
+}
+
+interface HostAgentFollowupMessage {
+  readonly id: string;
+  readonly role: 'user';
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+  readonly source: Readonly<Record<string, unknown>> & { readonly kind: string };
 }
 
 interface HostAgent {
@@ -94,6 +102,7 @@ interface HostAgent {
   readonly session?: HostSession;
   readonly status?: string;
   readonly ctx?: HostContext;
+  followup?(message: HostAgentFollowupMessage): void;
   readonly model?: {
     current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined;
     select?(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }): void;

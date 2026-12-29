@@ -239,6 +239,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         h(NativeSessionPane, {
           sessionId: props.verifiedQaSessionId !== undefined ? props.verifiedQaSessionId : (leader.quickQaSessionId ?? null),
           headline: `${leader.name} · 简单问答（只读）`,
+          role: 'qa',
           loadingText: '正在启动原生简单问答会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
@@ -348,6 +349,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         h(NativeSessionPane, {
           sessionId: taskSessionId,
           headline: task.title,
+          role: 'desk',
           loadingText: '正在载入工位原生会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot
@@ -437,6 +439,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         h(NativeSessionPane, {
           sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
+          role: 'pm',
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,

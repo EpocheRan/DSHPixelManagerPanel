@@ -166,9 +166,12 @@ export interface MainPanelSlotProps extends SlotStandardProps {
   readonly renderSlot?: RenderSlotFn;
 }
 
+export type EmbeddedConversationRole = 'pm' | 'qa' | 'desk';
+
 export interface EmbeddedConversationSlotProps {
   readonly sessionId: string;
   readonly headline?: string;
+  readonly role?: EmbeddedConversationRole;
   readonly useSession: <T>(
     selector: (snap: {
       readonly blank: boolean;

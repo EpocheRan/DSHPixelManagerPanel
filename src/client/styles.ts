@@ -869,6 +869,28 @@ export const STUDIO_CSS = `
   position: relative;
 }
 
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-chat-flow-kind="turn-trigger"]:has([data-turn-trigger]),
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-chat-flow-kind][data-pm-auto-feedback="hidden"] {
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  --dsh-chat-flow-gap: 0px;
+}
+
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-chat-flow-kind="turn-trigger"]:has([data-turn-trigger]) > *,
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-chat-flow-kind][data-pm-auto-feedback="hidden"] > * {
+  display: none !important;
+}
+
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-auto-feedback-preview="hidden"],
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-auto-feedback-queue="hidden"] {
+  display: none !important;
+}
+
 .pm-studio-native-fallback {
   flex: 1 1 auto;
   display: flex;
