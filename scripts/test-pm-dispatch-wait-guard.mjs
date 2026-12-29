@@ -349,9 +349,12 @@ async function run() {
       const pm1 = h.pmByWs.get('ws-1');
       const pm2 = h.pmByWs.get('ws-2');
 
-      // 1a. Non-dispatch turn: snapshot / read_file / write_file work normally, non-PM tool still denied with string
+      // 1a. Non-dispatch turn: default full_access PM allows non-pixel_pm_studio tools (cua_run_code/pwsh/etc.) AND pixel_pm_studio
       const guard1 = h.agentToolGuards.get(pm1.pmSessionId);
-      assert(typeof guard1({ name: 'cua_run_code' }) === 'string', 'Non-pixel_pm_studio tool must return string denial');
+      assert(
+        guard1({ name: 'cua_run_code' }) === undefined && guard1({ name: 'pwsh' }) === undefined,
+        'Default full_access PM must allow non-pixel_pm_studio tools before dispatch'
+      );
       assert(guard1({ name: 'pixel_pm_studio' }) === undefined, 'Bare pixel_pm_studio check before dispatch must pass');
 
       h.startPmTurn('ws-1', 1, 'user');

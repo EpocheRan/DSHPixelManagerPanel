@@ -23,6 +23,7 @@
 1. **1 工作区 = 1 PM，调度工作区一级会话**：
    - 严禁回潮按前端/后端/QA 拆分的多角色群聊；PM 承接需求后调度的是工作区**一级开发会话**（复用/续接相关会话或新建会话），而非嵌套在 PM 内的子会话。
    - **管理态与只读问答正交切分**：PM 自身会话专注管理态交互；需要读取源码但不改文件的轻量问答隔离至桌旁站立小人（「简单问答」），支持「结束问答」或「转入工位」。
+   - **工具权限「未授权=完全权限」原则**：未经用户显式授权的工具限制不得存在于插件层；PM 默认配置 `pmToolPolicy: 'full_access'`，不注入任何插件级 `tools.restrict` / `tools.guard`，继承 DSH 平台完整工具集（含 `cua_run_code`、`pwsh`、`read`/`write`、会话管理/归档工具与 `pixel_pm_studio`）并保持平台原有沙箱与审批策略；仅当用户在「PM 协作偏好 → PM 工具权限」显式开启「仅调度」（`dispatcher_only`）时生效受限边界且拒绝提示透明指明偏好开关与恢复路径；Quick Q&A 保留获 ADR-0003 §3 明确授权的只读限制并在「转入工位」时解除。
    - **自动回传内部载荷与用户对话隔离**：工位或只读调研完成后，Host 侧通过非 `'user'` 来源（`Agent.followup` 搭配 `source.kind = 'pixel-pm-worker-settled'` 与一行 `summary`）唤醒 PM Agent 总结汇报；PM 嵌入对话视图内隐藏所有新旧自动回传原文（含历史 `[系统自动回传·...]` 气泡与原始时间线提示词预览），绝不向用户露出会话 ID、未渲染 Markdown 或大段原始报告，同时保留 PM 中文摘要、时间线锚点与普通 DSH 原生会话不受干扰。
    - **引擎级派发即止与等待回传护栏**：`dispatch_desk` / `followup_desk` / `start_quick_qa` 成功返回后，Host 侧 `PmDispatchWaitGuard` 通过 PM `tools.guard`、`pixel_pm_studio` 串行防御层与 `agent/pre-step` 失控熔断机制强制封口当前 PM 轮次（同轮内拒绝任何后续工具调用，返回 `PM_TURN_DISPATCH_SEALED`）；等待自动回传期间拒绝 `snapshot` / `read_file` 轮询（返回 `PM_AWAITING_WORKER_RETURN`）与同指纹重复派发（返回 `PM_DUPLICATE_AWAITING_DISPATCH`），但不阻断用户主动发起的新任务派发；按 `(archiveId, sessionId)` 精确对应多任务并行解锁，并在派发失败、目标异常/中止/移除、超时或重启恢复时自动清理，杜绝永久锁死。
 2. **后台零负担自治（水位 + 记忆沉淀均静默完成）**：
@@ -47,7 +48,7 @@
    - 核心文件分工：
      - `project.md`：项目客观档案（定位与技术栈、当前主线与活跃分支、核心模块地图、近期交付摘要）；
      - `memory.md`：PM 长期磨合记忆（已自动沉淀口径、避坑经验、协作习惯与冷历史线索，支持用户直接内联编辑/清空以排查深层提示词污染）；
-     - `preferences.json`：当前项目对 DSH 根目录 `global-preferences.json` 的两级覆盖配置（6 项协作偏好，支持一键还原默认）；
+     - `preferences.json`：当前项目对 DSH 根目录 `global-preferences.json` 的两级覆盖配置（协作偏好含「PM 工具权限」与「新任务模型偏好」，支持一键还原默认）；
      - `meta.json`：三锚点恢复指纹（`gitRemoteUrl / repoRootCommit`、`lastPath`、`workspaceName`、`unboundAt`）；
      - `history/`：PM 隐身对话历史分段归档。
 3. **删工作区不删 PM 档案**：

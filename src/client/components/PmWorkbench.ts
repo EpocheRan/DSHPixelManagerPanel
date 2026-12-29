@@ -126,6 +126,15 @@ const PREF_CONTROLS: readonly {
       { value: 'day_and_ctx', label: '跨天+超长' },
       { value: 'ctx_only', label: '仅超长' }
     ]
+  },
+  {
+    key: 'pmToolPolicy',
+    label: 'PM 工具权限',
+    control: 'segmented',
+    options: [
+      { value: 'full_access', label: '完全权限' },
+      { value: 'dispatcher_only', label: '仅调度' }
+    ]
   }
 ];
 

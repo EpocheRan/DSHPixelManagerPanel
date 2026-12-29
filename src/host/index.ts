@@ -23,6 +23,7 @@ import type {
 import { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import { type CodingDispatchResult, type IsolationOverride, PmEngine } from './pm-engine.js';
 import { RuntimeHub } from './runtime-hub.js';
+import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
 
 export const name = 'dsh-pixel-manager-panel';
@@ -77,35 +78,6 @@ export function apply(ctx: HostContext): void {
     return { snap, leader, ws, archiveId: leader.archiveId, tasks };
   };
 
-  const PM_DENY_FALLBACK_TOOLS = [
-    'read',
-    'write',
-    'edit',
-    'apply_patch',
-    'pwsh',
-    'grep',
-    'glob',
-    'subagent',
-    'subagent_fork',
-    'web_search',
-    'web_fetch',
-    'cua_run_code',
-    'enter_worktree',
-    'exit_worktree'
-  ] as const;
-
-  const QA_DENY_WRITE_TOOLS = [
-    'write',
-    'edit',
-    'apply_patch',
-    'pwsh',
-    'subagent',
-    'subagent_fork',
-    'cua_run_code',
-    'enter_worktree',
-    'exit_worktree'
-  ] as const;
-
   const attachPmPromptToAgent = (
     agentCtx: HostContext,
     agentId: string,
@@ -117,67 +89,72 @@ export function apply(ctx: HostContext): void {
     const disposePrompt = agentCtx.effect(() => {
       const disposers: (() => void)[] = [];
 
-      // 1. Platform-level tool boundary: PM is a pure dispatcher (ONLY pixel_pm_studio); Quick Q&A is read-only.
+      // 1. Plugin-layer tool policy:
+      //    - PM defaults to `full_access` (ZERO plugin-level restrict/guard; inherits full DSH platform tools & sandbox).
+      //      Restrictions are applied ONLY when the user explicitly opts into `pmToolPolicy: 'dispatcher_only'`.
+      //    - Quick Q&A keeps the read-only boundary authorized by ADR-0003 §3 & OpenSpec, lifted on `promoteQuickQaToDesk`.
       const agentTools = agentCtx.get<HostToolsService>('tools');
-      if (agentTools && typeof agentTools.restrict === 'function') {
-        try {
-          if (isPm) {
-            disposers.push(agentTools.restrict({ allow: ['pixel_pm_studio'], deny: ['cua_run_code'] }));
-          } else {
-            disposers.push(agentTools.restrict({ deny: [...QA_DENY_WRITE_TOOLS] }));
-          }
-        } catch {
+      if (isPm) {
+        const pmPolicy = resolvePmAgentToolPolicy(store.resolveEffectivePreferences(archiveId).pmToolPolicy);
+        if (pmPolicy.restrict && agentTools && typeof agentTools.restrict === 'function') {
           try {
-            disposers.push(
-              agentTools.restrict({ deny: [...(isPm ? PM_DENY_FALLBACK_TOOLS : QA_DENY_WRITE_TOOLS)] })
-            );
+            disposers.push(agentTools.restrict(pmPolicy.restrict));
           } catch {
             // ignore if scope does not support restrict
           }
         }
-      }
-      // Agent-scoped tools like cua_run_code register inside the agent scope and bypass restrict();
-      // register a hard monotonic guard so PM can ONLY execute pixel_pm_studio AND cannot poll/re-dispatch
-      // after async dispatch or while awaiting worker auto-return.
-      if (isPm && agentTools && typeof agentTools.guard === 'function') {
-        try {
-          disposers.push(
-            agentTools.guard((execution) => {
-              if (execution.name !== 'pixel_pm_studio') {
-                return 'PM 仅允许调用 pixel_pm_studio 调度工位或桌旁简单问答，禁止直接执行代码/脚本/读文件工具。请立即调用 pixel_pm_studio(action: "dispatch_desk" | "followup_desk" | "start_quick_qa") 派活并直接向用户汇报。';
-              }
-              const rawArgs =
-                execution.arguments && typeof execution.arguments === 'object'
-                  ? (execution.arguments as Record<string, unknown>)
-                  : undefined;
-              const action = typeof rawArgs?.['action'] === 'string' ? rawArgs['action'] : undefined;
-              const meta = store.getMetaByArchiveId(archiveId);
-              const pmId = meta?.workspaceId ? `pm-${meta.workspaceId}` : undefined;
-              const decision = waitGuard.evaluateToolCall({
-                archiveId,
-                ...(pmId ? { pmId } : {}),
-                pmSessionId: agentId,
-                toolName: execution.name,
-                ...(action ? { action } : {}),
-                ...(rawArgs ? { args: rawArgs } : {}),
-                isPmAgentCaller: true,
-                isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid)
-              });
-              if (!decision.allowed) {
-                return {
-                  reason: decision.reason,
-                  info: {
-                    name: 'PmDispatchWaitGuardError',
-                    code: decision.code,
-                    reason: decision.reason
-                  }
-                };
-              }
-              return undefined;
-            })
-          );
-        } catch {
-          // ignore if scope does not support guard
+        if (agentTools && typeof agentTools.guard === 'function') {
+          try {
+            disposers.push(
+              agentTools.guard((execution) => {
+                // 1. Optional user-authorized PM tool policy (default full_access -> pmPolicy.guard === null)
+                const policyDenial = pmPolicy.guard?.(execution);
+                if (policyDenial) {
+                  return policyDenial;
+                }
+                // 2. Authorized post-dispatch anti-polling wait guard (seals dispatch turn & blocks snapshot/read_file polling while awaiting auto-return)
+                const rawArgs =
+                  execution.arguments && typeof execution.arguments === 'object'
+                    ? (execution.arguments as Record<string, unknown>)
+                    : undefined;
+                const action = typeof rawArgs?.['action'] === 'string' ? rawArgs['action'] : undefined;
+                const meta = store.getMetaByArchiveId(archiveId);
+                const pmId = meta?.workspaceId ? `pm-${meta.workspaceId}` : undefined;
+                const decision = waitGuard.evaluateToolCall({
+                  archiveId,
+                  ...(pmId ? { pmId } : {}),
+                  pmSessionId: agentId,
+                  toolName: execution.name,
+                  ...(action ? { action } : {}),
+                  ...(rawArgs ? { args: rawArgs } : {}),
+                  isPmAgentCaller: true,
+                  isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid)
+                });
+                if (!decision.allowed) {
+                  return {
+                    reason: decision.reason,
+                    info: {
+                      name: 'PmDispatchWaitGuardError',
+                      code: decision.code,
+                      reason: decision.reason
+                    }
+                  };
+                }
+                return undefined;
+              })
+            );
+          } catch {
+            // ignore if scope does not support guard
+          }
+        }
+      } else {
+        const qaPolicy = resolveQuickQaToolPolicy();
+        if (agentTools && typeof agentTools.restrict === 'function') {
+          try {
+            disposers.push(agentTools.restrict(qaPolicy.restrict));
+          } catch {
+            // ignore if scope does not support restrict
+          }
         }
       }
 
@@ -246,6 +223,11 @@ export function apply(ctx: HostContext): void {
                 .filter((t) => t.pmId === pmId)
                 .map((t) => `- [${t.status}] sessionId=${t.sessionId ?? t.id} | ${t.title}（${t.progress}）`)
                 .join('\n');
+              const effectiveToolPolicy = store.resolveEffectivePreferences(archiveId).pmToolPolicy;
+              const toolPolicyLine =
+                effectiveToolPolicy === 'dispatcher_only'
+                  ? '当前 PM 工具权限：仅调度模式（用户已显式开启，仅调用 pixel_pm_studio）'
+                  : '当前 PM 工具权限：完全权限（默认，无插件层工具拦截，可直接调用完整 DSH 工具）';
               const awaitingDispatches = waitGuard.listAwaiting(archiveId);
               const awaitingBlock =
                 awaitingDispatches.length > 0
@@ -260,6 +242,7 @@ export function apply(ctx: HostContext): void {
                 ? [
                     `当前工作区：${wsName}`,
                     `pmId：${pmId}`,
+                    toolPolicyLine,
                     `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`,
                     ...(awaitingBlock ? [awaitingBlock] : [])
                   ].join('\n')
@@ -284,6 +267,26 @@ export function apply(ctx: HostContext): void {
     }, 'pixel-pm-agent-prompt');
 
     agentPromptDisposers.set(agentId, disposePrompt);
+  };
+
+  const rebindLivePmAgents = (targetArchiveId?: string) => {
+    const agents = ctx.get<HostAgentsService>('agents');
+    if (!agents) return;
+    const metas = targetArchiveId
+      ? (() => {
+          const matched = store.getMetaByArchiveId(targetArchiveId);
+          return matched ? [matched] : [];
+        })()
+      : store.listAllMetas();
+    for (const meta of metas) {
+      const pmSessionId = meta.pmSessionId;
+      if (!pmSessionId) continue;
+      const liveAgent = agents.get(pmSessionId);
+      if (!liveAgent?.ctx) continue;
+      agentPromptDisposers.get(pmSessionId)?.();
+      agentPromptDisposers.delete(pmSessionId);
+      attachPmPromptToAgent(liveAgent.ctx, pmSessionId, meta.archiveId, 'pm');
+    }
   };
 
   const isKnownDshSession = async (sessionId: string): Promise<boolean> => {
@@ -351,7 +354,7 @@ export function apply(ctx: HostContext): void {
         throw new Error('agents 服务不可用，无法创建原生 PM 会话');
       }
 
-      // Fast path: already live and guarded by our controlled PM prompt + tool guard.
+      // Fast path: already live and attached to our controlled PM prompt + resolved tool policy.
       if (existingId && !forceRecreate && agents.get(existingId) && agentPromptDisposers.has(existingId)) {
         return { sessionId: existingId, created: false };
       }
@@ -364,8 +367,8 @@ export function apply(ctx: HostContext): void {
         readonly reasoningEffort?: string;
       }> => {
         const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
-        // External agent bridges (like antigravity ACP) spawn a separate full Cascade agent loop that ignores
-        // DSH tools.restrict/guard and takes minutes per turn. For PM dispatcher, prefer a direct LLM when available,
+        // External agent bridges (like antigravity ACP) spawn a separate full Cascade agent loop that takes
+        // minutes per turn. For initial PM session defaults, prefer a fast direct LLM when available,
         // keeping its native default reasoning effort untouched.
         if (kind === 'pm' && (!defaults?.provider || !defaults?.model || isExternalBridge(defaults.provider))) {
           const llm = ctx.get<HostLlmService>('llm');
@@ -448,7 +451,7 @@ export function apply(ctx: HostContext): void {
       };
 
       // If DSH already resumed the existing persisted session (e.g. via webController.promote or auto-resume),
-      // NEVER overwrite or discard the conversation — adopt the live agent in place with our prompt + tool guard!
+      // NEVER overwrite or discard the conversation — adopt the live agent in place with our prompt + resolved policy!
       if (existingId && !forceRecreate) {
         const existingLive = agents.get(existingId);
         if (existingLive) {
@@ -524,7 +527,7 @@ export function apply(ctx: HostContext): void {
     });
   };
 
-  // Attach controlled PM/QuickQA prompt & guard on any DSH auto-resumed PM/QA agent, and clean up on disposal
+  // Attach controlled PM/QuickQA prompt & resolved tool policy on any DSH auto-resumed PM/QA agent, and clean up on disposal
   ctx.effect(() => {
     const offCreated = ctx.on('agent/created', (payload) => {
       const p = payload as { agent?: { id?: string; ctx?: HostContext } } | undefined;
@@ -823,7 +826,7 @@ export function apply(ctx: HostContext): void {
               const liveAgent = ctx.get<HostAgentsService>('agents')?.get(sessionId);
               if (liveAgent?.ctx) {
                 // A live PM agent adopted from a merged archive may still carry the old archive-bound
-                // prompt section. Rebind it so project.md/memory.md and tool guards read the current archive.
+                // prompt section. Rebind it so project.md/memory.md and tool policy read the current archive.
                 agentPromptDisposers.get(sessionId)?.();
                 agentPromptDisposers.delete(sessionId);
                 attachPmPromptToAgent(liveAgent.ctx, sessionId, archiveId, 'pm');
@@ -1045,6 +1048,7 @@ export function apply(ctx: HostContext): void {
               }
             }
             store.writePrefOverrides(archiveId, merged);
+            rebindLivePmAgents(archiveId);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
@@ -1067,6 +1071,7 @@ export function apply(ctx: HostContext): void {
             } else {
               nextGlobal = currentGlobal;
             }
+            rebindLivePmAgents();
             sendJson(res, 200, { ok: true, globalPreferences: nextGlobal, snapshot: runtimeHub.notifyChanged() });
             return;
           }
@@ -1075,6 +1080,7 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             store.writePrefOverrides(archiveId, {});
+            rebindLivePmAgents(archiveId);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
