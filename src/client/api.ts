@@ -177,6 +177,13 @@ export function rebindArchive(pmId: string, archiveId: string): Promise<{ ok: bo
   return postJson('/archive/rebind', { pmId, archiveId });
 }
 
+export function switchPmSession(
+  pmId: string,
+  sessionId: string
+): Promise<{ ok: boolean; sessionId: string; snapshot: StudioSnapshot }> {
+  return postJson('/pm/switch-session', { pmId, sessionId });
+}
+
 export function mergeWorktreeBranch(pmId: string, branch: string): Promise<{ ok: boolean; message?: string; snapshot: StudioSnapshot }> {
   return postJson('/worktree/merge', { pmId, branch });
 }

@@ -25,4 +25,5 @@
 
 ```bash
 pnpm verify
+pnpm test:pm-archive
 ```

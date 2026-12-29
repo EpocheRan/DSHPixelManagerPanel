@@ -638,6 +638,77 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'POST' && subPath === '/pm/switch-session') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const sessionId = String(body['sessionId'] ?? '').trim();
+            if (!pmId || !sessionId) {
+              sendJson(res, 400, { error: 'pmId 和 sessionId 不能为空' });
+              return;
+            }
+            const inflightEnsure = ensureSessionInflight.get(`${pmId}:pm`);
+            if (inflightEnsure) {
+              try {
+                await inflightEnsure;
+              } catch {
+                // A failed previous ensure must not block an explicit session switch.
+              }
+            }
+            const { archiveId } = findWorkspaceAndLeader(pmId);
+            const before = store.getMetaByArchiveId(archiveId);
+            if (!before?.pmSessionId) {
+              sendJson(res, 409, { error: '当前档案没有可切换的 PM 会话' });
+              return;
+            }
+            if (before.pmSessionId === sessionId) {
+              sendJson(res, 200, { ok: true, sessionId, snapshot: runtimeHub.getSnapshot() });
+              return;
+            }
+            const knownSessionIds = new Set(
+              [before.pmSessionId, ...(before.previousPmSessionIds ?? [])].filter(Boolean)
+            );
+            if (!knownSessionIds.has(sessionId)) {
+              sendJson(res, 400, { error: '目标会话不属于当前 PM 档案的历史会话' });
+              return;
+            }
+            if (!(await isKnownDshSession(sessionId))) {
+              sendJson(res, 404, { error: '历史 PM 会话不存在或无法恢复' });
+              return;
+            }
+            const previousSessionId = before.pmSessionId;
+            store.switchPmSession(archiveId, sessionId);
+            let ensured: { readonly sessionId: string; readonly created: boolean };
+            try {
+              ensured = await ensureHiddenNativeSession(pmId, 'pm', false);
+              if (ensured.sessionId !== sessionId) {
+                throw new Error(`历史 PM 会话恢复后身份不一致（期望 ${sessionId}，实际 ${ensured.sessionId}）`);
+              }
+              const liveAgent = ctx.get<HostAgentsService>('agents')?.get(sessionId);
+              if (liveAgent?.ctx) {
+                // A live PM agent adopted from a merged archive may still carry the old archive-bound
+                // prompt section. Rebind it so project.md/memory.md and tool guards read the current archive.
+                agentPromptDisposers.get(sessionId)?.();
+                agentPromptDisposers.delete(sessionId);
+                attachPmPromptToAgent(liveAgent.ctx, sessionId, archiveId, 'pm');
+              }
+            } catch (err) {
+              try {
+                store.switchPmSession(archiveId, previousSessionId);
+              } catch {
+                // Best-effort rollback; preserve the original error.
+              }
+              runtimeHub.notifyChanged();
+              throw err;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              sessionId,
+              ...(ensured.created ? { created: true } : {}),
+              snapshot: runtimeHub.notifyChanged()
+            });
+            return;
+          }
+
           if (method === 'POST' && subPath === '/pm/ensure-session') {
             const body = await readJsonBody(req);
             const pmId = String(body['pmId'] ?? '');

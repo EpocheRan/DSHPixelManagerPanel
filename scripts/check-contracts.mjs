@@ -120,6 +120,23 @@ try {
   if (rebound.meta.workspaceId !== 'ws-2' || rebound.meta.unboundAt !== null) {
     throw new Error('Rebind archive failed to restore workspaceId');
   }
+  if (rebound.meta.createdAt !== bundle.meta.createdAt) {
+    throw new Error('Rebind archive changed createdAt');
+  }
+  if (rebound.timeline.flatMap((segment) => segment.messages).every((message) => message.text !== '测试持久化消息')) {
+    throw new Error('Rebind archive lost its persisted timeline');
+  }
+
+  // Metadata ownership must never be silently overwritten by a different workspace or creation branch.
+  let rejectedBindingOverwrite = false;
+  try {
+    store.saveMeta({ ...rebound.meta, workspaceId: 'ws-3' });
+  } catch {
+    rejectedBindingOverwrite = true;
+  }
+  if (!rejectedBindingOverwrite || store.getMetaByArchiveId(bundle.meta.archiveId)?.workspaceId !== 'ws-2') {
+    throw new Error('saveMeta silently allowed a cross-workspace binding overwrite');
+  }
 
   // Verify Host module exports cleanly
   const hostEntry = pathToFileURL(path.resolve(process.cwd(), 'dist/host/index.js')).href;

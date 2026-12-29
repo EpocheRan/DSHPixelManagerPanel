@@ -4,6 +4,8 @@ import {
   type AvailableModelOption,
   type OfficeTask,
   type PmLeader,
+  type PmMeta,
+  type PmSessionHistoryOption,
   type StudioSnapshot,
   type TaskStatus
 } from '../contracts/office-panel.schema.js';
@@ -185,6 +187,13 @@ function hashIndex(seed: string, mod: number): number {
 
 export type SnapshotListener = (snapshot: StudioSnapshot) => void;
 
+interface WorkspaceProjection {
+  readonly available: boolean;
+  readonly complete: boolean;
+  readonly registry: WorkspaceRegistryService | null;
+  readonly workspaces: WorkspaceDescriptor[];
+}
+
 export class RuntimeHub {
   private revision = 0;
   private readonly listeners = new Set<SnapshotListener>();
@@ -207,6 +216,7 @@ export class RuntimeHub {
   private activityEmitTimer: ReturnType<typeof setTimeout> | null = null;
   private lastBroadcastAt = 0;
   private lastSnapshot: StudioSnapshot | null = null;
+  private disposed = false;
 
   constructor(
     private readonly ctx: HostContext,
@@ -220,6 +230,7 @@ export class RuntimeHub {
   }
 
   public attachHostEvents(): () => void {
+    this.disposed = false;
     const disposers: (() => void)[] = [];
 
     try {
@@ -417,7 +428,29 @@ export class RuntimeHub {
     });
     on('workspace/session-archived', () => this.scheduleBroadcast());
     on('workspace/session-deleted', () => this.scheduleBroadcast());
-    on('domain/changed', () => this.scheduleBroadcast());
+    on('domain/changed', (raw) => {
+      const change = raw as
+        | {
+            readonly domain?: unknown;
+            readonly table?: unknown;
+            readonly operation?: unknown;
+            readonly key?: unknown;
+          }
+        | undefined;
+      if (
+        change?.domain === 'workspace' &&
+        change.table === 'workspaces' &&
+        change.operation === 'deleted' &&
+        typeof change.key === 'string'
+      ) {
+        try {
+          this.store.softUnbindWorkspace(change.key);
+        } catch {
+          // A failed local archive update must never break host durability event delivery.
+        }
+      }
+      this.scheduleBroadcast();
+    });
     on('llm/adapters-updated', () => {
       void this.refreshAvailableModels();
     });
@@ -430,6 +463,7 @@ export class RuntimeHub {
     void this.refreshAvailableModels();
 
     return () => {
+      this.disposed = true;
       if (this.emitTimer) {
         clearTimeout(this.emitTimer);
         this.emitTimer = null;
@@ -525,6 +559,7 @@ export class RuntimeHub {
   }
 
   private clearReadFlagForSession(sessionId: string): void {
+    if (this.disposed) return;
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
@@ -535,12 +570,14 @@ export class RuntimeHub {
   }
 
   private async onSessionTurnSettled(sessionId: string): Promise<void> {
+    if (this.disposed) return;
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessions = this.ctx.get<HostSessionsService>('sessions');
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
 
     const wsPath = this.resolveWorkspacePath(ws.defaultEnvironmentId);
+    if (!wsPath) return;
     const bundle = this.store.ensureProjectArchive({
       workspaceId: ws.id,
       name: ws.title,
@@ -555,6 +592,7 @@ export class RuntimeHub {
       wsPath,
       bundle.meta.archiveId
     );
+    if (this.disposed) return;
     if (wt && wt.changedFiles > 0) {
       this.worktreeOrchestrator.recordBranchReadyForAcceptance(
         bundle.meta.archiveId,
@@ -582,6 +620,7 @@ export class RuntimeHub {
       wsPath,
       { force: true, excludeBranches: runningBranches }
     );
+    if (this.disposed) return;
     if (reconciled > 0) {
       this.scheduleBroadcast();
     }
@@ -635,6 +674,7 @@ export class RuntimeHub {
   }
 
   private async refreshCurrentTaskTitle(sessionId: string): Promise<void> {
+    if (this.disposed) return;
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     const liveSession = sessionsSvc?.get(sessionId);
     if (!liveSession) return;
@@ -756,6 +796,7 @@ export class RuntimeHub {
   }
 
   private async notifyDispatchedWorkerSettled(sessionId: string, errorMsg?: string): Promise<void> {
+    if (this.disposed) return;
     if (this.reportingSessions.has(sessionId)) return;
     const tracked = this.store.findDispatchedSession(sessionId);
     if (!tracked || !tracked.record.awaitingReport) return;
@@ -843,26 +884,84 @@ export class RuntimeHub {
     }
   }
 
-  private resolveWorkspacePath(envId: string): string {
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+  private getWorkspaceRegistry(): WorkspaceRegistryService | null {
+    if (this.disposed) return null;
     try {
-      return wsReg?.environments.mainDirectory(envId) ?? process.cwd();
+      return this.ctx.get<WorkspaceRegistryService>('workspaceRegistry') ?? null;
     } catch {
-      return process.cwd();
+      return null;
     }
   }
 
+  private resolveWorkspacePath(envId: string): string | null {
+    const wsReg = this.getWorkspaceRegistry();
+    if (!wsReg) return null;
+    try {
+      const resolved = wsReg.environments.mainDirectory(envId);
+      return typeof resolved === 'string' && resolved.length > 0 ? resolved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readWorkspaceProjection(): WorkspaceProjection {
+    const wsReg = this.getWorkspaceRegistry();
+    if (!wsReg) {
+      return { available: false, complete: false, registry: null, workspaces: [] };
+    }
+    let entities: ReturnType<WorkspaceRegistryService['list']>;
+    try {
+      entities = wsReg.list();
+    } catch {
+      return { available: false, complete: false, registry: null, workspaces: [] };
+    }
+    if (!Array.isArray(entities)) {
+      return { available: false, complete: false, registry: null, workspaces: [] };
+    }
+    const workspaces: WorkspaceDescriptor[] = [];
+    let complete = true;
+    for (const entity of entities) {
+      const workspacePath = this.resolveWorkspacePath(entity.defaultEnvironmentId);
+      if (!workspacePath) {
+        complete = false;
+        continue;
+      }
+      workspaces.push({
+        workspaceId: entity.id,
+        name: entity.title || entity.id,
+        path: workspacePath
+      });
+    }
+    return { available: true, complete, registry: wsReg, workspaces };
+  }
+
   public listWorkspaces(): WorkspaceDescriptor[] {
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
-    if (!wsReg) return [];
-    return wsReg.list().map((w) => ({
-      workspaceId: w.id,
-      name: w.title || w.id,
-      path: this.resolveWorkspacePath(w.defaultEnvironmentId)
-    }));
+    return this.readWorkspaceProjection().workspaces;
+  }
+
+  private reconcileAuthoritativeBindings(
+    wsReg: WorkspaceRegistryService,
+    activeWorkspaceIds: ReadonlySet<string>
+  ): void {
+    const protectedIds = new Set(activeWorkspaceIds);
+    for (const meta of this.store.listAllMetas()) {
+      const workspaceId = meta.workspaceId;
+      if (!workspaceId || meta.unboundAt !== null || activeWorkspaceIds.has(workspaceId)) continue;
+      let stillRegistered = false;
+      if (typeof wsReg.get === 'function') {
+        try {
+          stillRegistered = wsReg.get(workspaceId) !== undefined;
+        } catch {
+          stillRegistered = true;
+        }
+      }
+      if (stillRegistered) protectedIds.add(workspaceId);
+    }
+    this.store.syncSoftUnbinds(protectedIds);
   }
 
   public sweepIdleQuickQa(nowMs = Date.now(), broadcastOnChange = true): boolean {
+    if (this.disposed) return false;
     const idleMs = resolveQuickQaIdleDismissMs();
     let changed = false;
     for (const meta of this.store.listAllMetas()) {
@@ -890,6 +989,7 @@ export class RuntimeHub {
   }
 
   public async reconcileCommittedWorktreesAsync(force = true): Promise<number> {
+    if (this.disposed) return 0;
     const workspaces = this.listWorkspaces();
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
@@ -923,12 +1023,44 @@ export class RuntimeHub {
     return total;
   }
 
-  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
-    this.sweepIdleQuickQa(Date.now(), false);
-    const workspaces = this.listWorkspaces();
-    this.store.syncSoftUnbinds(new Set(workspaces.map((w) => w.workspaceId)));
+  private buildPmSessionHistory(meta: PmMeta): PmSessionHistoryOption[] {
+    const sessionIds: string[] = [];
+    const seen = new Set<string>();
+    for (const sessionId of [meta.pmSessionId, ...(meta.previousPmSessionIds ?? [])]) {
+      if (!sessionId || seen.has(sessionId)) continue;
+      seen.add(sessionId);
+      sessionIds.push(sessionId);
+    }
+    return sessionIds.map((sessionId) => {
+      const title = this.sessionTitles.get(sessionId);
+      const updatedAtMs = this.sessionUpdatedAt.get(sessionId);
+      return {
+        sessionId,
+        ...(title ? { title } : {}),
+        ...(updatedAtMs ? { updatedAt: new Date(updatedAtMs).toISOString() } : {}),
+        current: sessionId === meta.pmSessionId
+      };
+    });
+  }
 
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
+    const projection: WorkspaceProjection = this.disposed
+      ? { available: false, complete: false, registry: null, workspaces: [] }
+      : this.readWorkspaceProjection();
+    if ((!projection.available || !projection.complete) && this.lastSnapshot) {
+      const staleSnapshot: StudioSnapshot = { ...this.lastSnapshot, revision: this.revision };
+      this.lastSnapshot = staleSnapshot;
+      return staleSnapshot;
+    }
+    if (projection.available && projection.complete) {
+      this.sweepIdleQuickQa(Date.now(), false);
+      this.reconcileAuthoritativeBindings(
+        projection.registry!,
+        new Set(projection.workspaces.map((w) => w.workspaceId))
+      );
+    }
+    const workspaces = projection.workspaces;
+    const wsReg = projection.registry;
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     const agentsSvc = this.ctx.get<HostAgentsService>('agents');
     const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
@@ -998,6 +1130,7 @@ export class RuntimeHub {
         readyWorktrees: latestReadyWorktrees,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
+        pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
         pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null
@@ -1117,6 +1250,9 @@ export class RuntimeHub {
   }
 
   public notifyChanged(): StudioSnapshot {
+    if (this.disposed) {
+      return this.lastSnapshot ?? this.buildSnapshot();
+    }
     if (this.emitTimer) {
       clearTimeout(this.emitTimer);
       this.emitTimer = null;
@@ -1139,6 +1275,7 @@ export class RuntimeHub {
   }
 
   public scheduleBroadcast(): void {
+    if (this.disposed) return;
     if (this.activityEmitTimer) {
       clearTimeout(this.activityEmitTimer);
       this.activityEmitTimer = null;
@@ -1151,6 +1288,7 @@ export class RuntimeHub {
   }
 
   private scheduleActivityBroadcast(): void {
+    if (this.disposed) return;
     if (this.emitTimer || this.activityEmitTimer) return;
     const elapsed = Date.now() - this.lastBroadcastAt;
     const delayMs = elapsed >= 1500 ? 1500 : Math.max(1500 - elapsed, 120);
