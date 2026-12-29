@@ -934,7 +934,8 @@ export function apply(ctx: HostContext): void {
           title: { type: 'string' },
           target: { type: 'string', enum: ['memory.md', 'project.md', 'change_task'] },
           archiveId: { type: 'string' },
-          isolationMode: { type: 'string', enum: ['worktree', 'shared'] }
+          isolationMode: { type: 'string', enum: ['worktree', 'shared'] },
+          forwardAttachments: { type: 'boolean' }
         },
         required: ['action'],
         additionalProperties: false
@@ -999,6 +1000,7 @@ export function apply(ctx: HostContext): void {
           args['isolationMode'] === 'worktree' || args['isolationMode'] === 'shared'
             ? args['isolationMode']
             : undefined;
+        const forwardPmAttachments = args['forwardAttachments'] !== false;
         const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
         if (action === 'dispatch_desk') {
           const title = String(args['title'] ?? args['text'] ?? '开发任务').slice(0, 60);
@@ -1009,7 +1011,7 @@ export function apply(ctx: HostContext): void {
             title,
             promptText,
             getLatestWorkspaceTasks,
-            { isolationOverride }
+            { isolationOverride, forwardPmAttachments }
           );
           runtimeHub.notifyChanged();
           if (!dispatched.ok) {
@@ -1031,6 +1033,9 @@ export function apply(ctx: HostContext): void {
               })
             ) as Record<string, unknown>;
           }
+          const notices: string[] = [];
+          if (dispatched.modelWarning) notices.push(dispatched.modelWarning);
+          if (dispatched.forwardedAttachments?.warning) notices.push(dispatched.forwardedAttachments.warning);
           return JSON.parse(
             JSON.stringify({
               ok: true,
@@ -1044,9 +1049,11 @@ export function apply(ctx: HostContext): void {
               appliedModel: dispatched.appliedModel ?? null,
               modelSource: dispatched.modelSource ?? null,
               ...(dispatched.modelWarning ? { modelWarning: dispatched.modelWarning } : {}),
-              nextStep: dispatched.modelWarning
-                ? `工位已异步启动但触发了模型回退提示（${dispatched.modelWarning}）；请用 1~2 句告知用户派发结果与该模型回退提醒，禁止轮询 snapshot。`
-                : '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+              ...(dispatched.forwardedAttachments ? { forwardedAttachments: dispatched.forwardedAttachments } : {}),
+              nextStep:
+                notices.length > 0
+                  ? `工位已异步启动但触发以下提醒（${notices.join('；')}）；请用 1~2 句告知用户派发结果与提醒，禁止轮询 snapshot。`
+                  : '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
@@ -1064,7 +1071,7 @@ export function apply(ctx: HostContext): void {
             targetSessionId,
             promptText,
             getLatestWorkspaceTasks,
-            { title: taskTitle, isolationOverride }
+            { title: taskTitle, isolationOverride, forwardPmAttachments }
           );
           runtimeHub.notifyChanged();
           if (!followed.ok) {
@@ -1085,6 +1092,7 @@ export function apply(ctx: HostContext): void {
               })
             ) as Record<string, unknown>;
           }
+          const followupAttachmentWarning = followed.forwardedAttachments?.warning;
           return JSON.parse(
             JSON.stringify({
               ok: true,
@@ -1095,7 +1103,10 @@ export function apply(ctx: HostContext): void {
               usedWorktree: followed.usedWorktree,
               worktreeReused: Boolean(followed.worktreeReused),
               worktreeBranch: followed.worktreeBranch ?? null,
-              nextStep: '指令已异步追加至原工位，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+              ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
+              nextStep: followupAttachmentWarning
+                ? `指令已异步追加至原工位但触发附件提醒（${followupAttachmentWarning}）；请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
+                : '指令已异步追加至原工位，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
@@ -1105,7 +1116,9 @@ export function apply(ctx: HostContext): void {
             return { ok: false, error: 'text 不能为空' };
           }
           const qaTitle = String(args['title'] ?? question).trim().slice(0, 28) || '只读调研';
-          const research = await pmEngine.dispatchReadOnlyResearchSession(ws, archiveId, qaTitle, question);
+          const research = await pmEngine.dispatchReadOnlyResearchSession(ws, archiveId, qaTitle, question, {
+            forwardPmAttachments
+          });
           if (!research) {
             return { ok: false, error: 'sessionController 不可用，无法创建只读调研会话' };
           }
@@ -1114,6 +1127,7 @@ export function apply(ctx: HostContext): void {
             attachPmPromptToAgent(liveQaAgent.ctx, research.sessionId, archiveId, 'qa');
           }
           runtimeHub.notifyChanged();
+          const qaAttachmentWarning = research.forwardedAttachments?.warning;
           return {
             ok: true,
             async: true,
@@ -1121,7 +1135,10 @@ export function apply(ctx: HostContext): void {
             workspaceName: ws.name,
             title: research.title,
             sessionId: research.sessionId,
-            nextStep: '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；禁止轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
+            ...(research.forwardedAttachments ? { forwardedAttachments: research.forwardedAttachments } : {}),
+            nextStep: qaAttachmentWarning
+              ? `已新建独立只读调研会话并异步启动，但触发附件提醒（${qaAttachmentWarning}）；请用 1~2 句告知用户并结束本轮，禁止轮询 snapshot。`
+              : '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；禁止轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
           };
         }
         if (action === 'read_file') {

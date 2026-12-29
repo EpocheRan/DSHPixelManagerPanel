@@ -36,6 +36,50 @@ export interface HostSessionSummary {
   readonly origin?: string;
 }
 
+export type HostPromptContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | {
+      readonly type: 'image';
+      readonly mediaType: string;
+      readonly data: string;
+      readonly name?: string;
+    }
+  | { readonly type: 'file'; readonly receiptId: string };
+
+export interface HostImageAttachmentRef {
+  readonly attachmentId: string;
+  readonly mediaType: string;
+  readonly bytes?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly name?: string;
+}
+
+export interface HostFileAttachmentRef {
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly bytes?: number;
+}
+
+export interface HostAttachmentsService {
+  readImage?(
+    ref: HostImageAttachmentRef,
+    signal?: AbortSignal
+  ): Promise<{ readonly ref?: HostImageAttachmentRef; readonly data: Uint8Array }>;
+  readFileStream?(ref: HostFileAttachmentRef, signal?: AbortSignal): AsyncIterable<Uint8Array>;
+  imageHostPath?(ref: HostImageAttachmentRef): string | undefined;
+  fileHostPath?(ref: HostFileAttachmentRef): string | undefined;
+}
+
+export interface HostFileUploadsService {
+  uploadStream?(request: {
+    readonly sessionId: string;
+    readonly data: AsyncIterable<Uint8Array>;
+    readonly signal?: AbortSignal;
+    readonly name?: string;
+  }): Promise<{ readonly receiptId: string; readonly file?: HostFileAttachmentRef }>;
+}
+
 export interface HostSessionControllerService {
   list(
     request: Record<string, never>,
@@ -53,7 +97,7 @@ export interface HostSessionControllerService {
     request: {
       readonly requestId: string;
       readonly sessionId: string;
-      readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+      readonly content: readonly HostPromptContentPart[];
       readonly mode: 'queue' | 'steer';
     },
     signal: AbortSignal

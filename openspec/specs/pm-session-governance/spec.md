@@ -134,3 +134,18 @@ PM 后台引擎 SHALL 按 `75%` 预警、`80%` 决策、`90%` 硬熔断三档静
 #### Scenario: Worktree 任务标为已读后分支验收卡仍留在 PM 对话待用户决定合并
 - **WHEN** 某 Worktree 下的任务已完成且用户在底部任务抽屉点击「已读」收起小人
 - **THEN** 像素办公室中该工位恢复空闲，且 PM 对话流中的「分支验收卡」与输入框正上方的待合并轻提醒条保持可见，无需跳转或劫持其他插件的 `Git` 面板即可由用户独立决定「合并到 main」或「暂不合并」
+
+### Requirement: PM 本轮图片与文件附件自动透传至工位会话
+当 PM 通过 `pixel_pm_studio` 执行 `dispatch_desk`、`followup_desk` 或 `start_quick_qa` 时，Host SHALL 自动从 PM 当前未结束对话轮次中用户本人发送的 `user/message`（`source.kind === 'user'`）提取图片与文件附件并透传至目标会话：图片经 `attachments.readImage` 转为 prompt 图片块，文件经 `attachments.readFileStream` 与 `fileUploads.uploadStream` 暂存为目标会话回执后随提示词送达；系统 MUST NOT 泄漏历史已完成轮次的旧附件或非用户内部事件；若目标会话模型不支持图片输入或触发图片上限校验，Host MUST 自动剥离图片并保留文本与文件附件重试送达，返回明确降级提醒而不得中止派发。
+
+#### Scenario: PM 本轮附带图片与文件派发或续接工位时自动透传
+- **WHEN** 用户在 PM 对话中附带图片或文件发送需求，PM 调用 `dispatch_desk`、`followup_desk` 或 `start_quick_qa`
+- **THEN** Host 从 PM 本轮用户消息提取对应图片与文件附件，自动透传至目标工位或只读调研会话，并在工具结果中回传已透传的图片与文件数量
+
+#### Scenario: 仅透传当前轮次用户附件且不泄漏历史轮次旧附件
+- **WHEN** PM 上一已完成轮次曾附带图片，当前新轮次用户仅发送纯文本（或 PM 仅被系统自动回传唤醒），随后 PM 派发或续接任务
+- **THEN** Host 跳过 `time-context` 与自动回传等非用户事件且不跨过 `turn/end` 回溯历史轮次，目标会话仅收到纯文本而不被误塞旧附件
+
+#### Scenario: 目标模型不支持图片输入时安全降级为文本加文件
+- **WHEN** PM 本轮附带图片向工位派发任务，但目标工位模型不支持图片输入（`MODEL_DOES_NOT_SUPPORT_IMAGES`）或触发图片附件限制
+- **THEN** Host 自动剥离图片块并保留文本与已暂存文件附件重新送达目标会话，派发正常成功且不归档新会话，并在工具返回中附带明确的附件降级提醒

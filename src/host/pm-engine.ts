@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type {
   ChatMessage,
   OfficeTask,
@@ -8,6 +7,10 @@ import type {
 } from '../contracts/office-panel.schema.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
+import {
+  sendPromptWithPmAttachments,
+  type ForwardedAttachmentsSummary
+} from './attachment-forwarder.js';
 import type {
   HostAgentDefaultModelService,
   HostContext,
@@ -42,6 +45,7 @@ export type CodingDispatchResult =
       readonly appliedModel?: ResolvedModelSelection;
       readonly modelSource?: 'follow_pm' | 'custom' | 'fallback_pm';
       readonly modelWarning?: string;
+      readonly forwardedAttachments?: ForwardedAttachmentsSummary;
     }
   | {
       readonly ok: false;
@@ -230,7 +234,10 @@ export class PmEngine {
     title: string,
     promptText: string,
     activeTasks: ActiveTasksProvider,
-    options?: { readonly isolationOverride?: IsolationOverride }
+    options?: {
+      readonly isolationOverride?: IsolationOverride;
+      readonly forwardPmAttachments?: boolean;
+    }
   ): Promise<CodingDispatchResult> {
     return this.withWorkspaceLock(archiveId, async () => {
       const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
@@ -326,15 +333,18 @@ export class PmEngine {
         }
       }
 
+      let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
       try {
-        await sessionController.prompt(
+        forwardedAttachments = await sendPromptWithPmAttachments(
+          this.ctx,
+          sessionController,
+          created.sessionId,
+          promptText,
+          controller.signal,
           {
-            requestId: randomUUID(),
-            sessionId: created.sessionId,
-            content: [{ type: 'text', text: promptText }],
-            mode: 'queue'
-          },
-          controller.signal
+            pmSessionId: meta?.pmSessionId ?? null,
+            forwardAttachments: Boolean(options?.forwardPmAttachments)
+          }
         );
       } catch (err) {
         await this.archiveAbandonedSession(created.sessionId);
@@ -355,7 +365,8 @@ export class PmEngine {
         ...(worktreeReused !== undefined ? { worktreeReused } : {}),
         ...(appliedModel ? { appliedModel } : {}),
         modelSource,
-        ...(modelWarning ? { modelWarning } : {})
+        ...(modelWarning ? { modelWarning } : {}),
+        ...(forwardedAttachments ? { forwardedAttachments } : {})
       };
     });
   }
@@ -370,6 +381,7 @@ export class PmEngine {
       readonly title?: string;
       readonly isolationOverride?: IsolationOverride;
       readonly beforePrompt?: () => void;
+      readonly forwardPmAttachments?: boolean;
     }
   ): Promise<CodingDispatchResult> {
     return this.withWorkspaceLock(archiveId, async () => {
@@ -442,15 +454,18 @@ export class PmEngine {
 
       options?.beforePrompt?.();
 
+      let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
       try {
-        await sessionController.prompt(
+        forwardedAttachments = await sendPromptWithPmAttachments(
+          this.ctx,
+          sessionController,
+          targetSessionId,
+          promptText,
+          controller.signal,
           {
-            requestId: randomUUID(),
-            sessionId: targetSessionId,
-            content: [{ type: 'text', text: promptText }],
-            mode: 'queue'
-          },
-          controller.signal
+            pmSessionId: meta?.pmSessionId ?? null,
+            forwardAttachments: Boolean(options?.forwardPmAttachments)
+          }
         );
       } catch (err) {
         return {
@@ -467,7 +482,8 @@ export class PmEngine {
         sessionId: targetSessionId,
         usedWorktree,
         ...(worktreeBranch ? { worktreeBranch } : {}),
-        ...(usedWorktree ? { worktreeReused } : {})
+        ...(usedWorktree ? { worktreeReused } : {}),
+        ...(forwardedAttachments ? { forwardedAttachments } : {})
       };
     });
   }
@@ -476,11 +492,17 @@ export class PmEngine {
     ws: WorkspaceDescriptor,
     archiveId: string,
     title: string,
-    question: string
-  ): Promise<{ readonly sessionId: string; readonly title: string } | null> {
+    question: string,
+    options?: { readonly forwardPmAttachments?: boolean }
+  ): Promise<{
+    readonly sessionId: string;
+    readonly title: string;
+    readonly forwardedAttachments?: ForwardedAttachmentsSummary;
+  } | null> {
     const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
     if (!sessionController) return null;
 
+    const meta = this.store.getMetaByArchiveId(archiveId);
     const cleanTitle = (title.trim() || question.trim() || '只读调研').replace(/\s+/g, ' ').slice(0, 28);
     const controller = new AbortController();
     const created = await sessionController.create(
@@ -510,17 +532,23 @@ export class PmEngine {
       question
     ].join('\n');
 
-    await sessionController.prompt(
+    const forwardedAttachments = await sendPromptWithPmAttachments(
+      this.ctx,
+      sessionController,
+      created.sessionId,
+      researchPrompt,
+      controller.signal,
       {
-        requestId: randomUUID(),
-        sessionId: created.sessionId,
-        content: [{ type: 'text', text: researchPrompt }],
-        mode: 'queue'
-      },
-      controller.signal
+        pmSessionId: meta?.pmSessionId ?? null,
+        forwardAttachments: Boolean(options?.forwardPmAttachments)
+      }
     );
 
-    return { sessionId: created.sessionId, title: cleanTitle };
+    return {
+      sessionId: created.sessionId,
+      title: cleanTitle,
+      ...(forwardedAttachments ? { forwardedAttachments } : {})
+    };
   }
 
   public async handlePmMessage(
