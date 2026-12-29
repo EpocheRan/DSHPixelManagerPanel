@@ -548,6 +548,7 @@ export function apply(ctx: HostContext): void {
   ctx.effect(() => {
     const detachEvents = runtimeHub.attachHostEvents();
     const unsubscribeSse = runtimeHub.subscribe((snapshot) => {
+      if (sseClients.size === 0) return;
       const frame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
       for (const client of sseClients) {
         try {
@@ -613,8 +614,11 @@ export function apply(ctx: HostContext): void {
 
         try {
           if (method === 'GET' && subPath === '/snapshot') {
-            await runtimeHub.reconcileCommittedWorktreesAsync(true);
-            sendJson(res, 200, runtimeHub.buildSnapshot());
+            // Never block the panel's first snapshot on git worktree scans:
+            // reconcile runs in the background (TTL/inflight guarded) and
+            // broadcasts a fresh snapshot if it discovers committed branches.
+            runtimeHub.scheduleReconcileCommittedWorktrees();
+            sendJson(res, 200, runtimeHub.getSnapshot());
             return;
           }
 

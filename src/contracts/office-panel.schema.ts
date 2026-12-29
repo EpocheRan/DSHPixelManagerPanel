@@ -262,7 +262,7 @@ export const PmLeaderSchema = Type.Object({
   hair: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   skin: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
-  chat: Type.Array(ChatMessageSchema),
+  chat: Type.Optional(Type.Array(ChatMessageSchema)),
   timeline: Type.Optional(Type.Array(PmHistorySegmentSchema)),
   projectFile: Type.Optional(Type.String()),
   memoryFile: Type.Optional(Type.String()),

@@ -928,6 +928,41 @@ export const STUDIO_CSS = `
   color: var(--dsw-alias-label-secondary, #9a9a9a);
 }
 
+.pm-studio-native-pending-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  text-align: center;
+}
+
+.pm-studio-native-pending-title {
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary, rgba(255, 255, 255, 0.82));
+  line-height: 1.5;
+}
+
+.pm-studio-native-pending-meta {
+  font-size: 11.5px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-studio-native-pending-hint {
+  font-size: 11.5px;
+  line-height: 1.6;
+  opacity: 0.62;
+}
+
+.pm-studio-native-pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .pm-studio-merge-banner {
   padding: 8px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));

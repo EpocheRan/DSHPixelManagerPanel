@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import {
   StudioSnapshotSchema,
   type AvailableModelOption,
+  type ChatMessage,
   type OfficeTask,
+  type PmHistorySegment,
   type PmLeader,
   type StudioSnapshot,
   type TaskStatus
@@ -24,7 +26,6 @@ import type {
   HostSession,
   HostSessionControllerService,
   HostSessionEvent,
-  HostSessionQueryService,
   HostSessionSummary,
   HostSessionsService,
   HostWorktreesService,
@@ -160,6 +161,32 @@ const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; s
 ];
 
 const DEFAULT_QUICK_QA_IDLE_DISMISS_MS = 10 * 60 * 1000;
+/** Bounded tail window used only when a resumed session predates plugin attach. */
+const TITLE_TAIL_READ_EVENTS = 240;
+/** Longest message preview retained for the client's minimap fallback. */
+const SNAPSHOT_MESSAGE_PREVIEW_CHARS = 200;
+
+function previewMessage(message: ChatMessage): ChatMessage {
+  if (message.text.length <= SNAPSHOT_MESSAGE_PREVIEW_CHARS) return message;
+  return { ...message, text: message.text.slice(0, SNAPSHOT_MESSAGE_PREVIEW_CHARS) };
+}
+
+/**
+ * The PM panel renders the conversation through DSH's native chat; the client
+ * only uses `timeline` for minimap segment anchors and fallback previews. Send
+ * at most the first user message + latest message per segment (bounded) instead
+ * of duplicating the entire PM archive into every SSE snapshot.
+ */
+function projectTimelineForSnapshot(timeline: readonly PmHistorySegment[]): PmHistorySegment[] {
+  return timeline.map((segment) => {
+    const firstUser = segment.messages.find((message) => message.role === 'user');
+    const last = segment.messages[segment.messages.length - 1];
+    const picked: ChatMessage[] = [];
+    if (firstUser) picked.push(previewMessage(firstUser));
+    if (last && last !== firstUser) picked.push(previewMessage(last));
+    return { ...segment, messages: picked };
+  });
+}
 
 function resolveQuickQaIdleDismissMs(): number {
   const raw = process.env['PIXEL_PM_QA_IDLE_MS'];
@@ -197,6 +224,11 @@ export class RuntimeHub {
   private readonly currentTaskTitles = new Map<string, { readonly title: string; readonly userSeq: number }>();
   private readonly taskTitleAttemptedSeq = new Map<string, number>();
   private readonly taskTitleInflight = new Map<string, number>();
+  /** Latest human prompt observed directly on `session/event` (never requires a log read). */
+  private readonly lastHumanPrompt = new Map<string, { readonly text: string; readonly seq: number }>();
+  private readonly previousHumanPrompt = new Map<string, string>();
+  /** Sessions whose one bounded tail scan for a title prompt already ran. */
+  private readonly titleTailReadAttempted = new Set<string>();
   private readonly sessionUpdatedAt = new Map<string, number>();
   private readonly reportingSessions = new Set<string>();
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
@@ -207,6 +239,7 @@ export class RuntimeHub {
   private activityEmitTimer: ReturnType<typeof setTimeout> | null = null;
   private lastBroadcastAt = 0;
   private lastSnapshot: StudioSnapshot | null = null;
+  private snapshotDirty = true;
 
   constructor(
     private readonly ctx: HostContext,
@@ -263,9 +296,15 @@ export class RuntimeHub {
         return;
       }
       if (ev.type !== 'user/message') return;
-      if (extractTextFromUserEvent(ev)) {
-        void this.refreshCurrentTaskTitle(sess.id);
-      }
+      const text = extractTextFromUserEvent(ev);
+      if (!text) return;
+      // The event already carries the prompt text. Generate the title from it
+      // directly instead of re-reading the whole session log from a snapshot.
+      const userSeq = typeof ev.seq === 'number' ? ev.seq : 0;
+      const previous = this.lastHumanPrompt.get(sess.id)?.text;
+      this.lastHumanPrompt.set(sess.id, { text, seq: userSeq });
+      if (previous !== undefined) this.previousHumanPrompt.set(sess.id, previous);
+      void this.generateTaskTitleFromPrompt(sess.id, text, userSeq, previous);
     });
 
     on('api-session/added', (raw) => {
@@ -288,6 +327,9 @@ export class RuntimeHub {
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
+      this.lastHumanPrompt.delete(sid);
+      this.previousHumanPrompt.delete(sid);
+      this.titleTailReadAttempted.delete(sid);
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
     });
@@ -471,8 +513,6 @@ export class RuntimeHub {
 
   private async hydrateLiveSessions(): Promise<void> {
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
-    const sessionQuery = this.ctx.get<HostSessionQueryService>('sessionQuery');
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
 
     if (controller) {
       try {
@@ -499,25 +539,6 @@ export class RuntimeHub {
         }
       } catch {
         // Non-fatal during boot
-      }
-    }
-
-    if (sessionQuery && wsReg) {
-      try {
-        const allIds = wsReg.list().flatMap((w) => [...w.sessionIds]);
-        if (allIds.length > 0) {
-          const ac = new AbortController();
-          const snaps = await sessionQuery.readTitleSnapshots(allIds, ac.signal);
-          for (const snap of snaps) {
-            const sid = snap.sessionId ?? snap.header?.id;
-            const title = snap.title?.title;
-            if (sid && title) {
-              this.sessionTitles.set(sid, title);
-            }
-          }
-        }
-      } catch {
-        // Non-fatal
       }
     }
 
@@ -648,11 +669,28 @@ export class RuntimeHub {
     if (this.store.findMetaByPmSessionId(sessionId) || this.store.findMetaByQuickQaSessionId(sessionId)) {
       return;
     }
+    const known = this.lastHumanPrompt.get(sessionId);
+    if (known) {
+      await this.generateTaskTitleFromPrompt(
+        sessionId,
+        known.text,
+        known.seq,
+        this.previousHumanPrompt.get(sessionId)
+      );
+      return;
+    }
 
+    // Fallback for sessions resumed before this plugin attached. Read only a
+    // bounded tail instead of the entire (possibly multi-megabyte) event log,
+    // and never repeat that scan for the same session turn.
+    if (this.titleTailReadAttempted.has(sessionId) || this.taskTitleAttemptedSeq.has(sessionId)) return;
+    this.titleTailReadAttempted.add(sessionId);
     let events: readonly HostSessionEvent[] = [];
     try {
       if (typeof liveSession.readEvents === 'function') {
-        events = await liveSession.readEvents();
+        const seq = typeof liveSession.seq === 'number' ? liveSession.seq : undefined;
+        const fromSeq = seq === undefined ? undefined : Math.max(0, seq - TITLE_TAIL_READ_EVENTS);
+        events = await liveSession.readEvents(fromSeq, seq);
       } else if (typeof liveSession.snapshotEvents === 'function') {
         events = liveSession.snapshotEvents();
       }
@@ -662,25 +700,55 @@ export class RuntimeHub {
 
     const recent = extractRecentHumanPrompts(events);
     if (!recent) return;
+    this.lastHumanPrompt.set(sessionId, { text: recent.latestText, seq: recent.userSeq });
+    if (recent.previousText !== undefined) {
+      this.previousHumanPrompt.set(sessionId, recent.previousText);
+    }
+    await this.generateTaskTitleFromPrompt(
+      sessionId,
+      recent.latestText,
+      recent.userSeq,
+      recent.previousText
+    );
+  }
 
+  private async generateTaskTitleFromPrompt(
+    sessionId: string,
+    latestText: string,
+    userSeq: number,
+    previousText?: string
+  ): Promise<void> {
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const liveSession = sessionsSvc?.get(sessionId);
+    if (!liveSession) return;
+    if (
+      liveSession.header?.origin === 'side' ||
+      liveSession.header?.origin === 'subagent' ||
+      liveSession.header?.parentSession
+    ) {
+      return;
+    }
     const cached = this.currentTaskTitles.get(sessionId);
-    if (cached && cached.userSeq === recent.userSeq) return;
-    if (this.taskTitleAttemptedSeq.get(sessionId) === recent.userSeq) return;
-    if (this.taskTitleInflight.get(sessionId) === recent.userSeq) return;
+    if (cached && cached.userSeq === userSeq) return;
+    if (this.taskTitleAttemptedSeq.get(sessionId) === userSeq) return;
+    if (this.taskTitleInflight.get(sessionId) === userSeq) return;
+    if (this.store.findMetaByPmSessionId(sessionId) || this.store.findMetaByQuickQaSessionId(sessionId)) {
+      return;
+    }
 
     const llm = this.ctx.get<HostLlmService>('llm');
     if (!llm) return;
 
-    this.taskTitleAttemptedSeq.set(sessionId, recent.userSeq);
-    this.taskTitleInflight.set(sessionId, recent.userSeq);
+    this.taskTitleAttemptedSeq.set(sessionId, userSeq);
+    this.taskTitleInflight.set(sessionId, userSeq);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 12_000);
     try {
       const system = loadManagedPrompt('task-title');
-      const latestClipped = recent.latestText.slice(0, 600);
+      const latestClipped = latestText.slice(0, 600);
       const userInput =
-        recent.latestText.length < 24 && recent.previousText
-          ? `上一条上下文：${recent.previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
+        latestText.length < 24 && previousText
+          ? `上一条上下文：${previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
           : `当前最新任务输入：${latestClipped}`;
 
       let route: HostAuxiliaryRoute | undefined;
@@ -742,14 +810,14 @@ export class RuntimeHub {
 
       const generated = sanitizeTaskTitle(acc);
       if (generated) {
-        this.currentTaskTitles.set(sessionId, { title: generated, userSeq: recent.userSeq });
+        this.currentTaskTitles.set(sessionId, { title: generated, userSeq });
         this.scheduleBroadcast();
       }
     } catch {
       // Non-fatal: hover card gracefully keeps session title fallback
     } finally {
       clearTimeout(timer);
-      if (this.taskTitleInflight.get(sessionId) === recent.userSeq) {
+      if (this.taskTitleInflight.get(sessionId) === userSeq) {
         this.taskTitleInflight.delete(sessionId);
       }
     }
@@ -889,7 +957,7 @@ export class RuntimeHub {
     return changed;
   }
 
-  public async reconcileCommittedWorktreesAsync(force = true): Promise<number> {
+  public async reconcileCommittedWorktreesAsync(force = false): Promise<number> {
     const workspaces = this.listWorkspaces();
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
@@ -923,7 +991,19 @@ export class RuntimeHub {
     return total;
   }
 
-  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
+  /**
+   * Kick a non-blocking worktree reconciliation pass. TTL/inflight guards live
+   * in the orchestrator, so repeated panel loads do not spawn a git storm.
+   */
+  public scheduleReconcileCommittedWorktrees(): void {
+    void this.reconcileCommittedWorktreesAsync(false)
+      .then((count) => {
+        if (count > 0) this.scheduleBroadcast();
+      })
+      .catch(() => undefined);
+  }
+
+  public buildSnapshot(): StudioSnapshot {
     this.sweepIdleQuickQa(Date.now(), false);
     const workspaces = this.listWorkspaces();
     this.store.syncSoftUnbinds(new Set(workspaces.map((w) => w.workspaceId)));
@@ -940,32 +1020,10 @@ export class RuntimeHub {
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
       const wsEntity = wsReg?.get(ws.workspaceId);
-      const runningBranches = new Set<string>();
-      for (const sid of wsEntity?.sessionIds ?? []) {
-        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) continue;
-        const liveAgent = agentsSvc?.get(sid);
-        const isRunning = this.runningSessions.has(sid) || (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
-        if (!isRunning) continue;
-        const activeWt = this.worktreeOrchestrator.getCachedSessionWorktree(
-          sessionsSvc?.get(sid),
-          ws.path,
-          bundle.meta.archiveId
-        );
-        if (activeWt?.branch) runningBranches.add(activeWt.branch);
-      }
-      this.worktreeOrchestrator.scheduleReconcileCommittedPmWorktrees(
-        bundle.meta.archiveId,
-        ws.name,
-        ws.path,
-        { force: opts?.forceReconcile, excludeBranches: runningBranches },
-        () => this.scheduleBroadcast()
-      );
       const latestReadyWorktrees = bundle.meta.readyWorktrees;
 
       const pal = LEADER_PALETTES[hashIndex(ws.workspaceId, LEADER_PALETTES.length)] ?? LEADER_PALETTES[0]!;
       const pmId = `pm-${ws.workspaceId}`;
-      const flatChat = bundle.timeline.flatMap((seg) => seg.messages);
-
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
@@ -988,8 +1046,7 @@ export class RuntimeHub {
                     : (bundle.meta.quickQa.status ?? 'done')
             }
           : null,
-        chat: flatChat,
-        timeline: bundle.timeline,
+        timeline: projectTimelineForSnapshot(bundle.timeline),
         projectFile: bundle.projectMd,
         memoryFile: bundle.memoryMd,
         pendingNotes: bundle.meta.pendingNotes,
@@ -1066,9 +1123,6 @@ export class RuntimeHub {
 
         const shortId = sid.replace(/^session-/, '').slice(0, 8);
         const generatedTaskTitle = this.currentTaskTitles.get(sid)?.title;
-        if (!generatedTaskTitle && !this.taskTitleInflight.has(sid) && liveSession) {
-          void this.refreshCurrentTaskTitle(sid);
-        }
         const sessionTitle = this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
         const title = generatedTaskTitle ?? sessionTitle;
         const updatedTs = this.sessionUpdatedAt.get(sid);
@@ -1106,13 +1160,12 @@ export class RuntimeHub {
     );
 
     this.lastSnapshot = snapshot;
+    this.snapshotDirty = false;
     return snapshot;
   }
 
   public getSnapshot(): StudioSnapshot {
-    if (this.lastSnapshot && !this.emitTimer) {
-      return this.lastSnapshot;
-    }
+    if (this.lastSnapshot && !this.snapshotDirty) return this.lastSnapshot;
     return this.buildSnapshot();
   }
 
@@ -1139,6 +1192,7 @@ export class RuntimeHub {
   }
 
   public scheduleBroadcast(): void {
+    this.snapshotDirty = true;
     if (this.activityEmitTimer) {
       clearTimeout(this.activityEmitTimer);
       this.activityEmitTimer = null;
@@ -1151,6 +1205,7 @@ export class RuntimeHub {
   }
 
   private scheduleActivityBroadcast(): void {
+    this.snapshotDirty = true;
     if (this.emitTimer || this.activityEmitTimer) return;
     const elapsed = Date.now() - this.lastBroadcastAt;
     const delayMs = elapsed >= 1500 ? 1500 : Math.max(1500 - elapsed, 120);

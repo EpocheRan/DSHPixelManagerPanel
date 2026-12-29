@@ -15,6 +15,12 @@ import type {
   ReactElementLike,
   ReactRuntime
 } from '../types.js';
+import {
+  compactSessionListEqual,
+  compactSessionStatusEqual,
+  selectCompactSessionList,
+  selectCompactSessionStatus
+} from '../session-selectors.js';
 import { createPixelStudioCanvas } from './PixelStudioCanvas.js';
 import { createPmWorkbench } from './PmWorkbench.js';
 import { createTaskDrawer } from './TaskDrawer.js';
@@ -147,6 +153,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       (next: ActiveTarget | null | ((prev: ActiveTarget | null) => ActiveTarget | null)) => {
         setActiveTargetState((prev) => {
           const resolved = typeof next === 'function' ? next(prev) : next;
+          if (resolved === prev) return prev;
           cachedActiveTarget = resolved;
           try {
             if (typeof sessionStorage !== 'undefined') {
@@ -163,8 +170,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     );
 
     const wsSnap = props.useWorkspaces ? props.useWorkspaces((s) => s) : null;
-    const sessSnap = props.useSessions ? props.useSessions((s) => s) : null;
-    const statusSnap = props.useSessionStatus ? props.useSessionStatus((s) => s) : null;
+    const sessSnap = props.useSessions
+      ? props.useSessions(selectCompactSessionList, compactSessionListEqual)
+      : null;
+    const statusSnap = props.useSessionStatus
+      ? props.useSessionStatus(selectCompactSessionStatus, compactSessionStatusEqual)
+      : null;
 
     const ensuringPmRef = React.useRef<Set<string>>(new Set<string>());
     const ensuringQaRef = React.useRef<Set<string>>(new Set<string>());
@@ -172,8 +183,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const verifiedQaSessionRef = React.useRef<Map<string, string>>(new Map<string, string>());
     const [verifiedPmSessions, setVerifiedPmSessions] = React.useState<Record<string, string>>({});
     const [verifiedQaSessions, setVerifiedQaSessions] = React.useState<Record<string, string>>({});
+    const latestRevisionRef = React.useRef<number>(-1);
 
     const applySnapshot = React.useCallback((next: StudioSnapshot) => {
+      // GET/SSE/ensure responses travel over independent connections. Ignore a
+      // stale frame instead of rolling task/worktree state backwards.
+      if (typeof next.revision === 'number' && next.revision < latestRevisionRef.current) return;
+      if (typeof next.revision === 'number') latestRevisionRef.current = next.revision;
       cachedStudioSnapshot = next;
       setSnapshot(next);
       setActiveTarget((cur) => {
@@ -226,7 +242,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     React.useEffect(() => {
       if (!sessSnap || locallyReadIds.length === 0) return;
       const stillRead = locallyReadIds.filter((sid) => {
-        const st = statusSnap?.get(sid);
+        const st = statusSnap?.byId[sid];
         const sum = sessSnap.byId[sid];
         const isRunning = Boolean(st?.running ?? sum?.running);
         return !isRunning;
@@ -271,11 +287,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           if (!sum || sum.blank) continue;
           if (sum.origin === 'subagent' || sum.origin === 'side') continue;
 
-          const st = statusSnap?.get(sid);
-          const isError = Boolean(st?.completionFailed);
-          const isConfirm = Boolean(st?.pendingInteraction);
+          const st = statusSnap?.byId[sid];
+          const isError = Boolean(st?.failed);
+          const isConfirm = Boolean(st?.pending);
           const isRunning = Boolean(st?.running ?? sum.running);
-          const isDoneUnread = Boolean(st?.completionUnread) && !readSet.has(sid);
+          const isDoneUnread = Boolean(st?.unread) && !readSet.has(sid);
           const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
 
           if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isSelectedDesk) {
@@ -311,9 +327,6 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
             subagents: subagentsByParent.get(sid) ?? 0,
             logs: hostMatch?.logs ?? [],
             sessionId: sid,
-            updatedAt: sum.updatedAt
-              ? new Date(sum.updatedAt).toISOString()
-              : hostMatch?.updatedAt ?? new Date().toISOString(),
             worktree: hostMatch?.worktree
           });
         }

@@ -1,6 +1,7 @@
 import {
   createEmbeddedConversationComponent,
-  PIXEL_STUDIO_CONV_SLOT
+  PIXEL_STUDIO_CONV_SLOT,
+  releaseRetainedSessionReferences
 } from './components/NativeConversationHost.js';
 import { createSidebarEntryComponent, STUDIO_PANEL_ID } from './components/SidebarEntry.js';
 import { createStudioMainPanel } from './components/StudioMainPanel.js';
@@ -114,6 +115,7 @@ export function createClientPlugin(React: ReactRuntime) {
           disposeConv();
           disposeSidebar();
           disposeMain();
+          releaseRetainedSessionReferences();
           styleEl.remove();
         };
       }, 'dsh-pixel-manager-panel-client');

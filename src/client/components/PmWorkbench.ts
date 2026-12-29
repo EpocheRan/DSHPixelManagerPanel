@@ -291,6 +291,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           loadingText: '正在启动原生简单问答会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
+          onOpenNativeSession: props.onOpenNativeSession,
+          onRetryResolve: () => props.onRecoverQaSession(leader.id),
           onSessionMissing: () => props.onRecoverQaSession(leader.id)
         })
       );
@@ -404,7 +406,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           role: 'desk',
           loadingText: '正在载入工位原生会话...',
           SessionProvider: props.SessionProvider,
-          renderSlot: props.renderSlot
+          renderSlot: props.renderSlot,
+          onOpenNativeSession: props.onOpenNativeSession
         })
       );
     }
@@ -496,6 +499,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
+          onOpenNativeSession: props.onOpenNativeSession,
+          onRetryResolve: () => props.onRecoverPmSession(leader.id),
           onSessionMissing: () => props.onRecoverPmSession(leader.id)
         })
       );

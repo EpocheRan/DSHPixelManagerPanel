@@ -124,6 +124,8 @@ export interface HostSessionEvent {
 
 export interface HostSession {
   readonly id: string;
+  /** Next event sequence (the current log length), when exposed by the Host session. */
+  readonly seq?: number;
   readonly header?: {
     readonly id: string;
     readonly cwd?: string;
@@ -201,23 +203,6 @@ export interface HostSystemPromptService {
     readonly interpolate?: boolean;
     readonly complete?: boolean;
   }): () => void;
-}
-
-export interface HostSessionQueryService {
-  readTitleSnapshots(
-    sessionIds: readonly string[],
-    signal?: AbortSignal
-  ): Promise<
-    readonly {
-      readonly sessionId?: string;
-      readonly title?: { readonly title?: string } | null;
-      readonly header?: {
-        readonly id?: string;
-        readonly origin?: string;
-        readonly parentSession?: string;
-      };
-    }[]
-  >;
 }
 
 interface HostWorktreeSessionState {

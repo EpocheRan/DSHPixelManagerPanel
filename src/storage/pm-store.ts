@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,6 +114,11 @@ const GIT_ANCHOR_CACHE = new Map<
 >();
 const GIT_ANCHOR_REFRESH_INFLIGHT = new Set<string>();
 const GIT_ANCHOR_TTL_MS = 10 * 60 * 1000;
+/**
+ * Shared invalidation epoch so a write through another PmStore instance (or a
+ * fresh hot-reload instance) is seen by all cached readers immediately.
+ */
+let STORE_CACHE_EPOCH = 0;
 
 function runGitAnchorAsync(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
@@ -183,25 +188,13 @@ function readGitAnchor(
     scheduleGitAnchorRefresh(cwd, cacheKey);
     return seededFallback;
   }
-  const runGit = (args: string[]): string | null => {
-    try {
-      const out = execFileSync('git', args, {
-        cwd,
-        encoding: 'utf8',
-        timeout: 1500,
-        stdio: ['ignore', 'pipe', 'ignore']
-      }).trim();
-      return out || null;
-    } catch {
-      return null;
-    }
-  };
-  const gitRemoteUrl = runGit(['config', '--get', 'remote.origin.url']);
-  const rootRaw = runGit(['rev-list', '--max-parents=0', 'HEAD']);
-  const repoRootCommit = rootRaw ? rootRaw.split(/\r?\n/)[0]?.trim() ?? null : null;
-  const value = { gitRemoteUrl, repoRootCommit };
-  GIT_ANCHOR_CACHE.set(cacheKey, { at: Date.now(), value });
-  return value;
+  // Never block the Host event loop on git for anchor discovery. Return an
+  // empty seed now and let the async refresh publish the real anchors for the
+  // next snapshot (ensureProjectArchive re-checks and persists them).
+  const empty = { gitRemoteUrl: null, repoRootCommit: null };
+  GIT_ANCHOR_CACHE.set(cacheKey, { at: Date.now(), value: empty });
+  scheduleGitAnchorRefresh(cwd, cacheKey);
+  return empty;
 }
 
 function normalizePathKey(p: string): string {
@@ -277,6 +270,13 @@ export class PmStore {
   public readonly rootDir: string;
   public readonly projectsDir: string;
   private readonly globalPrefsFile: string;
+  private metaCache: PmMeta[] | null = null;
+  private globalPrefsCache: PmPreferences | null = null;
+  private readonly timelineCache = new Map<string, PmHistorySegment[]>();
+  private readonly managedFileCache = new Map<string, string>();
+  private readonly prefOverrideCache = new Map<string, PmPreferenceOverrides>();
+  private readonly repoSourcesCache = new Map<string, RepoSourceRef[]>();
+  private cacheEpoch = -1;
 
   constructor(dshHome?: string) {
     const resolvedHome = dshHome ?? process.env['DSH_HOME'] ?? path.join(os.homedir(), '.dsh');
@@ -286,9 +286,36 @@ export class PmStore {
     fs.mkdirSync(this.projectsDir, { recursive: true });
   }
 
+  /**
+   * Drop every read cache after a store mutation. All reads below are derived
+   * from files this class owns, so a shared revision counter is enough: any
+   * write through `saveMeta` / managed-file / preferences / timeline APIs
+   * invalidates the next snapshot instead of polling mtimes on every build,
+   * including writes made through another PmStore instance.
+   */
+  private ensureCacheFresh(): void {
+    if (this.cacheEpoch === STORE_CACHE_EPOCH) return;
+    this.cacheEpoch = STORE_CACHE_EPOCH;
+    this.metaCache = null;
+    this.globalPrefsCache = null;
+    this.timelineCache.clear();
+    this.managedFileCache.clear();
+    this.prefOverrideCache.clear();
+    this.repoSourcesCache.clear();
+  }
+
+  private invalidateReadCaches(): void {
+    STORE_CACHE_EPOCH += 1;
+    this.ensureCacheFresh();
+  }
+
   public getGlobalPreferences(): PmPreferences {
+    this.ensureCacheFresh();
+    if (this.globalPrefsCache) return this.globalPrefsCache;
     if (!fs.existsSync(this.globalPrefsFile)) {
-      return { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
+      const fallback = { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
+      this.globalPrefsCache = fallback;
+      return fallback;
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.globalPrefsFile, 'utf8')) as unknown;
@@ -296,13 +323,17 @@ export class PmStore {
         ? { ...(parsed as Record<string, unknown>) }
         : {};
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
-      return assertValidContract(
+      const validated = assertValidContract(
         PmPreferencesSchema,
         { ...DEFAULT_GLOBAL_PREFERENCES, ...raw, taskModel: migratedTaskModel },
         'GlobalPreferences'
       );
+      this.globalPrefsCache = validated;
+      return validated;
     } catch {
-      return { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
+      const fallback = { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
+      this.globalPrefsCache = fallback;
+      return fallback;
     }
   }
 
@@ -310,10 +341,13 @@ export class PmStore {
     const validated = assertValidContract(PmPreferencesSchema, prefs, 'GlobalPreferences');
     fs.mkdirSync(this.rootDir, { recursive: true });
     fs.writeFileSync(this.globalPrefsFile, JSON.stringify(validated, null, 2), 'utf8');
+    this.invalidateReadCaches();
     return validated;
   }
 
   public listAllMetas(): PmMeta[] {
+    this.ensureCacheFresh();
+    if (this.metaCache) return this.metaCache;
     if (!fs.existsSync(this.projectsDir)) return [];
     const dirs = fs.readdirSync(this.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
     const metas: PmMeta[] = [];
@@ -327,6 +361,7 @@ export class PmStore {
         // Ignore corrupted directory rather than crashing host
       }
     }
+    this.metaCache = metas;
     return metas;
   }
 
@@ -335,6 +370,10 @@ export class PmStore {
   }
 
   public getMetaByArchiveId(archiveId: string): PmMeta | null {
+    this.ensureCacheFresh();
+    if (this.metaCache) {
+      return this.metaCache.find((meta) => meta.archiveId === archiveId) ?? null;
+    }
     const metaPath = path.join(this.findArchiveDir(archiveId), 'meta.json');
     if (!fs.existsSync(metaPath)) return null;
     try {
@@ -353,6 +392,7 @@ export class PmStore {
     const dir = this.findArchiveDir(validated.archiveId);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(validated, null, 2), 'utf8');
+    this.invalidateReadCaches();
     return validated;
   }
 
@@ -535,9 +575,18 @@ export class PmStore {
   }
 
   public readManagedFile(archiveId: string, fileName: 'project.md' | 'memory.md'): string {
+    this.ensureCacheFresh();
+    const cacheKey = `${archiveId}\u0000${fileName}`;
+    const cached = this.managedFileCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const filePath = path.join(this.findArchiveDir(archiveId), fileName);
-    if (!fs.existsSync(filePath)) return '';
-    return fs.readFileSync(filePath, 'utf8');
+    if (!fs.existsSync(filePath)) {
+      this.managedFileCache.set(cacheKey, '');
+      return '';
+    }
+    const content = fs.readFileSync(filePath, 'utf8');
+    this.managedFileCache.set(cacheKey, content);
+    return content;
   }
 
   public writeManagedFile(archiveId: string, fileName: 'project.md' | 'memory.md', content: string): string {
@@ -570,20 +619,35 @@ export class PmStore {
   }
 
   public readPrefOverrides(archiveId: string): PmPreferenceOverrides {
+    this.ensureCacheFresh();
+    const cached = this.prefOverrideCache.get(archiveId);
+    if (cached) return cached;
     const prefPath = path.join(this.findArchiveDir(archiveId), 'preferences.json');
-    if (!fs.existsSync(prefPath)) return {};
+    if (!fs.existsSync(prefPath)) {
+      const empty: PmPreferenceOverrides = {};
+      this.prefOverrideCache.set(archiveId, empty);
+      return empty;
+    }
     try {
       const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const empty: PmPreferenceOverrides = {};
+        this.prefOverrideCache.set(archiveId, empty);
+        return empty;
+      }
       const raw = { ...(parsed as Record<string, unknown>) };
       if ('taskModel' in raw) {
         const sanitized = sanitizeTaskModelPreference(raw['taskModel']);
         if (sanitized) raw['taskModel'] = sanitized;
         else delete raw['taskModel'];
       }
-      return assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
+      const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
+      this.prefOverrideCache.set(archiveId, validated);
+      return validated;
     } catch {
-      return {};
+      const empty: PmPreferenceOverrides = {};
+      this.prefOverrideCache.set(archiveId, empty);
+      return empty;
     }
   }
 
@@ -592,6 +656,7 @@ export class PmStore {
     const dir = this.findArchiveDir(archiveId);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'preferences.json'), JSON.stringify(validated, null, 2), 'utf8');
+    this.invalidateReadCaches();
     return validated;
   }
 
@@ -602,6 +667,15 @@ export class PmStore {
   }
 
   public scanRepoSources(workspacePath: string, meta: PmMeta): RepoSourceRef[] {
+    this.ensureCacheFresh();
+    const cacheKey = [
+      workspacePath,
+      meta.archiveId,
+      meta.customRepoSources.join('\u0000'),
+      meta.excludedRepoSources.join('\u0000')
+    ].join('\u0001');
+    const cached = this.repoSourcesCache.get(cacheKey);
+    if (cached) return cached;
     const refs: RepoSourceRef[] = [];
     const excluded = new Set(meta.excludedRepoSources);
 
@@ -633,6 +707,7 @@ export class PmStore {
       });
     }
 
+    this.repoSourcesCache.set(cacheKey, refs);
     return refs;
   }
 
@@ -876,6 +951,9 @@ export class PmStore {
   }
 
   public readTimeline(archiveId: string, workspaceName: string): PmHistorySegment[] {
+    this.ensureCacheFresh();
+    const cached = this.timelineCache.get(archiveId);
+    if (cached) return cached;
     const histDir = path.join(this.findArchiveDir(archiveId), 'history');
     const indexFile = path.join(histDir, 'segments.json');
     if (!fs.existsSync(indexFile)) {
@@ -895,6 +973,7 @@ export class PmStore {
         ]
       };
       this.writeTimeline(archiveId, [initial]);
+      this.timelineCache.set(archiveId, [initial]);
       return [initial];
     }
     try {
@@ -906,7 +985,10 @@ export class PmStore {
         const parsed = JSON.parse(fs.readFileSync(segPath, 'utf8')) as unknown;
         segments.push(assertValidContract(PmHistorySegmentSchema, parsed, `PmHistorySegment(${segId})`));
       }
-      if (segments.length > 0) return segments;
+      if (segments.length > 0) {
+        this.timelineCache.set(archiveId, segments);
+        return segments;
+      }
     } catch {
       // Fallback to fresh segment below
     }
@@ -919,6 +1001,7 @@ export class PmStore {
       messages: []
     };
     this.writeTimeline(archiveId, [fallback]);
+    this.timelineCache.set(archiveId, [fallback]);
     return [fallback];
   }
 
@@ -932,6 +1015,7 @@ export class PmStore {
       fs.writeFileSync(path.join(histDir, `${validated.id}.json`), JSON.stringify(validated, null, 2), 'utf8');
     }
     fs.writeFileSync(path.join(histDir, 'segments.json'), JSON.stringify(ids, null, 2), 'utf8');
+    this.invalidateReadCaches();
   }
 
   public appendPmMessage(

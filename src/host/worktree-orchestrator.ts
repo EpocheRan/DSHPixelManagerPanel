@@ -1352,20 +1352,6 @@ export class WorktreeOrchestrator {
     return task;
   }
 
-  public scheduleReconcileCommittedPmWorktrees(
-    archiveId: string,
-    workspaceName: string,
-    repoRoot: string,
-    opts?: { readonly force?: boolean; readonly excludeBranches?: ReadonlySet<string> },
-    onUpdated?: () => void
-  ): void {
-    void this.reconcileCommittedPmWorktreesAsync(archiveId, workspaceName, repoRoot, opts)
-      .then((count) => {
-        if (count > 0) onUpdated?.();
-      })
-      .catch(() => undefined);
-  }
-
   public mergeApprovedBranch(
     archiveId: string,
     workspaceName: string,

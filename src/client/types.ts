@@ -36,6 +36,10 @@ export interface ReactRuntime {
   useRef<T>(initial: T): ReactRefObject<T>;
   useMemo<T>(factory: () => T, deps?: readonly unknown[]): T;
   useCallback<T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]): T;
+  memo?<P extends object>(
+    component: (props: P) => ReactNodeLike,
+    areEqual?: (previous: P, next: P) => boolean
+  ): (props: P) => ReactNodeLike;
 }
 
 export interface ClientLayoutService {
@@ -118,7 +122,7 @@ interface ClientSessionSummary {
   readonly updatedAt: number;
 }
 
-interface ClientSessionListState {
+export interface ClientSessionListState {
   readonly ids: readonly string[];
   readonly byId: Readonly<Record<string, ClientSessionSummary>>;
   readonly phase: 'pending' | 'ready';
@@ -131,13 +135,22 @@ interface ClientSessionStatusEntry {
   readonly completionFailed: boolean;
 }
 
-type ClientSessionStatusSnapshot = ReadonlyMap<string, ClientSessionStatusEntry>;
+export type ClientSessionStatusSnapshot = ReadonlyMap<string, ClientSessionStatusEntry>;
 
 interface SlotStandardProps {
   readonly usePanelInfo?: <T>(selector: (info: { readonly activePanelId: string | null }) => T) => T;
-  readonly useWorkspaces?: <T>(selector: (snap: ClientWorkspaceSnapshot) => T) => T;
-  readonly useSessions?: <T>(selector: (snap: ClientSessionListState) => T) => T;
-  readonly useSessionStatus?: <T>(selector: (snap: ClientSessionStatusSnapshot) => T) => T;
+  readonly useWorkspaces?: <T>(
+    selector: (snap: ClientWorkspaceSnapshot) => T,
+    isEqual?: (a: T, b: T) => boolean
+  ) => T;
+  readonly useSessions?: <T>(
+    selector: (snap: ClientSessionListState) => T,
+    isEqual?: (a: T, b: T) => boolean
+  ) => T;
+  readonly useSessionStatus?: <T>(
+    selector: (snap: ClientSessionStatusSnapshot) => T,
+    isEqual?: (a: T, b: T) => boolean
+  ) => T;
   readonly useTheme?: <T = unknown>(selector?: (snap: unknown) => T) => T;
 }
 
