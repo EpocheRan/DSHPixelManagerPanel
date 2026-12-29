@@ -214,6 +214,39 @@ interface HostLlmStreamChunk {
   readonly content?: string;
 }
 
+export interface HostAuxiliaryRoute {
+  readonly provider: string;
+  readonly model: string;
+}
+
+interface HostAuxiliarySelection {
+  readonly route: HostAuxiliaryRoute;
+  readonly requestedEffort?: string;
+  readonly configure?: (controls: Record<string, unknown>, info: unknown) => Record<string, unknown>;
+}
+
+export interface HostAuxiliarySlot {
+  resolve(
+    primary?: HostAuxiliaryRoute | (() => Promise<HostAuxiliaryRoute | undefined>),
+    signal?: AbortSignal
+  ): Promise<HostAuxiliarySelection>;
+}
+
+export interface HostAuxiliaryModelService {
+  readonly constructor?: {
+    bindSlot?(
+      ctx: HostContext,
+      task: {
+        readonly id: string;
+        readonly defaultModel: 'auxiliary' | 'primary';
+        readonly defaultEffort: 'lowest' | 'inherit';
+        readonly label: Readonly<Record<string, string>>;
+      },
+      page?: 'bundle' | 'builtin'
+    ): HostAuxiliarySlot;
+  };
+}
+
 export interface HostLlmService {
   listProviders?(): readonly { readonly id: string; readonly name: string }[];
   listModels?(provider: string): Promise<readonly { readonly id: string; readonly name: string }[]>;
@@ -228,6 +261,14 @@ export interface HostLlmService {
       readonly efforts: readonly { readonly id: string; readonly name?: string }[];
       readonly defaultEffort?: string;
     };
+  }>;
+  prepareCall?(
+    request: { readonly provider: string; readonly model: string; readonly maxTokens?: number },
+    signal?: AbortSignal,
+    configure?: (controls: Record<string, unknown>, info: unknown) => Record<string, unknown>
+  ): Promise<{
+    readonly config: Record<string, unknown>;
+    stream(options: Record<string, unknown>): AsyncIterable<HostLlmStreamChunk>;
   }>;
   stream(options: {
     readonly provider: string;

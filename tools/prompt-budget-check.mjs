@@ -16,6 +16,13 @@ const BUDGETS = [
     maxChars: 850,
     maxLines: 35,
     anchors: ['quick_qa', 'coding_desk', 'JSON']
+  },
+  {
+    id: 'task-title',
+    file: 'prompts/system/task-title.md',
+    maxChars: 400,
+    maxLines: 20,
+    anchors: ['当前任务名称', '纯文本']
   }
 ];
 const FORBIDDEN = ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位'];

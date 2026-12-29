@@ -229,11 +229,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           const cleanTitle = (sum.displayTitle || sum.title || '').trim();
           const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
           const hostMatch = hostTaskById.get(sid);
+          const taskTitle = hostMatch?.taskTitle?.trim();
 
           liveTasks.push({
             id: sid,
             pmId: leader.id,
-            title: cleanTitle || fallbackTitle,
+            title: taskTitle || cleanTitle || fallbackTitle,
+            ...(taskTitle ? { taskTitle } : {}),
             status,
             progress: isError
               ? '执行出错，待重试或排障'

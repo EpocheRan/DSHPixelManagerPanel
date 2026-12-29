@@ -68,3 +68,19 @@ tests:
           return missing.length === 0
             ? true
             : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };
+
+  - description: "工位当前任务命名提示词防膨胀与纯文本契约检查"
+    vars:
+      promptId: task-title
+      promptFile: prompts/system/task-title.md
+      maxChars: 400
+      maxLines: 20
+    assert:
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const anchors = ['当前任务名称', '纯文本'];
+          const missing = anchors.filter((a) => !data.content.includes(a));
+          return missing.length === 0
+            ? true
+            : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };

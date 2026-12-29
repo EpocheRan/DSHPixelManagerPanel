@@ -7,11 +7,18 @@ import {
   type TaskStatus
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
+import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
 import type {
+  HostAgentDefaultModelService,
+  HostAuxiliaryModelService,
+  HostAuxiliaryRoute,
+  HostAuxiliarySlot,
   HostContext,
+  HostLlmService,
   HostProfileContextService,
+  HostSession,
   HostSessionControllerService,
   HostSessionEvent,
   HostSessionQueryService,
@@ -50,6 +57,73 @@ function extractTextFromAssistantEvent(ev: HostSessionEvent): string {
     }
   }
   return parts.join('\n').trim();
+}
+
+function extractTextFromUserEvent(ev: HostSessionEvent): string {
+  const data = ev.data;
+  if (!data || typeof data !== 'object') return '';
+  const source = data['source'] as { readonly kind?: unknown } | undefined;
+  if (source?.kind !== undefined && source.kind !== 'user') return '';
+  const msg = data['message'] as { readonly content?: unknown } | undefined;
+  const content = msg?.content ?? data['content'];
+  let raw = '';
+  if (typeof content === 'string') {
+    raw = content;
+  } else if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      const rec = part as { readonly type?: unknown; readonly text?: unknown };
+      if (rec.type === 'text' && typeof rec.text === 'string') {
+        parts.push(rec.text);
+      }
+    }
+    raw = parts.join('\n');
+  }
+  const stripped = raw
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+    .replace(/\[image attached:[\s\S]*?\]/gi, '')
+    .trim();
+  if (!stripped || stripped.startsWith('[系统自动回传')) return '';
+  return stripped;
+}
+
+function extractRecentHumanPrompts(events: readonly HostSessionEvent[]): {
+  readonly latestText: string;
+  readonly previousText?: string;
+  readonly userSeq: number;
+} | null {
+  const found: { text: string; seq: number }[] = [];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev || ev.type !== 'user/message') continue;
+    const text = extractTextFromUserEvent(ev);
+    if (!text) continue;
+    found.push({ text, seq: typeof ev.seq === 'number' ? ev.seq : i });
+    if (found.length >= 2) break;
+  }
+  const latest = found[0];
+  if (!latest) return null;
+  return {
+    latestText: latest.text,
+    previousText: found[1]?.text,
+    userSeq: latest.seq
+  };
+}
+
+function sanitizeTaskTitle(raw: string): string {
+  const firstLine = raw
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? '';
+  const cleaned = firstLine
+    .replace(/^[-*•\d.)、\s]+/u, '')
+    .replace(/^(?:当前任务名称|任务名称|标题|Task Title|Title)\s*[:：]\s*/iu, '')
+    .replace(/^[*_`"“”'‘’《》【】\[\]]+|[*_`"“”'‘’《》【】\[\]]+$/gu, '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length <= 24 ? cleaned : `${cleaned.slice(0, 23)}…`;
 }
 
 function extractLatestAssistantTurnOutput(events: readonly HostSessionEvent[]): {
@@ -116,8 +190,12 @@ export class RuntimeHub {
   private readonly completedSessions = new Set<string>();
   private readonly subagentCounts = new Map<string, number>();
   private readonly sessionTitles = new Map<string, string>();
+  private readonly currentTaskTitles = new Map<string, { readonly title: string; readonly userSeq: number }>();
+  private readonly taskTitleAttemptedSeq = new Map<string, number>();
+  private readonly taskTitleInflight = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
   private readonly reportingSessions = new Set<string>();
+  private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
   private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSnapshot: StudioSnapshot | null = null;
@@ -136,6 +214,25 @@ export class RuntimeHub {
   public attachHostEvents(): () => void {
     const disposers: (() => void)[] = [];
 
+    try {
+      const auxSvc = this.ctx.get<HostAuxiliaryModelService>('auxiliaryModel');
+      const bindSlot = auxSvc?.constructor?.bindSlot;
+      if (typeof bindSlot === 'function') {
+        this.auxTaskTitleSlot = bindSlot(
+          this.ctx,
+          {
+            id: 'pixel-pm-task-title',
+            defaultModel: 'auxiliary',
+            defaultEffort: 'lowest',
+            label: { en: 'Studio current task title', zh: '工作室当前任务名' }
+          },
+          'builtin'
+        );
+      }
+    } catch {
+      this.auxTaskTitleSlot = null;
+    }
+
     const on = (event: string, fn: (...args: unknown[]) => void): void => {
       try {
         disposers.push(this.ctx.on(event, fn));
@@ -143,6 +240,16 @@ export class RuntimeHub {
         // Optional event not registered in this profile
       }
     };
+
+    on('session/event', (rawSession, rawEvent) => {
+      const sess = rawSession as HostSession | undefined;
+      const ev = rawEvent as HostSessionEvent | undefined;
+      if (!sess?.id || !ev || ev.type !== 'user/message') return;
+      if (sess.header?.origin === 'side' || sess.header?.origin === 'subagent') return;
+      if (extractTextFromUserEvent(ev)) {
+        void this.refreshCurrentTaskTitle(sess.id);
+      }
+    });
 
     on('api-session/added', (raw) => {
       const summary = raw as HostSessionSummary | undefined;
@@ -161,6 +268,9 @@ export class RuntimeHub {
       this.errorSessions.delete(sid);
       this.completedSessions.delete(sid);
       this.subagentCounts.delete(sid);
+      this.currentTaskTitles.delete(sid);
+      this.taskTitleAttemptedSeq.delete(sid);
+      this.taskTitleInflight.delete(sid);
       this.scheduleBroadcast();
     });
 
@@ -172,6 +282,7 @@ export class RuntimeHub {
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
         this.clearReadFlagForSession(sid);
+        void this.refreshCurrentTaskTitle(sid);
       } else {
         this.runningSessions.delete(sid);
         if (wasRunning && !this.errorSessions.has(sid)) {
@@ -373,6 +484,162 @@ export class RuntimeHub {
       title,
       prefs
     );
+  }
+
+  private async resolveAuxiliaryFallbackRoute(): Promise<HostAuxiliaryRoute | undefined> {
+    const isBridge = (provider?: string) => Boolean(provider && /antigravity|agy/i.test(provider));
+    const defaults = this.ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
+    if (defaults?.provider && defaults?.model && !isBridge(defaults.provider)) {
+      return { provider: defaults.provider, model: defaults.model };
+    }
+    const llm = this.ctx.get<HostLlmService>('llm');
+    if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
+      try {
+        const providers = llm.listProviders().filter((p) => !isBridge(p.id));
+        providers.sort((a, b) => {
+          const rank = (id: string) => (id === 'deepseek-official' ? 0 : id.includes('deepseek') ? 1 : 2);
+          return rank(a.id) - rank(b.id);
+        });
+        for (const p of providers) {
+          const models = await llm.listModels(p.id).catch(() => []);
+          if (!models || models.length === 0) continue;
+          const preferred =
+            models.find((m) => /flash|chat/i.test(m.id)) ??
+            models.find((m) => !/reasoner|r1/i.test(m.id)) ??
+            models[0];
+          if (preferred) {
+            return { provider: p.id, model: preferred.id };
+          }
+        }
+      } catch {
+        // ignore discovery error
+      }
+    }
+    if (defaults?.provider && defaults?.model) {
+      return { provider: defaults.provider, model: defaults.model };
+    }
+    return undefined;
+  }
+
+  private async refreshCurrentTaskTitle(sessionId: string): Promise<void> {
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const liveSession = sessionsSvc?.get(sessionId);
+    if (!liveSession) return;
+    if (
+      liveSession.header?.origin === 'side' ||
+      liveSession.header?.origin === 'subagent' ||
+      liveSession.header?.parentSession
+    ) {
+      return;
+    }
+    if (this.store.findMetaByPmSessionId(sessionId) || this.store.findMetaByQuickQaSessionId(sessionId)) {
+      return;
+    }
+
+    let events: readonly HostSessionEvent[] = [];
+    try {
+      if (typeof liveSession.readEvents === 'function') {
+        events = await liveSession.readEvents();
+      } else if (typeof liveSession.snapshotEvents === 'function') {
+        events = liveSession.snapshotEvents();
+      }
+    } catch {
+      return;
+    }
+
+    const recent = extractRecentHumanPrompts(events);
+    if (!recent) return;
+
+    const cached = this.currentTaskTitles.get(sessionId);
+    if (cached && cached.userSeq === recent.userSeq) return;
+    if (this.taskTitleAttemptedSeq.get(sessionId) === recent.userSeq) return;
+    if (this.taskTitleInflight.get(sessionId) === recent.userSeq) return;
+
+    const llm = this.ctx.get<HostLlmService>('llm');
+    if (!llm) return;
+
+    this.taskTitleAttemptedSeq.set(sessionId, recent.userSeq);
+    this.taskTitleInflight.set(sessionId, recent.userSeq);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12_000);
+    try {
+      const system = loadManagedPrompt('task-title');
+      const latestClipped = recent.latestText.slice(0, 600);
+      const userInput =
+        recent.latestText.length < 24 && recent.previousText
+          ? `上一条上下文：${recent.previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
+          : `当前最新任务输入：${latestClipped}`;
+
+      let route: HostAuxiliaryRoute | undefined;
+      let configure: ((controls: Record<string, unknown>, info: unknown) => Record<string, unknown>) | undefined;
+      if (this.auxTaskTitleSlot) {
+        try {
+          const selection = await this.auxTaskTitleSlot.resolve(
+            () => this.resolveAuxiliaryFallbackRoute(),
+            ac.signal
+          );
+          route = selection.route;
+          configure = selection.configure;
+        } catch {
+          route = await this.resolveAuxiliaryFallbackRoute();
+        }
+      } else {
+        route = await this.resolveAuxiliaryFallbackRoute();
+      }
+      if (!route) return;
+
+      let acc = '';
+      if (typeof llm.prepareCall === 'function') {
+        const prepared = await llm.prepareCall(
+          { provider: route.provider, model: route.model, maxTokens: 48 },
+          ac.signal,
+          configure
+        );
+        const stream = prepared.stream({
+          ...prepared.config,
+          system,
+          messages: [{ role: 'user', content: [{ type: 'text', text: userInput }] }],
+          sessionId,
+          signal: ac.signal
+        });
+        for await (const chunk of stream) {
+          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+            acc += chunk.text;
+          } else if (!chunk.type) {
+            acc += chunk.text ?? chunk.delta ?? chunk.content ?? '';
+          }
+        }
+      } else if (typeof llm.stream === 'function') {
+        const stream = llm.stream({
+          provider: route.provider,
+          model: route.model,
+          system,
+          messages: [{ role: 'user', content: [{ type: 'text', text: userInput }] }],
+          maxTokens: 48,
+          signal: ac.signal
+        });
+        for await (const chunk of stream) {
+          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+            acc += chunk.text;
+          } else if (!chunk.type) {
+            acc += chunk.text ?? chunk.delta ?? chunk.content ?? '';
+          }
+        }
+      }
+
+      const generated = sanitizeTaskTitle(acc);
+      if (generated) {
+        this.currentTaskTitles.set(sessionId, { title: generated, userSeq: recent.userSeq });
+        this.scheduleBroadcast();
+      }
+    } catch {
+      // Non-fatal: hover card gracefully keeps session title fallback
+    } finally {
+      clearTimeout(timer);
+      if (this.taskTitleInflight.get(sessionId) === recent.userSeq) {
+        this.taskTitleInflight.delete(sessionId);
+      }
+    }
   }
 
   private async notifyDispatchedWorkerSettled(sessionId: string, errorMsg?: string): Promise<void> {
@@ -605,7 +872,12 @@ export class RuntimeHub {
         const enrichedWt = wt ? { ...wt, waitingMerge: hasPendingMerge } : undefined;
 
         const shortId = sid.replace(/^session-/, '').slice(0, 8);
-        const title = this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
+        const generatedTaskTitle = this.currentTaskTitles.get(sid)?.title;
+        if (!generatedTaskTitle && !this.taskTitleInflight.has(sid) && liveSession) {
+          void this.refreshCurrentTaskTitle(sid);
+        }
+        const sessionTitle = this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
+        const title = generatedTaskTitle ?? sessionTitle;
         const updatedTs = this.sessionUpdatedAt.get(sid);
 
         tasks.push({
@@ -615,6 +887,7 @@ export class RuntimeHub {
           status,
           subagents: this.subagentCounts.get(sid) ?? 0,
           title: title.slice(0, 120),
+          ...(generatedTaskTitle ? { taskTitle: generatedTaskTitle } : {}),
           progress,
           updatedAt: updatedTs ? new Date(updatedTs).toISOString() : undefined,
           errorMsg: isError ? this.errorSessions.get(sid) : undefined,

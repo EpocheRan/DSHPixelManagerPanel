@@ -22,6 +22,14 @@ const RAW_PROMPT_REGISTRY: readonly PromptBudgetEntry[] = [
     maxLines: 35,
     requiredAnchors: ['quick_qa', 'coding_desk', 'JSON'],
     forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
+  },
+  {
+    id: 'task-title',
+    file: 'prompts/system/task-title.md',
+    maxChars: 400,
+    maxLines: 20,
+    requiredAnchors: ['当前任务名称', '纯文本'],
+    forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
   }
 ];
 

@@ -92,6 +92,20 @@ async function startMockDshHost() {
   const liveAgentCtxs = new Map();
   const sessionEventLogs = new Map();
   const promptCalls = [];
+  const auxSlotCalls = [];
+  class MockAuxiliaryModel {
+    static bindSlot(_ctx, task) {
+      return {
+        resolve: async () => {
+          auxSlotCalls.push(task);
+          return {
+            route: { provider: 'deepseek-official', model: 'deepseek-flash' },
+            configure: (controls) => ({ ...controls, reasoningEffort: 'low' })
+          };
+        }
+      };
+    }
+  }
   let registeredStudioTool = null;
   let prefixHandler = null;
   let nextAgentSeq = 1;
@@ -116,6 +130,7 @@ async function startMockDshHost() {
 
   const services = {
     profileContext: { dshHome: tmpDshHome, dshVersion: '0.4.0-rc.1' },
+    auxiliaryModel: new MockAuxiliaryModel(),
     agentDefaultModel: {
       currentSelection: () => ({ provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'high' })
     },
@@ -134,6 +149,13 @@ async function startMockDshHost() {
         reasoning: {
           efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }],
           defaultEffort: 'max'
+        }
+      }),
+      prepareCall: async (req) => ({
+        config: { provider: req.provider, model: req.model, maxTokens: req.maxTokens },
+        stream: async function* () {
+          yield { type: 'reasoning-delta', index: 0, text: 'internal reasoning should be ignored' };
+          yield { type: 'text-delta', index: 1, text: '重构工位悬停标题' };
         }
       })
     },
@@ -347,6 +369,7 @@ async function startMockDshHost() {
     liveSessions,
     sessionEventLogs,
     promptCalls,
+    auxSlotCalls,
     emitEvent: (event, ...args) => {
       for (const fn of listeners.get(event) ?? []) fn(...args);
     },
@@ -1285,7 +1308,31 @@ try {
     if (prevIdleMs === undefined) delete process.env['PIXEL_PM_QA_IDLE_MS'];
     else process.env['PIXEL_PM_QA_IDLE_MS'] = prevIdleMs;
   }
-  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + fresh-qa + auto-feedback + qa-idle-dismiss assertions passed! (total ${result.loadMs}ms)`);
+  // 8. Regression: current task title is generated via DSH auxiliaryModel (ignoring reasoning-delta) rather than showing stale session title
+  const deskSid = dispatchResult.sessionId;
+  const userEv = {
+    type: 'user/message',
+    seq: 12,
+    data: {
+      source: { kind: 'user' },
+      message: { role: 'user', content: [{ type: 'text', text: '把悬停卡片里的会话名改成当前任务名，用辅助模型生成' }] }
+    }
+  };
+  host.sessionEventLogs.set(deskSid, [userEv]);
+  host.emitEvent('api-session/status', deskSid, true);
+  host.emitEvent('session/event', { id: deskSid, header: { id: deskSid } }, userEv);
+  await new Promise((r) => setTimeout(r, 80));
+  const afterTitleSnap = await (await fetch(`${host.baseUrl}/api/pixel-office-pm/snapshot`)).json();
+  const titledTask = afterTitleSnap.tasks.find((t) => (t.sessionId ?? t.id) === deskSid);
+  assert(
+    host.auxSlotCalls.some((t) => t.id === 'pixel-pm-task-title' && t.defaultModel === 'auxiliary' && t.defaultEffort === 'lowest'),
+    `Must resolve DSH auxiliaryModel slot for task title! got: ${JSON.stringify(host.auxSlotCalls)}`
+  );
+  assert(
+    titledTask && titledTask.taskTitle === '重构工位悬停标题' && titledTask.title === '重构工位悬停标题',
+    `Task must display auxiliary-model generated current task title instead of stale session title! got: ${JSON.stringify(titledTask)}`
+  );
+  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + fresh-qa + auto-feedback + qa-idle-dismiss + aux-task-title assertions passed! (total ${result.loadMs}ms)`);
 } finally {
   host.close();
 }

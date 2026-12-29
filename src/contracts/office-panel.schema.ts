@@ -69,6 +69,7 @@ export const OfficeTaskSchema = Type.Object({
   status: TaskStatusSchema,
   subagents: Type.Integer({ minimum: 0, maximum: 32 }),
   title: Type.String({ minLength: 1, maxLength: 120 }),
+  taskTitle: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
   progress: Type.String({ minLength: 1 }),
   updatedAt: Type.Optional(Type.String({ minLength: 1 })),
   question: Type.Optional(Type.String({ minLength: 1 })),
