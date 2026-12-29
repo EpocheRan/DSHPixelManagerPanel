@@ -59,6 +59,10 @@ export interface HostSessionControllerService {
     signal: AbortSignal
   ): Promise<unknown>;
   rename(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>;
+  resolveAgent?(sessionId: string): Promise<
+    | { readonly agent: HostAgent }
+    | { readonly error: { readonly message?: string; readonly code?: string } }
+  >;
 }
 
 export interface HostSessionEvent {
@@ -153,6 +157,7 @@ export interface HostSessionQueryService {
 }
 
 interface HostWorktreeSessionState {
+  readonly editable?: boolean;
   readonly created?: {
     readonly path: string;
     readonly branch: string;
@@ -170,6 +175,23 @@ interface HostWorktreeSessionState {
   } | null;
 }
 
+export interface HostSessionProjectionsService {
+  getProjections?(
+    session: HostSession,
+    keys: readonly string[]
+  ):
+    | {
+        readonly values?: Record<string, unknown>;
+      }
+    | {
+        readonly error: unknown;
+      };
+}
+
+export interface HostWorkingDirectoryService {
+  get?(session: HostSession): string | undefined;
+}
+
 export interface HostWorktreesService {
   sessionState(session: HostSession): HostWorktreeSessionState | undefined;
   request(session: HostSession, from: string | null, name: string | null, signal: AbortSignal): Promise<void>;
@@ -177,7 +199,12 @@ export interface HostWorktreesService {
     agent: HostAgent,
     request?: { readonly name?: string; readonly from?: string },
     signal?: AbortSignal
-  ): Promise<{ readonly path: string; readonly branch: string; readonly repositoryRoot: string }>;
+  ): Promise<{
+    readonly path: string;
+    readonly branch: string;
+    readonly baseCommit?: string;
+    readonly repositoryRoot: string;
+  }>;
   enter(
     agent: HostAgent,
     request: { readonly name: string },

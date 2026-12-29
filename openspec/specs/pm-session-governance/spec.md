@@ -18,11 +18,31 @@ PM SHALL 将开发任务落地为工作区一级会话（而非嵌套在 PM 下�
 - **THEN** PM 生成结构化交接摘要创建新工作区一级会话承接后续执行，并将旧会话标记为只读归档以供随时回溯
 
 ### Requirement: 并行需求 Worktree 隔离与三级自治合并权限
-当同一工作区并行推进多个存在文件修改冲突风险的需求时，PM SHALL 创建独立 Git Worktree 及分支绑定至对应工作区会话；高风险写主分支操作（如合并回主分支或销毁含未提交改动的 Worktree）MUST 上浮至任务抽屉「待确认」状态由用户拍板，禁止静默强行合并。
+同一工作区并行推进编码任务时，系统 SHALL 统一判定「存在其他在岗工位」（计入除目标自身外所有可见的 `running`、`confirm`、`done` 待查阅及 `error` 工位），并在新建工位（`dispatch_desk`）与续接工位（`followup_desk`）保持一致隔离保证：策略为 `worktree` 时 MUST 先绑定独立 Git Worktree 再发编码指令（已有则复用）；策略为 `shared` 时 MUST 不误建 Worktree；策略为 `ask` 且未显式确认时 MUST 阻断待确认；所有需隔离路径 MUST 严格 fail-closed，申请失败绝不降级主工作区并返回明确原因与可操作建议；高风险写主分支操作 MUST 上浮由用户拍板，禁止静默强行合并。
 
 #### Scenario: 多需求并行自动创建 Worktree 并在合并前请求拍板
 - **WHEN** 用户向同一 PM 同时下达 3 个可能修改共享模块的并行需求
 - **THEN** PM 自动为并行会话分配独立 Git Worktree 执行开发，在任务完成后将合并请求上浮至「待确认」待用户批准后再合并与清理 Worktree
+
+#### Scenario: 存在 done 待查阅工位时新派任务强制隔离
+- **WHEN** 某工作区隔离策略为 `worktree`，存在已完成但仍处于「待你查阅」（`done`）状态的工位，PM 执行 `dispatch_desk`
+- **THEN** 系统判定存在其他在岗工位，先为新会话创建独立 Git Worktree 后再发送编码指令，绝不直接在主工作区启动
+
+#### Scenario: 存在其他在岗工位时 followup 无 Worktree 会话先补建隔离
+- **WHEN** 某工作区隔离策略为 `worktree` 且存在其他在岗工位，PM 对无 Worktree 的已有会话执行 `followup_desk`
+- **THEN** 系统在追加编码指令前先为目标会话创建并绑定独立 Worktree，成功后再发提示；目标已有 Worktree 则直接复用
+
+#### Scenario: Worktree 创建失败时 fail-closed 禁止降级主工作区
+- **WHEN** 需要 Worktree 隔离但底层创建失败（如仓库无初始提交、非 Git 仓库或服务不可用）
+- **THEN** 系统 fail-closed 阻断派发或续接，绝不向主工作区发送编码指令，清理未使用的临时空白会话，并返回明确原因与可操作建议
+
+#### Scenario: 隔离策略为 shared 时不误建 Worktree
+- **WHEN** 某工作区隔离策略为 `shared` 且存在其他在岗工位，PM 执行 `dispatch_desk` 或 `followup_desk`
+- **THEN** 系统保留用户显式共享语义，不触发 Worktree 创建而直接在主工作区执行
+
+#### Scenario: 隔离策略为 ask 且未确认时阻断等待用户拍板
+- **WHEN** 某工作区隔离策略为 `ask` 且存在其他在岗工位，PM 未传入本次显式隔离模式即派发或续接任务
+- **THEN** 系统阻断派发并返回 `needsConfirmation`，不静默落入主工作区亦不静默强建 Worktree，直至用户明确选择 `worktree` 或 `shared`
 
 ### Requirement: PM 自身会话隐身自治与无缝连续历史流
 用户与 PM 的对话会话 MUST NOT 出现在 DSH 原生左侧边栏的普通开发会话树中；PM 底层 SHALL 按时间间隔与上下文水位静默轮换会话以控制成本，但表层 MUST 对用户呈现为一条可无限向上滚动的连续历史对话流（禁止要求用户通过下拉框手动切换或新建 PM 会话）；每次后台切段 MUST 在流内插入低调可展开摘要的衔接分割线，历史定位 SHALL 采用 DSH 同款右侧悬浮微缩条（一杠一杠，悬停展开节点列表、点击平滑滚动定位）而不占用顶部垂直空间；PM 自身会话 SHALL 专职管理态对话，需读取源码但不改文件的只读调研问答 SHALL 每次创建独立的新工作区只读会话（并挂载最新会话于桌旁站立小人），且所有由 PM 派发的只读调研与工位编码会话在完成后 MUST 自动将最终结论回流至 PM 会话。

@@ -91,6 +91,7 @@ async function startMockDshHost() {
   const registeredAgentOptions = new Map();
   const liveAgentCtxs = new Map();
   const sessionEventLogs = new Map();
+  const sessionWorktreeState = new Map();
   const promptCalls = [];
   const auxSlotCalls = [];
   class MockAuxiliaryModel {
@@ -213,7 +214,24 @@ async function startMockDshHost() {
         promptCalls.push(req);
         return { accepted: true };
       },
-      rename: async () => ({ ok: true })
+      rename: async () => ({ ok: true }),
+      resolveAgent: async (sessionId) =>
+        liveSessions.has(sessionId)
+          ? { agent: { id: sessionId, ctx: liveAgentCtxs.get(sessionId) } }
+          : { error: `Unknown session ${sessionId}` }
+    },
+    worktrees: {
+      sessionState: (session) => sessionWorktreeState.get(session.id) ?? { editable: true, created: null, request: null },
+      create: async (agent, options = {}) => {
+        const branch = options.name || `pm/e2e-${agent.id}`;
+        const wtPath = path.join(tmpDshHome, 'worktrees', branch.replace(/[^a-zA-Z0-9_-]+/g, '_'));
+        fs.mkdirSync(wtPath, { recursive: true });
+        const created = { path: wtPath, branch, baseCommit: 'e2e-head', repositoryRoot: wsDirA };
+        sessionWorktreeState.set(agent.id, { editable: false, created, request: null });
+        const cur = liveSessions.get(agent.id);
+        if (cur) cur.cwd = wtPath;
+        return created;
+      }
     },
     sessionQuery: {
       readTitleSnapshots: async (ids) =>
@@ -1174,8 +1192,14 @@ try {
     text: '把底部抽屉当前工作区短名显示缩短'
   });
   assert(
-    dispatchResult && dispatchResult.ok === true && dispatchResult.async === true && dispatchResult.sessionId,
-    `dispatch_desk failed: ${JSON.stringify(dispatchResult)}`
+    dispatchResult &&
+      dispatchResult.ok === true &&
+      dispatchResult.async === true &&
+      dispatchResult.sessionId &&
+      dispatchResult.usedWorktree === true &&
+      typeof dispatchResult.worktreeBranch === 'string' &&
+      dispatchResult.worktreeBranch.startsWith('pm/'),
+    `dispatch_desk under parallel running desk must isolate in worktree: ${JSON.stringify(dispatchResult)}`
   );
 
   // 4. Regression: if DSH auto-resumes a persisted PM session without our disposer (e.g. post-reload race),

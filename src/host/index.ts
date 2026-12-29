@@ -19,7 +19,7 @@ import type {
   HostToolsService,
   HostWebServerService
 } from './dsh-types.js';
-import { PmEngine } from './pm-engine.js';
+import { type CodingDispatchResult, type IsolationOverride, PmEngine } from './pm-engine.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
 
@@ -661,12 +661,17 @@ export function apply(ctx: HostContext): void {
 
           if (method === 'POST' && subPath === '/quick-qa/promote') {
             const body = await readJsonBody(req);
-            const { ws, archiveId, tasks } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
-            const promoted = await pmEngine.promoteQuickQaToDesk(ws, archiveId, tasks, (sid) => {
-              agentPromptDisposers.get(sid)?.();
-              agentPromptDisposers.delete(sid);
-            });
-            store.setQuickQaSessionId(archiveId, null);
+            const pmId = String(body['pmId'] ?? '');
+            const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+            const promoted = await pmEngine.promoteQuickQaToDesk(
+              ws,
+              archiveId,
+              () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId),
+              (sid) => {
+                agentPromptDisposers.get(sid)?.();
+                agentPromptDisposers.delete(sid);
+              }
+            );
             sendJson(res, 200, { ok: true, promoted, snapshot: runtimeHub.notifyChanged() });
             return;
           }
@@ -861,7 +866,8 @@ export function apply(ctx: HostContext): void {
           text: { type: 'string' },
           title: { type: 'string' },
           target: { type: 'string', enum: ['memory.md', 'project.md', 'change_task'] },
-          archiveId: { type: 'string' }
+          archiveId: { type: 'string' },
+          isolationMode: { type: 'string', enum: ['worktree', 'shared'] }
         },
         required: ['action'],
         additionalProperties: false
@@ -922,59 +928,104 @@ export function apply(ctx: HostContext): void {
           return JSON.parse(JSON.stringify(full)) as Record<string, unknown>;
         }
         const { ws, archiveId, tasks } = findWorkspaceAndLeader(pmId);
+        const isolationOverride: IsolationOverride | undefined =
+          args['isolationMode'] === 'worktree' || args['isolationMode'] === 'shared'
+            ? args['isolationMode']
+            : undefined;
+        const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
         if (action === 'dispatch_desk') {
           const title = String(args['title'] ?? args['text'] ?? '开发任务').slice(0, 60);
           const promptText = String(args['text'] ?? title);
-          const dispatched = await pmEngine.dispatchCodingSession(ws, archiveId, title, promptText, tasks);
+          const dispatched: CodingDispatchResult = await pmEngine.dispatchCodingSession(
+            ws,
+            archiveId,
+            title,
+            promptText,
+            getLatestWorkspaceTasks,
+            { isolationOverride }
+          );
           runtimeHub.notifyChanged();
+          if (!dispatched.ok) {
+            return JSON.parse(
+              JSON.stringify({
+                ok: false,
+                async: false,
+                action: 'dispatch_desk',
+                workspaceName: ws.name,
+                title,
+                sessionId: null,
+                code: dispatched.code,
+                error: dispatched.error,
+                hint: dispatched.hint,
+                needsConfirmation: Boolean(dispatched.needsConfirmation),
+                nextStep: dispatched.needsConfirmation
+                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未启动主工作区任务；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                  : '并行 Worktree 隔离申请失败，已按安全策略中止派发且未在主工作区启动任务；请直接将 error 与 hint 如实告知用户，不要假装工位已启动。'
+              })
+            ) as Record<string, unknown>;
+          }
           return JSON.parse(
             JSON.stringify({
-              ok: Boolean(dispatched),
+              ok: true,
               async: true,
               action: 'dispatch_desk',
               workspaceName: ws.name,
               title,
-              sessionId: dispatched?.sessionId ?? null,
+              sessionId: dispatched.sessionId,
+              usedWorktree: dispatched.usedWorktree,
+              worktreeBranch: dispatched.worktreeBranch ?? null,
               nextStep: '工位已异步启动，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
         if (action === 'followup_desk') {
-          const targetSessionId = String(args['sessionId'] ?? '');
+          const targetSessionId = String(args['sessionId'] ?? '').trim();
           const promptText = String(args['text'] ?? '').trim();
           if (!targetSessionId || !promptText) {
-            return { ok: false, error: 'sessionId 和 text 不能为空' };
+            return { ok: false, async: false, error: 'sessionId 和 text 不能为空' };
           }
-          const controller = ctx.get<HostSessionControllerService>('sessionController');
-          if (!controller) {
-            return { ok: false, error: 'sessionController 不可用' };
-          }
-          const ac = new AbortController();
-          await controller.prompt(
-            {
-              requestId: randomUUID(),
-              sessionId: targetSessionId,
-              content: [{ type: 'text', text: promptText }],
-              mode: 'queue'
-            },
-            ac.signal
-          );
           const matchedTask = tasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
-          store.trackDispatchedSession(
+          const taskTitle = matchedTask?.title ?? String(args['title'] ?? promptText.slice(0, 28));
+          const followed: CodingDispatchResult = await pmEngine.followupCodingSession(
+            ws,
             archiveId,
             targetSessionId,
-            'desk',
-            matchedTask?.title ?? String(args['title'] ?? promptText.slice(0, 28))
+            promptText,
+            getLatestWorkspaceTasks,
+            { title: taskTitle, isolationOverride }
           );
           runtimeHub.notifyChanged();
-          return {
-            ok: true,
-            async: true,
-            action: 'followup_desk',
-            workspaceName: ws.name,
-            sessionId: targetSessionId,
-            nextStep: '指令已异步追加至原工位，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
-          };
+          if (!followed.ok) {
+            return JSON.parse(
+              JSON.stringify({
+                ok: false,
+                async: false,
+                action: 'followup_desk',
+                workspaceName: ws.name,
+                sessionId: targetSessionId,
+                code: followed.code,
+                error: followed.error,
+                hint: followed.hint,
+                needsConfirmation: Boolean(followed.needsConfirmation),
+                nextStep: followed.needsConfirmation
+                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未向主工作区追加指令；请先向用户确认补建独立 Worktree（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                  : '并行 Worktree 隔离补建失败，已按安全策略中止续接且未向主工作区追加指令；请直接将 error 与 hint 如实告知用户，不要假装指令已派发。'
+              })
+            ) as Record<string, unknown>;
+          }
+          return JSON.parse(
+            JSON.stringify({
+              ok: true,
+              async: true,
+              action: 'followup_desk',
+              workspaceName: ws.name,
+              sessionId: targetSessionId,
+              usedWorktree: followed.usedWorktree,
+              worktreeReused: Boolean(followed.worktreeReused),
+              worktreeBranch: followed.worktreeBranch ?? null,
+              nextStep: '指令已异步追加至原工位，完成后系统会自动将结果回传给你；禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+            })
+          ) as Record<string, unknown>;
         }
         if (action === 'start_quick_qa') {
           const question = String(args['text'] ?? args['title'] ?? '').trim();

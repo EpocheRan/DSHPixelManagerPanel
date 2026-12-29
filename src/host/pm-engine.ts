@@ -3,7 +3,8 @@ import type {
   ChatMessage,
   OfficeTask,
   PendingNoteTarget,
-  PmLeader
+  PmLeader,
+  PmMeta
 } from '../contracts/office-panel.schema.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
@@ -12,14 +13,74 @@ import type {
   HostContext,
   HostLlmService,
   HostSessionControllerService,
-  HostSessionsService
+  HostSessionsService,
+  WorkspaceRegistryService
 } from './dsh-types.js';
-import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
+import type { WorktreeIsolationResult, WorktreeOrchestrator } from './worktree-orchestrator.js';
 
 export interface RouteDecision {
   readonly route: 'quick_qa' | 'coding_desk';
   readonly reason: string;
   readonly suggestedTitle: string;
+}
+
+export type IsolationOverride = 'worktree' | 'shared';
+
+export type CodingDispatchResult =
+  | {
+      readonly ok: true;
+      readonly sessionId: string;
+      readonly usedWorktree: boolean;
+      readonly worktreeBranch?: string;
+      readonly worktreeReused?: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly error: string;
+      readonly hint: string;
+      readonly needsConfirmation?: boolean;
+    };
+
+type ActiveTasksProvider = readonly OfficeTask[] | (() => readonly OfficeTask[]);
+
+const OCCUPIED_DESK_STATUSES = new Set<OfficeTask['status']>(['running', 'confirm', 'done', 'error']);
+const INFLIGHT_DISPATCH_WINDOW_MS = 10 * 60_000;
+
+function resolveActiveTasks(source: ActiveTasksProvider): readonly OfficeTask[] {
+  return typeof source === 'function' ? source() : source;
+}
+
+function collectOtherOccupiedDeskIds(
+  activeTasks: readonly OfficeTask[],
+  meta: PmMeta | null,
+  wsSessionIds: readonly string[] | undefined,
+  excludeSessionId?: string
+): readonly string[] {
+  const occupied = new Set<string>();
+  for (const task of activeTasks) {
+    if (!OCCUPIED_DESK_STATUSES.has(task.status)) continue;
+    const sid = task.sessionId ?? task.id;
+    if (!sid || sid === excludeSessionId) continue;
+    occupied.add(sid);
+  }
+
+  // Also cover freshly dispatched coding desks during the brief window before DSH emits api-session/status
+  if (meta?.dispatchedSessions) {
+    const readSet = new Set(meta.readCompletedSessionIds);
+    const liveWsSet = wsSessionIds ? new Set(wsSessionIds) : null;
+    const now = Date.now();
+    for (const [sid, rec] of Object.entries(meta.dispatchedSessions)) {
+      if (rec.kind !== 'desk' || !rec.awaitingReport) continue;
+      if (sid === excludeSessionId || readSet.has(sid)) continue;
+      if (liveWsSet && !liveWsSet.has(sid)) continue;
+      const ts = Date.parse(rec.dispatchedAt);
+      if (Number.isFinite(ts) && now - ts > INFLIGHT_DISPATCH_WINDOW_MS) continue;
+      occupied.add(sid);
+    }
+  }
+
+  return [...occupied];
 }
 
 const CODING_INTENT_RE =
@@ -58,11 +119,36 @@ function extractChunkText(chunk: { readonly text?: string; readonly delta?: stri
 }
 
 export class PmEngine {
+  private readonly workspaceDispatchChains = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly ctx: HostContext,
     private readonly store: PmStore,
     private readonly worktreeOrchestrator: WorktreeOrchestrator
   ) {}
+
+  private async withWorkspaceLock<T>(archiveId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.workspaceDispatchChains.get(archiveId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next.then(
+      () => undefined,
+      () => undefined
+    );
+    this.workspaceDispatchChains.set(archiveId, tail);
+    void tail.then(() => {
+      if (this.workspaceDispatchChains.get(archiveId) === tail) {
+        this.workspaceDispatchChains.delete(archiveId);
+      }
+    });
+    return next;
+  }
+
+  private async archiveAbandonedSession(sessionId: string): Promise<void> {
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    if (wsReg && typeof wsReg.archiveSession === 'function') {
+      await wsReg.archiveSession(sessionId, { stopActivity: true }).catch(() => undefined);
+    }
+  }
 
   private async runLlmSingleTurn(
     system: string,
@@ -134,50 +220,218 @@ export class PmEngine {
     archiveId: string,
     title: string,
     promptText: string,
-    activeTasks: readonly OfficeTask[]
-  ): Promise<{ readonly sessionId: string; readonly usedWorktree: boolean } | null> {
-    const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
-    if (!sessionController) return null;
+    activeTasks: ActiveTasksProvider,
+    options?: { readonly isolationOverride?: IsolationOverride }
+  ): Promise<CodingDispatchResult> {
+    return this.withWorkspaceLock(archiveId, async () => {
+      const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
+      if (!sessionController) {
+        return {
+          ok: false,
+          code: 'SESSION_CONTROLLER_UNAVAILABLE',
+          error: 'DSH sessionController 服务不可用，无法创建工位会话',
+          hint: '请稍后重试或重新加载插件。'
+        };
+      }
 
-    const controller = new AbortController();
-    const created = await sessionController.create(
-      ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
-    );
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const effectivePolicy = options?.isolationOverride ?? prefs.isolation;
+      const resolvedTasks = resolveActiveTasks(activeTasks);
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
+      const otherOccupied = collectOtherOccupiedDeskIds(resolvedTasks, meta, wsEntity?.sessionIds);
 
-    await sessionController
-      .rename({
-        sessionId: created.sessionId,
-        title: title.slice(0, 60)
-      })
-      .catch(() => undefined);
+      if (otherOccupied.length > 0 && effectivePolicy === 'ask') {
+        return {
+          ok: false,
+          code: 'ISOLATION_CONFIRMATION_REQUIRED',
+          error: `当前工作区已有 ${otherOccupied.length} 个在岗或待查阅工位，且并行隔离策略为「询问（ask）」，已中止在主工作区启动新任务。`,
+          hint: '请向用户确认：使用独立 Git Worktree 隔离（重新派发并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
+          needsConfirmation: true
+        };
+      }
 
-    let usedWorktree = false;
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
-    const hasParallelActive = activeTasks.some((t) => t.status === 'running' || t.status === 'confirm');
-    if (prefs.isolation === 'worktree' && hasParallelActive) {
-      const sessions = this.ctx.get<HostSessionsService>('sessions');
-      const liveSession = sessions?.get(created.sessionId);
-      if (liveSession) {
-        usedWorktree = await this.worktreeOrchestrator.requestIsolatedWorktreeForSession(
-          liveSession,
-          title,
+      const controller = new AbortController();
+      const created = await sessionController.create(
+        ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
+      );
+
+      await sessionController
+        .rename({
+          sessionId: created.sessionId,
+          title: title.slice(0, 60)
+        })
+        .catch(() => undefined);
+
+      let usedWorktree = false;
+      let worktreeBranch: string | undefined;
+      let worktreeReused: boolean | undefined;
+
+      if (otherOccupied.length > 0 && effectivePolicy === 'worktree') {
+        const sessions = this.ctx.get<HostSessionsService>('sessions');
+        const liveSession = sessions?.get(created.sessionId);
+        const wtRes: WorktreeIsolationResult =
+          await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
+            created.sessionId,
+            liveSession,
+            title,
+            ws.path,
+            controller.signal
+          );
+        if (!wtRes.ok) {
+          await this.archiveAbandonedSession(created.sessionId);
+          return {
+            ok: false,
+            code: wtRes.code,
+            error: wtRes.reason,
+            hint: wtRes.hint
+          };
+        }
+        usedWorktree = true;
+        worktreeBranch = wtRes.branch;
+        worktreeReused = wtRes.reused;
+      }
+
+      try {
+        await sessionController.prompt(
+          {
+            requestId: randomUUID(),
+            sessionId: created.sessionId,
+            content: [{ type: 'text', text: promptText }],
+            mode: 'queue'
+          },
           controller.signal
         );
+      } catch (err) {
+        await this.archiveAbandonedSession(created.sessionId);
+        return {
+          ok: false,
+          code: 'SESSION_PROMPT_FAILED',
+          error: `工位会话启动失败：${err instanceof Error ? err.message : String(err)}`,
+          hint: '请检查目标会话或工作区状态后重试。'
+        };
       }
-    }
 
-    await sessionController.prompt(
-      {
-        requestId: randomUUID(),
+      this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title);
+      return {
+        ok: true,
         sessionId: created.sessionId,
-        content: [{ type: 'text', text: promptText }],
-        mode: 'queue'
-      },
-      controller.signal
-    );
+        usedWorktree,
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+        ...(worktreeReused !== undefined ? { worktreeReused } : {})
+      };
+    });
+  }
 
-    this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title);
-    return { sessionId: created.sessionId, usedWorktree };
+  public async followupCodingSession(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    targetSessionId: string,
+    promptText: string,
+    activeTasks: ActiveTasksProvider,
+    options?: {
+      readonly title?: string;
+      readonly isolationOverride?: IsolationOverride;
+      readonly beforePrompt?: () => void;
+    }
+  ): Promise<CodingDispatchResult> {
+    return this.withWorkspaceLock(archiveId, async () => {
+      const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
+      if (!sessionController) {
+        return {
+          ok: false,
+          code: 'SESSION_CONTROLLER_UNAVAILABLE',
+          error: 'DSH sessionController 服务不可用，无法向工位追加指令',
+          hint: '请稍后重试或重新加载插件。'
+        };
+      }
+
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const effectivePolicy = options?.isolationOverride ?? prefs.isolation;
+      const resolvedTasks = resolveActiveTasks(activeTasks);
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
+      const otherOccupied = collectOtherOccupiedDeskIds(
+        resolvedTasks,
+        meta,
+        wsEntity?.sessionIds,
+        targetSessionId
+      );
+
+      const sessions = this.ctx.get<HostSessionsService>('sessions');
+      const liveSession = sessions?.get(targetSessionId);
+      const existingWt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path);
+
+      let usedWorktree = Boolean(existingWt);
+      let worktreeBranch = existingWt?.branch;
+      let worktreeReused = Boolean(existingWt);
+
+      const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
+      const resolvedTitle = options?.title ?? matchedTask?.title ?? promptText.slice(0, 28);
+      const controller = new AbortController();
+
+      if (!existingWt && otherOccupied.length > 0) {
+        if (effectivePolicy === 'ask') {
+          return {
+            ok: false,
+            code: 'ISOLATION_CONFIRMATION_REQUIRED',
+            error: `当前工作区已有 ${otherOccupied.length} 个其他在岗或待查阅工位，且并行隔离策略为「询问（ask）」，已中止向主工作区工位追加编码指令。`,
+            hint: '请向用户确认：为该工位补建独立 Git Worktree（重新续接并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
+            needsConfirmation: true
+          };
+        }
+        if (effectivePolicy === 'worktree') {
+          const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
+            targetSessionId,
+            liveSession,
+            resolvedTitle,
+            ws.path,
+            controller.signal
+          );
+          if (!wtRes.ok) {
+            return {
+              ok: false,
+              code: wtRes.code,
+              error: wtRes.reason,
+              hint: wtRes.hint
+            };
+          }
+          usedWorktree = true;
+          worktreeBranch = wtRes.branch;
+          worktreeReused = wtRes.reused;
+        }
+      }
+
+      options?.beforePrompt?.();
+
+      try {
+        await sessionController.prompt(
+          {
+            requestId: randomUUID(),
+            sessionId: targetSessionId,
+            content: [{ type: 'text', text: promptText }],
+            mode: 'queue'
+          },
+          controller.signal
+        );
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'SESSION_PROMPT_FAILED',
+          error: `追加工位指令失败：${err instanceof Error ? err.message : String(err)}`,
+          hint: '请检查目标会话状态后重试。'
+        };
+      }
+
+      this.store.trackDispatchedSession(archiveId, targetSessionId, 'desk', resolvedTitle);
+      return {
+        ok: true,
+        sessionId: targetSessionId,
+        usedWorktree,
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+        ...(usedWorktree ? { worktreeReused } : {})
+      };
+    });
   }
 
   public async dispatchReadOnlyResearchSession(
@@ -274,17 +528,19 @@ export class PmEngine {
 
     // Dispatch real top-level DSH workspace session
     const dispatched = await this.dispatchCodingSession(ws, archiveId, decision.suggestedTitle, clean, activeTasks);
-    if (dispatched) {
-      const wtLabel = dispatched.usedWorktree ? '（已自动分配独立 Git Worktree 隔离）' : '';
+    if (dispatched.ok) {
+      const wtLabel = dispatched.usedWorktree
+        ? `（已分配独立 Git Worktree：${dispatched.worktreeBranch ?? '已隔离'}）`
+        : '';
       const reply = `已为「${decision.suggestedTitle}」派发工作区一级开发会话 \`${dispatched.sessionId.slice(0, 8)}\`${wtLabel}，可在像素工位或原生侧边栏随时查看进展。`;
       this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: reply }, prefs.pmRollover);
       this.store.appendToManagedFile(archiveId, 'project.md', '当前主线', `推进：${decision.suggestedTitle}`);
       return { reply, dispatchedSessionId: dispatched.sessionId, routedTo: 'coding_desk' };
     }
 
-    const reply = await this.generateManagementReply(ws, archiveId, activeTasks, clean);
-    this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: reply }, prefs.pmRollover);
-    return { reply, routedTo: 'pm_only' };
+    const blockedReply = `${dispatched.error}\n${dispatched.hint}`;
+    this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: blockedReply }, prefs.pmRollover);
+    return { reply: blockedReply, routedTo: 'pm_only' };
   }
 
   private async generateManagementReply(
@@ -372,9 +628,9 @@ export class PmEngine {
   public async promoteQuickQaToDesk(
     ws: WorkspaceDescriptor,
     archiveId: string,
-    activeTasks: readonly OfficeTask[],
+    activeTasks: ActiveTasksProvider,
     onLiftReadOnlyGuard?: (sessionId: string) => void
-  ): Promise<{ readonly sessionId: string | null; readonly title: string }> {
+  ): Promise<{ readonly sessionId: string | null; readonly title: string; readonly usedWorktree: boolean }> {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const qa = meta?.quickQa;
     if (!qa) {
@@ -389,32 +645,39 @@ export class PmEngine {
     );
 
     let targetSessionId: string | null = null;
+    let usedWorktree = false;
     if (isFirstClassWorkspaceSession && existingQaSid && sessionController) {
-      onLiftReadOnlyGuard?.(existingQaSid);
+      const promoted = await this.followupCodingSession(
+        ws,
+        archiveId,
+        existingQaSid,
+        '已由只读调研转入正式开发工位，现解除只读限制，请基于以上调研继续落地实施。',
+        activeTasks,
+        {
+          title: qa.title,
+          beforePrompt: () => onLiftReadOnlyGuard?.(existingQaSid)
+        }
+      );
+      if (!promoted.ok) {
+        throw new Error(`${promoted.error} ${promoted.hint}`);
+      }
       this.store.setQuickQa(archiveId, null);
       this.store.setQuickQaSessionId(archiveId, null);
-      this.store.trackDispatchedSession(archiveId, existingQaSid, 'desk', qa.title);
-      const ac = new AbortController();
-      await sessionController
-        .prompt(
-          {
-            requestId: randomUUID(),
-            sessionId: existingQaSid,
-            content: [{ type: 'text', text: '已由只读调研转入正式开发工位，现解除只读限制，请基于以上调研继续落地实施。' }],
-            mode: 'queue'
-          },
-          ac.signal
-        )
-        .catch(() => undefined);
-      targetSessionId = existingQaSid;
+      targetSessionId = promoted.sessionId;
+      usedWorktree = promoted.usedWorktree;
     } else {
       const transcript = qa.logs
         .map((m) => `${m.role === 'user' ? '用户' : '问答'}：${m.text}`)
         .join('\n');
       const promptText = `由桌旁「简单问答」升格为正式开发工位。\n主题：${qa.title}\n\n背景对话：\n${transcript}\n\n请基于以上讨论继续在工作区落地实施。`;
       const dispatched = await this.dispatchCodingSession(ws, archiveId, qa.title, promptText, activeTasks);
+      if (!dispatched.ok) {
+        throw new Error(`${dispatched.error} ${dispatched.hint}`);
+      }
       this.store.setQuickQa(archiveId, null);
-      targetSessionId = dispatched?.sessionId ?? null;
+      this.store.setQuickQaSessionId(archiveId, null);
+      targetSessionId = dispatched.sessionId;
+      usedWorktree = dispatched.usedWorktree;
     }
 
     const prefs = this.store.resolveEffectivePreferences(archiveId);
@@ -424,12 +687,12 @@ export class PmEngine {
       {
         role: 'sys',
         text: targetSessionId
-          ? `只读调研「${qa.title}」已转入正式开发工位 \`${targetSessionId.slice(0, 8)}\`。`
+          ? `只读调研「${qa.title}」已转入正式开发工位 \`${targetSessionId.slice(0, 8)}\`${usedWorktree ? '（独立 Worktree）' : ''}。`
           : `只读调研「${qa.title}」已关闭。`
       },
       prefs.pmRollover
     );
-    return { sessionId: targetSessionId, title: qa.title };
+    return { sessionId: targetSessionId, title: qa.title, usedWorktree };
   }
 
   public async commitPendingNote(
@@ -437,9 +700,10 @@ export class PmEngine {
     archiveId: string,
     noteId: string,
     targetOverride: PendingNoteTarget | undefined,
-    activeTasks: readonly OfficeTask[]
+    activeTasks: ActiveTasksProvider
   ): Promise<{ readonly action: PendingNoteTarget; readonly sessionId?: string }> {
-    const note = this.store.removePendingNote(archiveId, noteId);
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const note = meta?.pendingNotes.find((n) => n.id === noteId);
     if (!note) {
       throw new Error(`待定口径不存在：${noteId}`);
     }
@@ -447,6 +711,7 @@ export class PmEngine {
     const prefs = this.store.resolveEffectivePreferences(archiveId);
 
     if (target === 'memory.md') {
+      this.store.removePendingNote(archiveId, noteId);
       this.store.appendToManagedFile(archiveId, 'memory.md', '协作口径与长期习惯', note.text);
       this.store.appendPmMessage(
         archiveId,
@@ -458,6 +723,7 @@ export class PmEngine {
     }
 
     if (target === 'project.md') {
+      this.store.removePendingNote(archiveId, noteId);
       this.store.appendToManagedFile(archiveId, 'project.md', '当前主线', note.text);
       this.store.appendPmMessage(
         archiveId,
@@ -477,17 +743,19 @@ export class PmEngine {
       promptText,
       activeTasks
     );
+    if (!dispatched.ok) {
+      throw new Error(`${dispatched.error} ${dispatched.hint}`);
+    }
+    this.store.removePendingNote(archiveId, noteId);
     this.store.appendPmMessage(
       archiveId,
       ws.name,
       {
         role: 'sys',
-        text: dispatched
-          ? `已派发正式规范变更任务 \`${dispatched.sessionId.slice(0, 8)}\`（按 OpenSpec 流程推进，未直接修改规范文件）：${note.text}`
-          : `已记录规范变更意图（请手动在工作区发起 OpenSpec Change）：${note.text}`
+        text: `已派发正式规范变更任务 \`${dispatched.sessionId.slice(0, 8)}\`（按 OpenSpec 流程推进，未直接修改规范文件）：${note.text}`
       },
       prefs.pmRollover
     );
-    return { action: 'change_task', sessionId: dispatched?.sessionId };
+    return { action: 'change_task', sessionId: dispatched.sessionId };
   }
 }
