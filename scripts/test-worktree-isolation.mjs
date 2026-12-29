@@ -50,6 +50,7 @@ async function createHarness({ workspacesSpec, forceCreateError = null }) {
   const promptCalls = [];
   const createSessionCalls = [];
   const worktreeCreateCalls = [];
+  const worktreeEnterCalls = [];
   const eventTimeline = [];
   const listeners = new Map();
   let nextSeq = 1;
@@ -88,6 +89,10 @@ async function createHarness({ workspacesSpec, forceCreateError = null }) {
   }
 
   const emitEvent = (event, ...args) => {
+    if (event === 'api-session/status' && typeof args[0] === 'string') {
+      const s = liveSessions.get(args[0]);
+      if (s) s.running = Boolean(args[1]);
+    }
     for (const fn of listeners.get(event) ?? []) {
       fn(...args);
     }
@@ -189,15 +194,25 @@ async function createHarness({ workspacesSpec, forceCreateError = null }) {
       readTitleSnapshots: async () => []
     },
     agents: {
-      list: () => [...liveSessions.values()].map((s) => ({ id: s.id })),
-      get: (id) => (liveSessions.has(id) ? { id } : undefined),
+      list: () => [...liveSessions.values()].map((s) => ({ id: s.id, status: s.running ? 'running' : 'idle' })),
+      get: (id) => {
+        const s = liveSessions.get(id);
+        return s ? { id: s.id, status: s.running ? 'running' : 'idle' } : undefined;
+      },
       create: async () => {
         const id = `pm-hidden-${nextSeq++}`;
         return { agent: { id }, dispose: async () => undefined };
       }
     },
     workingDirectory: {
-      get: (session) => workingDirs.get(session.id)
+      get: (session) => workingDirs.get(session.id),
+      set: async (agent, nextPath) => {
+        const canonical = path.resolve(nextPath);
+        workingDirs.set(agent.id, canonical);
+        const s = liveSessions.get(agent.id);
+        if (s) s.cwd = canonical;
+        return canonical;
+      }
     },
     sessionProjections: {
       getProjections: (session, keys) => {
@@ -229,7 +244,7 @@ async function createHarness({ workspacesSpec, forceCreateError = null }) {
         const repoRoot = git(cwd, ['rev-parse', '--show-toplevel']);
         const baseCommit = git(repoRoot, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}']);
         const branch = options.name || `pm/auto-${sid}`;
-        const wtPath = path.join(repoRoot, '.agents', 'worktrees', branch.replace(/[^a-zA-Z0-9_-]+/g, '_'));
+        const wtPath = path.join(repoRoot, '.agents', 'worktrees', ...branch.split('/'));
         fs.mkdirSync(path.dirname(wtPath), { recursive: true });
         git(repoRoot, ['worktree', 'add', '-b', branch, wtPath, baseCommit]);
 
@@ -247,6 +262,33 @@ async function createHarness({ workspacesSpec, forceCreateError = null }) {
         const prevProj = worktreeProjections.get(sid) ?? [];
         worktreeProjections.set(sid, [...prevProj, { worktree: created, owned: true }]);
         return created;
+      },
+      enter: async (agent, options) => {
+        const sid = agent.id;
+        const cwd = workingDirs.get(sid);
+        assert(cwd, `Missing working dir for enter on session ${sid}`);
+        const repoRoot = git(cwd, ['rev-parse', '--show-toplevel']);
+        const targetPath = path.resolve(repoRoot, '.agents', 'worktrees', ...options.name.split('/'));
+        assert(fs.existsSync(targetPath), `worktrees.enter target missing: ${targetPath}`);
+        const wtList = git(repoRoot, ['worktree', 'list', '--porcelain']);
+        assert(wtList.includes(options.name), `worktrees.enter branch not registered: ${options.name}`);
+        worktreeEnterCalls.push({ sessionId: sid, name: options.name, path: targetPath });
+        eventTimeline.push(`worktree.enter:${sid}`);
+        workingDirs.set(sid, targetPath);
+        const s = liveSessions.get(sid);
+        if (s) s.cwd = targetPath;
+        return { path: targetPath, branch: options.name };
+      },
+      exit: async (agent) => {
+        const sid = agent.id;
+        const ws = workspaces.find((w) => w.sessionIds.includes(sid));
+        const mainDir = ws ? envPaths[ws.defaultEnvironmentId] : undefined;
+        if (mainDir) {
+          workingDirs.set(sid, mainDir);
+          const s = liveSessions.get(sid);
+          if (s) s.cwd = mainDir;
+        }
+        return { repositoryRoot: mainDir };
       }
     },
     tools: {
@@ -318,6 +360,8 @@ async function createHarness({ workspacesSpec, forceCreateError = null }) {
     promptCalls,
     createSessionCalls,
     worktreeCreateCalls,
+    worktreeEnterCalls,
+    sessionWorktreeStates,
     eventTimeline,
     cleanup: () => {
       for (const d of effectDisposers) {
@@ -661,7 +705,207 @@ async function run() {
     }
   }
 
-  console.log('[OK] All 7 parallel Git Worktree isolation test suites passed!');
+  // =========================================================================
+  // 8. Windows Desktop node-missing / EFTYPE fallback in worktrees.create ->
+  //    Host creates real Git worktree locally and attaches via worktrees.enter!
+  // =========================================================================
+  {
+    const nodeMissingErr = Object.assign(
+      new Error('Could not finish worktree: subprocess-local: command "node" was not found on PATH'),
+      { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' }
+    );
+    const h = await createHarness({
+      forceCreateError: nodeMissingErr,
+      workspacesSpec: [
+        {
+          id: 'ws-win-node',
+          title: 'WinNodeMissingRepo',
+          git: 'committed',
+          initialSessions: [
+            { id: 'desk-win-run', title: '在岗工位', running: true, stepped: true },
+            { id: 'desk-win-old', title: '旧工位无WT', running: false, stepped: true }
+          ]
+        }
+      ]
+    });
+
+    try {
+      const snapRes = await h.callApi('GET', '/snapshot');
+      const pmId = snapRes.json.leaders[0].id;
+      const repoDir = h.envPaths['env-ws-win-node'];
+
+      // 8a: dispatch_desk recovers from node-not-found via local git worktree add + worktrees.enter
+      const r1 = await h.tool.execute({
+        action: 'dispatch_desk',
+        pmId,
+        title: 'Win Fallback New Desk',
+        text: 'Create new desk even when node is absent from PATH'
+      });
+      assert(
+        r1.ok === true && r1.usedWorktree === true && r1.worktreeBranch?.startsWith('pm/'),
+        `Scenario 8a failed: ${JSON.stringify(r1)}`
+      );
+      assert(h.worktreeEnterCalls.length === 1, `Scenario 8a must call worktrees.enter once, got ${h.worktreeEnterCalls.length}`);
+      const wtDir1 = h.workingDirs.get(r1.sessionId);
+      assert(wtDir1 && wtDir1 !== repoDir && fs.existsSync(wtDir1), `Scenario 8a worktree dir missing: ${wtDir1}`);
+      assert(
+        fs.existsSync(path.join(repoDir, '.agents', 'worktrees', '.gitignore')),
+        'Scenario 8a must write self-ignoring .agents/worktrees/.gitignore'
+      );
+      const idxEnter = h.eventTimeline.indexOf(`worktree.enter:${r1.sessionId}`);
+      const idxPrompt = h.eventTimeline.indexOf(`prompt:${r1.sessionId}`);
+      assert(idxEnter >= 0 && idxPrompt > idxEnter, `Scenario 8a must enter worktree BEFORE prompt: ${JSON.stringify(h.eventTimeline)}`);
+
+      // Newly dispatched session MUST appear immediately in snapshot tasks (live agent status === running)
+      const afterSnap = await h.callApi('GET', '/snapshot');
+      const surfaced = afterSnap.json.tasks.find((t) => t.sessionId === r1.sessionId);
+      assert(
+        surfaced && surfaced.status === 'running' && surfaced.worktree?.branch === r1.worktreeBranch,
+        `Scenario 8a new session must be visible in studio snapshot with worktree info, got: ${JSON.stringify(surfaced)}`
+      );
+
+      // 8b: followup_desk on old non-worktree session also creates & enters worktree, then reuses while unmerged
+      const f1 = await h.tool.execute({
+        action: 'followup_desk',
+        pmId,
+        sessionId: 'desk-win-old',
+        text: 'Continue old session in new worktree'
+      });
+      assert(
+        f1.ok === true && f1.usedWorktree === true && f1.worktreeReused === false && f1.worktreeBranch?.startsWith('pm/'),
+        `Scenario 8b first followup failed: ${JSON.stringify(f1)}`
+      );
+      const f2 = await h.tool.execute({
+        action: 'followup_desk',
+        pmId,
+        sessionId: 'desk-win-old',
+        text: 'Second round on same unmerged worktree'
+      });
+      assert(
+        f2.ok === true && f2.usedWorktree === true && f2.worktreeReused === true && f2.worktreeBranch === f1.worktreeBranch,
+        `Scenario 8b second followup must reuse unmerged worktree: ${JSON.stringify(f2)}`
+      );
+
+      console.log('[PASS] Scenarios 8a & 8b (Windows node-missing local git worktree + enter fallback + immediate visibility)');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // =========================================================================
+  // 9. Merged Worktree MUST NOT be reused on subsequent parallel followup_desk ->
+  //    old session exits stale worktree and enters a fresh new Worktree!
+  // =========================================================================
+  {
+    const h = await createHarness({
+      workspacesSpec: [
+        {
+          id: 'ws-merged-wt',
+          title: 'MergedWorktreeRepo',
+          git: 'committed',
+          initialSessions: [
+            { id: 'desk-merge-other', title: '并行工位', running: true, stepped: true },
+            { id: 'desk-merge-old', title: '老工位已合并WT', running: false, stepped: true }
+          ]
+        }
+      ]
+    });
+
+    try {
+      const snapRes = await h.callApi('GET', '/snapshot');
+      const pmId = snapRes.json.leaders[0].id;
+      const repoDir = h.envPaths['env-ws-merged-wt'];
+
+      // Step 1: First parallel followup creates worktree W1 on desk-merge-old
+      const f1 = await h.tool.execute({
+        action: 'followup_desk',
+        pmId,
+        sessionId: 'desk-merge-old',
+        text: 'First task on old session'
+      });
+      assert(f1.ok === true && f1.usedWorktree === true && f1.worktreeReused === false, `Scenario 9 step 1 failed: ${JSON.stringify(f1)}`);
+      const wt1Path = h.workingDirs.get('desk-merge-old');
+      const wt1Branch = f1.worktreeBranch;
+
+      // Commit a file in W1 and merge W1 into main
+      fs.writeFileSync(path.join(wt1Path, 'feature-a.txt'), 'done\n', 'utf8');
+      git(wt1Path, ['add', 'feature-a.txt']);
+      git(wt1Path, ['commit', '-m', 'feat: feature a']);
+      git(repoDir, ['merge', '--no-ff', wt1Branch, '-m', `merge: ${wt1Branch}`]);
+
+      // Step 2: Parallel followup on desk-merge-old AFTER W1 is merged -> MUST create NEW worktree W2!
+      const f2 = await h.tool.execute({
+        action: 'followup_desk',
+        pmId,
+        sessionId: 'desk-merge-old',
+        text: 'New task on old session after previous worktree merged'
+      });
+      assert(
+        f2.ok === true &&
+          f2.usedWorktree === true &&
+          f2.worktreeReused === false &&
+          f2.worktreeBranch &&
+          f2.worktreeBranch !== wt1Branch,
+        `Scenario 9 step 2 must create a fresh worktree after merge, got: ${JSON.stringify(f2)}`
+      );
+      const wt2Path = h.workingDirs.get('desk-merge-old');
+      assert(wt2Path && wt2Path !== wt1Path && wt2Path !== repoDir, `Scenario 9 must move session to W2: ${wt2Path}`);
+
+      console.log('[PASS] Scenario 9 (merged worktree is NOT reused -> fresh worktree created & entered)');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // =========================================================================
+  // 10. RuntimeHub surfaces stuck DSH worktree creation failure as error desk (never ghost!)
+  // =========================================================================
+  {
+    const h = await createHarness({
+      workspacesSpec: [
+        {
+          id: 'ws-wt-fail',
+          title: 'StuckWorktreeRepo',
+          git: 'committed',
+          initialSessions: [
+            { id: 'desk-stuck-wt', title: '卡死Worktree会话', running: false, stepped: false }
+          ]
+        }
+      ]
+    });
+
+    try {
+      h.sessionWorktreeStates.set('desk-stuck-wt', {
+        editable: true,
+        created: null,
+        request: { from: null, name: 'pm/stuck-1234' },
+        failure: {
+          branch: 'pm/stuck-1234',
+          phase: 'prepare',
+          message: 'subprocess-local: command "node" was not found on PATH'
+        },
+        waiting: 'creation'
+      });
+      h.emitEvent('worktree/session-changed');
+      await new Promise((r) => setTimeout(r, 160));
+
+      const snapRes = await h.callApi('GET', '/snapshot');
+      const stuckTask = snapRes.json.tasks.find((t) => t.sessionId === 'desk-stuck-wt');
+      assert(
+        stuckTask &&
+          stuckTask.status === 'error' &&
+          typeof stuckTask.errorMsg === 'string' &&
+          stuckTask.errorMsg.includes('node'),
+        `Scenario 10 stuck worktree failure must surface as error desk, got: ${JSON.stringify(stuckTask)}`
+      );
+
+      console.log('[PASS] Scenario 10 (stuck DSH worktree creation failure surfaces as error desk)');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  console.log('[OK] All 10 parallel Git Worktree isolation & visibility test suites passed!');
 }
 
 run().catch((err) => {

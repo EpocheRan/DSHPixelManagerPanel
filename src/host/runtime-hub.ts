@@ -14,6 +14,7 @@ import type { ContextGovernor } from './context-governor.js';
 import { listAvailableModels } from './model-catalog.js';
 import type {
   HostAgentDefaultModelService,
+  HostAgentsService,
   HostAuxiliaryModelService,
   HostAuxiliaryRoute,
   HostAuxiliarySlot,
@@ -26,6 +27,7 @@ import type {
   HostSessionQueryService,
   HostSessionSummary,
   HostSessionsService,
+  HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
 import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
@@ -248,8 +250,17 @@ export class RuntimeHub {
     on('session/event', (rawSession, rawEvent) => {
       const sess = rawSession as HostSession | undefined;
       const ev = rawEvent as HostSessionEvent | undefined;
-      if (!sess?.id || !ev || ev.type !== 'user/message') return;
+      if (!sess?.id || !ev) return;
       if (sess.header?.origin === 'side' || sess.header?.origin === 'subagent') return;
+      if (ev.type === 'session/title') {
+        const nextTitle = typeof ev.data?.['title'] === 'string' ? ev.data['title'].trim() : '';
+        if (nextTitle) {
+          this.sessionTitles.set(sess.id, nextTitle);
+          this.scheduleBroadcast();
+        }
+        return;
+      }
+      if (ev.type !== 'user/message') return;
       if (extractTextFromUserEvent(ev)) {
         void this.refreshCurrentTaskTitle(sess.id);
       }
@@ -330,6 +341,36 @@ export class RuntimeHub {
       if (!sid) return;
       this.pausedSessions.delete(sid);
       this.scheduleBroadcast();
+    });
+
+    on('agent/status', (payload) => {
+      const p = payload as { agent?: { id?: string }; status?: string } | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      if (p?.status === 'running') {
+        const wasRunning = this.runningSessions.has(sid);
+        this.runningSessions.add(sid);
+        this.errorSessions.delete(sid);
+        this.completedSessions.delete(sid);
+        this.clearReadFlagForSession(sid);
+        if (!wasRunning) {
+          void this.refreshCurrentTaskTitle(sid);
+        }
+        this.scheduleBroadcast();
+      } else if (p?.status === 'idle') {
+        const wasRunning = this.runningSessions.has(sid);
+        this.runningSessions.delete(sid);
+        if (wasRunning && !this.errorSessions.has(sid)) {
+          this.completedSessions.add(sid);
+          this.onSessionTurnSettled(sid);
+        }
+        if (wasRunning && !this.errorSessions.has(sid)) {
+          void this.notifyDispatchedWorkerSettled(sid);
+        }
+        if (wasRunning) {
+          this.scheduleBroadcast();
+        }
+      }
     });
 
     on('agent/error', (payload) => {
@@ -811,6 +852,8 @@ export class RuntimeHub {
 
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
     const profileCtx = this.ctx.get<HostProfileContextService>('profileContext');
 
     const leaders: PmLeader[] = [];
@@ -875,9 +918,18 @@ export class RuntimeHub {
           continue;
         }
 
-        const isError = this.errorSessions.has(sid);
+        const liveAgent = agentsSvc?.get(sid);
+        const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
+        const wtFailureMsg =
+          wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
+        const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
+
+        const isError = this.errorSessions.has(sid) || Boolean(wtFailureMsg);
         const isConfirm = this.pausedSessions.has(sid);
-        const isRunning = this.runningSessions.has(sid);
+        const isRunning =
+          this.runningSessions.has(sid) ||
+          (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
+          isWtCreating;
         const isDoneUnread = this.completedSessions.has(sid) && !readSet.has(sid);
 
         if (!isError && !isConfirm && !isRunning && !isDoneUnread) {
@@ -886,18 +938,21 @@ export class RuntimeHub {
 
         let status: TaskStatus = 'running';
         let progress = '执行中';
+        const resolvedErrorMsg = this.errorSessions.get(sid) ?? (wtFailureMsg ? `Worktree 创建失败：${wtFailureMsg}` : undefined);
         if (isError) {
           status = 'error';
-          progress = this.errorSessions.get(sid) ?? '执行中断';
+          progress = resolvedErrorMsg ?? '执行中断';
         } else if (isConfirm) {
           status = 'confirm';
           progress = '等待人工确认后继续';
         } else if (isDoneUnread) {
           status = 'done';
           progress = '已完成，待你查阅';
+        } else if (isWtCreating && !this.runningSessions.has(sid) && liveAgent?.status !== 'running') {
+          progress = '正在创建独立 Worktree';
         }
 
-        const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path);
+        const wt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path, bundle.meta.archiveId);
         const hasPendingMerge = Boolean(
           wt && bundle.meta.readyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
         );
@@ -922,7 +977,7 @@ export class RuntimeHub {
           ...(generatedTaskTitle ? { taskTitle: generatedTaskTitle } : {}),
           progress,
           updatedAt: updatedTs ? new Date(updatedTs).toISOString() : undefined,
-          errorMsg: isError ? this.errorSessions.get(sid) : undefined,
+          errorMsg: isError ? resolvedErrorMsg : undefined,
           question: isConfirm ? '该工位正在等待你的审批或回复，点击进入会话处理。' : undefined,
           worktree: enrichedWt,
           logs: []

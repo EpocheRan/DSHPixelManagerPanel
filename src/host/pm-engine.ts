@@ -285,7 +285,8 @@ export class PmEngine {
             liveSession,
             title,
             ws.path,
-            controller.signal
+            controller.signal,
+            archiveId
           );
         if (!wtRes.ok) {
           await this.archiveAbandonedSession(created.sessionId);
@@ -396,7 +397,7 @@ export class PmEngine {
 
       const sessions = this.ctx.get<HostSessionsService>('sessions');
       const liveSession = sessions?.get(targetSessionId);
-      const existingWt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path);
+      const existingWt = this.worktreeOrchestrator.inspectSessionWorktree(liveSession, ws.path, archiveId);
 
       let usedWorktree = Boolean(existingWt);
       let worktreeBranch = existingWt?.branch;
@@ -422,7 +423,8 @@ export class PmEngine {
             liveSession,
             resolvedTitle,
             ws.path,
-            controller.signal
+            controller.signal,
+            archiveId
           );
           if (!wtRes.ok) {
             return {

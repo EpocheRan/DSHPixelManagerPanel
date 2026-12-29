@@ -193,6 +193,16 @@ interface HostWorktreeSessionState {
     readonly from: string | null;
     readonly name: string | null;
   } | null;
+  readonly creation?: {
+    readonly phase?: string;
+    readonly branch?: string;
+  } | null;
+  readonly failure?: {
+    readonly branch?: string;
+    readonly phase?: string;
+    readonly message?: string;
+  } | null;
+  readonly waiting?: 'creation' | 'restoration' | null;
 }
 
 export interface HostSessionProjectionsService {
@@ -210,6 +220,7 @@ export interface HostSessionProjectionsService {
 
 export interface HostWorkingDirectoryService {
   get?(session: HostSession): string | undefined;
+  set?(agent: HostAgent, path: string, signal?: AbortSignal): Promise<string>;
 }
 
 export interface HostWorktreesService {

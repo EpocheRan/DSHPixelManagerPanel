@@ -44,6 +44,21 @@ PM SHALL 将开发任务落地为工作区一级会话（而非嵌套在 PM 下�
 - **WHEN** 某工作区隔离策略为 `ask` 且存在其他在岗工位，PM 未传入本次显式隔离模式即派发或续接任务
 - **THEN** 系统阻断派发并返回 `needsConfirmation`，不静默落入主工作区亦不静默强建 Worktree，直至用户明确选择 `worktree` 或 `shared`
 
+### Requirement: Worktree 本地建仓兼容、已合并续接与工位可观测兜底
+当 DSH 原生 `worktrees.create` 因宿主环境缺少 `node` 可执行文件或 Windows `.cmd` 启动限制失败时，Host SHALL 在校验 Git 仓库与 `HEAD` 有效后本地执行 `git worktree add` 并通过 `worktrees.enter`（或 `workingDirectory.set`）绑定隔离目录，任一步失败即回滚并保持 fail-closed；旧会话仅在原 Worktree 未合并且目录仍存在时复用，若已合并或已清理则 MUST 先退出旧目录再新建独立 Worktree；`RuntimeHub` MUST 同步监听 `agent/status` 与 `worktrees.sessionState` 失败状态，严禁已派发会话因空白挂起而从侧边栏与工位静默消失。
+
+#### Scenario: Windows 缺少全局 node 时通过本地建 Worktree 并 enter 正常启动新工位
+- **WHEN** 某工作区并行策略为 `worktree` 且存在其他在岗工位，DSH 原生 `worktrees.create` 因环境缺少 `node` 可执行文件或 `.cmd` 启动限制报错，而目标仓库具备有效 `HEAD` 提交
+- **THEN** Host 在 `.agents/worktrees` 下本地执行 `git worktree add` 创建隔离分支与目录并通过 `worktrees.enter` 绑定该会话，随后正常启动首轮任务，使新会话在 DSH 侧边栏与工作室工位同步可见
+
+#### Scenario: 旧会话关联的 Worktree 已合并后再次并行续接自动新建 Worktree
+- **WHEN** 某旧会话之前绑定的 Worktree 分支已合并回主分支（或目录已被清理），且工作区存在其他在岗工位、隔离策略为 `worktree`，PM 对该旧会话执行 `followup_desk`
+- **THEN** 系统判定旧 Worktree 已不可复用，为该旧会话创建并切入新的独立 Git Worktree 后再追加指令；若旧 Worktree 尚未合并且目录有效则直接复用
+
+#### Scenario: 底层 Worktree 创建失败挂起时工位显式报错而非隐身
+- **WHEN** 某工作区会话在 DSH `worktrees.sessionState` 中存在未恢复的 Worktree 创建失败挂起状态
+- **THEN** 工作室快照将其显式上浮为 `error` 状态工位并携带失败原因，不使其因 `blank` 或未进入 `running` 而从工位与抽屉静默消失
+
 ### Requirement: PM 自身会话隐身自治与无缝连续历史流
 用户与 PM 的对话会话 MUST NOT 出现在 DSH 原生左侧边栏的普通开发会话树中；PM 底层 SHALL 按时间间隔与上下文水位静默轮换会话以控制成本，但表层 MUST 对用户呈现为一条可无限向上滚动的连续历史对话流（禁止要求用户通过下拉框手动切换或新建 PM 会话）；每次后台切段 MUST 在流内插入低调可展开摘要的衔接分割线，历史定位 SHALL 采用 DSH 同款右侧悬浮微缩条（一杠一杠，悬停展开节点列表、点击平滑滚动定位）而不占用顶部垂直空间；PM 自身会话 SHALL 专职管理态对话，需读取源码但不改文件的只读调研问答 SHALL 每次创建独立的新工作区只读会话（并挂载最新会话于桌旁站立小人），且所有由 PM 派发的只读调研与工位编码会话在完成后 MUST 自动将最终结论回流至 PM 会话。
 

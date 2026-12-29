@@ -49,6 +49,73 @@ function isSubpathOrSame(parentDir: string, candidateDir: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function isRelativeBranchName(branch: string): boolean {
+  return (
+    branch.length > 0 &&
+    !branch.startsWith('-') &&
+    !branch.includes('\\') &&
+    !branch.includes(':') &&
+    branch.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..')
+  );
+}
+
+function collectErrorChainText(err: unknown): { readonly codes: string[]; readonly messages: string[] } {
+  const codes: string[] = [];
+  const messages: string[] = [];
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur !== undefined && cur !== null && !seen.has(cur)) {
+    seen.add(cur);
+    if (typeof cur === 'object') {
+      const rec = cur as { readonly code?: unknown; readonly message?: unknown; readonly cause?: unknown };
+      if (typeof rec.code === 'string' && rec.code) codes.push(rec.code);
+      if (typeof rec.message === 'string' && rec.message) messages.push(rec.message);
+      cur = rec.cause;
+    } else {
+      messages.push(String(cur));
+      break;
+    }
+  }
+  return { codes, messages };
+}
+
+/**
+ * Detect DSH Desktop Windows `prepareDirectory` subprocess failures where `@deepseek-ai/dsh-experimental-worktree`
+ * attempts to spawn bare `node` (or `node.cmd` without `DSH_DESKTOP_NODE_EXECUTABLE` / shell).
+ * Real Git / host / session failures MUST return false so fail-closed classification stays intact.
+ */
+function isNodePrepareSubprocessError(err: unknown): boolean {
+  const { codes, messages } = collectErrorChainText(err);
+  const joined = messages.join('\n');
+  const blockedCodes = new Set([
+    'WORKTREE_NOT_A_CHECKOUT',
+    'WORKTREE_ALREADY_EXISTS',
+    'WORKTREE_HOST_UNSUPPORTED',
+    'WORKTREE_SESSION_STARTED',
+    'WORKTREE_INVALID_ARGUMENT',
+    'WORKTREE_LOCKED'
+  ]);
+  if (codes.some((c) => blockedCodes.has(c))) return false;
+  if (
+    /not a git repository|ambiguous argument ['`"]?HEAD|bad revision|Needed a single revision|unborn|does not have any commits|valid object name|WORKTREE_HOST_UNSUPPORTED/i.test(
+      joined
+    )
+  ) {
+    return false;
+  }
+  if (codes.includes('SUBPROCESS_EXECUTABLE_NOT_FOUND')) return true;
+  if (codes.includes('EFTYPE')) return true;
+  if (
+    /command\s+['`"]?node(?:\.exe|\.cmd)?['`"]?\s+was\s+not\s+found|spawn\s+.*node(?:\.exe|\.cmd)?|spawn\s+EFTYPE|node\.cmd|not a valid Win32 application/i.test(
+      joined
+    )
+  ) {
+    return true;
+  }
+  if (codes.includes('ENOENT') && /\bnode\b/i.test(joined)) return true;
+  return false;
+}
+
 function classifyWorktreeFailure(err: unknown): { readonly code: string; readonly reason: string; readonly hint: string } {
   const rawCode =
     err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
@@ -138,19 +205,101 @@ export class WorktreeOrchestrator {
     private readonly store: PmStore
   ) {}
 
-  private resolveActiveBinding(session: HostSession): ActiveWorktreeBinding | undefined {
+  private isBindingMergedOrGone(
+    binding: ActiveWorktreeBinding,
+    repoRoot: string,
+    archiveId?: string
+  ): boolean {
+    if (!binding.path || !fs.existsSync(binding.path)) {
+      return true;
+    }
+
+    if (archiveId) {
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (meta?.readyWorktrees.some((rw) => rw.branch === binding.branch && rw.status === 'merged')) {
+        return true;
+      }
+    }
+
+    const effectiveRoot = binding.repositoryRoot || repoRoot;
+    if (!effectiveRoot || !fs.existsSync(effectiveRoot)) {
+      return false;
+    }
+
+    const tipRes = runGitSafe(effectiveRoot, ['rev-parse', '--verify', `refs/heads/${binding.branch}`], 3000);
+    if (!tipRes.ok || !tipRes.stdout) {
+      return true;
+    }
+
+    // Check Git ancestry to detect branches already merged into main/master.
+    // A freshly created worktree with 0 commits shares HEAD with main and MUST still be reusable,
+    // so we require either (a) branch tip advanced past recorded baseCommit and is now an ancestor of baseBranch,
+    // or (b) branch tip appears as a non-first parent of a merge commit on baseBranch (survives plugin reloads).
+    const baseBranch = detectDefaultBaseBranch(effectiveRoot);
+    const ancRes = runGitSafe(effectiveRoot, ['merge-base', '--is-ancestor', tipRes.stdout, baseBranch], 3000);
+    if (ancRes.ok) {
+      const dirtyRes = runGitSafe(binding.path, ['status', '--porcelain'], 3000);
+      if (dirtyRes.ok && dirtyRes.stdout.length === 0) {
+        if (binding.baseCommit && tipRes.stdout !== binding.baseCommit) {
+          return true;
+        }
+        const mergesRes = runGitSafe(
+          effectiveRoot,
+          ['rev-list', '--merges', '--parents', '-n', '50', baseBranch],
+          3000
+        );
+        if (mergesRes.ok && mergesRes.stdout) {
+          for (const line of mergesRes.stdout.split(/\r?\n/)) {
+            const parts = line.trim().split(/\s+/);
+            if (parts.length >= 3 && parts.slice(2).includes(tipRes.stdout)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  private resolveActiveBinding(
+    session: HostSession,
+    repoRoot?: string,
+    archiveId?: string
+  ): ActiveWorktreeBinding | undefined {
     const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    const wd = this.ctx.get<HostWorkingDirectoryService>('workingDirectory')?.get?.(session);
+    const rejectedBranches = new Set<string>();
+
+    const acceptCandidate = (candidate: ActiveWorktreeBinding | undefined): ActiveWorktreeBinding | undefined => {
+      if (!candidate || !candidate.branch || !candidate.path) return undefined;
+      if (rejectedBranches.has(candidate.branch)) return undefined;
+      if (wd && !isSubpathOrSame(candidate.path, wd)) return undefined;
+      if (repoRoot && this.isBindingMergedOrGone(candidate, repoRoot, archiveId)) {
+        rejectedBranches.add(candidate.branch);
+        if (this.boundWorktrees.get(session.id)?.branch === candidate.branch) {
+          this.boundWorktrees.delete(session.id);
+        }
+        return undefined;
+      }
+      if (!repoRoot && !fs.existsSync(candidate.path)) {
+        return undefined;
+      }
+      return candidate;
+    };
+
     const st = worktrees?.sessionState(session);
     const fromState = st?.created ?? st?.entered;
     if (fromState && fromState.branch && fromState.path) {
-      return {
+      const matched = acceptCandidate({
         path: fromState.path,
         branch: fromState.branch,
+        baseCommit: 'baseCommit' in fromState && typeof fromState.baseCommit === 'string' ? fromState.baseCommit : undefined,
         repositoryRoot: fromState.repositoryRoot
-      };
+      });
+      if (matched) return matched;
     }
 
-    const wd = this.ctx.get<HostWorkingDirectoryService>('workingDirectory')?.get?.(session);
     const projSvc = this.ctx.get<HostSessionProjectionsService>('sessionProjections');
     if (projSvc && typeof projSvc.getProjections === 'function') {
       try {
@@ -167,14 +316,13 @@ export class WorktreeOrchestrator {
           for (let i = items.length - 1; i >= 0; i -= 1) {
             const wt = items[i]?.worktree;
             if (!wt?.branch || !wt?.path) continue;
-            if (!wd || isSubpathOrSame(wt.path, wd)) {
-              return {
-                path: wt.path,
-                branch: wt.branch,
-                baseCommit: wt.baseCommit,
-                repositoryRoot: wt.repositoryRoot
-              };
-            }
+            const matched = acceptCandidate({
+              path: wt.path,
+              branch: wt.branch,
+              baseCommit: wt.baseCommit,
+              repositoryRoot: wt.repositoryRoot
+            });
+            if (matched) return matched;
           }
         }
       } catch {
@@ -184,19 +332,58 @@ export class WorktreeOrchestrator {
 
     const cached = this.boundWorktrees.get(session.id);
     if (cached) {
-      if (!wd || isSubpathOrSame(cached.path, wd)) {
-        return cached;
-      }
-      // Session explicitly exited the worktree back to another directory
+      const matched = acceptCandidate(cached);
+      if (matched) return matched;
       this.boundWorktrees.delete(session.id);
+    }
+
+    // Reload resilience: if a session entered a worktree via `worktrees.enter` (whose record isn't exposed on
+    // `sessionState.created` or the wire projection), recover its binding from its active workingDirectory.
+    if (wd && repoRoot && fs.existsSync(wd) && path.resolve(wd) !== path.resolve(repoRoot)) {
+      const poolPath = path.join(repoRoot, '.agents', 'worktrees');
+      let isWorktreeDir = isSubpathOrSame(poolPath, wd);
+      if (!isWorktreeDir) {
+        try {
+          isWorktreeDir = fs.statSync(path.join(wd, '.git')).isFile();
+        } catch {
+          isWorktreeDir = false;
+        }
+      }
+      if (isWorktreeDir) {
+        const topRes = runGitSafe(wd, ['rev-parse', '--show-toplevel'], 3000);
+        const branchRes = runGitSafe(wd, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000);
+        if (
+          topRes.ok &&
+          topRes.stdout &&
+          branchRes.ok &&
+          branchRes.stdout &&
+          branchRes.stdout !== 'HEAD' &&
+          path.resolve(topRes.stdout) !== path.resolve(repoRoot)
+        ) {
+          const recovered: ActiveWorktreeBinding = {
+            path: path.resolve(topRes.stdout),
+            branch: branchRes.stdout,
+            repositoryRoot: repoRoot
+          };
+          const matched = acceptCandidate(recovered);
+          if (matched) {
+            this.boundWorktrees.set(session.id, matched);
+            return matched;
+          }
+        }
+      }
     }
 
     return undefined;
   }
 
-  public inspectSessionWorktree(session: HostSession | undefined, repoRoot: string): WorktreeInfo | undefined {
+  public inspectSessionWorktree(
+    session: HostSession | undefined,
+    repoRoot: string,
+    archiveId?: string
+  ): WorktreeInfo | undefined {
     if (!session) return undefined;
-    const active = this.resolveActiveBinding(session);
+    const active = this.resolveActiveBinding(session, repoRoot, archiveId);
     if (!active || !active.branch) return undefined;
 
     const baseBranch = detectDefaultBaseBranch(active.repositoryRoot ?? repoRoot);
@@ -216,16 +403,195 @@ export class WorktreeOrchestrator {
     };
   }
 
+  private async createAndEnterWorktreeLocally(
+    sessionId: string,
+    liveAgent: NonNullable<ReturnType<HostAgentsService['get']>>,
+    worktrees: HostWorktreesService,
+    branchName: string,
+    repoRoot: string,
+    signal: AbortSignal
+  ): Promise<WorktreeIsolationResult> {
+    if (!isRelativeBranchName(branchName)) {
+      return {
+        ok: false,
+        code: 'WORKTREE_INVALID_ARGUMENT',
+        reason: `无效的 Worktree 分支名：${branchName}`,
+        hint: '请重试或将并行隔离偏好改为「共用（shared）」。'
+      };
+    }
+
+    if (!repoRoot || !fs.existsSync(repoRoot)) {
+      return {
+        ok: false,
+        code: 'WORKTREE_NOT_A_GIT_REPO',
+        reason: `工作区目录不存在，无法创建独立 Worktree（${repoRoot}）`,
+        hint: '请检查工作区路径后重试。'
+      };
+    }
+
+    const rootRes = runGitSafe(repoRoot, ['rev-parse', '--show-toplevel'], 5000);
+    if (!rootRes.ok || !rootRes.stdout) {
+      return {
+        ok: false,
+        ...classifyWorktreeFailure(new Error(rootRes.stderr || 'not a git repository'))
+      };
+    }
+    const resolvedRoot = path.resolve(rootRes.stdout);
+
+    const headRes = runGitSafe(resolvedRoot, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], 5000);
+    if (!headRes.ok || !headRes.stdout) {
+      return {
+        ok: false,
+        ...classifyWorktreeFailure(new Error(headRes.stderr || 'bad revision HEAD'))
+      };
+    }
+    const baseCommit = headRes.stdout.trim();
+
+    const existingRef = runGitSafe(resolvedRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], 5000);
+    if (existingRef.ok) {
+      return {
+        ok: false,
+        code: 'WORKTREE_ALREADY_EXISTS',
+        reason: `Worktree 分支已存在：${branchName}`,
+        hint: '请重试以生成新的隔离分支。'
+      };
+    }
+
+    const poolPath = path.resolve(resolvedRoot, '.agents', 'worktrees');
+    const targetPath = path.resolve(poolPath, ...branchName.split('/'));
+    if (!isSubpathOrSame(poolPath, targetPath) || targetPath === poolPath) {
+      return {
+        ok: false,
+        code: 'WORKTREE_INVALID_ARGUMENT',
+        reason: `Worktree 目标路径越界：${targetPath}`,
+        hint: '请重试或将并行隔离偏好改为「共用（shared）」。'
+      };
+    }
+    if (fs.existsSync(targetPath)) {
+      return {
+        ok: false,
+        code: 'WORKTREE_ALREADY_EXISTS',
+        reason: `Worktree 目标目录已存在：${targetPath}`,
+        hint: '请重试以生成新的隔离目录。'
+      };
+    }
+
+    try {
+      fs.mkdirSync(poolPath, { recursive: true });
+      const gitignorePath = path.join(poolPath, '.gitignore');
+      if (!fs.existsSync(gitignorePath)) {
+        try {
+          fs.writeFileSync(gitignorePath, '*\n', { flag: 'wx', encoding: 'utf8' });
+        } catch {
+          // ignore race if another process created .gitignore simultaneously
+        }
+      }
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    } catch (err) {
+      return {
+        ok: false,
+        ...classifyWorktreeFailure(err)
+      };
+    }
+
+    const addRes = runGitSafe(
+      resolvedRoot,
+      [
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'core.fsmonitor=false',
+        '--work-tree',
+        resolvedRoot,
+        'worktree',
+        'add',
+        '-b',
+        branchName,
+        '--',
+        targetPath,
+        baseCommit
+      ],
+      30_000
+    );
+    if (!addRes.ok) {
+      return {
+        ok: false,
+        ...classifyWorktreeFailure(new Error(addRes.stderr || 'git worktree add failed'))
+      };
+    }
+
+    // Bind the live DSH Agent to the newly created checkout (prefer worktrees.enter, which uses git only and
+    // records plugin:worktree/entered + updates workingDirectory; fall back to workingDirectory.set if absent).
+    let enteredPath: string | null = null;
+    let enteredBranch = branchName;
+    let bindError: unknown = null;
+
+    if (typeof worktrees.enter === 'function') {
+      try {
+        const entered = await worktrees.enter(liveAgent, { name: branchName }, signal);
+        if (entered?.path) {
+          enteredPath = entered.path;
+          enteredBranch = entered.branch || branchName;
+        }
+      } catch (err) {
+        bindError = err;
+      }
+    }
+
+    if (!enteredPath) {
+      const wdSvc = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+      if (wdSvc && typeof wdSvc.set === 'function') {
+        try {
+          const moved = await wdSvc.set(liveAgent, targetPath, signal);
+          if (moved) {
+            enteredPath = moved;
+            bindError = null;
+          }
+        } catch (err) {
+          bindError = err;
+        }
+      }
+    }
+
+    if (!enteredPath) {
+      // Fail-closed rollback: never leave orphan worktree or silently continue in main workspace
+      runGitSafe(resolvedRoot, ['worktree', 'remove', '--force', '--', targetPath], 10_000);
+      runGitSafe(resolvedRoot, ['branch', '-D', branchName], 5000);
+      const errMsg = bindError instanceof Error ? bindError.message : String(bindError ?? '无法切换会话工作目录');
+      return {
+        ok: false,
+        code: 'WORKTREE_ENTER_FAILED',
+        reason: `已创建本地 Worktree 但无法将目标会话切入隔离目录（${errMsg}），已回滚清理并中止派发以保护主工作区`,
+        hint: '请重试或重载插件，或在「项目状态 → 偏好设置」将该工作区的并行隔离临时改为「共用（shared）」。'
+      };
+    }
+
+    this.boundWorktrees.set(sessionId, {
+      path: enteredPath,
+      branch: enteredBranch,
+      baseCommit,
+      repositoryRoot: resolvedRoot
+    });
+
+    return {
+      ok: true,
+      reused: false,
+      branch: enteredBranch,
+      path: enteredPath
+    };
+  }
+
   public async ensureIsolatedWorktreeForSession(
     sessionId: string,
     session: HostSession | undefined,
     branchHint: string,
     repoRoot: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    archiveId?: string
   ): Promise<WorktreeIsolationResult> {
-    // 1. Reuse if target session is already bound to an active worktree
+    // 1. Reuse if target session is already bound to an active, unmerged worktree
     if (session) {
-      const existing = this.resolveActiveBinding(session);
+      const existing = this.resolveActiveBinding(session, repoRoot, archiveId);
       if (existing) {
         return {
           ok: true,
@@ -271,6 +637,27 @@ export class WorktreeOrchestrator {
       }
     }
 
+    // If this old session is still sitting inside a previously merged/stale worktree directory, exit back to repoRoot
+    // first so both worktrees.create and worktrees.enter resolve `.agents/worktrees` against the main repo root.
+    if (liveAgent && session && repoRoot) {
+      const wdSvc = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+      const curWd = wdSvc?.get?.(session);
+      if (curWd && path.resolve(curWd) !== path.resolve(repoRoot)) {
+        if (typeof worktrees.exit === 'function') {
+          await worktrees.exit(liveAgent, signal).catch(() => undefined);
+        }
+        const afterExitWd = wdSvc?.get?.(session);
+        if (
+          afterExitWd &&
+          path.resolve(afterExitWd) !== path.resolve(repoRoot) &&
+          typeof wdSvc?.set === 'function' &&
+          fs.existsSync(repoRoot)
+        ) {
+          await wdSvc.set(liveAgent, repoRoot, signal).catch(() => undefined);
+        }
+      }
+    }
+
     if (liveAgent && typeof worktrees.create === 'function') {
       try {
         const created = await worktrees.create(liveAgent, { name: branchName }, signal);
@@ -295,6 +682,16 @@ export class WorktreeOrchestrator {
           path: created.path
         };
       } catch (err) {
+        if (isNodePrepareSubprocessError(err)) {
+          return this.createAndEnterWorktreeLocally(
+            sessionId,
+            liveAgent,
+            worktrees,
+            branchName,
+            repoRoot,
+            signal
+          );
+        }
         return { ok: false, ...classifyWorktreeFailure(err) };
       }
     }
@@ -500,6 +897,12 @@ export class WorktreeOrchestrator {
       runGitSafe(repoRoot, ['worktree', 'remove', existing.worktreePath]);
     }
     runGitSafe(repoRoot, ['branch', '-d', branch]);
+
+    for (const [sid, binding] of this.boundWorktrees.entries()) {
+      if (binding.branch === branch) {
+        this.boundWorktrees.delete(sid);
+      }
+    }
 
     const updated: WorktreeAcceptanceCard = {
       branch,
