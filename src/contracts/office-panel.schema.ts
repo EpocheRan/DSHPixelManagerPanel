@@ -1,0 +1,299 @@
+import { Type, type Static } from '@sinclair/typebox';
+
+export const TaskStatusSchema = Type.Union([
+  Type.Literal('error'),
+  Type.Literal('confirm'),
+  Type.Literal('done'),
+  Type.Literal('running')
+]);
+
+export type TaskStatus = Static<typeof TaskStatusSchema>;
+
+export const ChatMessageSchema = Type.Object({
+  id: Type.Optional(Type.String({ minLength: 1 })),
+  role: Type.Union([
+    Type.Literal('user'),
+    Type.Literal('ai'),
+    Type.Literal('sys'),
+    Type.Literal('err')
+  ]),
+  text: Type.String({ minLength: 1 }),
+  timestamp: Type.Optional(Type.String({ minLength: 1 })),
+  cardType: Type.Optional(Type.Literal('branch_acceptance')),
+  branch: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+export type ChatMessage = Static<typeof ChatMessageSchema>;
+
+export const QuickQaSessionSchema = Type.Object({
+  title: Type.String({ minLength: 1, maxLength: 80 }),
+  updatedAt: Type.String({ minLength: 1 }),
+  logs: Type.Array(ChatMessageSchema)
+});
+
+export type QuickQaSession = Static<typeof QuickQaSessionSchema>;
+
+export const WorktreeInfoSchema = Type.Object({
+  branch: Type.String({ minLength: 1 }),
+  path: Type.String({ minLength: 1 }),
+  baseBranch: Type.Optional(Type.String({ minLength: 1 })),
+  changedFiles: Type.Integer({ minimum: 0 }),
+  conflicts: Type.Integer({ minimum: 0 }),
+  testsPassed: Type.Boolean(),
+  waitingMerge: Type.Boolean()
+});
+
+export type WorktreeInfo = Static<typeof WorktreeInfoSchema>;
+
+export const OfficeTaskSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  pmId: Type.String({ minLength: 1 }),
+  sessionId: Type.Optional(Type.String({ minLength: 1 })),
+  status: TaskStatusSchema,
+  subagents: Type.Integer({ minimum: 0, maximum: 32 }),
+  title: Type.String({ minLength: 1, maxLength: 120 }),
+  progress: Type.String({ minLength: 1 }),
+  updatedAt: Type.Optional(Type.String({ minLength: 1 })),
+  question: Type.Optional(Type.String({ minLength: 1 })),
+  choices: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  errorMsg: Type.Optional(Type.String({ minLength: 1 })),
+  worktree: Type.Optional(WorktreeInfoSchema),
+  logs: Type.Array(ChatMessageSchema)
+});
+
+export type OfficeTask = Static<typeof OfficeTaskSchema>;
+
+export const PmPreferencesSchema = Type.Object({
+  isolation: Type.Union([
+    Type.Literal('worktree'),
+    Type.Literal('shared'),
+    Type.Literal('ask')
+  ]),
+  mergePolicy: Type.Union([
+    Type.Literal('confirm'),
+    Type.Literal('auto_green')
+  ]),
+  contextPolicy: Type.Union([
+    Type.Literal('auto'),
+    Type.Literal('notify')
+  ]),
+  archivePolicy: Type.Union([
+    Type.Literal('on_read'),
+    Type.Literal('3d'),
+    Type.Literal('manual')
+  ]),
+  reportStyle: Type.Union([
+    Type.Literal('urgent'),
+    Type.Literal('milestone')
+  ]),
+  pmRollover: Type.Union([
+    Type.Literal('day_and_ctx'),
+    Type.Literal('ctx_only')
+  ])
+});
+
+export type PmPreferences = Static<typeof PmPreferencesSchema>;
+
+export const PmPreferenceOverridesSchema = Type.Partial(PmPreferencesSchema);
+
+export type PmPreferenceOverrides = Static<typeof PmPreferenceOverridesSchema>;
+
+export const PendingNoteTargetSchema = Type.Union([
+  Type.Literal('memory.md'),
+  Type.Literal('project.md'),
+  Type.Literal('change_task')
+]);
+
+export type PendingNoteTarget = Static<typeof PendingNoteTargetSchema>;
+
+export const PmPendingNoteSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  text: Type.String({ minLength: 1 }),
+  source: Type.String({ minLength: 1 }),
+  target: PendingNoteTargetSchema,
+  createdAt: Type.String({ minLength: 1 })
+});
+
+export type PmPendingNote = Static<typeof PmPendingNoteSchema>;
+
+export const RepoSourceRefSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  label: Type.String({ minLength: 1 }),
+  path: Type.String({ minLength: 1 }),
+  manual: Type.Boolean(),
+  preview: Type.String()
+});
+
+export type RepoSourceRef = Static<typeof RepoSourceRefSchema>;
+
+export const PmHistorySegmentSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  dateLabel: Type.String({ minLength: 1 }),
+  title: Type.String({ minLength: 1 }),
+  summary: Type.Optional(Type.String()),
+  rolloverReason: Type.Optional(Type.String()),
+  createdAt: Type.String({ minLength: 1 }),
+  messages: Type.Array(ChatMessageSchema)
+});
+
+export type PmHistorySegment = Static<typeof PmHistorySegmentSchema>;
+
+export const WorktreeAcceptanceCardSchema = Type.Object({
+  branch: Type.String({ minLength: 1 }),
+  worktreePath: Type.String({ minLength: 1 }),
+  baseBranch: Type.String({ minLength: 1 }),
+  titles: Type.Array(Type.String({ minLength: 1 })),
+  changedFiles: Type.Integer({ minimum: 0 }),
+  conflicts: Type.Integer({ minimum: 0 }),
+  testsPassed: Type.Boolean(),
+  status: Type.Union([
+    Type.Literal('pending'),
+    Type.Literal('merged'),
+    Type.Literal('kept')
+  ]),
+  updatedAt: Type.String({ minLength: 1 })
+});
+
+export type WorktreeAcceptanceCard = Static<typeof WorktreeAcceptanceCardSchema>;
+
+export const PmMetaSchema = Type.Object({
+  archiveId: Type.String({ minLength: 1 }),
+  workspaceId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  workspaceName: Type.String({ minLength: 1 }),
+  lastPath: Type.String({ minLength: 1 }),
+  gitRemoteUrl: Type.Union([Type.String(), Type.Null()]),
+  repoRootCommit: Type.Union([Type.String(), Type.Null()]),
+  unboundAt: Type.Union([Type.String(), Type.Null()]),
+  createdAt: Type.String({ minLength: 1 }),
+  updatedAt: Type.String({ minLength: 1 }),
+  customRepoSources: Type.Array(Type.String({ minLength: 1 })),
+  excludedRepoSources: Type.Array(Type.String({ minLength: 1 })),
+  pendingNotes: Type.Array(PmPendingNoteSchema),
+  readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
+  readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
+  pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+});
+
+export type PmMeta = Static<typeof PmMetaSchema>;
+
+export const UnboundArchiveSummarySchema = Type.Object({
+  archiveId: Type.String({ minLength: 1 }),
+  workspaceName: Type.String({ minLength: 1 }),
+  lastPath: Type.String({ minLength: 1 }),
+  gitRemoteUrl: Type.Union([Type.String(), Type.Null()]),
+  repoRootCommit: Type.Union([Type.String(), Type.Null()]),
+  unboundAt: Type.String({ minLength: 1 }),
+  matchReason: Type.Optional(
+    Type.Union([
+      Type.Literal('git'),
+      Type.Literal('path'),
+      Type.Literal('name'),
+      Type.Literal('manual')
+    ])
+  )
+});
+
+export type UnboundArchiveSummary = Static<typeof UnboundArchiveSummarySchema>;
+
+export const PmLeaderSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  workspaceId: Type.Optional(Type.String({ minLength: 1 })),
+  workspacePath: Type.Optional(Type.String({ minLength: 1 })),
+  archiveId: Type.Optional(Type.String({ minLength: 1 })),
+  name: Type.String({ minLength: 1 }),
+  short: Type.String({ minLength: 1, maxLength: 16 }),
+  accent: Type.String({ pattern: '^#[0-9a-fA-F]{6}$' }),
+  shirt: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
+  hair: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
+  skin: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
+  quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
+  chat: Type.Array(ChatMessageSchema),
+  timeline: Type.Optional(Type.Array(PmHistorySegmentSchema)),
+  projectFile: Type.Optional(Type.String()),
+  memoryFile: Type.Optional(Type.String()),
+  pendingNotes: Type.Optional(Type.Array(PmPendingNoteSchema)),
+  repoSources: Type.Optional(Type.Array(RepoSourceRefSchema)),
+  prefOverrides: Type.Optional(PmPreferenceOverridesSchema),
+  readyWorktrees: Type.Optional(Type.Array(WorktreeAcceptanceCardSchema)),
+  suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
+  pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+});
+
+export type PmLeader = Static<typeof PmLeaderSchema>;
+
+export const BentoPodLayoutSchema = Type.Object({
+  leaderId: Type.String({ minLength: 1 }),
+  col: Type.Integer({ minimum: 0 }),
+  row: Type.Integer({ minimum: 0 }),
+  colSpan: Type.Union([Type.Literal(1), Type.Literal(2)]),
+  rowSpan: Type.Integer({ minimum: 1 }),
+  x: Type.Number({ minimum: 0 }),
+  y: Type.Number({ minimum: 0 }),
+  w: Type.Number({ exclusiveMinimum: 0 }),
+  h: Type.Number({ exclusiveMinimum: 0 }),
+  desksPerRow: Type.Union([Type.Literal(3), Type.Literal(8)]),
+  deskRows: Type.Integer({ minimum: 1 })
+});
+
+export type BentoPodLayout = Static<typeof BentoPodLayoutSchema>;
+
+export const DrawerStateSchema = Type.Object({
+  height: Type.Number({ minimum: 42 }),
+  lastExpandedHeight: Type.Number({ minimum: 120 }),
+  statusFilter: Type.Union([Type.Literal('all'), TaskStatusSchema]),
+  scope: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('current')])),
+  search: Type.String()
+});
+
+export type DrawerState = Static<typeof DrawerStateSchema>;
+
+export const PromptBudgetEntrySchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  file: Type.String({ minLength: 1 }),
+  maxChars: Type.Integer({ minimum: 100 }),
+  maxLines: Type.Integer({ minimum: 5 }),
+  requiredAnchors: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+  forbiddenPatterns: Type.Array(Type.String({ minLength: 1 }))
+});
+
+export type PromptBudgetEntry = Static<typeof PromptBudgetEntrySchema>;
+
+export const HandoffPacketSchema = Type.Object({
+  goal: Type.String({ minLength: 1 }),
+  gitRef: Type.String({ minLength: 1 }),
+  completed: Type.Array(Type.String({ minLength: 1 })),
+  decisions: Type.Array(Type.String({ minLength: 1 })),
+  nextSteps: Type.Array(Type.String({ minLength: 1 })),
+  sourceSessionId: Type.String({ minLength: 1 })
+});
+
+export type HandoffPacket = Static<typeof HandoffPacketSchema>;
+
+export const ContextGovernanceDecisionSchema = Type.Object({
+  action: Type.Union([
+    Type.Literal('none'),
+    Type.Literal('warn'),
+    Type.Literal('compact'),
+    Type.Literal('handoff')
+  ]),
+  ratio: Type.Number({ minimum: 0, maximum: 2 }),
+  reason: Type.String({ minLength: 1 })
+});
+
+export type ContextGovernanceDecision = Static<typeof ContextGovernanceDecisionSchema>;
+
+export const StudioSnapshotSchema = Type.Object({
+  revision: Type.Integer({ minimum: 0 }),
+  dshVersion: Type.String({ minLength: 1 }),
+  globalPreferences: PmPreferencesSchema,
+  leaders: Type.Array(PmLeaderSchema),
+  tasks: Type.Array(OfficeTaskSchema),
+  unboundArchives: Type.Array(UnboundArchiveSummarySchema)
+});
+
+export type StudioSnapshot = Static<typeof StudioSnapshotSchema>;

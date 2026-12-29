@@ -1,0 +1,4106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepSeek Harness — 像素虚拟工作室 v0.3 × 同色 Worktree 桌系 × 无感连续历史流</title>
+  <style>
+    :root {
+      --bg-canvas: #141416;
+      --bg-panel: #18181c;
+      --bg-card: #1d1d23;
+      --bg-card-hover: #24242d;
+      --bg-input: #1b1b20;
+      --border: #262630;
+      --border-strong: #373746;
+
+      --text-primary: #ececf2;
+      --text-secondary: #9b9ba8;
+      --text-muted: #686876;
+
+      --blue: #5b8def;
+      --blue-soft: rgba(91, 141, 239, 0.14);
+      --blue-border: rgba(91, 141, 239, 0.36);
+
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.12);
+      --green-border: rgba(52, 211, 153, 0.3);
+
+      --amber: #facc15;
+      --amber-soft: rgba(250, 204, 21, 0.12);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea, select { font-family: inherit; font-size: inherit; color: inherit; }
+
+    .svg-i {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      vertical-align: middle;
+    }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2e2e39; border-radius: 999px; }
+
+    /* =========================================================
+       Full DSH Desktop Shell: [Window Bar] + [DSH Sidebar] | [Pixel Studio + Overlay Drawer | Native DSH Chat]
+       ========================================================= */
+    .app {
+      display: grid;
+      grid-template-rows: 30px 1fr;
+      height: 100vh;
+      width: 100vw;
+      background: #141414;
+    }
+
+    .win-bar {
+      background: #141414;
+      border-bottom: 1px solid #1f1f1f;
+      padding: 0 10px 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+      font-size: 12px;
+      color: #a3a3a3;
+    }
+    .win-left { display: flex; align-items: center; gap: 4px; }
+    .win-menu-btn {
+      border: none;
+      background: transparent;
+      color: #9e9e9e;
+      font-size: 12px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .win-menu-btn:hover { background: #232323; color: #ececec; }
+    .win-controls { display: flex; align-items: center; gap: 2px; }
+    .win-ctl {
+      width: 30px;
+      height: 24px;
+      border: none;
+      background: transparent;
+      color: #8f8f8f;
+      border-radius: 4px;
+      cursor: default;
+      display: grid;
+      place-items: center;
+    }
+    .win-ctl:hover { background: #262626; color: #e5e5e5; }
+
+    .dsh-shell {
+      display: flex;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Native DSH Left Sidebar */
+    .dsh-sidebar {
+      width: 242px;
+      flex-shrink: 0;
+      background: #141414;
+      border-right: 1px solid #232323;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 10px 8px;
+      gap: 10px;
+      min-height: 0;
+      user-select: none;
+    }
+    .dsh-sidebar.collapsed { display: none; }
+
+    .sb-brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 2px 4px 2px;
+      color: #ececec;
+    }
+    .brand-word { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .harness-pill {
+      font-size: 8.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      background: #e5e7eb;
+      color: #141414;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .sb-primary-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sb-new-btn {
+      width: 100%;
+      height: 34px;
+      border: 1px solid #303030;
+      background: #272727;
+      color: #ececec;
+      border-radius: 10px;
+      font-size: 12.6px;
+      font-weight: 500;
+      cursor: pointer;
+      outline: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .sb-new-btn:hover { background: #303030; }
+    .sb-studio-btn {
+      width: 100%;
+      height: 34px;
+      border: 1px solid rgba(91, 141, 239, 0.42);
+      background: rgba(91, 141, 239, 0.13);
+      color: #eef4ff;
+      border-radius: 10px;
+      font-size: 12.6px;
+      font-weight: 550;
+      cursor: pointer;
+      outline: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .sb-studio-btn:hover {
+      background: rgba(91, 141, 239, 0.2);
+      border-color: rgba(91, 141, 239, 0.6);
+    }
+
+    .sb-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .sb-nav-item {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: #b0b0b0;
+      font-size: 12.6px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      text-align: left;
+    }
+    .sb-nav-item:hover { background: #1f1f1f; color: #ededed; }
+    .sb-nav-item.active {
+      background: #242424;
+      color: #f3f3f3;
+      font-weight: 550;
+    }
+
+    .sb-seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #1b1b1b;
+      border: 1px solid #262626;
+      border-radius: 9px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .sb-seg-btn {
+      height: 26px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: #8c8c8c;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+    }
+    .sb-seg-btn.active {
+      background: #292929;
+      color: #ededed;
+      font-weight: 550;
+    }
+
+    .sb-ws-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 6px 0;
+      font-size: 11.5px;
+      color: #7c7c7c;
+    }
+    .sb-ws-tools { display: flex; align-items: center; gap: 6px; color: #7c7c7c; }
+
+    .sb-ws-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-height: 0;
+      padding-right: 2px;
+    }
+    .sb-ws-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      color: #c6c6c6;
+      font-size: 12.5px;
+    }
+    .sb-ws-row:hover { background: #1e1e1e; color: #f0f0f0; }
+    .sb-ws-row.active { background: #232323; color: #f4f4f4; font-weight: 550; }
+    .sb-ws-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+    .sb-ws-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sb-ws-cnt {
+      font-size: 10.5px;
+      color: #7c7c7c;
+      flex-shrink: 0;
+    }
+    .sb-ws-sessions {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      padding: 2px 0 4px 14px;
+    }
+    .sb-sess-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      color: #9e9e9e;
+    }
+    .sb-sess-row:hover { background: #1e1e1e; color: #e8e8e8; }
+    .sb-sess-row.active { background: #292929; color: #f3f3f3; }
+    .sb-sess-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+
+    .tb-btn {
+      border: 1px solid #2d2d2d;
+      background: #202020;
+      color: #a8a8a8;
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11.2px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .tb-btn:hover { color: #f0f0f0; border-color: #3d3d3d; background: #282828; }
+    .tb-btn.active { background: rgba(78, 142, 247, 0.14); border-color: rgba(78, 142, 247, 0.4); color: #93c5fd; }
+
+    .main-split {
+      flex: 1;
+      display: flex;
+      min-width: 0;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .splitter {
+      width: 4px;
+      cursor: col-resize;
+      background: #232323;
+      flex-shrink: 0;
+      transition: background 0.14s ease;
+    }
+    .splitter:hover, .splitter.dragging { background: #4e8ef7; }
+    .splitter.hidden { display: none; }
+
+    /* =========================================================
+       CENTER: Seamless Pixel Office + Overlay Bottom Task Drawer
+       ========================================================= */
+    .col-office {
+      flex: 1;
+      min-width: 260px;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: #241e22;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .office-bar {
+      height: 40px;
+      padding: 0 14px;
+      background: #171717;
+      border-bottom: 1px solid #262626;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .office-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #ededed;
+    }
+    .office-bar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .zoom-group {
+      display: inline-flex;
+      background: #121212;
+      border: 1px solid #2a2a2a;
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .z-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      padding: 2px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .z-btn:hover { color: var(--text-primary); }
+    .z-btn.active { background: #262733; color: #fff; font-weight: 700; }
+
+    /* Full-height canvas scroll area (NEVER resized by the overlay drawer!) */
+    .office-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 0;
+      background: #241e22;
+      user-select: none;
+    }
+    #studioCanvas {
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    /* =========================================================
+       OVERLAY DRAGGABLE BOTTOM TASK DRAWER (Covers Office, Never Resizes It!)
+       ========================================================= */
+    .task-drawer {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 44px;
+      background: rgba(21, 21, 26, 0.96);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-top: 1px solid var(--border-strong);
+      box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.5);
+      display: flex;
+      flex-direction: column;
+      z-index: 20;
+    }
+    .task-drawer.dragging {
+      transition: none;
+    }
+
+    /* Invisible Edge Drag Zone on Top of Drawer (Clean VS Code-style edge highlight on hover) */
+    .drawer-drag-zone {
+      position: absolute;
+      top: -3px;
+      left: 0;
+      right: 0;
+      height: 6px;
+      cursor: ns-resize;
+      z-index: 2;
+      transition: background 0.14s ease;
+    }
+    .drawer-drag-zone:hover,
+    .task-drawer.dragging .drawer-drag-zone {
+      background: linear-gradient(180deg, transparent 2px, var(--blue) 2px, var(--blue) 4px, transparent 4px);
+    }
+
+    .drawer-header {
+      height: 44px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+      user-select: none;
+      cursor: pointer;
+    }
+    .drawer-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    /* Drawer Filter Toolbar & Table Header */
+    .drawer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 14px;
+      border-top: 1px solid var(--border);
+      background: #16161c;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .status-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .st-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.12s ease;
+    }
+    .st-tab:hover { background: #202029; color: var(--text-primary); }
+    .st-tab.active {
+      background: #242531;
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+    .st-tab-cnt {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+    .st-tab.active .st-tab-cnt { color: var(--text-secondary); }
+
+    .drawer-search-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #111116;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 0 8px;
+      height: 26px;
+      width: 210px;
+    }
+    .drawer-search-box:focus-within { border-color: var(--blue-border); }
+    .drawer-search-input {
+      border: none;
+      background: transparent;
+      outline: none;
+      font-size: 11.8px;
+      color: var(--text-primary);
+      width: 100%;
+    }
+    .drawer-search-input::placeholder { color: var(--text-muted); }
+    .search-clear-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+    }
+    .search-clear-btn:hover { color: var(--text-primary); }
+
+    .drawer-col-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 5px 16px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid #1e1e26;
+      background: #131317;
+      font-size: 10.8px;
+      font-weight: 600;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .drawer-col-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 0;
+    }
+    .task-drawer.collapsed .drawer-toolbar,
+    .task-drawer.collapsed .drawer-col-head,
+    .task-drawer.collapsed .drawer-list-wrap {
+      display: none;
+    }
+
+    .drawer-header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .drawer-action-btn {
+      height: 28px;
+      border: 1px solid var(--border);
+      background: #1f1f27;
+      color: var(--text-secondary);
+      border-radius: 7px;
+      padding: 0 10px;
+      font-size: 11.5px;
+      cursor: pointer;
+      outline: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .drawer-action-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+
+    /* Sleek Linear-Style Task List inside Overlay Drawer */
+    .drawer-list-wrap {
+      flex: 1;
+      overflow-y: auto;
+      background: #141418;
+      min-height: 0;
+    }
+
+    .task-list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 16px;
+      border-bottom: 1px solid #1e1e26;
+      cursor: pointer;
+      transition: background 0.1s ease;
+    }
+    .task-list-row:hover { background: #1b1b23; }
+    .task-list-row:last-child { border-bottom: none; }
+    .task-list-row.row-done { background: rgba(52, 211, 153, 0.03); }
+    .task-list-row.row-done:hover { background: rgba(52, 211, 153, 0.07); }
+
+    .tl-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .tl-status {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      flex-shrink: 0;
+    }
+    .tl-pm {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      width: 96px;
+      flex-shrink: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .tl-text {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+    }
+    .tl-title {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text-primary);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tl-detail {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .tl-detail.warn { color: #e8d594; }
+    .tl-detail.err { color: #f49b9b; }
+    .tl-detail.ok { color: #6ee7b7; }
+
+    .tl-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .sub-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: #232431;
+      color: #a5b4fc;
+      border: 1px solid #2f3145;
+    }
+    .row-btn {
+      border: 1px solid var(--border-strong);
+      background: #22222c;
+      color: var(--text-primary);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 11.2px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .row-btn:hover { border-color: var(--blue); }
+    .row-btn.primary { background: var(--blue-soft); border-color: var(--blue-border); color: #a8c6ff; font-weight: 600; }
+    .row-btn.danger { background: var(--red-soft); border-color: rgba(248, 113, 113, 0.35); color: #fca5a5; }
+    .row-btn.read-btn {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+      font-weight: 600;
+    }
+    .row-btn.read-btn:hover { background: rgba(52, 211, 153, 0.22); }
+
+    /* =========================================================
+       RICH PM HOVER CARD (Zero Emoji, Crisp SVG Icons)
+       ========================================================= */
+    .pm-hover-card {
+      position: fixed;
+      pointer-events: none;
+      background: rgba(18, 19, 25, 0.98);
+      border: 1px solid #34374a;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.68);
+      border-radius: 10px;
+      padding: 10px 12px 11px;
+      width: 312px;
+      display: none;
+      z-index: 70;
+    }
+    .pm-hover-card.show { display: block; }
+    .ph-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.6px;
+      font-weight: 700;
+    }
+    .ph-count {
+      font-size: 10.8px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      background: #23242e;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+    }
+    .ph-groups { display: flex; flex-direction: column; gap: 9px; }
+    .ph-group { display: flex; flex-direction: column; gap: 4px; }
+    .ph-group-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: 0.3px;
+      color: var(--text-muted);
+      padding: 0 2px;
+    }
+    .ph-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: #1a1b23;
+      border: 1px solid #262834;
+      border-left: 2.5px solid #3c4157;
+      font-size: 11.6px;
+      line-height: 1.3;
+    }
+    .ph-row.st-error {
+      background: rgba(248, 113, 113, 0.08);
+      border-color: rgba(248, 113, 113, 0.18);
+      border-left-color: var(--red);
+    }
+    .ph-row.st-confirm {
+      background: rgba(250, 204, 21, 0.07);
+      border-color: rgba(250, 204, 21, 0.18);
+      border-left-color: var(--yellow);
+    }
+    .ph-row.st-done {
+      background: rgba(52, 211, 153, 0.07);
+      border-color: rgba(52, 211, 153, 0.18);
+      border-left-color: var(--green);
+    }
+    .ph-row.st-running {
+      border-left-color: var(--blue);
+    }
+    .ph-row.st-qa {
+      background: rgba(56, 189, 248, 0.07);
+      border-color: rgba(56, 189, 248, 0.18);
+      border-left-color: #38bdf8;
+    }
+    .ph-row-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    .ph-row-title {
+      color: var(--text-primary);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ph-row-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .ph-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .ph-tag.err { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+    .ph-tag.warn { background: rgba(250, 204, 21, 0.14); color: #fde68a; }
+    .ph-tag.ok { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
+    .ph-tag.ext { background: rgba(251, 191, 36, 0.12); color: #fbbf24; }
+    .ph-sub {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      font-size: 10px;
+      color: #a5b4fc;
+      background: rgba(165, 180, 252, 0.1);
+      border-radius: 4px;
+      padding: 1px 4px;
+    }
+    .ph-item-title { color: var(--text-primary); font-weight: 500; }
+    .ph-item-meta { font-size: 10.5px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+
+    /* =========================================================
+       RIGHT COLUMN: Authentic Native DSH Dialog (1:1 Charcoal UI)
+       ========================================================= */
+    .col-chat {
+      width: 560px;
+      min-width: 360px;
+      max-width: 60vw;
+      flex-shrink: 0;
+      background: #171717;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .col-chat.hidden { display: none; }
+
+    .dsh-chat-header {
+      padding: 10px 18px 0;
+      border-bottom: 1px solid #262626;
+      background: #171717;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .dsh-head-row1 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 26px;
+    }
+    .dsh-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+    .dsh-breadcrumb {
+      font-size: 13px;
+      color: #8c8c8c;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .dsh-breadcrumb:hover { color: #e5e5e5; }
+    .dsh-title {
+      font-size: 13.8px;
+      font-weight: 600;
+      color: #ededed;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .dsh-mode-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      color: #989898;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .dsh-pill-agy {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #192620;
+      border: 1px solid #253c31;
+      color: #d7e3dc;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .dsh-pill-agy .pct { color: #34d399; font-weight: 600; }
+    .dsh-pill-exec {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #172526;
+      border: 1px solid #22393b;
+      color: #5eead4;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .dsh-head-tools {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .dsh-icon-btn {
+      width: 26px;
+      height: 26px;
+      border: none;
+      background: transparent;
+      color: #888;
+      border-radius: 6px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .dsh-icon-btn:hover { background: #262626; color: #e5e5e5; }
+
+    .dsh-head-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dsh-tab-list {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+    .dsh-tab {
+      position: relative;
+      border: none;
+      background: transparent;
+      color: #8c8c8c;
+      font-size: 12.5px;
+      padding: 5px 0 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .dsh-tab:hover { color: #d6d6d6; }
+    .dsh-tab.active {
+      color: #f0f0f0;
+      font-weight: 550;
+    }
+    .dsh-tab.active::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      border-radius: 2px;
+      background: #4e8ef7;
+    }
+    .dsh-tab-badge {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #272727;
+      color: #a8a8a8;
+      line-height: 15px;
+    }
+    .dsh-tab.active .dsh-tab-badge { background: rgba(78, 142, 247, 0.2); color: #93c5fd; }
+    .dsh-tab-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-bottom: 5px;
+    }
+    .dsh-mini-btn {
+      border: 1px solid #323232;
+      background: #222222;
+      color: #c6c6c6;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .dsh-mini-btn:hover { background: #2c2c2c; color: #f0f0f0; }
+    .dsh-mini-btn.primary { border-color: rgba(78, 142, 247, 0.45); background: rgba(78, 142, 247, 0.14); color: #93c5fd; }
+    .dsh-mini-btn.ok { border-color: rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.12); color: #6ee7b7; }
+
+    .chat-feed {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 24px 16px;
+      min-height: 0;
+    }
+    .chat-feed-inner {
+      max-width: 740px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .m-user {
+      align-self: flex-end;
+      max-width: 82%;
+      background: #262626;
+      border: 1px solid #323232;
+      border-radius: 14px;
+      padding: 9px 14px;
+      font-size: 13.8px;
+      line-height: 1.6;
+      color: #ededed;
+      white-space: pre-wrap;
+    }
+    .m-ai-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .m-ai {
+      font-size: 14px;
+      line-height: 1.78;
+      color: #e4e4e4;
+      white-space: pre-wrap;
+    }
+    .m-ai code {
+      font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+      font-size: 12.4px;
+      background: #262626;
+      border: 1px solid #333333;
+      border-radius: 5px;
+      padding: 1px 5px;
+      color: #d8d8d8;
+    }
+    .m-ai-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      color: #7c7c7c;
+      font-size: 11.2px;
+      margin-top: 2px;
+    }
+    .m-act-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      background: transparent;
+      color: #7c7c7c;
+      border-radius: 5px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .m-act-btn:hover { background: #262626; color: #d8d8d8; }
+    .m-ai-usage {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 6px;
+      color: #7c7c7c;
+      font-size: 11px;
+    }
+    .m-sys {
+      font-size: 12px;
+      color: #a8a8a8;
+      background: #202020;
+      border: 1px solid #2e2e2e;
+      border-left: 2.5px solid #4e8ef7;
+      border-radius: 7px;
+      padding: 7px 11px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .m-sys.err { border-left-color: var(--red); color: #fca5a5; }
+
+    /* Team / Live-Canvas Tab View inside Native DSH */
+    .dsh-team-view {
+      max-width: 740px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .dsh-team-sec-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #8c8c8c;
+      margin-bottom: 6px;
+    }
+    .dsh-team-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: #202020;
+      border: 1px solid #2d2d2d;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .dsh-team-row:hover { background: #262626; border-color: #3c3c3c; }
+    .dsh-team-row + .dsh-team-row { margin-top: 6px; }
+
+    /* v0.3: Drawer Scope Switch, Seamless PM History Timeline & Git Worktree Decision View */
+    .drawer-scope-switch {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      background: #171820;
+      border: 1px solid #2b2c38;
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .scope-btn {
+      border: none;
+      background: transparent;
+      color: #8b8b9c;
+      font-size: 11.5px;
+      font-weight: 500;
+      height: 22px;
+      padding: 0 9px;
+      border-radius: 5px;
+      cursor: pointer;
+      outline: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .scope-btn:hover { color: #e2e2ec; }
+    .scope-btn.active {
+      background: #272936;
+      color: #f0f0f6;
+      font-weight: 600;
+    }
+    .scope-cnt {
+      font-size: 10px;
+      color: #7c7c8e;
+      font-family: var(--font-mono);
+    }
+    .scope-btn.active .scope-cnt { color: #b5b5c8; }
+
+    .wt-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-family: var(--font-mono);
+      font-size: 10.2px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: #7dd3fc;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .wt-chip.merge {
+      background: rgba(52, 211, 153, 0.12);
+      border-color: rgba(52, 211, 153, 0.34);
+      color: #6ee7b7;
+    }
+    .wt-chip.conflict {
+      background: rgba(248, 113, 113, 0.14);
+      border-color: rgba(248, 113, 113, 0.36);
+      color: #fca5a5;
+    }
+    .doc-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 10.2px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(184, 152, 114, 0.12);
+      border: 1px solid rgba(184, 152, 114, 0.3);
+      color: #d6be9c;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Seamless PM History Rollover Divider & Timeline Jump Bar */
+    .pm-timeline-jump {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 18px;
+      background: #1b1b1b;
+      border-bottom: 1px solid #282828;
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+    .tl-jump-label {
+      font-size: 11px;
+      color: #787878;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      margin-right: 2px;
+    }
+    .tl-jump-chip {
+      border: 1px solid #2f2f2f;
+      background: #222222;
+      color: #b8b8b8;
+      font-size: 11px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.12s ease;
+    }
+    .tl-jump-chip:hover { border-color: #4e8ef7; color: #ededed; background: #262c38; }
+    .tl-jump-chip .dt { color: #767676; font-family: var(--font-mono); font-size: 10px; }
+
+    .pm-rollover-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 6px 0;
+    }
+    .pm-rollover-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      user-select: none;
+    }
+    .pm-rollover-line {
+      flex: 1;
+      height: 1px;
+      background: #2a2a2a;
+    }
+    .pm-rollover-pill {
+      border: 1px solid #2e2e2e;
+      background: #1d1d1d;
+      color: #848484;
+      font-size: 11px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.12s ease, color 0.12s ease;
+    }
+    .pm-rollover-pill:hover { border-color: #464646; color: #c8c8c8; }
+    .pm-rollover-pill .act { color: #6fa3f7; font-weight: 500; }
+    .pm-rollover-summary {
+      background: #1c1c1c;
+      border: 1px solid #2b2b2b;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 11.8px;
+      color: #a6a6a6;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .pm-rollover-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.8px;
+      color: #787878;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #262626;
+    }
+    .pm-rollover-points {
+      margin: 0;
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: #c2c2c2;
+    }
+    .msg-segment-anchor {
+      scroll-margin-top: 16px;
+      border-radius: 10px;
+      transition: background 0.4s ease;
+    }
+    .msg-segment-anchor.flash {
+      background: rgba(78, 142, 247, 0.14);
+    }
+    .msg-ts {
+      font-size: 10.5px;
+      color: #666666;
+      text-align: center;
+      margin: 4px 0 2px;
+      user-select: none;
+    }
+    .msg-older { opacity: 0.84; }
+    .msg-older:hover { opacity: 1; }
+
+    /* Project Status Board (Zero Jargon, Clean Human-Readable Living Doc) */
+    .proj-board {
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .pb-sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .pb-sec-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #a0a0a0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pb-summary-box {
+      background: #1e1e1e;
+      border: 1px solid #2c2c2c;
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .pb-headline {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #efefef;
+      line-height: 1.5;
+    }
+    .pb-stream-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pb-stream-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #242424;
+      border: 1px solid #2e2e2e;
+      min-width: 0;
+    }
+    .pb-stream-row.done-row {
+      background: #1c1c1c;
+      border-color: #262626;
+      opacity: 0.78;
+    }
+    .pb-stream-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    .pb-stream-body {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+    .pb-stream-title {
+      font-size: 12.6px;
+      font-weight: 550;
+      color: #e8e8e8;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .pb-stream-desc {
+      font-size: 11.6px;
+      color: #909090;
+      line-height: 1.45;
+    }
+    .pb-rule-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pb-rule-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: #1e1e1e;
+      border: 1px solid #2b2b2b;
+      font-size: 12.4px;
+      color: #d6d6d6;
+      line-height: 1.45;
+    }
+    .pb-rule-text {
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+    }
+    .pb-rule-text:hover { color: #ffffff; }
+    .pb-rule-del {
+      width: 22px;
+      height: 22px;
+      border: none;
+      background: transparent;
+      color: #666666;
+      border-radius: 5px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      opacity: 0.5;
+    }
+    .pb-rule-item:hover .pb-rule-del { opacity: 1; }
+    .pb-rule-del:hover { background: #2c2c2c; color: #f87171; }
+
+    .pb-note-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: #1d1d1d;
+      border: 1px solid #282828;
+      cursor: pointer;
+    }
+    .pb-note-row:hover { border-color: #3a3a3a; }
+    .pb-note-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.2px;
+      color: #d0d0d0;
+    }
+    .pb-note-date {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #707070;
+      flex-shrink: 0;
+    }
+    .pb-note-detail {
+      font-size: 11.6px;
+      color: #969696;
+      line-height: 1.5;
+      padding-top: 4px;
+      border-top: 1px solid #262626;
+    }
+
+    /* Pending Merge Dock right above Composer (Zero Hijacking of Other Plugins' Git Tab!) */
+    .pm-pending-dock {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      padding: 6px 11px;
+      border-radius: 10px;
+      background: #19241f;
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      font-size: 12px;
+      color: #cdebe0;
+    }
+    .pm-pending-dock-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .pm-pending-dock-left span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Inline Merge Acceptance Card inside PM Chat Stream */
+    .merge-card {
+      background: #1a2420;
+      border: 1px solid rgba(52, 211, 153, 0.34);
+      border-radius: 11px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      scroll-margin-top: 18px;
+      transition: box-shadow 0.3s ease;
+    }
+    .merge-card.flash {
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.55);
+    }
+    .merge-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.6px;
+      font-weight: 600;
+      color: #6ee7b7;
+      flex-wrap: wrap;
+    }
+    .merge-card-desc {
+      font-size: 12.5px;
+      color: #e2f1ea;
+      line-height: 1.5;
+    }
+    .merge-card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 11.4px;
+      color: #9ec5b5;
+    }
+    .merge-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 2px;
+    }
+    .sb-archive-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      color: #6f6f6f;
+      cursor: pointer;
+    }
+    .sb-archive-row:hover { background: #1e1e1e; color: #a3a3a3; }
+    .sb-pm-hidden-note {
+      font-size: 10px;
+      color: #5a5a5a;
+      padding: 3px 6px 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    /* Native DSH Centered Composer */
+    .composer-wrap {
+      padding: 8px 24px 12px;
+      background: #171717;
+      flex-shrink: 0;
+    }
+    .composer-inner {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+    .composer-box {
+      background: #212121;
+      border: 1px solid #303030;
+      border-radius: 16px;
+      padding: 12px 14px 10px;
+    }
+    .composer-box:focus-within { border-color: #464646; }
+    .composer-textarea {
+      width: 100%;
+      border: none;
+      background: transparent;
+      resize: none;
+      outline: none;
+      font-size: 13.8px;
+      color: #ececec;
+      min-height: 40px;
+      max-height: 140px;
+      line-height: 1.55;
+    }
+    .composer-textarea::placeholder { color: #707070; }
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 10px;
+      gap: 8px;
+    }
+    .tb-left, .tb-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .circle-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1px solid #343434;
+      background: #282828;
+      color: #a8a8a8;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .circle-btn:hover { color: #ededed; background: #303030; }
+    .dsh-select {
+      height: 26px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #b4b4b4;
+      font-size: 12px;
+      padding: 0 5px;
+      cursor: pointer;
+      outline: none;
+    }
+    .dsh-select:hover { background: #2a2a2a; color: #ededed; }
+    .dsh-select option { background: #212121; color: #ededed; }
+    .dsh-ctx-chip {
+      font-size: 10.5px;
+      font-family: ui-monospace, Consolas, monospace;
+      color: #b4b4b4;
+      background: #2a2a2a;
+      border: 1px solid #383838;
+      border-radius: 5px;
+      padding: 2px 7px;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .dsh-ctx-chip .dim { color: #747474; }
+    .send-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: #8ab4f8;
+      color: #161616;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .send-btn:hover { filter: brightness(1.08); }
+    .footer-meta {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-top: 8px;
+      font-size: 11px;
+      color: #767676;
+    }
+    .footer-meta-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="win-bar">
+      <div class="win-left">
+        <button type="button" class="win-menu-btn" id="btnToggleSidebar" onclick="toggleSidebar()" title="展开/收起 DSH 侧边栏"></button>
+        <button type="button" class="win-menu-btn">应用</button>
+        <button type="button" class="win-menu-btn">编辑</button>
+      </div>
+      <div class="win-controls" aria-hidden="true">
+        <span class="win-ctl" id="winMinIcon"></span>
+        <span class="win-ctl" id="winMaxIcon"></span>
+        <span class="win-ctl" id="winCloseIcon"></span>
+      </div>
+    </header>
+
+    <div class="dsh-shell">
+      <!-- Authentic Native DSH Left Sidebar -->
+      <aside class="dsh-sidebar" id="dshSidebar">
+        <div class="sb-brand">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M21.2 10.6c-.7-.3-1.5-.1-2 .4-.3-.9-1.1-1.6-2.1-1.7-1-.1-1.9.4-2.4 1.2-1.4-1.7-3.8-2.7-6.5-2.4C4.8 8.5 2.4 11.4 2.8 14.8c.4 3.2 3.3 5.4 7.1 5.4 4.1 0 7.6-2.2 9.1-5.5.8-.3 1.7-.9 2.3-1.8.5-.8.6-1.9-.1-2.3zM8.5 14.3a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/>
+          </svg>
+          <span class="brand-word">deepseek</span>
+          <span class="harness-pill">HARNESS</span>
+        </div>
+
+        <!-- Mounted via DSH official HOC slot: sidebar.session.action (never folded under More!) -->
+        <div class="sb-primary-actions">
+          <button type="button" class="sb-new-btn" id="sbNewSessionBtn" onclick="focusComposer()"></button>
+          <button type="button" class="sb-studio-btn" id="sbStudioBtn" onclick="selectLeader(getActivePmId())" title="虚拟工作室（挂载于 sidebar.session.action，永不折叠）"></button>
+        </div>
+
+        <nav class="sb-nav" id="sbNavList"></nav>
+
+        <div class="sb-seg">
+          <button type="button" class="sb-seg-btn active" id="sbSegTask"></button>
+          <button type="button" class="sb-seg-btn" id="sbSegChan"></button>
+        </div>
+
+        <div class="sb-ws-head">
+          <span>工作区</span>
+          <div class="sb-ws-tools" id="sbWsTools"></div>
+        </div>
+
+        <div class="sb-ws-list" id="dshSidebarWorkspaces"></div>
+      </aside>
+
+      <!-- Entire Panel Mounted Right of DSH Sidebar -->
+      <div class="main-split">
+        <!-- Center: Seamless Pixel Office + Overlay Draggable Bottom Drawer -->
+        <main class="col-office" id="colOffice">
+          <div class="office-bar">
+            <div class="office-bar-left" id="officeBarTitle"></div>
+            <div class="office-bar-right">
+              <div class="zoom-group" title="缩放像素办公室">
+                <button class="z-btn" onclick="setScale(1.45)">小</button>
+                <button class="z-btn active" onclick="setScale(1.75)">中</button>
+                <button class="z-btn" onclick="setScale(2.15)">大</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="office-scroll" id="officeScroll">
+            <canvas id="studioCanvas"></canvas>
+          </div>
+
+          <!-- Overlay Draggable Bottom Task Drawer (Never Resizes Studio Canvas Above!) -->
+          <section class="task-drawer collapsed" id="taskDrawer">
+            <div class="drawer-drag-zone" id="drawerDragZone" title="向上拖动自由调整任务抽屉高度"></div>
+            <div class="drawer-header" onclick="toggleDrawerSnap()">
+              <div class="drawer-header-left">
+                <div class="drawer-scope-switch" id="drawerScopeSwitch" onclick="event.stopPropagation()"></div>
+              </div>
+              <div class="drawer-header-right" onclick="event.stopPropagation()">
+                <button type="button" class="drawer-action-btn" id="drawerSnapBtn" onclick="toggleDrawerSnap()"></button>
+              </div>
+            </div>
+            <div class="drawer-toolbar">
+              <div class="status-tabs" id="drawerFilterTabs"></div>
+              <div class="drawer-search-box">
+                <span id="searchIconSlot"></span>
+                <input type="text" id="drawerSearchInput" class="drawer-search-input" placeholder="搜索任务或项目..." />
+                <button type="button" id="drawerSearchClear" class="search-clear-btn" style="display:none;" title="清空搜索"></button>
+              </div>
+            </div>
+            <div class="drawer-col-head">
+              <div class="drawer-col-left">
+                <span style="width:18px;text-align:center;">态</span>
+                <span style="width:96px;">工作区</span>
+                <span>任务与进展</span>
+              </div>
+              <span>操作</span>
+            </div>
+            <div class="drawer-list-wrap" id="drawerListWrap"></div>
+          </section>
+        </main>
+
+        <div class="splitter" id="splitChat" title="拖动调整对话栏宽度"></div>
+
+        <!-- Right: Full-Height Native DSH Dialog -->
+        <aside class="col-chat" id="colChat"></aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rich PM Hover Card -->
+  <div class="pm-hover-card" id="pmHoverCard"></div>
+
+  <script>
+    // =========================================================
+    // Crisp SVG Icon Set (Zero Emoji Anywhere in UI!)
+    // =========================================================
+    const ICONS = {
+      building: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/>',
+      list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
+      crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+      alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+      help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+      checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+      activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+      layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+      message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+      shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+      mic: '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>',
+      arrowUp: '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>',
+      chevUp: '<polyline points="18 15 12 9 6 15"/>',
+      chevDown: '<polyline points="6 9 12 15 18 9"/>',
+      retry: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+      check: '<polyline points="20 6 9 17 4 12"/>',
+      plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+      user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+      terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+      compass: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+      search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+      x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+      monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+      copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+      thumbUp: '<path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/>',
+      thumbDown: '<path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/>',
+      share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+      more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+      panelRight: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/>',
+      clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+      database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+      cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>',
+      sparkles: '<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>',
+      alignLeft: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="18" y2="18"/>',
+      panelLeft: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>',
+      plusCircle: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>',
+      plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+      grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>',
+      book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+      gitBranch: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
+      folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+      sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>',
+      folderPlus: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>',
+      radio: '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"/>',
+      minus: '<line x1="5" y1="12" x2="19" y2="12"/>',
+      square: '<rect x="5" y="5" width="14" height="14" rx="1"/>',
+      gitMerge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+      pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+      archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>',
+      minimize: '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
+      arrowRightCircle: '<circle cx="12" cy="12" r="10"/><polyline points="12 16 16 12 12 8"/><line x1="8" y1="12" x2="16" y2="12"/>',
+      history: '<path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/>',
+      layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>'
+    };
+
+    function icon(name, size = 14, color = 'currentColor') {
+      return `<span class="svg-i" style="color:${color};"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg></span>`;
+    }
+
+    // Initialize static SVG chrome buttons (Zero Emoji)
+    document.getElementById('btnToggleSidebar').innerHTML = icon('panelLeft', 14, '#a3a3a3');
+    document.getElementById('winMinIcon').innerHTML = icon('minus', 12, '#8f8f8f');
+    document.getElementById('winMaxIcon').innerHTML = icon('square', 10, '#8f8f8f');
+    document.getElementById('winCloseIcon').innerHTML = icon('x', 12, '#8f8f8f');
+    document.getElementById('sbNewSessionBtn').innerHTML = `${icon('plusCircle', 14, '#d4d4d4')}<span>新会话</span>`;
+    document.getElementById('sbStudioBtn').innerHTML = `${icon('building', 14, '#93c5fd')}<span>虚拟工作室</span>`;
+    document.getElementById('sbSegTask').innerHTML = `${icon('list', 12)}<span>任务</span>`;
+    document.getElementById('sbSegChan').innerHTML = `${icon('radio', 12)}<span>频道</span>`;
+    document.getElementById('sbWsTools').innerHTML = `${icon('search', 12)}${icon('sliders', 12)}${icon('folderPlus', 12)}`;
+    document.getElementById('sbNavList').innerHTML = [
+      { label: '插件', ic: 'plug' },
+      { label: '插件市场', ic: 'grid' },
+      { label: '自动化任务', ic: 'clock' },
+      { label: '上下文洞察', ic: 'book' },
+      { label: '代码评审', ic: 'gitBranch' },
+      { label: '更多', ic: 'more' }
+    ].map(n => `<button type="button" class="sb-nav-item ${n.active ? 'active' : ''}">${icon(n.ic, 14, n.active ? '#f0f0f0' : '#8f8f8f')}<span>${n.label}</span></button>`).join('');
+
+    document.getElementById('officeBarTitle').innerHTML = `${icon('building', 14, '#9b9ba8')}<span>虚拟工作室</span>`;
+    document.getElementById('searchIconSlot').innerHTML = icon('search', 12, '#686876');
+    document.getElementById('drawerSearchClear').innerHTML = icon('x', 12);
+
+    // =========================================================
+    // State: 4 Clean Task States -> error | confirm | running | done (unread completed!)
+    //   - done tasks stay visible in drawer until user clicks "已读"
+    //   - done tasks make BOTH the teammate AND their Leader raise hands + green pixel bubble!
+    // =========================================================
+    const DRAWER_MIN = 44;
+    const DRAWER_DEFAULT_OPEN = 290;
+    const savedDrawerH = Number(localStorage.getItem('dsh_office_drawer_h'));
+
+    const state = {
+      showChat: true,
+      drawerHeight: DRAWER_MIN,
+      lastExpandedHeight: (savedDrawerH && savedDrawerH >= 120) ? savedDrawerH : DRAWER_DEFAULT_OPEN,
+      drawerStatusFilter: 'all', // 'all' | 'error' | 'confirm' | 'done' | 'running'
+      drawerScope: 'all', // 'all' | 'current'
+      drawerSearch: '',
+      pixelScale: 1.75,
+      chatTab: 'chat', // 'chat' | 'context'
+      activeTarget: { type: 'leader', pmId: 'pm-dsh-pm' },
+      expandedColdIds: {},
+      expandedRollovers: {},
+      showTimelineJump: false,
+      showArchivedInSidebar: {},
+      packets: [],
+
+      // Shared Worktree Desk Palette (Same Worktree -> Exact Same Desk Color!)
+      worktreePalettes: {
+        'feat/release-v0.2': { body: '#24414f', top: '#366175', badge: '#38bdf8' },
+        'test/e2e-smoke':    { body: '#1e4037', top: '#2d6153', badge: '#34d399' },
+        'ci/release-check':  { body: '#482831', top: '#6b3b48', badge: '#f87171' },
+        'perf/wecom-dedup':  { body: '#352b4f', top: '#4e4073', badge: '#a78bfa' }
+      },
+
+      leaders: [
+        { id: 'pm-dsh-pm', name: 'DSHProductManager', short: 'ProductMgr', accent: '#5b8def', shirt: '#3b6fe0', hair: '#2a233d', skin: '#f3c6a5',
+          // Seamless Single Continuous PM History Timeline (PM rolls underlying LLM sessions silently!)
+          timeline: [
+            {
+              id: 'seg-1227',
+              dateLabel: '12/27 · 项目立项与导出兼容',
+              timeLabel: '前天 14:20',
+              isOlder: true,
+              msgs: [
+                { role: 'user', text: '这周把 v0.2 发版交付链路收口一下，注意 Excel 导出千万别破坏旧版列顺序。' },
+                { role: 'ai', text: '收到，已将「导出表列顺序不可破坏」写入项目长期约束。先从核心版本算法与导出校验入手。' }
+              ],
+              rolloverAfter: {
+                id: 'ro-1',
+                time: '12/27 21:15',
+                points: [
+                  '确定主线目标：这周把 v0.2 发版交付链路收口',
+                  '记住约定：Excel 导出不要改动旧版列顺序，空单元格保持空白'
+                ]
+              }
+            },
+            {
+              id: 'seg-1228',
+              dateLabel: '12/28 · 并行 Worktree 策略',
+              timeLabel: '昨天 15:10',
+              isOlder: true,
+              msgs: [
+                { role: 'user', text: '接下来版本号优化和估算表修复可能改到同一块交付逻辑，先放同一个分支里联动调，E2E 冒烟单独隔开。' },
+                { role: 'ai', text: '明白。已把「版本号优化」和「估算表修复」安排在同一个分支 `feat/release-v0.2` 协同推进，「E2E 冒烟」单独隔离在 `test/e2e-smoke`。做完要合并回 `main` 前我直接在聊天里发给你确认。' }
+              ],
+              rolloverAfter: {
+                id: 'ro-2',
+                time: '昨天 19:05',
+                points: [
+                  '「版本号优化」与「估算表修复」共用 `feat/release-v0.2` 分支联调',
+                  '「E2E 冒烟」单独放在 `test/e2e-smoke` 分支验证',
+                  '所有并行分支合并回 main 前必须先在对话里发你确认'
+                ]
+              }
+            },
+            {
+              id: 'seg-1229',
+              dateLabel: '今天 · v0.2 发版收口',
+              timeLabel: '今天 10:15',
+              isOlder: false,
+              msgs: [
+                { role: 'ai', text: '早上好，同步下 `DSHProductManager` 目前的进展：\n- `feat/release-v0.2` 上版本号优化的单测在跑，估算表空单元格需要你定一下留空还是填 `0`\n- `ci/release-check` 脚本核验遇到了 1 处冲突和超时，已暂停等你重试\n- `test/e2e-smoke` 的 12 条冒烟用例刚刚全部跑绿了，下面直接发给你看要不要合并。' }
+              ]
+            }
+          ],
+          memory: {
+            goal: 'v0.2 发版收口：完成版本号优化、Excel 导出修复、CI 核验并合并 E2E 回归',
+            rules: [
+              '并行需求默认用独立分支（Worktree）隔开，合并回 main 前必须由我确认',
+              'Excel 导出不要改旧版列顺序，改动需附带单测',
+              '导出表空行默认留空，不要填 NaN'
+            ],
+            decisions: [
+              { id: 'd-1', date: '12/28', title: '用单个 PM 统一管工作区，不做前端/后端多角色群聊', detail: '跨角色转述会导致上下文割裂和意图稀释，改为由工作区 PM 直接调度一级开发会话。' },
+              { id: 'd-2', date: '12/27', title: '导出表空单元格默认留空以兼容旧模板', detail: '旧版下游导入脚本会把 0 当作有效数值统计，空单元格需保留空白字符串。' }
+            ]
+          },
+          archivedSessions: [
+            { id: 'arch-1', title: 'Bento 网格扩容与基础契约基线', branch: 'feat/bento-grid', summary: '已完成 1×1 / 2×1 卡片扩容与数据校验，已合并回 main。', archivedAt: '昨天 17:20' }
+          ],
+          quickQa: {
+            title: '查一下 Cordis 插件槽位命名规范',
+            updatedAt: '刚刚',
+            logs: [
+              { role: 'user', text: 'Cordis 插件侧边栏和主视图的 slot 命名规范是什么？简单查一下就行，不用改代码。' },
+              { role: 'ai', text: 'Cordis 插件常用槽位命名规范（只读探索，未污染 PM 管理上下文）：\n- 主内容区：`workbench.main` / `dsh.view.*`\n- 侧边栏入口：`dsh.sidebar.nav`\n- 顶栏按钮：`dsh.topbar.actions`\n\n如果后续需要直接生成插件脚手架，可点上方「转入工位」升级为工作区一级会话。' }
+            ]
+          }
+        },
+        { id: 'pm-cortex', name: 'DSHCortexCV', short: 'CortexCV', accent: '#a78bfa', shirt: '#7c5ce6', hair: '#1f2335', skin: '#f0bfa0',
+          timeline: [{ id: 'seg-cx-1', dateLabel: '今天 · 归档索引诊断', timeLabel: '今天 09:40', isOlder: false, msgs: [{ role: 'ai', text: '我是 DSHCortexCV Leader。工位上有 1 项待确认（孤儿归档索引策略），等你拍板。' }] }],
+          memory: { goal: '修复重启后归档索引同步一致性，消除孤儿引用', rules: ['索引修复不能删除用户的历史归档对话'], decisions: [] },
+          archivedSessions: [],
+          quickQa: null
+        },
+        { id: 'pm-wecom', name: 'DSHWecomAssistant', short: 'WecomAsst', accent: '#34d399', shirt: '#1c9c72', hair: '#3a2722', skin: '#f5ccb0',
+          timeline: [{ id: 'seg-wc-1', dateLabel: '今天 · 企微回调压测', timeLabel: '今天 10:05', isOlder: false, msgs: [{ role: 'ai', text: '我是 DSHWecomAssistant Leader，当前 1 个分支任务正在做企微回调压测。' }] }],
+          memory: { goal: '企微 5s 回调幂等去重压测达标（P99 < 120ms）', rules: ['回调去重键必须包含 corpId + msgId，避免多租户冲突'], decisions: [] },
+          archivedSessions: [],
+          quickQa: null
+        },
+        { id: 'pm-daily', name: 'AgentDailyWork', short: 'DailyWork', accent: '#f59e0b', shirt: '#d18217', hair: '#2a2220', skin: '#ecc0a1',
+          timeline: [{ id: 'seg-dl-1', dateLabel: '今天 · 周报整理', timeLabel: '今天 10:25', isOlder: false, msgs: [{ role: 'ai', text: '我是 AgentDailyWork Leader。目前工位全空，桌旁有 1 个简单问答正在整理本周周报要点。' }] }],
+          memory: { goal: '沉淀每周调研结论与研发周报', rules: ['周报结论控制在 3~5 条可执行要点'], decisions: [] },
+          archivedSessions: [],
+          quickQa: {
+            title: '快速整理本周工作周报要点',
+            updatedAt: '2 分钟前',
+            logs: [
+              { role: 'user', text: '帮我把这周 Orca 对比调研和像素办公室 PM 原型的核心结论浓缩成 3 条周报要点。' },
+              { role: 'ai', text: '本周工作周报要点：\n1. 完成 Orca.dev 与 DSH 架构差异分析，明确不照搬多角色群聊模式。\n2. 确立单 PM 统一管工作区，并用同色桌面直观呈现共享 Worktree。\n3. 落地无感连续历史流、极简人话项目状态白板与对话内分支验收合并。' }
+            ]
+          }
+        },
+        { id: 'pm-downloads', name: 'Downloads', short: 'Downloads', accent: '#38bdf8', shirt: '#0284c7', hair: '#27233a', skin: '#f2c5a6',
+          timeline: [{ id: 'seg-dn-1', dateLabel: '今天 · 竞品调研交付', timeLabel: '今天 09:55', isOlder: false, msgs: [{ role: 'ai', text: '我是 Downloads Leader。刚才调研报告「Orca 与 DSH 架构差异调研」已经完成，确认后在下方点「已读」即可收起。' }] }],
+          memory: { goal: '整理外部调研资料与原型资产归档', rules: ['只读分析，不改动外部目录里的原始文件'], decisions: [] },
+          archivedSessions: [],
+          quickQa: null
+        },
+        { id: 'pm-drwho', name: 'DrWho', short: 'DrWho', accent: '#f472b6', shirt: '#db2777', hair: '#2d2030', skin: '#f4cab0',
+          timeline: [{ id: 'seg-dr-1', dateLabel: '今天 · 待命', timeLabel: '今天', isOlder: false, msgs: [{ role: 'ai', text: '我是 DrWho Leader，目前工位全部空闲。' }] }],
+          memory: { goal: '待命状态，随时承接新需求', rules: [], decisions: [] },
+          archivedSessions: [],
+          quickQa: null
+        },
+        { id: 'pm-bench', name: 'PromptfooBench', short: 'PromptBench', accent: '#fb923c', shirt: '#ea580c', hair: '#1f2430', skin: '#ecc1a0',
+          timeline: [{ id: 'seg-bn-1', dateLabel: '今天 · 回归基准评测', timeLabel: '今天 10:18', isOlder: false, msgs: [{ role: 'ai', text: '我是 PromptfooBench Leader，批量评测触发了模型 API 429 限流报错，等待你决定重试或切账号。' }] }],
+          memory: { goal: '维护系统提示词防膨胀基准测试集', rules: ['单文件字符与行数不得超过预算上限'], decisions: [] },
+          archivedSessions: [],
+          quickQa: null
+        },
+        { id: 'pm-infra', name: 'DSHPluginsLab', short: 'PluginsLab', accent: '#2dd4bf', shirt: '#0d9488', hair: '#242938', skin: '#f0c2a4',
+          timeline: [{ id: 'seg-in-1', dateLabel: '今天 · Cordis 实验', timeLabel: '今天', isOlder: false, msgs: [{ role: 'ai', text: '我是 DSHPluginsLab Leader，随时可以验证新的 Cordis 插件包。' }] }],
+          memory: { goal: 'Cordis 插件底座实验与事件流对接', rules: [], decisions: [] },
+          archivedSessions: [],
+          quickQa: null
+        }
+      ],
+
+      tasks: [
+        {
+          id: 't-1', pmId: 'pm-dsh-pm', status: 'running', subagents: 4, workType: 'code',
+          worktree: { branch: 'feat/release-v0.2', waitingMerge: false, changedFiles: 6, conflicts: 0, testsPassed: true },
+          title: '交付版本对话框优化与自动版本号',
+          progress: '与估算表修复共享 feat/release-v0.2，4 个子 Agent 校验单测中',
+          workerShirt: '#60a5fa', workerHair: '#1e1b2e',
+          logs: [
+            { role: 'sys', text: 'PM 后台已静默完成高水位摘要交接（旧会话 84% 已只读归档，基于真实 git diff 在新一级会话无缝续跑）。' },
+            { role: 'ai', text: '已完成 `suggestNextVersion`，4 个子 Agent 正在 `feat/release-v0.2` 上汇总验证报告。' }
+          ]
+        },
+        {
+          id: 't-2', pmId: 'pm-dsh-pm', status: 'confirm', subagents: 0, workType: 'code',
+          worktree: { branch: 'feat/release-v0.2', waitingMerge: false, changedFiles: 2, conflicts: 0, testsPassed: false },
+          title: '规模估算表导出 Excel 异常修复',
+          question: '空单元格导出默认留空，还是填充为 0？',
+          choices: ['保持空白', '默认填 0'],
+          progress: '共享 feat/release-v0.2 · 已定位 exportEstimatorSheet.ts:84',
+          workerShirt: '#38bdf8', workerHair: '#422c24',
+          logs: [{ role: 'ai', text: '已在共享 Worktree `feat/release-v0.2` 定位空行 `.toFixed(2)` 报错，确认空单元格留空还是填 `0`？' }]
+        },
+        {
+          id: 't-3', pmId: 'pm-dsh-pm', status: 'error', subagents: 1, workType: 'code',
+          worktree: { branch: 'ci/release-check', waitingMerge: false, changedFiles: 3, conflicts: 1, testsPassed: false },
+          title: '发版脚本 CI 兼容性核验',
+          errorMsg: 'Worktree 存在 1 处合并冲突 + 模型 504 超时',
+          progress: '调用推理模型超时且 rebase 有 1 处冲突，等待重试',
+          workerShirt: '#f87171', workerHair: '#2b2029',
+          logs: [{ role: 'err', text: 'ERROR: 上游模型请求 504 Timeout，同时 `ci/release-check` 与 main 在 `scripts/release.mjs` 存在 1 处冲突。' }]
+        },
+        {
+          id: 't-5', pmId: 'pm-dsh-pm', status: 'done', subagents: 2, workType: 'code',
+          worktree: { branch: 'test/e2e-smoke', waitingMerge: true, changedFiles: 5, conflicts: 0, testsPassed: true },
+          title: '发布前全量 E2E 回归检查',
+          progress: '12/12 冒烟全绿，Worktree 已就绪等待 L3 预检合并',
+          workerShirt: '#34d399', workerHair: '#1d2b2a',
+          logs: [{ role: 'ai', text: '12/12 冒烟用例全部通过！当前改动位于独立 Worktree `test/e2e-smoke`（5 个文件，0 冲突），等待你在上方确认合并回 `main` 并清理 Worktree。' }]
+        },
+        {
+          id: 't-6', pmId: 'pm-cortex', status: 'confirm', subagents: 2, workType: 'doc',
+          worktree: null,
+          title: 'DSH 重启后子会话归档方案梳理',
+          question: '历史孤儿归档索引，启动时自动静默修复吗？',
+          choices: ['自动修复', '仅告警'],
+          progress: '非 Worktree 方案文档梳理 · 已定位同步规范，待拍板',
+          workerShirt: '#c084fc', workerHair: '#24293d',
+          logs: [{ role: 'ai', text: '已完成方案文档对比，请确认启动时是否静默修复历史孤儿归档索引。' }]
+        },
+        {
+          id: 't-8', pmId: 'pm-wecom', status: 'running', subagents: 3, workType: 'code',
+          worktree: { branch: 'perf/wecom-dedup', waitingMerge: false, changedFiles: 4, conflicts: 0, testsPassed: true },
+          title: '企微回调消息幂等去重与压测',
+          progress: '3 个子 Agent 正在并发模拟回调重试风暴',
+          workerShirt: '#2dd4bf', workerHair: '#2c2536',
+          logs: [
+            { role: 'sys', text: 'PM 后台已自动执行一次原地 Compact，压测上下文持续保持清爽。' },
+            { role: 'ai', text: '已派生 3 个子 Agent 压测 5s 超时去重中间件，当前 P99 为 88ms。' }
+          ]
+        },
+        {
+          id: 't-10', pmId: 'pm-bench', status: 'error', subagents: 2, workType: 'doc',
+          worktree: null,
+          title: 'Prompt 回归基准集批量评测',
+          errorMsg: 'API Rate Limit (429)，评测中断在 18/50',
+          progress: '非 Worktree 评测任务 · 触发 429 限流报错，等待重试',
+          workerShirt: '#fb923c', workerHair: '#2a2220',
+          logs: [{ role: 'err', text: 'ERROR 429: 并发评测触发模型限流，已暂停在 18/50 条用例。' }]
+        },
+        {
+          id: 't-11', pmId: 'pm-downloads', status: 'done', subagents: 0, workType: 'doc',
+          worktree: null,
+          title: 'Orca 与 DSH 架构差异调研报告',
+          progress: '复杂文档分析已完成输出，点「已读」即可归档',
+          workerShirt: '#38bdf8', workerHair: '#1e2436',
+          logs: [{ role: 'ai', text: '对比分析报告与原型结论均已交付完成。' }]
+        }
+      ]
+    };
+
+    const getLeader = (id) => state.leaders.find(l => l.id === id);
+    const getLatestSegment = (l) => l.timeline[l.timeline.length - 1];
+    const getTask = (id) => state.tasks.find(t => t.id === id);
+    const getActivePmId = () => state.activeTarget.type === 'task'
+      ? (getTask(state.activeTarget.taskId)?.pmId || state.leaders[0].id)
+      : state.activeTarget.pmId;
+    const esc = (s) => String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+
+    const DYNAMIC_WT_PALETTES = [
+      { body: '#24414f', top: '#366175', badge: '#38bdf8' },
+      { body: '#352b4f', top: '#4e4073', badge: '#a78bfa' },
+      { body: '#1e4037', top: '#2d6153', badge: '#34d399' },
+      { body: '#4a3a22', top: '#6e5633', badge: '#fbbf24' }
+    ];
+    function getWorktreePalette(branch) {
+      if (!state.worktreePalettes[branch]) {
+        const idx = Object.keys(state.worktreePalettes).length % DYNAMIC_WT_PALETTES.length;
+        state.worktreePalettes[branch] = DYNAMIC_WT_PALETTES[idx];
+      }
+      return state.worktreePalettes[branch];
+    }
+    function countWorktreePeers(pmId, branch) {
+      if (!branch) return 0;
+      return state.tasks.filter(t => t.pmId === pmId && t.worktree?.branch === branch).length;
+    }
+
+    // Decouple "Task Done" from "Worktree Merge Decision" (Branch-level view for native Git tab)
+    function getLeaderWorktrees(pmId) {
+      const l = getLeader(pmId);
+      const branchMap = new Map();
+      state.tasks.filter(t => t.pmId === pmId && t.worktree).forEach(t => {
+        const b = t.worktree.branch;
+        if (!branchMap.has(b)) {
+          branchMap.set(b, {
+            branch: b,
+            tasks: [],
+            changedFiles: 0,
+            conflicts: 0,
+            testsPassed: true,
+            fromArchived: false
+          });
+        }
+        const entry = branchMap.get(b);
+        entry.tasks.push(t);
+        entry.changedFiles += (t.worktree.changedFiles || 0);
+        entry.conflicts += (t.worktree.conflicts || 0);
+        if (!t.worktree.testsPassed) entry.testsPassed = false;
+      });
+      (l?.readyWorktrees || []).forEach(rw => {
+        if (!branchMap.has(rw.branch)) {
+          branchMap.set(rw.branch, {
+            branch: rw.branch,
+            tasks: [],
+            archivedTitles: rw.titles || [],
+            changedFiles: rw.changedFiles || 0,
+            conflicts: rw.conflicts || 0,
+            testsPassed: rw.testsPassed !== false,
+            fromArchived: true
+          });
+        }
+      });
+      const ready = [];
+      const active = [];
+      for (const item of branchMap.values()) {
+        const allDone = item.fromArchived || (item.tasks.length > 0 && item.tasks.every(t => t.status === 'done'));
+        if (allDone) ready.push(item);
+        else active.push(item);
+      }
+      return { ready, active };
+    }
+
+    const STATUS_META = {
+      error:   { label: '报错中断', iconName: 'alert',       color: '#f87171', rank: 0 },
+      confirm: { label: '待你确认', iconName: 'help',        color: '#facc15', rank: 1 },
+      done:    { label: '刚完成',   iconName: 'checkCircle', color: '#34d399', rank: 2 },
+      running: { label: '工作中',   iconName: 'activity',    color: '#5b8def', rank: 3 }
+    };
+
+    // =========================================================
+    // 1. Dynamically-Tiled Warm Pixel Studio Renderer
+    //    - Completed task ('done'): BOTH Leader & Teammate raise hands + green pixel speech bubble!
+    //    - Running task & its Leader: gentle 1px working bounce!
+    //    - Idle / Error / Confirm: completely steady!
+    // =========================================================
+    const canvas = document.getElementById('studioCanvas');
+    const officeScroll = document.getElementById('officeScroll');
+    const ctx = canvas.getContext('2d');
+
+    const WALL_H = 30;
+    const POD_W = 132;
+    const POD_H = 58;
+    const POD_GAP_X = 8;
+    const POD_GAP_Y = 8;
+    const PAD_X = 10;
+    const PAD_TOP = 38;
+
+    let MAP_W = 480;
+    let MAP_H = 320;
+    let gridCols = 2;
+    let gridStartX = PAD_X;
+    let podLayouts = new Map();
+    let totalGridRows = 1;
+    let hitboxes = [];
+    let hovered = null;
+    let tick = 0;
+
+    function computePodLayouts() {
+      podLayouts = new Map();
+      const occ = [];
+      const isFree = (r, c, rs, cs) => {
+        if (c + cs > gridCols) return false;
+        for (let rr = r; rr < r + rs; rr++) {
+          for (let cc = c; cc < c + cs; cc++) {
+            if (occ[rr] && occ[rr][cc]) return false;
+          }
+        }
+        return true;
+      };
+      const mark = (r, c, rs, cs) => {
+        for (let rr = r; rr < r + rs; rr++) {
+          if (!occ[rr]) occ[rr] = [];
+          for (let cc = c; cc < c + cs; cc++) occ[rr][cc] = true;
+        }
+      };
+
+      let maxRowEnd = 1;
+      state.leaders.forEach((leader) => {
+        const cnt = state.tasks.filter(t => t.pmId === leader.id).length;
+        let colSpan = 1, rowSpan = 1;
+        if (cnt >= 4) {
+          if (gridCols >= 2) {
+            colSpan = 2;
+            rowSpan = cnt > 8 ? Math.ceil(cnt / 8) : 1;
+          } else {
+            colSpan = 1;
+            rowSpan = Math.ceil(cnt / 3);
+          }
+        }
+        let placed = false;
+        for (let r = 0; !placed; r++) {
+          for (let c = 0; c <= gridCols - colSpan; c++) {
+            if (isFree(r, c, rowSpan, colSpan)) {
+              mark(r, c, rowSpan, colSpan);
+              const x = gridStartX + c * (POD_W + POD_GAP_X);
+              const y = PAD_TOP + r * (POD_H + POD_GAP_Y);
+              const w = colSpan * POD_W + (colSpan - 1) * POD_GAP_X;
+              const h = rowSpan * POD_H + (rowSpan - 1) * POD_GAP_Y;
+              const desksPerRow = colSpan === 2 ? 8 : 3;
+              const deskRows = rowSpan;
+              podLayouts.set(leader.id, { col: c, row: r, colSpan, rowSpan, x, y, w, h, desksPerRow, deskRows });
+              maxRowEnd = Math.max(maxRowEnd, r + rowSpan);
+              placed = true;
+              break;
+            }
+          }
+        }
+      });
+      totalGridRows = maxRowEnd;
+    }
+
+    function updateCanvasDimensions() {
+      const s = state.pixelScale;
+      const viewW = Math.max(240, officeScroll.clientWidth);
+      const viewH = Math.max(200, officeScroll.clientHeight);
+      MAP_W = viewW / s;
+      gridCols = Math.max(1, Math.floor((MAP_W - PAD_X * 2 + POD_GAP_X) / (POD_W + POD_GAP_X)));
+      const totalRowW = gridCols * POD_W + (gridCols - 1) * POD_GAP_X;
+      gridStartX = Math.max(PAD_X, Math.floor((MAP_W - totalRowW) / 2));
+
+      computePodLayouts();
+      const contentH = PAD_TOP + totalGridRows * (POD_H + POD_GAP_Y) + 34; // clearance for folded 42px bottom bar
+      MAP_H = Math.max(Math.ceil(viewH / s), contentH);
+
+      const dpr = window.devicePixelRatio || 1;
+      canvas.style.width = viewW + 'px';
+      canvas.style.height = Math.round(MAP_H * s) + 'px';
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(Math.round(MAP_H * s) * dpr);
+      ctx.imageSmoothingEnabled = false;
+    }
+
+    function px(x, y, w, h, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    }
+
+    function drawWoodFloor() {
+      const fullW = Math.ceil(MAP_W) + 2;
+      px(0, WALL_H, fullW, MAP_H - WALL_H + 2, '#241e22');
+      const plankColors = ['#262024', '#231d21', '#282226', '#251f23'];
+      for (let y = WALL_H; y < MAP_H + 6; y += 6) {
+        const r = Math.floor((y - WALL_H) / 6);
+        px(0, y, fullW, 5, plankColors[r % plankColors.length]);
+        px(0, y + 5, fullW, 1, '#1c171b');
+        const offset = (r % 3) * 18;
+        for (let x = offset; x < fullW; x += 48) {
+          px(x, y, 1, 5, '#1c171b');
+          px(x + 1, y, 1, 5, 'rgba(255,235,215,0.025)');
+        }
+      }
+    }
+
+    function drawBackWall(f) {
+      const fullW = Math.ceil(MAP_W) + 2;
+      px(0, 0, fullW, WALL_H - 2, '#2a2634');
+      px(0, WALL_H - 4, fullW, 4, '#38303b');
+      px(0, WALL_H - 1, fullW, 1, '#1a151b');
+
+      const usableW = Math.max(0, MAP_W - 58);
+      let b = 0;
+      for (let wx = 12; wx + 44 < usableW; wx += 58) {
+        if (b === 2 && usableW > 190) {
+          px(wx, 6, 36, 15, '#4a3a35');
+          px(wx + 2, 8, 32, 11, '#e2e8f0');
+          px(wx + 5, 10, 10, 2, '#5b8def');
+          px(wx + 5, 14, 14, 2, '#34d399');
+          px(wx + 21, 10, 8, 2, '#f59e0b');
+          px(wx + 21, 14, 10, 2, '#a78bfa');
+        } else {
+          px(wx, 5, 36, 16, '#3f3848');
+          px(wx + 2, 7, 32, 12, '#121a2e');
+          px(wx + 17, 7, 2, 12, '#3f3848');
+          px(wx + 6, 10, 1, 1, '#fef08a');
+          px(wx + 27, 9, 1, 1, '#93c5fd');
+          px(wx + 4, 14, 6, 5, '#1a2642');
+          px(wx + 11, 13, 5, 6, '#223052');
+          px(wx + 21, 14, 6, 5, '#19243d');
+          px(wx + 28, 12, 5, 7, '#202e4d');
+          px(wx + 13, 15, 1, 1, '#fbbf24');
+          px(wx + 24, 16, 1, 1, '#60a5fa');
+          px(wx + 2, WALL_H, 32, 5, 'rgba(147, 197, 253, 0.035)');
+        }
+        const lx = wx + 44;
+        if (lx + 6 < usableW) {
+          px(lx, 10, 4, 5, '#fbbf24');
+          px(lx + 1, 11, 2, 3, '#fef3c7');
+          px(lx - 4, 7, 12, 13, 'rgba(251, 191, 36, 0.06)');
+        }
+        b++;
+      }
+
+      if (MAP_W >= 95) {
+        const cx = MAP_W - 54;
+        px(cx, 16, 24, 13, '#4b3832');
+        px(cx, 16, 24, 2, '#694e45');
+        px(cx + 3, 10, 8, 7, '#3c4358');
+        px(cx + 5, 12, 4, 3, '#171a24');
+        px(cx + 8, 11, 2, 1, (Math.floor(f / 30) % 2) ? '#34d399' : '#065f46');
+        px(cx + 15, 13, 4, 3, '#f8fafc');
+
+        const sx = MAP_W - 24;
+        px(sx, 6, 18, 23, '#24293a');
+        px(sx + 2, 8, 14, 19, '#141724');
+        for (let r = 0; r < 5; r++) {
+          px(sx + 4, 10 + r * 3.5, 10, 2, '#282f46');
+          const on = ((Math.floor(f / 20) + r) % 3) !== 0;
+          px(sx + 12, 10 + r * 3.5, 2, 2, on ? '#34d399' : '#18362f');
+        }
+      }
+    }
+
+    function drawSubagentPapers(x, y, count) {
+      const stacks = Math.min(3, count);
+      for (let i = 0; i < stacks; i++) {
+        const sy = y - i * 2;
+        px(x, sy, 5, 3, '#cbd5e1');
+        px(x + 1, sy, 4, 2, '#f8fafc');
+        px(x + 1, sy + 1, 3, 1, i % 2 === 0 ? '#5b8def' : '#34d399');
+      }
+      if (count >= 3) {
+        px(x - 4, y + 1, 3, 3, '#fde68a');
+        px(x - 3, y + 2, 2, 1, '#d97706');
+      }
+    }
+
+    function drawMiniMonitor(x, y, status, accent, f) {
+      px(x + 3, y + 6, 3, 1, '#42475e');
+      px(x, y, 9, 6, '#2e3347');
+      px(x + 1, y + 1, 7, 4, status === 'empty' ? '#161924' : status === 'error' ? '#2c1217' : status === 'done' ? '#0c261d' : '#0f1629');
+
+      if (status === 'running') {
+        const s = Math.floor(f / 16) % 3;
+        px(x + 2, y + 2, 3 + s, 1, accent);
+        px(x + 2, y + 4, 5 - (s % 2), 1, '#34d399');
+      } else if (status === 'confirm') {
+        px(x + 2, y + 2, 5, 1, '#facc15');
+        px(x + 2, y + 4, 4, 1, '#a16207');
+      } else if (status === 'error') {
+        px(x + 2, y + 2, 5, 1, '#f87171');
+        px(x + 2, y + 4, 5, 1, '#ef4444');
+      } else if (status === 'done') {
+        px(x + 2, y + 2, 5, 1, '#34d399');
+        px(x + 2, y + 4, 3, 1, '#6ee7b7');
+      } else if (status === 'idle') {
+        px(x + 2, y + 3, 4, 1, '#3f475c');
+      }
+    }
+
+    // Crisp 7x7 Square Green Checkmark Badge — Exact Visual Family as Red '!' and Yellow '?'
+    function drawGreenDoneBubble(bx, by) {
+      px(bx, by, 7, 7, '#16a34a');
+      px(bx + 1, by, 5, 1, '#4ade80');
+      // Minimal 1px-stroke crisp white checkmark centered inside 7x7 square
+      px(bx + 1, by + 4, 1, 1, '#ffffff');
+      px(bx + 2, by + 5, 1, 1, '#ffffff');
+      px(bx + 3, by + 4, 1, 1, '#ffffff');
+      px(bx + 4, by + 3, 1, 1, '#ffffff');
+      px(bx + 5, by + 2, 1, 1, '#ffffff');
+    }
+
+    // v0.3: Clean Desk Surface Palette (ZERO Dashed Boxes!)
+    //   - Shared Worktree tasks share the exact same subtle desk palette + tiny branch pixel dot
+    //   - Non-Worktree document/research tasks get a warm walnut/parchment desk + tiny page icon
+    function drawDeskSurface(dx, dy, task) {
+      if (!task) {
+        px(dx, dy + 13, 18, 7, '#3a3442');
+        px(dx, dy + 13, 18, 2, '#4e4659');
+        return;
+      }
+      if (task.worktree) {
+        const pal = getWorktreePalette(task.worktree.branch);
+        px(dx, dy + 13, 18, 7, pal.body);
+        px(dx, dy + 13, 18, 2, pal.top);
+        // Subtle 1px branch color accent trim on front desk edge
+        px(dx + 1, dy + 19, 16, 1, pal.badge);
+        // Tiny 3x3 pixel fork dot on right desk corner (clean, no box)
+        px(dx + 14, dy + 15, 1, 3, pal.badge);
+        px(dx + 16, dy + 15, 1, 2, pal.badge);
+        px(dx + 15, dy + 17, 1, 1, pal.badge);
+      } else {
+        // Warm Walnut / Parchment Desk for non-Worktree document / research / analysis work
+        px(dx, dy + 13, 18, 7, '#523f2e');
+        px(dx, dy + 13, 18, 2, '#735a43');
+        px(dx + 1, dy + 19, 16, 1, '#9c7c5c');
+        // Tiny ivory folded document icon on left desk corner
+        px(dx + 1, dy + 15, 4, 3, '#efe6d5');
+        px(dx + 2, dy + 16, 2, 1, '#9c7c5c');
+      }
+    }
+
+    function drawSeatedChar(x, y, opts, f) {
+      const { isLeader, skin, hair, shirt, accent, status, isWorking, raiseHand } = opts;
+      const bob = isWorking ? (Math.floor(f / 12) % 2) : 0;
+      const cy = y + bob;
+
+      // Chair + Torso
+      px(x - 1, y + 5, 9, 6, '#2a2d3d');
+      px(x, cy + 7, 7, 5, shirt);
+      px(x + 1, cy + 7, 5, 1, accent);
+
+      // Arms:
+      // 1) Celebratory raised hand(s) when task completed!
+      if (raiseHand) {
+        // Right arm raised high waving!
+        px(x - 1, cy + 8, 1, 3, skin);
+        px(x + 7, cy + 3, 1, 5, shirt);
+        px(x + 7, cy + 1, 2, 2, skin); // raised hand up high!
+      } else if (isWorking) {
+        const a = Math.floor(f / 10) % 2;
+        px(x - 1, cy + 8 + a, 1, 2, skin);
+        px(x + 7, cy + 9 - a, 1, 2, skin);
+      } else {
+        px(x - 1, cy + 9, 1, 2, skin);
+        px(x + 7, cy + 9, 1, 2, skin);
+      }
+
+      // Head & Hair
+      px(x + 1, cy + 2, 5, 5, skin);
+      px(x, cy + 1, 7, 2, hair);
+
+      // Natural slow blink
+      const blink = (f % 340) > 334;
+      px(x + 2, cy + (blink ? 5 : 4), 1, 1, '#12131d');
+      px(x + 4, cy + (blink ? 5 : 4), 1, 1, '#12131d');
+
+      if (isLeader) {
+        px(x + 1, cy - 1, 5, 1, '#facc15');
+        px(x + 1, cy - 2, 1, 1, '#fef08a');
+        px(x + 3, cy - 2, 1, 1, '#fef08a');
+        px(x + 5, cy - 2, 1, 1, '#fef08a');
+      } else {
+        px(x, cy + 3, 1, 2, accent);
+        px(x + 6, cy + 3, 1, 2, accent);
+      }
+
+      // Status Bubbles (7x7 crisp pixel art)
+      if (status === 'error') {
+        px(x + 7, cy - 5, 7, 7, '#dc2626');
+        px(x + 8, cy - 5, 5, 1, '#f87171');
+        px(x + 10, cy - 4, 1, 3, '#ffffff');
+        px(x + 10, cy + 0, 1, 1, '#ffffff');
+      } else if (status === 'confirm') {
+        px(x + 7, cy - 5, 7, 7, '#facc15');
+        px(x + 8, cy - 5, 5, 1, '#fef08a');
+        px(x + 9, cy - 4, 3, 1, '#1a1608');
+        px(x + 11, cy - 3, 1, 1, '#1a1608');
+        px(x + 10, cy - 2, 1, 1, '#1a1608');
+        px(x + 10, cy + 0, 1, 1, '#1a1608');
+      } else if (raiseHand || status === 'done') {
+        drawGreenDoneBubble(x + 7, cy - 5);
+      } else if (status === 'running') {
+        const on = Math.floor(f / 22) % 2 === 0;
+        px(x + 8, cy - 1, 2, 2, on ? '#34d399' : '#1b7a58');
+      }
+    }
+
+    function drawStandingQuickQa(x, y, f, isSelected, isHover) {
+      if (isSelected || isHover) {
+        px(x - 2, y - 6, 12, 24, 'rgba(56, 189, 248, 0.2)');
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 0.75;
+        ctx.strokeRect(x - 1.5, y - 5.5, 11, 23);
+      }
+      px(x + 1, y + 15, 6, 2, 'rgba(0,0,0,0.4)');
+      px(x + 1, y + 12, 2, 4, '#334155');
+      px(x + 5, y + 12, 2, 4, '#334155');
+      px(x + 1, y + 7, 6, 5, '#cbd5e1');
+      px(x + 2, y + 8, 4, 2, '#38bdf8');
+      px(x, y + 8, 1, 3, '#f3c6a5');
+      px(x + 7, y + 8, 1, 3, '#f3c6a5');
+      px(x + 1, y + 2, 6, 5, '#f3c6a5');
+      px(x + 1, y + 1, 6, 2, '#1e293b');
+      px(x + 2, y + 4, 1, 1, '#0f172a');
+      // Lightweight Quick Q&A speech bubble
+      px(x - 1, y - 4, 8, 4, '#e0f2fe');
+      const d = Math.floor(f / 26) % 3;
+      px(x + 0, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
+      px(x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
+      px(x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
+    }
+
+    function drawStudio() {
+      const s = state.pixelScale * (window.devicePixelRatio || 1);
+      ctx.save();
+      ctx.scale(s, s);
+
+      drawWoodFloor();
+      drawBackWall(tick);
+
+      hitboxes = [];
+
+      state.leaders.forEach((leader, idx) => {
+        const lay = podLayouts.get(leader.id);
+        if (!lay) return;
+        const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows } = lay;
+
+        const pmTasks = state.tasks.filter(t => t.pmId === leader.id);
+        const sortedTasks = [...pmTasks].sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
+        const totalDesks = desksPerRow * deskRows;
+
+        const hasError = pmTasks.some(t => t.status === 'error');
+        const hasConfirm = pmTasks.some(t => t.status === 'confirm');
+        const hasDone = pmTasks.some(t => t.status === 'done');
+        const hasRunning = pmTasks.some(t => t.status === 'running');
+
+        const leaderStatus = hasError ? 'error' : hasConfirm ? 'confirm' : hasDone ? 'done' : hasRunning ? 'running' : 'idle';
+        const isPodSelected = ((state.activeTarget.type === 'leader' || state.activeTarget.type === 'qa') && state.activeTarget.pmId === leader.id) ||
+                              (state.activeTarget.type === 'task' && getTask(state.activeTarget.taskId)?.pmId === leader.id);
+        const isPodHovered = hovered && hovered.type === 'pod' && hovered.id === leader.id;
+        const hasQuickQa = Boolean(leader.quickQa);
+
+        px(bx, by, bw, bh, isPodSelected ? '#211f2c' : isPodHovered ? '#1f1d29' : '#1c1a24');
+        px(bx, by, bw, 2, (isPodSelected || isPodHovered) ? leader.accent : '#463a39');
+        px(bx, by + 2, 1, bh - 2, '#352c2e');
+        px(bx + bw - 1, by + 2, 1, bh - 2, '#352c2e');
+        px(bx, by + bh - 1, bw, 1, '#2b242a');
+
+        if (isPodSelected) {
+          const glowAlpha = 0.55 + Math.sin(tick / 24) * 0.25;
+          ctx.strokeStyle = leader.accent;
+          ctx.globalAlpha = glowAlpha;
+          ctx.lineWidth = 1.1;
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+          ctx.globalAlpha = 1;
+        } else if (isPodHovered) {
+          ctx.strokeStyle = leader.accent;
+          ctx.globalAlpha = 0.35;
+          ctx.lineWidth = 0.9;
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+          ctx.globalAlpha = 1;
+        }
+
+        ctx.fillStyle = leader.accent;
+        ctx.font = 'bold 5.5px monospace';
+        ctx.fillText(leader.short, bx + 5, by + 9.5);
+
+        const rightLabel = `${pmTasks.length}`;
+        ctx.fillStyle = hasError ? '#f87171' : hasConfirm ? '#facc15' : hasDone ? '#34d399' : hasRunning ? '#5b8def' : '#64748b';
+        ctx.font = 'bold 5px monospace';
+        ctx.fillText(rightLabel, bx + bw - (pmTasks.length >= 10 ? 14 : 10), by + 9.5);
+
+        // --- LEADER DESK + STANDING QUICK-Q&A SLOT ---
+        const lx = bx + 6;
+        const ly = by + 19;
+        const lHover = hovered && hovered.type === 'leader' && hovered.id === leader.id;
+        const qaSel = hasQuickQa && state.activeTarget.type === 'qa' && state.activeTarget.pmId === leader.id;
+        const qaHover = hasQuickQa && hovered && hovered.type === 'qa' && hovered.id === leader.id;
+        if (lHover || (state.activeTarget.type === 'leader' && state.activeTarget.pmId === leader.id)) {
+          px(lx - 2, ly - 5, hasQuickQa ? 24 : 38, 35, leader.accent + '1e');
+        }
+
+        px(lx, ly + 14, 21, 8, '#574138');
+        px(lx, ly + 14, 21, 2, '#73574b');
+        px(lx, ly + 22, 2, 3, '#3b2c26');
+        px(lx + 19, ly + 22, 2, 3, '#3b2c26');
+
+        // Leader raises hand + crisp green checkmark bubble when a task completed!
+        drawSeatedChar(lx + 7, ly + 2, {
+          isLeader: true, skin: leader.skin, hair: leader.hair, shirt: leader.shirt, accent: leader.accent,
+          status: leaderStatus, isWorking: hasRunning, raiseHand: hasDone
+        }, tick + idx * 31);
+        drawMiniMonitor(lx + 2, ly + 12, leaderStatus, leader.accent, tick + idx * 13);
+
+        if (hasQuickQa) {
+          drawStandingQuickQa(lx + 24, ly + 8, tick + idx * 19, qaSel, qaHover);
+          hitboxes.push({
+            type: 'leader', id: leader.id,
+            x: bx + 2, y: by + 2, w: 26, h: Math.min(bh - 4, 54)
+          });
+          hitboxes.push({
+            type: 'qa', id: leader.id,
+            x: lx + 22, y: ly - 4, w: 15, h: 32
+          });
+        } else {
+          px(lx + 25, ly + 20, 7, 4, 'rgba(255,255,255,0.03)');
+          hitboxes.push({
+            type: 'leader', id: leader.id,
+            x: bx + 2, y: by + 2, w: 44, h: Math.min(bh - 4, 54)
+          });
+        }
+
+        // Cozy studio corner props under Leader when pod expands vertically (rowSpan >= 2)
+        if (rowSpan >= 2) {
+          const py = by + POD_H + 14;
+          // Filing cabinet
+          px(lx + 1, py, 14, 16, '#363042');
+          px(lx + 2, py + 2, 12, 5, '#463e54');
+          px(lx + 6, py + 4, 4, 1, '#94a3b8');
+          px(lx + 2, py + 9, 12, 5, '#463e54');
+          px(lx + 6, py + 11, 4, 1, '#94a3b8');
+          // Potted pixel plant
+          px(lx + 22, py + 9, 7, 7, '#7c4d3a');
+          px(lx + 21, py + 8, 9, 2, '#9a5f48');
+          px(lx + 23, py + 3, 5, 5, '#22c55e');
+          px(lx + 21, py + 5, 3, 3, '#16a34a');
+          px(lx + 27, py + 4, 3, 4, '#4ade80');
+        }
+
+        for (let dy = by + 14; dy < by + bh - 4; dy += 4) px(bx + 47, dy, 1, 2, '#342e3d');
+
+        // --- DYNAMIC TEAM DESKS (Every Active Task Has a Real Clickable Seat!) ---
+        const stepX = colSpan === 2 ? 27 : 26;
+        const rowStrideY = 62;
+        for (let sIdx = 0; sIdx < totalDesks; sIdx++) {
+          const rIdx = Math.floor(sIdx / desksPerRow);
+          const cIdx = sIdx % desksPerRow;
+          const dx = bx + 52 + cIdx * stepX;
+          const dy = by + 20 + rIdx * rowStrideY;
+          const task = sortedTasks[sIdx];
+          const tSel = task && state.activeTarget.type === 'task' && state.activeTarget.taskId === task.id;
+          const tHov = task && hovered && hovered.type === 'task' && hovered.id === task.id;
+
+          if (tSel || tHov) {
+            const hlColor = task.status === 'error' ? '#f87171' : task.status === 'confirm' ? '#facc15' : task.status === 'done' ? '#34d399' : leader.accent;
+            px(dx - 2, dy - 5, 22, 32, hlColor + '26');
+            ctx.strokeStyle = hlColor;
+            ctx.lineWidth = 0.8;
+            ctx.strokeRect(dx - 1.5, dy - 4.5, 21, 31);
+          }
+
+          drawDeskSurface(dx, dy, task);
+
+          if (task) {
+            drawSeatedChar(dx + 5, dy + 2, {
+              isLeader: false, skin: '#f0c4a3', hair: task.workerHair || '#272338',
+              shirt: task.workerShirt || leader.shirt, accent: leader.accent,
+              status: task.status, isWorking: task.status === 'running', raiseHand: task.status === 'done'
+            }, tick + sIdx * 23 + idx * 17);
+
+            drawMiniMonitor(dx + 3, dy + 11, task.status, leader.accent, tick + sIdx * 13);
+
+            if (task.subagents > 0) {
+              drawSubagentPapers(dx + 13, dy + 15, task.subagents);
+            }
+
+            hitboxes.push({
+              type: 'task', id: task.id, pmId: leader.id,
+              x: dx - 2, y: dy - 5, w: 22, h: 32
+            });
+          } else {
+            px(dx + 5, dy + 7, 7, 5, '#25222f');
+            drawMiniMonitor(dx + 4, dy + 11, 'empty', leader.accent, tick);
+          }
+        }
+
+        // Catch-all pod hitbox: clicking any remaining area of the card activates its PM
+        hitboxes.push({ type: 'pod', id: leader.id, x: bx, y: by, w: bw, h: bh });
+      });
+
+      state.packets = state.packets.filter(p => p.t < 1);
+      state.packets.forEach(p => {
+        p.t += 0.04;
+        const cx = p.x1 + (p.x2 - p.x1) * p.t;
+        const cy = p.y1 + (p.y2 - p.y1) * p.t - Math.sin(p.t * Math.PI) * 12;
+        px(cx - 2, cy - 1, 4, 3, '#facc15');
+        px(cx - 1, cy, 2, 1, '#fff');
+      });
+
+      ctx.restore();
+    }
+
+    function launchPacket(pmId, slot) {
+      const lay = podLayouts.get(pmId);
+      if (!lay) return;
+      const stepX = lay.colSpan === 2 ? 27 : 26;
+      const safeSlot = Math.max(0, Math.min(lay.desksPerRow * lay.deskRows - 1, slot));
+      const rIdx = Math.floor(safeSlot / lay.desksPerRow);
+      const cIdx = safeSlot % lay.desksPerRow;
+      state.packets.push({
+        x1: lay.x + 16, y1: lay.y + 30,
+        x2: lay.x + 60 + cIdx * stepX, y2: lay.y + 30 + rIdx * 62,
+        t: 0
+      });
+    }
+
+    function animate() {
+      tick++;
+      drawStudio();
+      requestAnimationFrame(animate);
+    }
+
+    const studioRo = new ResizeObserver(() => updateCanvasDimensions());
+    studioRo.observe(officeScroll);
+
+    // Hover Card (All SVG, Zero Emoji)
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const lx = ((e.clientX - rect.left) / rect.width) * MAP_W;
+      const ly = ((e.clientY - rect.top) / rect.height) * MAP_H;
+      const hit = hitboxes.find(h => lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h);
+      hovered = hit || null;
+      canvas.style.cursor = hit ? 'pointer' : 'default';
+
+      const card = document.getElementById('pmHoverCard');
+      if (!hit || hit.type === 'pod') {
+        card.classList.remove('show');
+        return;
+      }
+
+      if (hit.type === 'qa') {
+        const l = getLeader(hit.id);
+        const qa = l.quickQa;
+        if (!qa) { card.classList.remove('show'); return; }
+        const lastMsg = qa.logs[qa.logs.length - 1];
+        card.innerHTML = `
+          <div class="ph-head">
+            <span style="color:#38bdf8;display:inline-flex;align-items:center;gap:5px;">${icon('message', 13, '#38bdf8')} 简单问答</span>
+            <span style="font-size:10.5px;color:var(--text-muted);">${esc(l.short)}</span>
+          </div>
+          <div class="ph-item-title" style="margin-bottom:4px;">${esc(qa.title)}</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;margin-bottom:6px;">${esc((lastMsg?.text || '').slice(0, 72))}${(lastMsg?.text || '').length > 72 ? '…' : ''}</div>
+          <div style="font-size:10.5px;color:#7dd3fc;">点击打开问答会话</div>
+        `;
+      } else if (hit.type === 'leader' || hit.type === 'overflow') {
+        const l = getLeader(hit.id);
+        const list = state.tasks
+          .filter(t => t.pmId === l.id)
+          .sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
+        const totalCount = list.length + (l.quickQa ? 1 : 0);
+
+        const urgentList = list.map((t, idx) => ({ t, idx })).filter(x => x.t.status !== 'running');
+        const runningList = list.map((t, idx) => ({ t, idx })).filter(x => x.t.status === 'running');
+
+        const renderRow = ({ t, idx }) => {
+          const sm = STATUS_META[t.status];
+          const badgeHtml = t.status === 'error'
+            ? '<span class="ph-tag err">报错</span>'
+            : t.status === 'confirm'
+              ? '<span class="ph-tag warn">待确认</span>'
+              : t.status === 'done' && t.worktree?.waitingMerge
+                ? '<span class="ph-tag ok">待合并</span>'
+                : t.status === 'done'
+                  ? '<span class="ph-tag ok">刚完成</span>'
+                  : '';
+          const wtPal = t.worktree ? getWorktreePalette(t.worktree.branch) : null;
+          const wtHtml = t.worktree
+            ? `<span class="wt-chip ${t.worktree.conflicts ? 'conflict' : t.worktree.waitingMerge ? 'merge' : ''}" style="${!t.worktree.conflicts && !t.worktree.waitingMerge ? `border-color:${wtPal.badge}55;color:${wtPal.badge};background:${wtPal.body}88;` : ''}">${icon('gitBranch', 9)}${esc(t.worktree.branch)}</span>`
+            : '<span class="doc-chip">文档/非WT</span>';
+          return `
+            <div class="ph-row st-${t.status}">
+              <div class="ph-row-left">
+                ${icon(sm.iconName, 12, sm.color)}
+                <span class="ph-row-title">${esc(t.title)}</span>
+              </div>
+              <div class="ph-row-right">
+                ${wtHtml}
+                ${t.subagents ? `<span class="ph-sub">${icon('layers', 9, '#a5b4fc')}${t.subagents}</span>` : ''}
+                ${badgeHtml}
+              </div>
+            </div>
+          `;
+        };
+
+        let bodyHtml = '';
+        if (totalCount === 0) {
+          bodyHtml = '<div style="font-size:11.5px;color:var(--text-muted);padding:4px 2px;">当前空闲，点击卡片开始对话</div>';
+        } else {
+          const sections = [];
+          if (urgentList.length) {
+            sections.push(`
+              <div class="ph-group">
+                <div class="ph-group-label"><span>需处理</span><span>${urgentList.length}</span></div>
+                ${urgentList.map(renderRow).join('')}
+              </div>
+            `);
+          }
+          if (runningList.length) {
+            sections.push(`
+              <div class="ph-group">
+                <div class="ph-group-label"><span>进行中</span><span>${runningList.length}</span></div>
+                ${runningList.map(renderRow).join('')}
+              </div>
+            `);
+          }
+          if (l.quickQa) {
+            sections.push(`
+              <div class="ph-group">
+                <div class="ph-group-label"><span>简单问答</span><span>1</span></div>
+                <div class="ph-row st-qa">
+                  <div class="ph-row-left">
+                    ${icon('message', 12, '#38bdf8')}
+                    <span class="ph-row-title">${esc(l.quickQa.title)}</span>
+                  </div>
+                </div>
+              </div>
+            `);
+          }
+          bodyHtml = `<div class="ph-groups">${sections.join('')}</div>`;
+        }
+
+        card.innerHTML = `
+          <div class="ph-head">
+            <span style="color:${l.accent};display:inline-flex;align-items:center;gap:7px;">
+              <span class="dot" style="background:${l.accent};width:7px;height:7px;"></span>
+              <span>${esc(l.name)}</span>
+            </span>
+            <span class="ph-count">${totalCount ? `${totalCount} 项` : '空闲'}</span>
+          </div>
+          ${bodyHtml}
+        `;
+      } else {
+        const t = getTask(hit.id);
+        const sm = STATUS_META[t.status];
+        const peers = t.worktree ? countWorktreePeers(t.pmId, t.worktree.branch) : 0;
+        const wtPal = t.worktree ? getWorktreePalette(t.worktree.branch) : null;
+        const wtBadge = t.worktree
+          ? `<span class="wt-chip ${t.worktree.conflicts ? 'conflict' : t.worktree.waitingMerge ? 'merge' : ''}" style="${!t.worktree.conflicts && !t.worktree.waitingMerge ? `border-color:${wtPal.badge}55;color:${wtPal.badge};background:${wtPal.body}88;` : ''}">${icon('gitBranch', 10)} ${esc(t.worktree.branch)}${peers > 1 ? ` · ${peers} 会话共享` : ''}${t.worktree.waitingMerge ? ' · 待合并' : ''}</span>`
+          : `<span class="doc-chip">${icon('book', 10)} 文档 / 非 Worktree</span>`;
+        card.innerHTML = `
+          <div class="ph-head">
+            <span style="display:inline-flex;align-items:center;gap:6px;">${icon(sm.iconName, 14, sm.color)} ${esc(t.title)}</span>
+          </div>
+          <div class="ph-item-meta" style="color:${sm.color};margin-bottom:6px;flex-wrap:wrap;">
+            <span>${t.status === 'done' && t.worktree?.waitingMerge ? '待 L3 预检合并' : sm.label}</span>
+            ${wtBadge}
+            ${t.subagents ? `<span style="display:inline-flex;align-items:center;gap:3px;color:#a5b4fc;">${icon('layers', 11, '#a5b4fc')} ${t.subagents} 个子Agent</span>` : ''}
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);">${esc(t.errorMsg || t.question || t.progress)}</div>
+        `;
+      }
+
+      card.classList.add('show');
+      const cw = card.offsetWidth || 312;
+      const ch = card.offsetHeight || 220;
+      card.style.left = Math.max(12, Math.min(window.innerWidth - cw - 12, e.clientX + 14)) + 'px';
+      card.style.top = Math.max(44, Math.min(window.innerHeight - ch - 12, e.clientY + 12)) + 'px';
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      hovered = null;
+      document.getElementById('pmHoverCard').classList.remove('show');
+    });
+
+    canvas.addEventListener('click', () => {
+      if (!hovered) return;
+      if (hovered.type === 'qa') selectQuickQa(hovered.id);
+      else if (hovered.type === 'leader' || hovered.type === 'overflow' || hovered.type === 'pod') selectLeader(hovered.id);
+      else selectTask(hovered.id);
+    });
+
+    function setScale(s) {
+      state.pixelScale = s;
+      document.querySelectorAll('.z-btn').forEach(b => {
+        const m = (s === 1.45 && b.textContent === '小') || (s === 1.75 && b.textContent === '中') || (s === 2.15 && b.textContent === '大');
+        b.classList.toggle('active', m);
+      });
+      updateCanvasDimensions();
+    }
+
+    // =========================================================
+    // 2. Overlay Draggable Bottom Task Drawer (Height Memory + Filter Tabs + Search)
+    // =========================================================
+    function setDrawerHeight(h, remember = false) {
+      const colH = document.getElementById('colOffice').clientHeight - 44;
+      const maxH = Math.max(180, colH * 0.85);
+      const clamped = Math.max(DRAWER_MIN, Math.min(maxH, h));
+      state.drawerHeight = clamped;
+      const el = document.getElementById('taskDrawer');
+      el.style.height = Math.round(clamped) + 'px';
+      const isOpen = clamped > DRAWER_MIN + 14;
+      el.classList.toggle('collapsed', !isOpen);
+      if (remember && isOpen) {
+        state.lastExpandedHeight = Math.round(clamped);
+        try { localStorage.setItem('dsh_office_drawer_h', String(state.lastExpandedHeight)); } catch {}
+      }
+      document.getElementById('drawerSnapBtn').innerHTML = isOpen
+        ? `${icon('chevDown', 13)}<span>收起</span>`
+        : `${icon('chevUp', 13)}<span>展开</span>`;
+    }
+
+    function toggleDrawerSnap() {
+      const isOpen = state.drawerHeight > DRAWER_MIN + 14;
+      if (isOpen) {
+        // Remember current height before folding!
+        state.lastExpandedHeight = Math.round(state.drawerHeight);
+        try { localStorage.setItem('dsh_office_drawer_h', String(state.lastExpandedHeight)); } catch {}
+        setDrawerHeight(DRAWER_MIN, false);
+      } else {
+        setDrawerHeight(state.lastExpandedHeight, false);
+      }
+    }
+
+    (function initDrawerDrag() {
+      const zone = document.getElementById('drawerDragZone');
+      const drawer = document.getElementById('taskDrawer');
+      zone.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const startY = e.clientY;
+        const startH = state.drawerHeight;
+        drawer.classList.add('dragging');
+        const onMove = (ev) => {
+          setDrawerHeight(startH + (startY - ev.clientY), false);
+        };
+        const onUp = () => {
+          drawer.classList.remove('dragging');
+          if (state.drawerHeight < DRAWER_MIN + 28) {
+            setDrawerHeight(DRAWER_MIN, false);
+          } else {
+            // Persist user's exact dragged height for next expand!
+            setDrawerHeight(state.drawerHeight, true);
+          }
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    })();
+
+    // Wire drawer search box
+    (function initDrawerSearch() {
+      const inp = document.getElementById('drawerSearchInput');
+      const clr = document.getElementById('drawerSearchClear');
+      inp.addEventListener('input', () => {
+        state.drawerSearch = inp.value;
+        clr.style.display = inp.value ? 'inline-flex' : 'none';
+        renderDrawer();
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          inp.value = '';
+          state.drawerSearch = '';
+          clr.style.display = 'none';
+          renderDrawer();
+        }
+      });
+      clr.addEventListener('click', () => {
+        inp.value = '';
+        state.drawerSearch = '';
+        clr.style.display = 'none';
+        inp.focus();
+        renderDrawer();
+      });
+    })();
+
+    function setDrawerFilter(statusKey) {
+      state.drawerStatusFilter = statusKey;
+      renderDrawer();
+    }
+
+    function setDrawerScope(scope) {
+      state.drawerScope = scope;
+      if (state.drawerHeight <= DRAWER_MIN + 14) {
+        setDrawerHeight(state.lastExpandedHeight, false);
+      }
+      renderDrawer();
+    }
+
+    function renderDrawer() {
+      const activePm = getLeader(getActivePmId()) || state.leaders[0];
+      const activePmTasks = state.tasks.filter(t => t.pmId === activePm.id);
+      const scopedTasks = state.drawerScope === 'current' ? activePmTasks : state.tasks;
+
+      document.getElementById('drawerScopeSwitch').innerHTML = `
+        <button type="button" class="scope-btn ${state.drawerScope === 'all' ? 'active' : ''}" onclick="setDrawerScope('all')">
+          <span>全部项目</span>
+          <span class="scope-cnt">${state.tasks.length}</span>
+        </button>
+        <button type="button" class="scope-btn ${state.drawerScope === 'current' ? 'active' : ''}" onclick="setDrawerScope('current')">
+          <span class="dot" style="background:${activePm.accent};width:6px;height:6px;"></span>
+          <span>当前 · ${esc(activePm.short)}</span>
+          <span class="scope-cnt">${activePmTasks.length}</span>
+        </button>
+      `;
+
+      const counts = {
+        all: scopedTasks.length,
+        error: scopedTasks.filter(t => t.status === 'error').length,
+        confirm: scopedTasks.filter(t => t.status === 'confirm').length,
+        done: scopedTasks.filter(t => t.status === 'done').length,
+        running: scopedTasks.filter(t => t.status === 'running').length
+      };
+
+      const filterDefs = [
+        { key: 'all', label: '全部', iconName: null, color: '#9b9ba8' },
+        { key: 'error', label: '报错', iconName: 'alert', color: '#f87171' },
+        { key: 'confirm', label: '待确认', iconName: 'help', color: '#facc15' },
+        { key: 'done', label: '刚完成', iconName: 'checkCircle', color: '#34d399' },
+        { key: 'running', label: '工作中', iconName: 'activity', color: '#5b8def' }
+      ];
+
+      document.getElementById('drawerFilterTabs').innerHTML = filterDefs.map(f => `
+        <button type="button" class="st-tab ${state.drawerStatusFilter === f.key ? 'active' : ''}" onclick="setDrawerFilter('${f.key}')">
+          ${f.iconName ? icon(f.iconName, 12, f.color) : ''}
+          <span>${f.label}</span>
+          <span class="st-tab-cnt">${counts[f.key]}</span>
+        </button>
+      `).join('');
+
+      const q = state.drawerSearch.trim().toLowerCase();
+      const filtered = scopedTasks
+        .filter(t => state.drawerStatusFilter === 'all' || t.status === state.drawerStatusFilter)
+        .filter(t => {
+          if (!q) return true;
+          const l = getLeader(t.pmId);
+          return `${t.title} ${t.progress || ''} ${t.question || ''} ${t.errorMsg || ''} ${t.worktree?.branch || ''} ${l.name} ${l.short}`.toLowerCase().includes(q);
+        })
+        .sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
+
+      document.getElementById('drawerListWrap').innerHTML = filtered.length ? filtered.map(t => {
+        const l = getLeader(t.pmId);
+        const sm = STATUS_META[t.status];
+        const detailClass = t.status === 'error' ? 'err' : t.status === 'confirm' ? 'warn' : t.status === 'done' ? 'ok' : '';
+        const detailText = t.errorMsg || t.question || t.progress;
+        const wtPal = t.worktree ? getWorktreePalette(t.worktree.branch) : null;
+        const peers = t.worktree ? countWorktreePeers(t.pmId, t.worktree.branch) : 0;
+        const wtHtml = t.worktree
+          ? `<span class="wt-chip ${t.worktree.conflicts ? 'conflict' : t.worktree.waitingMerge ? 'merge' : ''}" style="${!t.worktree.conflicts && !t.worktree.waitingMerge ? `border-color:${wtPal.badge}55;color:${wtPal.badge};background:${wtPal.body}88;` : ''}" title="${peers > 1 ? `${peers} 个会话共享同一 Worktree` : '独立 Git Worktree'}">${icon('gitBranch', 10)} ${esc(t.worktree.branch)}</span>`
+          : `<span class="doc-chip" title="非 Worktree 文档/调研工作">${icon('book', 10)} 文档</span>`;
+
+        return `
+          <div class="task-list-row ${t.status === 'done' ? 'row-done' : ''}" onclick="selectTask('${t.id}')">
+            <div class="tl-left">
+              <span class="tl-status" title="${sm.label}">${icon(sm.iconName, 14, sm.color)}</span>
+              <span class="tl-pm"><span class="dot" style="background:${l.accent};"></span>${esc(l.short)}</span>
+              <div class="tl-text">
+                <span class="tl-title">${esc(t.title)}</span>
+                ${wtHtml}
+                <span class="tl-detail ${detailClass}">${esc(detailText)}</span>
+              </div>
+            </div>
+            <div class="tl-right" onclick="event.stopPropagation()">
+              ${t.subagents ? `<span class="sub-pill" title="已派生 ${t.subagents} 个子 Agent">${icon('layers', 11, '#a5b4fc')} ${t.subagents}</span>` : ''}
+              ${t.status === 'confirm' ? t.choices.map((c, i) => `
+                <button type="button" class="row-btn ${i === 0 ? 'primary' : ''}" onclick="resolveConfirm('${t.id}','${esc(c)}')">${esc(c)}</button>
+              `).join('') : ''}
+              ${t.status === 'error' ? `
+                <button type="button" class="row-btn danger" onclick="retryErrorTask('${t.id}')">${icon('retry', 11, '#fca5a5')} 重试</button>
+              ` : ''}
+              ${t.status === 'done' && t.worktree ? `
+                <button type="button" class="row-btn read-btn" onclick="focusMergeCard('${t.pmId}','${esc(t.worktree.branch)}')">${icon('gitMerge', 12, '#34d399')} 去合并</button>
+                <button type="button" class="row-btn" onclick="markTaskRead('${t.id}')" title="收起已完成任务，分支仍保留在 PM 对话中待你决定合并">${icon('check', 11, '#9b9ba8')} 已读</button>
+              ` : t.status === 'done' ? `
+                <button type="button" class="row-btn read-btn" onclick="markTaskRead('${t.id}')">${icon('check', 12, '#34d399')} 已读</button>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      }).join('') : '<div style="padding:24px;text-align:center;font-size:12.5px;color:var(--text-muted);">没有符合当前筛选条件的任务</div>';
+    }
+
+    function markTaskRead(taskId) {
+      const t = getTask(taskId);
+      if (t) {
+        const l = getLeader(t.pmId);
+        if (l) {
+          l.archivedSessions = l.archivedSessions || [];
+          l.archivedSessions.unshift({
+            id: 'arch-' + Date.now(),
+            title: t.title,
+            branch: t.worktree?.branch || '',
+            summary: t.progress || '已完成并归档。',
+            archivedAt: '刚刚'
+          });
+          // Decouple task completion from branch merge: keep unmerged Worktree branch in Git tab!
+          if (t.worktree) {
+            const remainingSameBranch = state.tasks.filter(x => x.id !== t.id && x.pmId === l.id && x.worktree?.branch === t.worktree.branch);
+            if (remainingSameBranch.length === 0) {
+              l.readyWorktrees = l.readyWorktrees || [];
+              if (!l.readyWorktrees.some(rw => rw.branch === t.worktree.branch)) {
+                l.readyWorktrees.unshift({
+                  branch: t.worktree.branch,
+                  titles: [t.title],
+                  changedFiles: t.worktree.changedFiles || 0,
+                  conflicts: t.worktree.conflicts || 0,
+                  testsPassed: t.worktree.testsPassed !== false
+                });
+              }
+            }
+          }
+        }
+      }
+      state.tasks = state.tasks.filter(x => x.id !== taskId);
+      if (state.activeTarget.type === 'task' && state.activeTarget.taskId === taskId) {
+        state.activeTarget = { type: 'leader', pmId: t ? t.pmId : state.leaders[0].id };
+      }
+      renderAll();
+    }
+
+    // v0.3 Interactive Actions: Seamless History Rollover Summary, Timeline Jump, Pin Memory, L3 Worktree Merge
+    function toggleRolloverSummary(roId) {
+      const feed = document.getElementById('chatFeed');
+      const prevScroll = feed ? feed.scrollTop : 0;
+      state.expandedRollovers[roId] = !state.expandedRollovers[roId];
+      state._keepScroll = true;
+      renderChat();
+      const nextFeed = document.getElementById('chatFeed');
+      if (nextFeed) nextFeed.scrollTop = prevScroll;
+    }
+
+    function toggleTimelineJump() {
+      const feed = document.getElementById('chatFeed');
+      const prevScroll = feed ? feed.scrollTop : 0;
+      state.showTimelineJump = !state.showTimelineJump;
+      state._keepScroll = true;
+      renderChat();
+      const nextFeed = document.getElementById('chatFeed');
+      if (nextFeed) nextFeed.scrollTop = prevScroll;
+    }
+
+    function jumpToSegment(segId) {
+      const el = document.getElementById('anchor-' + segId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.classList.add('flash');
+      setTimeout(() => el.classList.remove('flash'), 1200);
+    }
+
+    function addProjectRule(pmId) {
+      const l = getLeader(pmId);
+      if (!l) return;
+      const text = window.prompt(`为 ${l.name} 记一条新的项目约定（PM 会一直遵守）：`);
+      if (!text || !text.trim()) return;
+      l.memory.rules = l.memory.rules || [];
+      l.memory.rules.unshift(text.trim());
+      getLatestSegment(l).msgs.push({ role: 'sys', text: `已记住新约定：「${text.trim()}」` });
+      renderChat();
+    }
+
+    function editProjectRule(pmId, idx) {
+      const l = getLeader(pmId);
+      if (!l || !l.memory?.rules?.[idx]) return;
+      const next = window.prompt('修改这条项目约定：', l.memory.rules[idx]);
+      if (next === null) return;
+      if (!next.trim()) {
+        l.memory.rules.splice(idx, 1);
+      } else {
+        l.memory.rules[idx] = next.trim();
+      }
+      renderChat();
+    }
+
+    function deleteProjectRule(pmId, idx) {
+      const l = getLeader(pmId);
+      if (!l || !l.memory?.rules) return;
+      l.memory.rules.splice(idx, 1);
+      renderChat();
+    }
+
+    function toggleColdMemory(decId) {
+      state.expandedColdIds[decId] = !state.expandedColdIds[decId];
+      renderChat();
+    }
+
+    function toggleSidebarArchive(pmId) {
+      state.showArchivedInSidebar[pmId] = !state.showArchivedInSidebar[pmId];
+      renderSidebar();
+    }
+
+    function focusMergeCard(pmId, branch) {
+      state.activeTarget = { type: 'leader', pmId };
+      state.chatTab = 'chat';
+      if (!state.showChat) toggleChatCol();
+      renderSidebar();
+      renderDrawer();
+      renderChat();
+      const cardId = 'merge-card-' + branch.replace(/[^a-zA-Z0-9_-]/g, '_');
+      setTimeout(() => {
+        const el = document.getElementById(cardId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.add('flash');
+          setTimeout(() => el.classList.remove('flash'), 1200);
+        }
+      }, 30);
+    }
+
+    function mergeWorktreeBranch(pmId, branch) {
+      const l = getLeader(pmId);
+      const branchTasks = state.tasks.filter(t => t.pmId === pmId && t.worktree?.branch === branch);
+      const readyEntry = (l?.readyWorktrees || []).find(rw => rw.branch === branch);
+      const titles = [...branchTasks.map(t => t.title), ...(readyEntry?.titles || [])];
+      const files = branchTasks.reduce((s, t) => s + (t.worktree?.changedFiles || 0), 0) + (readyEntry?.changedFiles || 0);
+      if (l) {
+        l.archivedSessions = l.archivedSessions || [];
+        branchTasks.forEach(t => {
+          l.archivedSessions.unshift({
+            id: 'arch-' + Date.now() + '-' + t.id,
+            title: t.title,
+            branch,
+            summary: `已合并 \`${branch}\` 到 main（改动 ${files} 个文件），独立分支已清理。`,
+            archivedAt: '刚刚'
+          });
+        });
+        l.readyWorktrees = (l.readyWorktrees || []).filter(rw => rw.branch !== branch);
+        getLatestSegment(l).msgs.push({
+          role: 'sys',
+          text: `已将 \`${branch}\` 合并回 main（${files} 个文件）并清理临时工作目录：${titles.join('、') || branch}。`
+        });
+      }
+      state.tasks = state.tasks.filter(t => !(t.pmId === pmId && t.worktree?.branch === branch));
+      if (state.activeTarget.type === 'task' && branchTasks.some(t => t.id === state.activeTarget.taskId)) {
+        state.activeTarget = { type: 'leader', pmId };
+      }
+      renderAll();
+    }
+
+    function keepWorktreeBranchOnly(pmId, branch) {
+      const l = getLeader(pmId);
+      const branchTasks = state.tasks.filter(t => t.pmId === pmId && t.worktree?.branch === branch && t.status === 'done');
+      branchTasks.forEach(t => {
+        if (l) {
+          l.archivedSessions = l.archivedSessions || [];
+          l.archivedSessions.unshift({
+            id: 'arch-' + Date.now() + '-' + t.id,
+            title: t.title,
+            branch,
+            summary: `已完成（暂未合并，分支 \`${branch}\` 已保留）。`,
+            archivedAt: '刚刚'
+          });
+        }
+      });
+      state.tasks = state.tasks.filter(t => !(t.pmId === pmId && t.worktree?.branch === branch && t.status === 'done'));
+      if (l) {
+        l.readyWorktrees = (l.readyWorktrees || []).filter(rw => rw.branch !== branch);
+        getLatestSegment(l).msgs.push({
+          role: 'sys',
+          text: `明白，暂不合并 \`${branch}\`，已收起提醒并将分支原样保留，之后想合并时直接跟我说就行。`
+        });
+      }
+      renderAll();
+    }
+
+    function mergeWorktreeTask(taskId) {
+      const t = getTask(taskId);
+      if (!t) return;
+      mergeWorktreeBranch(t.pmId, t.worktree?.branch || 'main');
+    }
+
+    function triggerDemoComplete() {
+      const running = state.tasks.find(t => t.status === 'running');
+      if (running) {
+        running.status = 'done';
+        running.progress = '已完成交付，PM 与成员举手汇报中，确认后点「已读」移除';
+        running.logs.push({ role: 'ai', text: '任务已全部执行完毕并自检通过！' });
+      } else {
+        state.tasks.unshift({
+          id: 't-done-' + Date.now(),
+          pmId: 'pm-daily',
+          status: 'done',
+          subagents: 0,
+          title: '每日依赖安全巡检',
+          progress: '0 处高危漏洞，点「已读」即可移除',
+          workerShirt: '#34d399',
+          workerHair: '#242038',
+          logs: [{ role: 'ai', text: '巡检完成，无高危问题。' }]
+        });
+      }
+      renderAll();
+    }
+
+    function formatDshText(str) {
+      return esc(str)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    }
+
+    function setChatTab(tab) {
+      state.chatTab = tab;
+      renderChat();
+    }
+
+    // =========================================================
+    // 3. Right Column: Authentic Native DSH Dialog (1:1 Charcoal UI)
+    // =========================================================
+    function renderChat() {
+      const wrap = document.getElementById('colChat');
+      let leader = null;
+      let activeTask = null;
+      let title = '';
+      let breadcrumbHtml = '';
+      let headerExtraHtml = '';
+      let msgs = [];
+      let placeholder = '';
+      let tabActionsHtml = '';
+
+      if (state.activeTarget.type === 'leader') {
+        leader = getLeader(state.activeTarget.pmId);
+        title = leader.name;
+        placeholder = `直接向 ${leader.name} 提需求或聊进展（底层会话与上下文由 PM 自动托管），回车发送...`;
+      } else if (state.activeTarget.type === 'qa') {
+        leader = getLeader(state.activeTarget.pmId);
+        const qa = leader.quickQa;
+        if (!qa) {
+          state.activeTarget = { type: 'leader', pmId: leader.id };
+          return renderChat();
+        }
+        breadcrumbHtml = `<span class="dsh-breadcrumb" onclick="selectLeader('${leader.id}')">${esc(leader.short)} /</span>`;
+        title = qa.title;
+        msgs = qa.logs;
+        placeholder = '继续只读简单问答（不污染 PM 管理上下文），回车发送...';
+        tabActionsHtml = `
+          <button type="button" class="dsh-mini-btn primary" onclick="promoteQuickQaToDesk('${leader.id}')">${icon('monitor', 11, '#93c5fd')} 转入工位</button>
+          <button type="button" class="dsh-mini-btn" onclick="closeQuickQa('${leader.id}')">${icon('x', 11, '#a0a0a0')} 结束问答</button>
+        `;
+      } else {
+        const t = getTask(state.activeTarget.taskId);
+        if (!t) {
+          state.activeTarget = { type: 'leader', pmId: state.leaders[0].id };
+          return renderChat();
+        }
+        activeTask = t;
+        leader = getLeader(t.pmId);
+        breadcrumbHtml = `<span class="dsh-breadcrumb" onclick="selectLeader('${leader.id}')">${esc(leader.short)} /</span>`;
+        title = t.title;
+        msgs = t.logs;
+        placeholder = '向该工作区一级会话发送指令，回车发送...';
+        if (t.worktree) {
+          const pal = getWorktreePalette(t.worktree.branch);
+          const peers = countWorktreePeers(t.pmId, t.worktree.branch);
+          headerExtraHtml = `<span class="wt-chip ${t.worktree.conflicts ? 'conflict' : t.worktree.waitingMerge ? 'merge' : ''}" style="${!t.worktree.conflicts && !t.worktree.waitingMerge ? `border-color:${pal.badge}55;color:${pal.badge};background:${pal.body}88;` : ''}">${icon('gitBranch', 10)} ${esc(t.worktree.branch)}${peers > 1 ? ` · ${peers}共享` : ''}</span>`;
+        } else {
+          headerExtraHtml = `<span class="doc-chip">${icon('book', 10)} 文档/非WT</span>`;
+        }
+        tabActionsHtml = `
+          ${t.status === 'done' && t.worktree?.waitingMerge ? `<button type="button" class="dsh-mini-btn ok" onclick="mergeWorktreeTask('${t.id}')">${icon('gitMerge', 11, '#6ee7b7')} 确认合并</button>` : ''}
+          ${t.status === 'done' && !t.worktree?.waitingMerge ? `<button type="button" class="dsh-mini-btn ok" onclick="markTaskRead('${t.id}')">${icon('check', 11, '#6ee7b7')} 已读归档</button>` : ''}
+          <button type="button" class="dsh-mini-btn" onclick="selectLeader('${leader.id}')">返回 ${esc(leader.short)}</button>
+        `;
+      }
+
+      const isPmTarget = state.activeTarget.type === 'leader';
+      const wtInfo = getLeaderWorktrees(leader.id);
+      const readyMerges = wtInfo.ready;
+
+      const renderMsgHtml = (m, i) => {
+        if (m.role === 'err') return `<div class="m-sys err">${icon('alert', 13, '#f87171')}<span>${esc(m.text)}</span></div>`;
+        if (m.role === 'sys') return `<div class="m-sys">${icon('compass', 13, '#4e8ef7')}<span>${esc(m.text)}</span></div>`;
+        if (m.role === 'user') return `<div class="m-user">${esc(m.text)}</div>`;
+        return `
+          <div class="m-ai-wrap">
+            <div class="m-ai">${formatDshText(m.text)}</div>
+            <div class="m-ai-actions">
+              <button type="button" class="m-act-btn" title="复制">${icon('copy', 13)}</button>
+              <button type="button" class="m-act-btn" title="赞">${icon('thumbUp', 13)}</button>
+              <button type="button" class="m-act-btn" title="踩">${icon('thumbDown', 13)}</button>
+              <button type="button" class="m-act-btn" title="大纲">${icon('alignLeft', 13)}</button>
+              <button type="button" class="m-act-btn" title="分享">${icon('share', 13)}</button>
+              <span class="m-ai-usage">${icon('database', 11, '#7c7c7c')} 用量 ${28 + i * 16}K tok</span>
+            </div>
+          </div>
+        `;
+      };
+
+      let timelineJumpHtml = '';
+      if (isPmTarget && state.chatTab === 'chat' && state.showTimelineJump && leader.timeline.length > 0) {
+        timelineJumpHtml = `
+          <div class="pm-timeline-jump">
+            <span class="tl-jump-label">${icon('history', 11, '#888888')} 历史对话定位：</span>
+            ${leader.timeline.map(seg => `
+              <button type="button" class="tl-jump-chip" onclick="jumpToSegment('${seg.id}')">
+                <span class="dt">${esc(seg.timeLabel)}</span>
+                <span>${esc(seg.dateLabel.replace(/^[^·]+·\s*/, ''))}</span>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      let mainBodyHtml = '';
+      if (isPmTarget && state.chatTab === 'context') {
+        // Pure Human-Readable "项目状态" Living Board — ZERO Jargon, ZERO Edge Clipping!
+        const mem = leader.memory || { goal: '', rules: [], decisions: [] };
+        const arch = leader.archivedSessions || [];
+        const docTasks = state.tasks.filter(t => t.pmId === leader.id && !t.worktree);
+        const totalOngoing = wtInfo.active.length + docTasks.length;
+
+        const summaryBits = [];
+        if (totalOngoing) summaryBits.push(`${totalOngoing} 条线推进中`);
+        if (readyMerges.length) summaryBits.push(`${readyMerges.length} 个分支等你确认合并`);
+        if (!summaryBits.length) summaryBits.push('目前空闲，随时可以安排新需求');
+
+        mainBodyHtml = `
+          <div class="chat-feed" id="chatFeed">
+            <div class="proj-board">
+              <div>
+                <div class="pb-sec-head">
+                  <span class="pb-sec-title">${icon('compass', 13, leader.accent)} 当前进展</span>
+                  <span style="font-size:11px;color:#787878;">${esc(summaryBits.join(' · '))}</span>
+                </div>
+                <div class="pb-summary-box">
+                  <div class="pb-headline">${esc(mem.goal || '暂未设定当前阶段目标')}</div>
+                  <div class="pb-stream-list">
+                    ${readyMerges.map(item => {
+                      const titles = [...item.tasks.map(t => t.title), ...(item.archivedTitles || [])];
+                      return `
+                        <div class="pb-stream-row" style="border-color:rgba(52,211,153,0.3);background:#1b2420;">
+                          <div class="pb-stream-left">
+                            <span class="dot" style="background:#34d399;width:7px;height:7px;margin-top:6px;"></span>
+                            <div class="pb-stream-body">
+                              <div class="pb-stream-title">
+                                <span>${esc(titles.join('、') || item.branch)}</span>
+                                <span class="wt-chip merge">${icon('gitBranch', 9)} ${esc(item.branch)}</span>
+                              </div>
+                              <div class="pb-stream-desc">改动 ${item.changedFiles} 个文件 · ${item.conflicts === 0 ? '无冲突' : `${item.conflicts} 处冲突`} · ${item.testsPassed ? '测试全部通过，等你合并' : '已完成待你确认'}</div>
+                            </div>
+                          </div>
+                          <button type="button" class="dsh-mini-btn ok" onclick="focusMergeCard('${leader.id}','${esc(item.branch)}')">去合并</button>
+                        </div>
+                      `;
+                    }).join('')}
+
+                    ${wtInfo.active.map(item => {
+                      const pal = getWorktreePalette(item.branch);
+                      const hasErr = item.tasks.some(t => t.status === 'error');
+                      const hasConf = item.tasks.some(t => t.status === 'confirm');
+                      const dotColor = hasErr ? '#f87171' : hasConf ? '#facc15' : '#5b8def';
+                      const descText = item.tasks.map(t => `${t.title}（${t.status === 'error' ? '报错卡住' : t.status === 'confirm' ? '等你拍板' : '进行中'}）`).join('；');
+                      return `
+                        <div class="pb-stream-row">
+                          <div class="pb-stream-left">
+                            <span class="dot" style="background:${dotColor};width:7px;height:7px;margin-top:6px;"></span>
+                            <div class="pb-stream-body">
+                              <div class="pb-stream-title">
+                                <span class="wt-chip" style="border-color:${pal.badge}55;color:${pal.badge};background:${pal.body}88;">${icon('gitBranch', 9)} ${esc(item.branch)}</span>
+                                <span style="font-size:11.5px;color:#a0a0a0;font-weight:400;">${item.tasks.length > 1 ? `${item.tasks.length} 项协同中` : '开发中'}</span>
+                              </div>
+                              <div class="pb-stream-desc">${esc(descText)}</div>
+                            </div>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+
+                    ${docTasks.map(t => {
+                      const sm = STATUS_META[t.status];
+                      return `
+                        <div class="pb-stream-row">
+                          <div class="pb-stream-left">
+                            <span class="dot" style="background:${sm.color};width:7px;height:7px;margin-top:6px;"></span>
+                            <div class="pb-stream-body">
+                              <div class="pb-stream-title">
+                                <span>${esc(t.title)}</span>
+                                <span class="doc-chip">文档/调研</span>
+                              </div>
+                              <div class="pb-stream-desc">${esc(t.errorMsg || t.question || t.progress)}</div>
+                            </div>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+
+                    ${arch.slice(0, 2).map(a => `
+                      <div class="pb-stream-row done-row">
+                        <div class="pb-stream-left">
+                          ${icon('checkCircle', 13, '#6ee7b7')}
+                          <div class="pb-stream-body">
+                            <div class="pb-stream-title">
+                              <span>${esc(a.title)}</span>
+                              <span style="font-size:10.5px;color:#787878;font-weight:400;">${esc(a.archivedAt)} 已完成</span>
+                            </div>
+                            <div class="pb-stream-desc">${esc(a.summary)}</div>
+                          </div>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="pb-sec-head">
+                  <span class="pb-sec-title">${icon('check', 13, '#facc15')} 项目约定</span>
+                  <button type="button" class="dsh-mini-btn" onclick="addProjectRule('${leader.id}')">${icon('plus', 11, '#93c5fd')} 记一条</button>
+                </div>
+                <div class="pb-rule-list">
+                  ${(mem.rules || []).length ? mem.rules.map((r, idx) => `
+                    <div class="pb-rule-item">
+                      <span class="pb-rule-text" onclick="editProjectRule('${leader.id}', ${idx})" title="点击直接修改">${esc(r)}</span>
+                      <button type="button" class="pb-rule-del" onclick="deleteProjectRule('${leader.id}', ${idx})" title="删除这条约定">${icon('x', 12)}</button>
+                    </div>
+                  `).join('') : '<div style="font-size:12px;color:#6e6e6e;padding:4px 2px;">还没有记下项目约定，点右上角「记一条」随时补充，PM 会一直按这些规矩办事。</div>'}
+                </div>
+              </div>
+
+              <div>
+                <div class="pb-sec-head">
+                  <span class="pb-sec-title">${icon('book', 13, '#9b9ba8')} 重要拍板记录</span>
+                  <span style="font-size:11px;color:#6f6f6f;">点击展开当时原因</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  ${(mem.decisions || []).length ? mem.decisions.map(d => {
+                    const isExp = Boolean(state.expandedColdIds[d.id]);
+                    return `
+                      <div class="pb-note-row" onclick="toggleColdMemory('${d.id}')">
+                        <div class="pb-note-head">
+                          <span>${esc(d.title)}</span>
+                          <span class="pb-note-date">${esc(d.date)}</span>
+                        </div>
+                        ${isExp ? `<div class="pb-note-detail">${esc(d.detail)}</div>` : ''}
+                      </div>
+                    `;
+                  }).join('') : '<div style="font-size:12px;color:#6e6e6e;padding:4px 2px;">暂无重要拍板记录</div>'}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (isPmTarget) {
+        // Seamless Single Continuous PM History Stream + Inline Worktree Merge Acceptance Cards
+        const segmentsHtml = leader.timeline.map((seg) => {
+          const ro = seg.rolloverAfter;
+          const isRoOpen = ro && Boolean(state.expandedRollovers[ro.id]);
+          const rolloverHtml = ro ? `
+            <div class="pm-rollover-wrap">
+              <div class="pm-rollover-divider">
+                <div class="pm-rollover-line"></div>
+                <button type="button" class="pm-rollover-pill" onclick="toggleRolloverSummary('${ro.id}')">
+                  <span>${esc(ro.time)} · 已整理前文继续对话</span>
+                  <span class="act">${isRoOpen ? '收起摘要' : '看前文摘要'}</span>
+                </button>
+                <div class="pm-rollover-line"></div>
+              </div>
+              ${isRoOpen ? `
+                <div class="pm-rollover-summary">
+                  <ul class="pm-rollover-points">
+                    ${ro.points.map(pt => `<li>${esc(pt)}</li>`).join('')}
+                  </ul>
+                </div>
+              ` : ''}
+            </div>
+          ` : '';
+
+          return `
+            <div class="msg-segment-anchor ${seg.isOlder ? 'msg-older' : ''}" id="anchor-${seg.id}" style="display:flex;flex-direction:column;gap:14px;">
+              <div class="msg-ts">${esc(seg.timeLabel)} · ${esc(seg.dateLabel.replace(/^[^·]+·\s*/, ''))}</div>
+              ${seg.msgs.map((m, idx) => renderMsgHtml(m, idx)).join('')}
+            </div>
+            ${rolloverHtml}
+          `;
+        }).join('');
+
+        // Inline Branch Merge Acceptance Cards right inside PM conversation!
+        const inlineMergeCardsHtml = readyMerges.map(item => {
+          const titles = [...item.tasks.map(t => t.title), ...(item.archivedTitles || [])];
+          const cardId = 'merge-card-' + item.branch.replace(/[^a-zA-Z0-9_-]/g, '_');
+          return `
+            <div class="merge-card" id="${cardId}">
+              <div class="merge-card-head">
+                <span style="display:inline-flex;align-items:center;gap:6px;">${icon('gitMerge', 14, '#6ee7b7')} ${esc(item.branch)} 分支已完成，等你决定是否合并</span>
+                <span class="wt-chip merge">${icon('gitBranch', 10)} ${esc(item.branch)} → main</span>
+              </div>
+              <div class="merge-card-desc">已完成：${esc(titles.join('、') || '分支任务已全部收尾')}</div>
+              <div class="merge-card-meta">
+                <span>改动 ${item.changedFiles} 个文件</span>
+                <span>${item.conflicts === 0 ? '无冲突，可直接合并' : `${item.conflicts} 处冲突`}</span>
+                <span>${item.testsPassed ? '测试全部通过' : '待验证'}</span>
+              </div>
+              <div class="merge-card-actions">
+                <button type="button" class="dsh-mini-btn ok" onclick="mergeWorktreeBranch('${leader.id}','${esc(item.branch)}')">${icon('gitMerge', 11, '#6ee7b7')} 合并到 main</button>
+                <button type="button" class="dsh-mini-btn" onclick="keepWorktreeBranchOnly('${leader.id}','${esc(item.branch)}')">暂不合并</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        mainBodyHtml = `
+          ${timelineJumpHtml}
+          <div class="chat-feed" id="chatFeed">
+            <div class="chat-feed-inner">
+              ${segmentsHtml}
+              ${inlineMergeCardsHtml}
+            </div>
+          </div>
+        `;
+      } else {
+        let topBannerHtml = '';
+        if (activeTask && activeTask.status === 'done' && activeTask.worktree?.waitingMerge) {
+          const wt = activeTask.worktree;
+          topBannerHtml += `
+            <div class="merge-card" style="margin-bottom:12px;">
+              <div class="merge-card-head">
+                <span style="display:inline-flex;align-items:center;gap:6px;">${icon('gitMerge', 14, '#6ee7b7')} 分支 ${esc(wt.branch)} 已就绪，可合并回 main</span>
+              </div>
+              <div class="merge-card-meta">
+                <span>改动 ${wt.changedFiles} 个文件</span>
+                <span>${wt.conflicts === 0 ? '无冲突' : `${wt.conflicts} 处冲突`}</span>
+                <span>${wt.testsPassed ? '测试全部通过' : '待验证'}</span>
+              </div>
+              <div class="merge-card-actions">
+                <button type="button" class="dsh-mini-btn ok" onclick="mergeWorktreeTask('${activeTask.id}')">${icon('check', 11, '#6ee7b7')} 合并到 main</button>
+                <button type="button" class="dsh-mini-btn" onclick="keepWorktreeBranchOnly('${leader.id}','${esc(wt.branch)}')">暂不合并</button>
+              </div>
+            </div>
+          `;
+        }
+
+        mainBodyHtml = `
+          <div class="chat-feed" id="chatFeed">
+            <div class="chat-feed-inner">
+              ${topBannerHtml}
+              ${msgs.map((m, i) => renderMsgHtml(m, i)).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      const pendingDockHtml = (isPmTarget && readyMerges.length > 0) ? `
+        <div class="pm-pending-dock">
+          <div class="pm-pending-dock-left">
+            ${icon('gitMerge', 13, '#34d399')}
+            <span>${readyMerges.length} 个分支已完成待合并：<strong>${esc(readyMerges.map(x => x.branch).join('、'))}</strong></span>
+          </div>
+          <button type="button" class="dsh-mini-btn ok" onclick="focusMergeCard('${leader.id}','${esc(readyMerges[0].branch)}')">去处理</button>
+        </div>
+      ` : '';
+
+      wrap.innerHTML = `
+        <div class="dsh-chat-header">
+          <div class="dsh-head-row1">
+            <div class="dsh-head-left">
+              ${breadcrumbHtml}
+              <span class="dsh-title">${esc(title)}</span>
+              ${headerExtraHtml}
+              <span class="dsh-mode-tag">${icon('sparkles', 11, '#989898')} 创造模式</span>
+              <span class="dsh-pill-agy">
+                <span class="dot" style="background:#34d399;width:6px;height:6px;"></span>
+                <span>AGY · 主账号</span>
+                <span class="pct">100%</span>
+              </span>
+              <span class="dsh-pill-exec">
+                ${icon('cpu', 11, '#5eead4')}
+                <span>执行 4 neon high</span>
+              </span>
+            </div>
+            <div class="dsh-head-tools">
+              ${isPmTarget ? `<button type="button" class="dsh-icon-btn" style="${state.showTimelineJump ? 'background:#282828;color:#ededed;' : ''}" onclick="toggleTimelineJump()" title="按时间快速翻看历史对话">${icon('history', 14)}</button>` : ''}
+              <button type="button" class="dsh-icon-btn" onclick="toggleChatCol()" title="收起右侧对话">${icon('panelRight', 14)}</button>
+            </div>
+          </div>
+
+          <div class="dsh-head-tabs">
+            <div class="dsh-tab-list">
+              <button type="button" class="dsh-tab ${state.chatTab === 'chat' ? 'active' : ''}" onclick="setChatTab('chat')">对话</button>
+              ${isPmTarget ? `
+                <button type="button" class="dsh-tab ${state.chatTab === 'context' ? 'active' : ''}" onclick="setChatTab('context')">项目状态</button>
+              ` : `
+                <button type="button" class="dsh-tab" onclick="setChatTab('chat')">轨迹</button>
+                <button type="button" class="dsh-tab" onclick="setChatTab('chat')">上下文</button>
+                <button type="button" class="dsh-tab" onclick="setChatTab('chat')">Git</button>
+                <button type="button" class="dsh-tab" onclick="setChatTab('chat')">${icon('more', 13)}</button>
+              `}
+            </div>
+            ${tabActionsHtml ? `<div class="dsh-tab-actions">${tabActionsHtml}</div>` : ''}
+          </div>
+        </div>
+
+        ${mainBodyHtml}
+
+        <div class="composer-wrap">
+          <div class="composer-inner">
+            ${pendingDockHtml}
+            <div class="composer-box">
+              <textarea id="chatInput" class="composer-textarea" placeholder="${esc(placeholder)}"></textarea>
+              <div class="composer-bar">
+                <div class="tb-left">
+                  <button type="button" class="circle-btn" title="添加附件或 @引用">${icon('plus', 14)}</button>
+                  <span style="display:inline-flex;align-items:center;gap:2px;color:#b4b4b4;padding-left:2px;">
+                    ${icon('shield', 13, '#9a9a9a')}
+                    <select class="dsh-select" style="padding-left:2px;">
+                      <option>完全权限</option>
+                      <option>工作区写 (沙箱)</option>
+                      <option>只读模式</option>
+                    </select>
+                  </span>
+                  <span class="dsh-ctx-chip">CORTEX <span class="dim">// 建区</span></span>
+                  <span class="dsh-ctx-chip">画词 <span class="dim">· OFF</span></span>
+                </div>
+                <div class="tb-right">
+                  <select class="dsh-select">
+                    <option>Gemini Neon High</option>
+                    <option>DeepSeek R1</option>
+                    <option>DeepSeek V3</option>
+                  </select>
+                  <button type="button" class="dsh-icon-btn" title="语音输入">${icon('mic', 14)}</button>
+                  <button type="button" class="send-btn" id="chatSendBtn" title="发送 (Enter)">${icon('arrowUp', 15, '#161616')}</button>
+                </div>
+              </div>
+            </div>
+            <div class="footer-meta">
+              <span class="footer-meta-item">${icon('clock', 11, '#767676')} 7 轮 64 步 · 152 tok/s</span>
+              <span class="footer-meta-item">${icon('database', 11, '#767676')} 2.2M tok · 缓存命中 86%</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const inp = document.getElementById('chatInput');
+      const btn = document.getElementById('chatSendBtn');
+      const send = () => submitChat();
+      btn.onclick = send;
+      inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+      const feed = document.getElementById('chatFeed');
+      if (feed && !state._keepScroll) feed.scrollTop = feed.scrollHeight;
+      state._keepScroll = false;
+    }
+
+    // =========================================================
+    // Native DSH Left Sidebar Renderer
+    // =========================================================
+    function toggleSidebar() {
+      document.getElementById('dshSidebar').classList.toggle('collapsed');
+    }
+
+    function focusComposer() {
+      if (!state.showChat) toggleChatCol();
+      const inp = document.getElementById('chatInput');
+      if (inp) inp.focus();
+    }
+
+    function renderSidebar() {
+      const box = document.getElementById('dshSidebarWorkspaces');
+      if (!box) return;
+      const activePmId = state.activeTarget.type === 'task'
+        ? getTask(state.activeTarget.taskId)?.pmId
+        : state.activeTarget.pmId;
+
+      box.innerHTML = state.leaders.map(l => {
+        const pmTasks = state.tasks
+          .filter(t => t.pmId === l.id)
+          .sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
+        const arch = l.archivedSessions || [];
+        const isActivePm = activePmId === l.id;
+        const totalCnt = pmTasks.length;
+        const showArch = Boolean(state.showArchivedInSidebar[l.id]);
+
+        const sessionsHtml = isActivePm && (pmTasks.length || arch.length) ? `
+          <div class="sb-ws-sessions">
+            ${pmTasks.map(t => {
+              const sm = STATUS_META[t.status];
+              const isSel = state.activeTarget.type === 'task' && state.activeTarget.taskId === t.id;
+              return `
+                <div class="sb-sess-row ${isSel ? 'active' : ''}" onclick="selectTask('${t.id}')">
+                  ${icon(t.worktree ? 'gitBranch' : sm.iconName, 11, t.worktree?.waitingMerge ? '#34d399' : sm.color)}
+                  <span class="sb-sess-title">${esc(t.title)}</span>
+                </div>
+              `;
+            }).join('')}
+            ${arch.length ? `
+              <div class="sb-archive-row" onclick="toggleSidebarArchive('${l.id}')">
+                ${icon('archive', 10, '#686876')}
+                <span>已归档只读 (${arch.length})</span>
+              </div>
+              ${showArch ? arch.map(a => `
+                <div class="sb-archive-row" style="padding-left:18px;cursor:default;" title="${esc(a.summary)}">
+                  <span class="sb-sess-title">${esc(a.title)}</span>
+                </div>
+              `).join('') : ''}
+            ` : ''}
+          </div>
+        ` : '';
+
+        return `
+          <div>
+            <div class="sb-ws-row ${isActivePm && state.activeTarget.type === 'leader' ? 'active' : ''}" onclick="selectLeader('${l.id}')">
+              <div class="sb-ws-left">
+                ${icon('folder', 13, isActivePm ? l.accent : '#7c7c7c')}
+                <span class="sb-ws-name">${esc(l.name)}</span>
+              </div>
+              ${totalCnt ? `<span class="sb-ws-cnt">${totalCnt}</span>` : ''}
+            </div>
+            ${sessionsHtml}
+          </div>
+        `;
+      }).join('') + `<div class="sb-pm-hidden-note">${icon('shield', 10, '#5a5a5a')}<span>PM 管理会话已隐藏，仅展示工作区一级会话</span></div>`;
+    }
+
+    // =========================================================
+    // Interactive Actions
+    // =========================================================
+    function selectLeader(pmId) {
+      state.activeTarget = { type: 'leader', pmId };
+      state.chatTab = 'chat';
+      if (!state.showChat) toggleChatCol();
+      renderSidebar();
+      renderDrawer();
+      renderChat();
+      document.getElementById('chatInput')?.focus();
+    }
+
+    function selectQuickQa(pmId) {
+      const l = getLeader(pmId);
+      if (!l || !l.quickQa) return selectLeader(pmId);
+      state.activeTarget = { type: 'qa', pmId };
+      state.chatTab = 'chat';
+      if (!state.showChat) toggleChatCol();
+      renderSidebar();
+      renderDrawer();
+      renderChat();
+      document.getElementById('chatInput')?.focus();
+    }
+
+    function startQuickQa(pmId) {
+      const l = getLeader(pmId);
+      if (!l) return;
+      if (!l.quickQa) {
+        l.quickQa = {
+          title: '新开简单问答',
+          updatedAt: '刚刚',
+          logs: [{ role: 'ai', text: `已为 ${l.name} 开启「简单问答」会话，直接提问即可。` }]
+        };
+      }
+      state.activeTarget = { type: 'qa', pmId };
+      state.chatTab = 'chat';
+      renderAll();
+      document.getElementById('chatInput')?.focus();
+    }
+
+    function closeQuickQa(pmId) {
+      const l = getLeader(pmId);
+      if (!l) return;
+      l.quickQa = null;
+      state.activeTarget = { type: 'leader', pmId };
+      state.chatTab = 'chat';
+      renderAll();
+    }
+
+    function promoteQuickQaToDesk(pmId) {
+      const l = getLeader(pmId);
+      if (!l || !l.quickQa) return;
+      const qa = l.quickQa;
+      const pmCount = state.tasks.filter(t => t.pmId === l.id).length;
+      const colors = ['#60a5fa', '#34d399', '#f472b6', '#fbbf24', '#c084fc'];
+      const nt = {
+        id: 't-' + Date.now(),
+        pmId: l.id,
+        status: 'running',
+        subagents: 1,
+        contextPct: 24,
+        compactCount: 0,
+        noiseRatio: 0.05,
+        phaseBoundary: false,
+        worktree: pmCount > 0 ? { branch: `feat/qa-${String(Date.now()).slice(-3)}`, color: '#38bdf8', waitingMerge: false, changedFiles: 1, conflicts: 0, testsPassed: true } : null,
+        title: qa.title,
+        progress: pmCount > 0 ? '已升级为工作区一级会话并分配独立 Worktree 沙盒' : '已从只读简单问答升级为正式工作区一级会话',
+        workerShirt: colors[Math.floor(Math.random() * colors.length)],
+        workerHair: '#242038',
+        logs: [...qa.logs, { role: 'sys', text: pmCount > 0 ? '已升级为工作区一级会话并自动创建独立 Git Worktree 隔离防冲突。' : '已升级并分配正式工位，进入长耗时编码/思考执行模式。' }]
+      };
+      state.tasks.unshift(nt);
+      l.quickQa = null;
+      launchPacket(l.id, Math.min(2, pmCount));
+      state.activeTarget = { type: 'task', taskId: nt.id };
+      renderAll();
+    }
+
+    function selectTask(taskId) {
+      const t = getTask(taskId);
+      if (!t) return;
+      state.activeTarget = { type: 'task', taskId };
+      state.chatTab = 'chat';
+      if (!state.showChat) toggleChatCol();
+      renderSidebar();
+      renderDrawer();
+      renderChat();
+    }
+
+    function toggleChatCol() {
+      state.showChat = !state.showChat;
+      document.getElementById('colChat').classList.toggle('hidden', !state.showChat);
+      document.getElementById('splitChat').classList.toggle('hidden', !state.showChat);
+    }
+
+    function resolveConfirm(taskId, choice) {
+      const t = getTask(taskId);
+      if (!t) return;
+      t.status = 'running';
+      t.progress = `已确认「${choice}」，恢复编码中`;
+      t.logs.push({ role: 'user', text: `确认：${choice}` }, { role: 'ai', text: `收到（${choice}），继续推进。` });
+      launchPacket(t.pmId, 1);
+      renderAll();
+    }
+
+    function retryErrorTask(taskId) {
+      const t = getTask(taskId);
+      if (!t) return;
+      t.status = 'running';
+      delete t.errorMsg;
+      t.progress = '已重新拉起模型调用，恢复执行中';
+      t.logs.push({ role: 'sys', text: '已重试模型调用，恢复正常执行。' });
+      launchPacket(t.pmId, 2);
+      renderAll();
+    }
+
+    function isQuickQuestion(text) {
+      const heavyRe = /(修复|开发|重构|实现|编写|压测|排查|迁移|升级|部署|回归|脚本|构建|写个|改一下|优化代码)/;
+      const qaRe = /([?？]|什么|怎么|为何|为什么|查一下|解释|问一下|简单问|区别|多少|整理|总结|梳理|周报|对比)/;
+      return qaRe.test(text) && !heavyRe.test(text);
+    }
+
+    function submitChat() {
+      const inp = document.getElementById('chatInput');
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = '';
+      state.chatTab = 'chat';
+
+      if (state.activeTarget.type === 'leader') {
+        const l = getLeader(state.activeTarget.pmId);
+        const seg = getLatestSegment(l);
+        seg.msgs.push({ role: 'user', text });
+
+        if (isQuickQuestion(text)) {
+          const shortTitle = text.length > 18 ? text.slice(0, 18) + '…' : text;
+          if (!l.quickQa) {
+            l.quickQa = {
+              title: shortTitle,
+              updatedAt: '刚刚',
+              logs: [
+                { role: 'user', text },
+                { role: 'ai', text: `收到只读提问「${shortTitle}」，已隔离在桌旁简单问答快速检索回复，避免污染 PM 管理上下文。` }
+              ]
+            };
+          } else {
+            l.quickQa.title = shortTitle;
+            l.quickQa.logs.push(
+              { role: 'user', text },
+              { role: 'ai', text: `已快速回答「${shortTitle}」。` }
+            );
+          }
+          seg.msgs.push({
+            role: 'ai',
+            text: `已在桌旁拉起只读简单问答会话处理「${shortTitle}」，点击旁边站立小人即可查看。`
+          });
+        } else {
+          const pmCount = state.tasks.filter(t => t.pmId === l.id).length;
+          const colors = ['#60a5fa', '#34d399', '#f472b6', '#fbbf24', '#c084fc'];
+          const isDocWork = /(文档|调研|报告|方案|梳理|分析|评测|周报)/.test(text);
+          const needWt = !isDocWork && pmCount >= 1;
+          const branchName = `feat/req-${String(Date.now()).slice(-3)}`;
+          if (needWt) getWorktreePalette(branchName);
+          const nt = {
+            id: 't-' + Date.now(),
+            pmId: l.id,
+            status: 'running',
+            subagents: text.includes('子') || text.includes('并行') ? 3 : 1,
+            workType: isDocWork ? 'doc' : 'code',
+            worktree: needWt ? { branch: branchName, waitingMerge: false, changedFiles: 0, conflicts: 0, testsPassed: true } : null,
+            title: text.length > 20 ? text.slice(0, 20) + '…' : text,
+            progress: needWt ? `已分配独立 Worktree (${branchName}) 推进中` : isDocWork ? '非 Worktree 文档/调研工位推进中' : `${l.short} Leader 已安排工作区一级会话推进中`,
+            workerShirt: colors[Math.floor(Math.random() * colors.length)],
+            workerHair: '#242038',
+            logs: [
+              { role: 'sys', text: needWt ? `PM 已分配独立 Git Worktree (\`${branchName}\`) 并启动工作区一级会话（上下文由 PM 自动托管）。` : isDocWork ? 'PM 已安排木纹文档桌一级会话（非 Worktree）。' : 'PM 已创建工作区一级开发会话。' },
+              { role: 'user', text },
+              { role: 'ai', text: '收到需求，已入座工位开始执行。' }
+            ]
+          };
+          state.tasks.unshift(nt);
+          updateCanvasDimensions();
+          launchPacket(l.id, pmCount);
+          seg.msgs.push({
+            role: 'ai',
+            text: needWt
+              ? `已安排一级会话在独立 Worktree \`${branchName}\` 推进「${nt.title}」${pmCount >= 3 ? '（项目组已自动按 Bento 网格扩容）' : ''}，合并回 main 前再请你拍板。`
+              : isDocWork
+                ? `已安排非 Worktree 木纹文档桌推进「${nt.title}」。`
+                : `已创建工作区一级会话，安排工位成员入座处理「${nt.title}」。`
+          });
+        }
+      } else if (state.activeTarget.type === 'qa') {
+        const l = getLeader(state.activeTarget.pmId);
+        if (l && l.quickQa) {
+          if (l.quickQa.title === '新开简单问答') {
+            l.quickQa.title = text.length > 18 ? text.slice(0, 18) + '…' : text;
+          }
+          l.quickQa.logs.push(
+            { role: 'user', text },
+            { role: 'ai', text: `已快速回应「${text.slice(0, 18)}${text.length > 18 ? '…' : ''}」。如需展开长耗时编码改造，可点上方「转入工位」。` }
+          );
+        }
+      } else {
+        const t = getTask(state.activeTarget.taskId);
+        t.logs.push({ role: 'user', text });
+        t.status = 'running';
+        t.progress = `收到新指令「${text.slice(0, 14)}${text.length > 14 ? '…' : ''}」，正在执行`;
+        t.logs.push({ role: 'ai', text: '收到指令，继续推进执行。' });
+      }
+      renderAll();
+    }
+
+    function renderAll() {
+      updateCanvasDimensions();
+      renderSidebar();
+      renderDrawer();
+      renderChat();
+    }
+
+    // Horizontal Splitter (Office <-> Chat)
+    (function initSplitter() {
+      const sp = document.getElementById('splitChat');
+      const col = document.getElementById('colChat');
+      sp.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        sp.classList.add('dragging');
+        const onMove = (ev) => {
+          const w = window.innerWidth - ev.clientX;
+          col.style.width = Math.max(330, Math.min(window.innerWidth * 0.56, w)) + 'px';
+        };
+        const onUp = () => {
+          sp.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    })();
+
+    // Boot
+    updateCanvasDimensions();
+    setDrawerHeight(DRAWER_MIN);
+    renderAll();
+    animate();
+  </script>
+</body>
+</html>

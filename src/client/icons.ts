@@ -1,0 +1,220 @@
+import type { ReactElementLike, ReactRuntime } from './types.js';
+
+export type IconName =
+  | 'studio'
+  | 'alert'
+  | 'help'
+  | 'check'
+  | 'checkCircle'
+  | 'activity'
+  | 'branch'
+  | 'gitMerge'
+  | 'book'
+  | 'layers'
+  | 'message'
+  | 'board'
+  | 'send'
+  | 'external'
+  | 'chevUp'
+  | 'chevDown'
+  | 'chevRight'
+  | 'plus'
+  | 'close'
+  | 'refresh'
+  | 'search'
+  | 'file'
+  | 'folder'
+  | 'restore'
+  | 'trash'
+  | 'panelRight';
+
+export function renderIcon(
+  React: ReactRuntime,
+  name: IconName,
+  size = 14,
+  color = 'currentColor'
+): ReactElementLike {
+  const h = React.createElement;
+  const svgProps: Record<string, unknown> = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: color,
+    strokeWidth: 1.9,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+    style: { display: 'inline-block', flexShrink: 0, verticalAlign: 'middle' }
+  };
+
+  switch (name) {
+    case 'studio':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 3, width: 8, height: 8, rx: 1.5 }),
+        h('rect', { x: 13, y: 3, width: 8, height: 8, rx: 1.5 }),
+        h('rect', { x: 3, y: 13, width: 8, height: 8, rx: 1.5 }),
+        h('rect', { x: 13, y: 13, width: 8, height: 8, rx: 1.5 })
+      );
+    case 'alert':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 12, cy: 12, r: 9 }),
+        h('line', { x1: 12, y1: 8, x2: 12, y2: 12.5 }),
+        h('line', { x1: 12, y1: 16, x2: 12.01, y2: 16 })
+      );
+    case 'help':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 12, cy: 12, r: 9 }),
+        h('path', { d: 'M9.5 9.5a2.5 2.5 0 0 1 4.8.8c0 1.7-2.3 2.1-2.3 3.2' }),
+        h('line', { x1: 12, y1: 16.5, x2: 12.01, y2: 16.5 })
+      );
+    case 'check':
+      return h('svg', svgProps, h('polyline', { points: '20 6 9 17 4 12' }));
+    case 'checkCircle':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M22 11.08V12a10 10 0 1 1-5.93-9.14' }),
+        h('polyline', { points: '22 4 12 14.01 9 11.01' })
+      );
+    case 'activity':
+      return h('svg', svgProps, h('polyline', { points: '22 12 18 12 15 20 9 4 6 12 2 12' }));
+    case 'branch':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 18, cy: 18, r: 3 }),
+        h('circle', { cx: 6, cy: 6, r: 3 }),
+        h('path', { d: 'M13 6h3a2 2 0 0 1 2 2v7' }),
+        h('line', { x1: 6, y1: 9, x2: 6, y2: 21 })
+      );
+    case 'gitMerge':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 18, cy: 18, r: 3 }),
+        h('circle', { cx: 6, cy: 6, r: 3 }),
+        h('path', { d: 'M6 21V9a9 9 0 0 0 9 9' })
+      );
+    case 'book':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20' }),
+        h('path', { d: 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' })
+      );
+    case 'layers':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M12 2L2 7l10 5 10-5-10-5z' }),
+        h('polyline', { points: '2 17 12 22 22 17' }),
+        h('polyline', { points: '2 12 12 17 22 12' })
+      );
+    case 'message':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' })
+      );
+    case 'board':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }),
+        h('line', { x1: 8, y1: 9, x2: 16, y2: 9 }),
+        h('line', { x1: 8, y1: 13, x2: 13, y2: 13 })
+      );
+    case 'send':
+      return h(
+        'svg',
+        svgProps,
+        h('line', { x1: 22, y1: 2, x2: 11, y2: 13 }),
+        h('polygon', { points: '22 2 15 22 11 13 2 9 22 2' })
+      );
+    case 'external':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }),
+        h('polyline', { points: '15 3 21 3 21 9' }),
+        h('line', { x1: 10, y1: 14, x2: 21, y2: 3 })
+      );
+    case 'chevUp':
+      return h('svg', svgProps, h('polyline', { points: '18 15 12 9 6 15' }));
+    case 'chevDown':
+      return h('svg', svgProps, h('polyline', { points: '6 9 12 15 18 9' }));
+    case 'chevRight':
+      return h('svg', svgProps, h('polyline', { points: '9 18 15 12 9 6' }));
+    case 'plus':
+      return h(
+        'svg',
+        svgProps,
+        h('line', { x1: 12, y1: 5, x2: 12, y2: 19 }),
+        h('line', { x1: 5, y1: 12, x2: 19, y2: 12 })
+      );
+    case 'close':
+      return h(
+        'svg',
+        svgProps,
+        h('line', { x1: 18, y1: 6, x2: 6, y2: 18 }),
+        h('line', { x1: 6, y1: 6, x2: 18, y2: 18 })
+      );
+    case 'refresh':
+      return h(
+        'svg',
+        svgProps,
+        h('polyline', { points: '23 4 23 10 17 10' }),
+        h('path', { d: 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10' })
+      );
+    case 'search':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 11, cy: 11, r: 7 }),
+        h('line', { x1: 21, y1: 21, x2: 16.65, y2: 16.65 })
+      );
+    case 'file':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }),
+        h('polyline', { points: '14 2 14 8 20 8' })
+      );
+    case 'folder':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' })
+      );
+    case 'restore':
+      return h(
+        'svg',
+        svgProps,
+        h('polyline', { points: '1 4 1 10 7 10' }),
+        h('path', { d: 'M3.51 15a9 9 0 1 0 2.13-9.36L1 10' })
+      );
+    case 'trash':
+      return h(
+        'svg',
+        svgProps,
+        h('polyline', { points: '3 6 5 6 21 6' }),
+        h('path', { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' }),
+        h('path', { d: 'M10 11v6' }),
+        h('path', { d: 'M14 11v6' })
+      );
+    case 'panelRight':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }),
+        h('line', { x1: 15, y1: 3, x2: 15, y2: 21 })
+      );
+  }
+}

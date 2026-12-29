@@ -1,0 +1,12 @@
+id: no-emoji-in-ui-ts
+language: TypeScript
+severity: error
+message: "Emoji characters are forbidden in DSHPixelManagerPanel UI/source code; use Crisp SVG icons instead."
+files:
+  - "src/**/*.ts"
+rule:
+  all:
+    - any:
+        - kind: string
+        - kind: template_string
+    - regex: "[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}]"

@@ -1,0 +1,75 @@
+# DSHPixelManagerPanel — 实施核心思路与 Spec 对齐总纲
+
+> **适用阶段**：v0.7 设计定稿 → DSH 插件工程实施
+> **设计基线**：[DESIGN-PHILOSOPHY.md](../architecture/DESIGN-PHILOSOPHY.md) · [v0.7 交互原型](../blueprints/v0.7/prototypes/dsh-pixel-office-pm.html) · [ADR-0001 ~ ADR-0007](../adr/)
+> **规范源**：[pixel-office-pm](../../openspec/specs/pixel-office-pm/spec.md) · [pm-session-governance](../../openspec/specs/pm-session-governance/spec.md) · [prompt-governance](../../openspec/specs/prompt-governance/spec.md)
+
+本文档仅定义**必须守住的产品契约、架构边界与工程红线**，**不约束具体编码实现路径**。实施阶段应以当前运行中 DSH 的真实 API（通过 `dsh-doc` 技能与 `cordis_inspect` 实时查证）为准，自主选择最稳健的工程落地方案。
+
+---
+
+## 一、核心定位与宿主零侵犯边界
+
+1. **独立总控面板，绝不魔改 DSH 原生会话**：
+   - 插件主视图作为独立面板注册于 DSH `main` 槽位；入口通过 `sidebar.session.action` HOC 槽位常驻在侧边栏「新会话」大按钮正下方（支持 56px 窄栏适配），避免被下方 `sidebar.panellist` 折叠隐藏。
+   - 点击左侧边栏普通工作区开发会话（或在虚拟工作室工位预览点击「全屏打开」），必须切回 **100% 原生全宽 DSH 会话视图**；绝不魔改原生会话样式，绝不劫持或占用其他插件（如 `Git`）的面板。
+2. **PM 自身会话彻底隐身于原生侧边栏**：
+   - DSH 左侧边栏仅展示工作区一级开发会话（与可折叠只读归档），用户与 PM 的管理对话归插件受管空间，绝不混入原生会话树。
+
+---
+
+## 二、PM 运行时核心能力 Spec（不锁实现细节，锁行为契约）
+
+1. **1 工作区 = 1 PM，调度工作区一级会话**：
+   - 严禁回潮按前端/后端/QA 拆分的多角色群聊；PM 承接需求后调度的是工作区**一级开发会话**（复用/续接相关会话或新建会话），而非嵌套在 PM 内的子会话。
+   - **管理态与只读问答正交切分**：PM 自身会话专注管理态交互；需要读取源码但不改文件的轻量问答隔离至桌旁站立小人（「简单问答」），支持「结束问答」或「转入工位」。
+2. **后台零负担自治（水位 + 记忆沉淀均静默完成）**：
+   - 上下文水位（`75%` 预警 / `80%` 决策 / `90%` 硬熔断及四维 Compact vs 摘要交接判据，含连续 Compact `>= 2` 次强制转交接并保留旧会话只读归档）全部由 PM 后台静默执行，UI 不暴露水位条与手动压缩按钮。
+   - 常规明确口径自动写入 `memory.md`，客观进展自动更新 `project.md`；仅 PM **拿不准边界**（如存记忆还是提正式 Spec 变更）时才上浮至「待定口径」，且**严禁绕过流程直接修改 `openspec/specs/`**（仅允许路由至 `memory.md`、`project.md` 或派发正式变更任务）。
+3. **并行需求 Git Worktree 隔离与分级合并确认**：
+   - 支持多个会话动态共享同一 Worktree 或各自隔离；合并回 `main` 等高风险操作默认经由 PM `对话` 流内的「分支验收卡」+ 输入框正上方轻提醒条由用户拍板，完成后清理 Worktree。
+4. **双层活状态数据防漂移**：
+   - 底层会话增删、状态、水位与 Git Worktree 拓扑由运行时事件事实层自动同步，确保用户绕过 PM 直接操作工位会话时状态不漂移。
+
+---
+
+## 三、存储与容灾 Spec（零工作区污染硬红线）
+
+1. **严禁向用户项目文件夹写入任何 `.xxx` 隐藏文件或缓存目录**，绝不强迫用户修改 `.gitignore`。
+2. **DSH 根目录按工作区名受管存储**：
+   - 路径范式：`~/.dsh/plugins/pixel-pm/projects/<WorkspaceName>--<shortHash>/`
+   - 核心文件分工：
+     - `project.md`：项目客观档案（定位与技术栈、当前主线与活跃分支、核心模块地图、近期交付摘要）；
+     - `memory.md`：PM 长期磨合记忆（已自动沉淀口径、避坑经验、协作习惯与冷历史线索，支持用户直接内联编辑/清空以排查深层提示词污染）；
+     - `preferences.json`：当前项目对 DSH 根目录 `global-preferences.json` 的两级覆盖配置（6 项协作偏好，支持一键还原默认）；
+     - `meta.json`：三锚点恢复指纹（`gitRemoteUrl / repoRootCommit`、`lastPath`、`workspaceName`、`unboundAt`）；
+     - `history/`：PM 隐身对话历史分段归档。
+3. **删工作区不删 PM 档案**：
+   - 工作区被删除或移动时仅软解绑保留档案，重建工作区时按三锚点自动识别提示，并在 UI 提供「恢复档案」手动入口。
+
+---
+
+## 四、视觉与交互 Spec（以 v0.7 原型为准）
+
+1. **像素虚拟工作室**：
+   - 顶栏极致简洁零图例；Bento 网格整数倍动态扩容（`1×1 / 2×1 / 1×2 / 2×2`），严禁回退 `+1` 溢出盒；
+   - **无虚线外框**：共享同一 Worktree 的多个工位使用一致的低饱和桌面配色 + 桌角极小同色分叉像素点；非 Worktree 文档/调研工位采用暖胡桃木桌 + 极小文档纸页微标；
+   - 完成态统一为与报错 `!`、待确认 `?` 同家族的 **`7×7` 正方形极简翠绿白对勾**，与分支合并决策彻底解耦。
+2. **覆盖式可拖拽任务抽屉**：
+   - 绝对定位覆盖永不挤压画布，带展开高度记忆与无形顶边拖拽热区；
+   - 抽屉顶栏直接集成 `全部项目 | 当前 · <PM名>` 作用域开关（无冗余列表 icon、上下边距严格对称）。
+3. **PM 右侧工作台（仅 `对话 | 项目状态` 两标签）**：
+   - `对话`：单一无缝连续历史流 + 低调人话切段分割线（可展开前文摘要）+ DSH 同款右侧悬浮一杠一杠微缩定位条 + 流内分支验收卡 + 输入框上方待合并轻提醒条；
+   - `项目状态`：**全模块可折叠、零说明文字**（`当前进展`、`待定口径`、默认折叠的 `记忆与规范` 含可编辑 `project.md`/`memory.md` + 确定性白名单可手动增删且无数字角标的仓库规范引用 + `恢复档案`、`PM 协作偏好` 6 项两级覆盖控件）。
+4. **全界面零 Emoji 红线**：所有图标统一使用 Crisp SVG 与宿主主题 Token（`--dsw-alias-*`）。
+
+---
+
+## 五、分阶段推进建议与工程门禁
+
+1. **建议里程碑切片**（可按实测 API 灵活调整顺序）：
+   - **M1 · DSH 插件骨架与存储底座**：基于 `dsh-doc` 校验当前 DSH 版本与可用 Host/Client Service，搭起插件包、`sidebar.session.action` 顶置入口、`main` 面板挂载，以及 DSH 根目录零污染存储 + 三锚点恢复模块；
+   - **M2 · 像素工作室画布、抽屉与原生会话无缝切换**：把 `src/layout/bento-grid.ts` 与 `src/contracts/` 绑定真实 `workspaces / sessions` 运行时状态，落地像素画布、覆盖抽屉与原生全宽视图双向切换；
+   - **M3 · PM 运行时大脑与 Worktree 编排**：接入受控提示词（`prompts/system/*.md`）、PM 隐身连续历史流、Worktree 隔离与流内验收合并、后台水位静默治理、`project.md`/`memory.md` 自动维护与 `项目状态` 面板。
+2. **六道不可绕过门禁**：
+   - 每次核心改动遵循 [AGENTS.md](../../AGENTS.md)：先对齐 OpenSpec，统一契约于 `src/contracts/office-panel.schema.ts`，提示词严守 `src/prompts/registry.ts` 预算与墓碑词红线，提交前跑通 `node scripts/verify.mjs`（OpenSpec + tsc + TypeBox + ast-grep + Knip + Promptfoo）。

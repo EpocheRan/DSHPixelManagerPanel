@@ -1,0 +1,40 @@
+# DSHPixelManagerPanel 零信任提交门禁（Lefthook v2）
+# 并发执行：OpenSpec + TypeScript/TypeBox + ast-grep + Knip + Promptfoo 提示词防膨胀
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: openspec-validate
+      run: |
+        NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
+        "$NODE_BIN" node_modules/@fission-ai/openspec/bin/openspec.js validate --all --strict --no-interactive
+
+    - name: typecheck-and-typebox
+      run: |
+        NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
+        "$NODE_BIN" node_modules/typescript/bin/tsc --noEmit && "$NODE_BIN" scripts/check-contracts.mjs
+
+    - name: ast-grep-guards
+      run: |
+        if [ -x "./node_modules/@ast-grep/cli/ast-grep.exe" ]; then
+          ./node_modules/@ast-grep/cli/ast-grep.exe scan
+        else
+          ./node_modules/@ast-grep/cli/ast-grep scan
+        fi
+
+    - name: knip-deadcode
+      run: |
+        NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
+        "$NODE_BIN" node_modules/knip/bin/knip.js --production
+
+    - name: promptfoo-anti-bloat
+      glob:
+        - "prompts/**"
+        - "promptfooconfig.yaml"
+        - "src/prompts/**"
+        - "tools/prompt-budget-check.mjs"
+      run: |
+        NODE_BIN="$(command -v node 2>/dev/null || echo "$USERPROFILE/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe")"
+        export PROMPTFOO_DISABLE_TELEMETRY=1
+        export PROMPTFOO_DISABLE_UPDATE=1
+        "$NODE_BIN" tools/prompt-budget-check.mjs && "$NODE_BIN" node_modules/promptfoo/dist/src/main.js eval --config promptfooconfig.yaml --no-cache

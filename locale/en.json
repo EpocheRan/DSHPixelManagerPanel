@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pixel Virtual Studio",
+    "description": "Adds a Pixel Virtual Studio button below New Session in the sidebar to open a multi-workspace PM command center with Bento pixel desks, an overlay task drawer, invisible continuous PM history stored under DSH home without workspace pollution, Worktree branch acceptance cards, and one-click switching back to native full-width sessions."
+  }
+}

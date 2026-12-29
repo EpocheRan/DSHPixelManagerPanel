@@ -1,0 +1,270 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+interface HostWorkspaceEntity {
+  readonly id: string;
+  readonly defaultEnvironmentId: string;
+  readonly title: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly sessionIds: readonly string[];
+}
+
+interface HostEnvironmentStore {
+  mainDirectory(id: string): string;
+}
+
+export interface WorkspaceRegistryService {
+  readonly environments: HostEnvironmentStore;
+  list(): HostWorkspaceEntity[];
+  get(id: string): HostWorkspaceEntity | undefined;
+  resolveBySession(sessionId: string): HostWorkspaceEntity | undefined;
+  archiveSession(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>;
+  unarchiveSession(sessionId: string): Promise<void>;
+}
+
+export interface HostSessionSummary {
+  readonly sessionId?: string;
+  readonly id?: string;
+  readonly title?: string;
+  readonly running?: boolean;
+  readonly cwd?: string;
+  readonly updatedAt?: number;
+  readonly createdAt?: number;
+  readonly archived?: boolean;
+  readonly blank?: boolean;
+  readonly parentSession?: string;
+  readonly origin?: string;
+}
+
+export interface HostSessionControllerService {
+  list(
+    request: Record<string, never>,
+    signal: AbortSignal
+  ): Promise<
+    | { readonly items?: readonly HostSessionSummary[]; readonly sessions?: readonly HostSessionSummary[] }
+    | readonly HostSessionSummary[]
+  >;
+  create(request: {
+    readonly workspaceId?: string;
+    readonly cwd?: string;
+    readonly agentPreset?: string;
+  }): Promise<{ readonly sessionId: string }>;
+  prompt(
+    request: {
+      readonly requestId: string;
+      readonly sessionId: string;
+      readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+      readonly mode: 'queue' | 'steer';
+    },
+    signal: AbortSignal
+  ): Promise<unknown>;
+  rename(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>;
+}
+
+export interface HostSession {
+  readonly id: string;
+  readonly header?: {
+    readonly id: string;
+    readonly cwd?: string;
+    readonly parentSession?: string;
+    readonly origin?: string;
+  };
+}
+
+export interface HostSessionsService {
+  get(id: string): HostSession | undefined;
+  list(): HostSession[];
+}
+
+interface HostAgent {
+  readonly id: string;
+  readonly session?: HostSession;
+  readonly status?: string;
+  readonly ctx?: HostContext;
+}
+
+export interface HostAgentsService {
+  get(id: string): HostAgent | undefined;
+  list(): HostAgent[];
+  create(options?: {
+    readonly sessionId?: string;
+    readonly agentOptions?: {
+      readonly provider?: string;
+      readonly model?: string;
+      readonly reasoningEffort?: string;
+    };
+    readonly meta?: {
+      readonly cwd?: string;
+      readonly origin?: 'subagent' | 'side' | 'rewind';
+      readonly parentSession?: string;
+      readonly agentPreset?: string;
+    };
+    readonly setup?: (agentCtx: HostContext, agent: HostAgent) => void;
+  }): Promise<{ readonly agent: HostAgent; dispose(): Promise<void> }>;
+  resume?(options: {
+    readonly resumeSessionId: string;
+    readonly agentOptions?: {
+      readonly provider?: string;
+      readonly model?: string;
+      readonly reasoningEffort?: string;
+    };
+    readonly setup?: (agentCtx: HostContext, agent: HostAgent) => void;
+  }): Promise<{ readonly agent: HostAgent; dispose(): Promise<void> }>;
+}
+
+export interface HostSystemPromptService {
+  section(section: {
+    readonly name: string;
+    readonly order: number;
+    readonly text: string | (() => string);
+    readonly interpolate?: boolean;
+    readonly complete?: boolean;
+  }): () => void;
+}
+
+export interface HostSessionQueryService {
+  readTitleSnapshots(
+    sessionIds: readonly string[],
+    signal?: AbortSignal
+  ): Promise<
+    readonly {
+      readonly sessionId?: string;
+      readonly title?: { readonly title?: string } | null;
+      readonly header?: {
+        readonly id?: string;
+        readonly origin?: string;
+        readonly parentSession?: string;
+      };
+    }[]
+  >;
+}
+
+interface HostWorktreeSessionState {
+  readonly created?: {
+    readonly path: string;
+    readonly branch: string;
+    readonly baseCommit?: string;
+    readonly repositoryRoot?: string;
+  } | null;
+  readonly entered?: {
+    readonly path: string;
+    readonly branch: string;
+    readonly repositoryRoot?: string;
+  } | null;
+  readonly request?: {
+    readonly from: string | null;
+    readonly name: string | null;
+  } | null;
+}
+
+export interface HostWorktreesService {
+  sessionState(session: HostSession): HostWorktreeSessionState | undefined;
+  request(session: HostSession, from: string | null, name: string | null, signal: AbortSignal): Promise<void>;
+  create(
+    agent: HostAgent,
+    request?: { readonly name?: string; readonly from?: string },
+    signal?: AbortSignal
+  ): Promise<{ readonly path: string; readonly branch: string; readonly repositoryRoot: string }>;
+  enter(
+    agent: HostAgent,
+    request: { readonly name: string },
+    signal?: AbortSignal
+  ): Promise<{ readonly path: string; readonly branch: string }>;
+  exit(agent: HostAgent, signal?: AbortSignal): Promise<unknown>;
+}
+
+export interface HostTokenMeterService {
+  contextPressure(session: HostSession): {
+    readonly pressureTokens?: number;
+    readonly contextWindow?: number;
+  };
+}
+
+export interface HostCompactionService {
+  compactNow(agent: unknown, signal: AbortSignal): Promise<unknown>;
+}
+
+interface HostModelSelection {
+  readonly provider?: string;
+  readonly model?: string;
+  readonly reasoningEffort?: string;
+}
+
+export interface HostAgentDefaultModelService {
+  currentSelection(): HostModelSelection | undefined;
+}
+
+interface HostLlmStreamChunk {
+  readonly type?: string;
+  readonly text?: string;
+  readonly delta?: string;
+  readonly content?: string;
+}
+
+export interface HostLlmService {
+  listProviders?(): readonly { readonly id: string; readonly name: string }[];
+  listModels?(provider: string): Promise<readonly { readonly id: string; readonly name: string }[]>;
+  resolveModelInfo?(
+    provider: string,
+    model: string
+  ): Promise<{
+    readonly provider: string;
+    readonly id: string;
+    readonly name?: string;
+    readonly reasoning?: {
+      readonly efforts: readonly { readonly id: string; readonly name?: string }[];
+      readonly defaultEffort?: string;
+    };
+  }>;
+  stream(options: {
+    readonly provider: string;
+    readonly model: string;
+    readonly system?: string;
+    readonly messages: readonly {
+      readonly role: 'user' | 'assistant';
+      readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+    }[];
+    readonly temperature?: number;
+    readonly maxTokens?: number;
+    readonly signal?: AbortSignal;
+  }): AsyncIterable<HostLlmStreamChunk>;
+}
+
+export interface HostWebServerService {
+  register(route: {
+    readonly kind: 'exact' | 'prefix';
+    readonly path: string;
+    readonly auth?: 'anonymous' | 'required' | 'deny';
+    readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+  }): () => void;
+}
+
+interface HostToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+  readonly output: {
+    readonly schema: Record<string, unknown>;
+    render(args: unknown, value: unknown): { readonly type: 'text'; readonly text: string }[];
+  };
+  execute(args: Record<string, unknown>, context?: unknown): Promise<unknown>;
+}
+
+export interface HostToolsService {
+  register(tool: HostToolDefinition): () => void;
+  restrict?(filter: {
+    readonly allow?: readonly string[];
+    readonly deny?: readonly string[];
+  }): () => void;
+  guard?(fn: (execution: { readonly name: string }) => string | undefined): () => void;
+}
+
+export interface HostProfileContextService {
+  readonly runtimeVersion?: string;
+}
+
+export interface HostContext {
+  get<T = unknown>(name: string): T | undefined;
+  on(event: string, listener: (...args: unknown[]) => unknown): () => void;
+  effect(callback: () => void | (() => void), label?: string): () => void;
+}

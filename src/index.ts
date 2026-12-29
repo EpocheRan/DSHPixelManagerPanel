@@ -1,0 +1,62 @@
+export {
+  BentoPodLayoutSchema,
+  ChatMessageSchema,
+  ContextGovernanceDecisionSchema,
+  DrawerStateSchema,
+  HandoffPacketSchema,
+  OfficeTaskSchema,
+  PendingNoteTargetSchema,
+  PmHistorySegmentSchema,
+  PmLeaderSchema,
+  PmMetaSchema,
+  PmPendingNoteSchema,
+  PmPreferenceOverridesSchema,
+  PmPreferencesSchema,
+  PromptBudgetEntrySchema,
+  QuickQaSessionSchema,
+  RepoSourceRefSchema,
+  StudioSnapshotSchema,
+  TaskStatusSchema,
+  UnboundArchiveSummarySchema,
+  WorktreeAcceptanceCardSchema,
+  WorktreeInfoSchema,
+  type BentoPodLayout,
+  type ChatMessage,
+  type ContextGovernanceDecision,
+  type DrawerState,
+  type HandoffPacket,
+  type OfficeTask,
+  type PendingNoteTarget,
+  type PmHistorySegment,
+  type PmLeader,
+  type PmMeta,
+  type PmPendingNote,
+  type PmPreferenceOverrides,
+  type PmPreferences,
+  type PromptBudgetEntry,
+  type QuickQaSession,
+  type RepoSourceRef,
+  type StudioSnapshot,
+  type TaskStatus,
+  type UnboundArchiveSummary,
+  type WorktreeAcceptanceCard,
+  type WorktreeInfo
+} from './contracts/office-panel.schema.js';
+export { assertValidContract } from './contracts/validator.js';
+export {
+  computeBentoPodLayouts,
+  type BentoGridConfig,
+  type BentoGridResult
+} from './layout/bento-grid.js';
+export { loadManagedPrompt, verifyAllManagedPrompts, type ManagedPromptId } from './prompts/loader.js';
+export { GLOBAL_PROMPT_MAX_CHARS, PROMPT_REGISTRY } from './prompts/registry.js';
+export { DEFAULT_GLOBAL_PREFERENCES, PmStore, type ProjectArchiveBundle, type WorkspaceDescriptor } from './storage/pm-store.js';
+export {
+  ContextGovernor,
+  evaluateContextGovernance,
+  formatHandoffPacketMarkdown,
+  type ContextSignalInput
+} from './host/context-governor.js';
+export { WorktreeOrchestrator, detectDefaultBaseBranch, type MergePreflightResult } from './host/worktree-orchestrator.js';
+export { PmEngine, type RouteDecision } from './host/pm-engine.js';
+export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';

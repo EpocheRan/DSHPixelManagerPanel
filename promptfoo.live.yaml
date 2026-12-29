@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: "DSHPixelManagerPanel 真实模型路由回归评测（需配置 OPENAI_API_KEY / DEEPSEEK_API_KEY 后按需运行）"
+
+prompts:
+  - file://prompts/system/quick-qa-router.md
+
+providers:
+  - id: openai:chat:deepseek-chat
+    config:
+      apiBaseUrl: https://api.deepseek.com/v1
+      apiKeyEnvar: DEEPSEEK_API_KEY
+      temperature: 0
+
+tests:
+  - description: "短平快概念查询应路由至 quick_qa"
+    vars:
+      input: "查一下 Cordis 插件槽位命名规范是什么？"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: "JSON.parse(output).route === 'quick_qa'"
+
+  - description: "代码修复与单测回归应路由至 coding_desk"
+    vars:
+      input: "修复 Excel 导出空单元格异常，并补齐回归单测"
+    assert:
+      - type: is-json
+      - type: javascript
+        value: "JSON.parse(output).route === 'coding_desk'"

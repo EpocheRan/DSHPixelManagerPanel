@@ -1,0 +1,27 @@
+{
+  "$schema": "https://unpkg.com/knip@6.51.0/schema.json",
+  "entry": [
+    "src/index.ts!",
+    "src/host/index.ts!",
+    "src/client/index.ts!",
+    "scripts/*.mjs!",
+    "tools/*.mjs!",
+    "prompts/evals/*.mjs!"
+  ],
+  "project": [
+    "src/**/*.ts!",
+    "scripts/**/*.mjs!",
+    "tools/**/*.mjs!",
+    "prompts/evals/**/*.mjs!"
+  ],
+  "ignore": [
+    "docs/**",
+    "dist/**"
+  ],
+  "ignoreDependencies": [
+    "@ast-grep/cli",
+    "@fission-ai/openspec",
+    "lefthook",
+    "promptfoo"
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "name": "dsh-pixel-manager-panel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DSHPixelManagerPanel — 像素虚拟办公室 × 统一任务抽屉 × 原生 DSH 对话工作台插件（零工作区污染 + 全链路治理）",
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": "^0.4.0-rc.1"
+  },
+  "exports": {
+    ".": "./dist/host/index.js",
+    "./client": "./dist/client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/host",
+    "dist/client/client.js",
+    "dist/contracts",
+    "dist/layout",
+    "dist/prompts",
+    "dist/storage",
+    "prompts/system",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build-bundle.mjs",
+    "typecheck": "tsc --noEmit",
+    "contracts:check": "node scripts/check-contracts.mjs",
+    "openspec:check": "openspec validate --all --strict --no-interactive",
+    "lint:ast": "ast-grep scan",
+    "lint:deadcode": "knip --production",
+    "prompt:budget": "node tools/prompt-budget-check.mjs",
+    "prompt:eval": "promptfoo eval --config promptfooconfig.yaml --no-cache",
+    "prompt:eval:live": "promptfoo eval --config promptfoo.live.yaml --no-cache",
+    "hooks:install": "lefthook install",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@sinclair/typebox": "^0.34.41"
+  },
+  "devDependencies": {
+    "@ast-grep/cli": "^0.51.3",
+    "@fission-ai/openspec": "^2.3.0",
+    "@types/node": "^24.10.1",
+    "knip": "^6.51.0",
+    "lefthook": "^2.2.4",
+    "promptfoo": "^0.119.0",
+    "typescript": "^5.9.3"
+  }
+}

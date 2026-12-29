@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: "DSHPixelManagerPanel 提示词防膨胀与规范门禁（离线确定性，由 Lefthook pre-commit 触发）"
+
+prompts:
+  - "{{promptId}}"
+
+providers:
+  - file://prompts/evals/prompt-bloat-guard.mjs
+
+defaultTest:
+  assert:
+    - type: is-json
+    - type: javascript
+      value: |
+        const data = JSON.parse(output);
+        if (data.chars > Number(context.vars.maxChars)) {
+          return { pass: false, score: 0, reason: `提示词膨胀：${data.file} 当前 ${data.chars} 字符，超过上限 ${context.vars.maxChars}` };
+        }
+        if (data.lines > Number(context.vars.maxLines)) {
+          return { pass: false, score: 0, reason: `提示词行数超限：${data.file} 当前 ${data.lines} 行，超过上限 ${context.vars.maxLines}` };
+        }
+        if (data.duplicateLineCount > 0) {
+          return { pass: false, score: 0, reason: `发现 ${data.duplicateLineCount} 条重复行，请去重精简` };
+        }
+        if (data.emojiCount > 0) {
+          return { pass: false, score: 0, reason: `禁止在系统提示词中使用 Emoji（发现 ${data.emojiCount} 处）` };
+        }
+        return { pass: true, score: 1, reason: `预算通过（${data.chars}/${context.vars.maxChars} chars, ${data.lines}/${context.vars.maxLines} lines）` };
+    - type: javascript
+      value: |
+        const data = JSON.parse(output);
+        const forbidden = ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位'];
+        const hit = forbidden.find((word) => data.content.includes(word));
+        if (hit) {
+          return { pass: false, score: 0, reason: `命中已否决墓碑词：${hit}` };
+        }
+        return true;
+
+tests:
+  - description: "PM Leader 系统提示词防膨胀与核心语义锚点检查"
+    vars:
+      promptId: pm-leader
+      promptFile: prompts/system/pm-leader.md
+      maxChars: 1400
+      maxLines: 55
+    assert:
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const anchors = ['工作连续性', '简单问答', '工位', '上下文'];
+          const missing = anchors.filter((a) => !data.content.includes(a));
+          return missing.length === 0
+            ? true
+            : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };
+
+  - description: "Quick Q&A 路由提示词防膨胀与 JSON 契约锚点检查"
+    vars:
+      promptId: quick-qa-router
+      promptFile: prompts/system/quick-qa-router.md
+      maxChars: 850
+      maxLines: 35
+    assert:
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const anchors = ['quick_qa', 'coding_desk', 'JSON'];
+          const missing = anchors.filter((a) => !data.content.includes(a));
+          return missing.length === 0
+            ? true
+            : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };

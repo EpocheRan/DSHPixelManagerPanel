@@ -1,0 +1,11 @@
+id: no-raw-html-sink-ts
+language: TypeScript
+severity: error
+message: "Direct innerHTML / outerHTML / insertAdjacentHTML mutation is forbidden in src/; use structured DOM APIs or sanitized renderers."
+files:
+  - "src/**/*.ts"
+rule:
+  any:
+    - pattern: $EL.innerHTML = $VAL
+    - pattern: $EL.outerHTML = $VAL
+    - pattern: $EL.insertAdjacentHTML($$$ARGS)

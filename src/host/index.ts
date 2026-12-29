@@ -1,0 +1,932 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type {
+  PendingNoteTarget,
+  PmPreferenceOverrides,
+  PmPreferences
+} from '../contracts/office-panel.schema.js';
+import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
+import { PmStore } from '../storage/pm-store.js';
+import { ContextGovernor } from './context-governor.js';
+import type {
+  HostAgentDefaultModelService,
+  HostAgentsService,
+  HostContext,
+  HostLlmService,
+  HostSessionControllerService,
+  HostSessionsService,
+  HostSystemPromptService,
+  HostToolsService,
+  HostWebServerService
+} from './dsh-types.js';
+import { PmEngine } from './pm-engine.js';
+import { RuntimeHub } from './runtime-hub.js';
+import { WorktreeOrchestrator } from './worktree-orchestrator.js';
+
+export const name = 'dsh-pixel-manager-panel';
+export const inject = ['webServer', 'workspaceRegistry'];
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+export function apply(ctx: HostContext): void {
+  // Validate controlled system prompts against budget on plugin boot
+  verifyAllManagedPrompts();
+
+  const store = new PmStore();
+  const worktreeOrchestrator = new WorktreeOrchestrator(ctx, store);
+  const contextGovernor = new ContextGovernor(ctx, store);
+  const runtimeHub = new RuntimeHub(ctx, store, worktreeOrchestrator, contextGovernor);
+  const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator);
+
+  const sseClients = new Set<ServerResponse>();
+  const pmAgentHandles = new Map<string, { dispose(): Promise<void> }>();
+  const agentPromptDisposers = new Map<string, () => void>();
+
+  const findWorkspaceAndLeader = (pmId: string) => {
+    const snap = runtimeHub.getSnapshot();
+    const leader = snap.leaders.find((l) => l.id === pmId);
+    if (!leader || !leader.workspaceId || !leader.workspacePath || !leader.archiveId) {
+      throw new Error(`未找到对应 PM 工作区：${pmId}`);
+    }
+    const ws = {
+      workspaceId: leader.workspaceId,
+      name: leader.name,
+      path: leader.workspacePath
+    };
+    const tasks = snap.tasks.filter((t) => t.pmId === pmId);
+    return { snap, leader, ws, archiveId: leader.archiveId, tasks };
+  };
+
+  const PM_DENY_FALLBACK_TOOLS = [
+    'read',
+    'write',
+    'edit',
+    'apply_patch',
+    'pwsh',
+    'grep',
+    'glob',
+    'subagent',
+    'subagent_fork',
+    'web_search',
+    'web_fetch',
+    'cua_run_code',
+    'enter_worktree',
+    'exit_worktree'
+  ] as const;
+
+  const QA_DENY_WRITE_TOOLS = [
+    'write',
+    'edit',
+    'apply_patch',
+    'pwsh',
+    'subagent',
+    'subagent_fork',
+    'cua_run_code',
+    'enter_worktree',
+    'exit_worktree'
+  ] as const;
+
+  const attachPmPromptToAgent = (
+    agentCtx: HostContext,
+    agentId: string,
+    archiveId: string,
+    kind: 'pm' | 'qa'
+  ) => {
+    if (agentPromptDisposers.has(agentId)) return;
+    const isPm = kind === 'pm';
+    const disposePrompt = agentCtx.effect(() => {
+      const disposers: (() => void)[] = [];
+
+      // 1. Platform-level tool boundary: PM is a pure dispatcher (ONLY pixel_pm_studio); Quick Q&A is read-only.
+      const agentTools = agentCtx.get<HostToolsService>('tools');
+      if (agentTools && typeof agentTools.restrict === 'function') {
+        try {
+          if (isPm) {
+            disposers.push(agentTools.restrict({ allow: ['pixel_pm_studio'], deny: ['cua_run_code'] }));
+          } else {
+            disposers.push(agentTools.restrict({ deny: [...QA_DENY_WRITE_TOOLS] }));
+          }
+        } catch {
+          try {
+            disposers.push(
+              agentTools.restrict({ deny: [...(isPm ? PM_DENY_FALLBACK_TOOLS : QA_DENY_WRITE_TOOLS)] })
+            );
+          } catch {
+            // ignore if scope does not support restrict
+          }
+        }
+      }
+      // Agent-scoped tools like cua_run_code register inside the agent scope and bypass restrict();
+      // register a hard monotonic guard so PM can ONLY execute pixel_pm_studio.
+      if (isPm && agentTools && typeof agentTools.guard === 'function') {
+        try {
+          disposers.push(
+            agentTools.guard((execution) =>
+              execution.name !== 'pixel_pm_studio'
+                ? 'PM 仅允许调用 pixel_pm_studio 调度工位或桌旁简单问答，禁止直接执行代码/脚本/读文件工具。请立即调用 pixel_pm_studio(action: "dispatch_desk" | "followup_desk" | "start_quick_qa") 派活并直接向用户汇报。'
+                : undefined
+            )
+          );
+        } catch {
+          // ignore if scope does not support guard
+        }
+      }
+
+      // 2. Exclusive PM system prompt (complete: true replaces DSH's default coding-agent prompt!)
+      const sp = agentCtx.get<HostSystemPromptService>('systemPrompt');
+      if (sp) {
+        disposers.push(
+          sp.section({
+            name: isPm ? 'pixel-pm-leader' : 'pixel-pm-quick-qa',
+            order: 50,
+            complete: isPm,
+            interpolate: false,
+            text: () => {
+              const meta = store.getMetaByArchiveId(archiveId);
+              const wsName = meta?.workspaceName ?? archiveId;
+              const wsId = meta?.workspaceId ?? '';
+              const pmId = `pm-${wsId}`;
+              const basePrompt = loadManagedPrompt('pm-leader');
+              const projectMd = store.readManagedFile(archiveId, 'project.md').slice(0, 1200);
+              const memoryMd = store.readManagedFile(archiveId, 'memory.md').slice(0, 900);
+              const snap = runtimeHub.getSnapshot();
+              const activeDesks = snap.tasks
+                .filter((t) => t.pmId === pmId)
+                .map((t) => `- [${t.status}] sessionId=${t.sessionId ?? t.id} | ${t.title}（${t.progress}）`)
+                .join('\n');
+              const ctxBlock = isPm
+                ? [
+                    `当前工作区：${wsName}`,
+                    `pmId：${pmId}`,
+                    `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`
+                  ].join('\n')
+                : `当前工作区：${wsName}（只读简单问答模式，仅查阅与回答，禁止改写文件）`;
+              return [basePrompt, ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join(
+                '\n\n'
+              );
+            }
+          })
+        );
+      }
+
+      return () => {
+        for (const d of disposers) {
+          try {
+            d();
+          } catch {
+            // ignore
+          }
+        }
+      };
+    }, 'pixel-pm-agent-prompt');
+
+    agentPromptDisposers.set(agentId, disposePrompt);
+  };
+
+  const isKnownDshSession = async (sessionId: string): Promise<boolean> => {
+    const liveSessions = ctx.get<HostSessionsService>('sessions');
+    if (liveSessions?.get(sessionId)) return true;
+
+    const controller = ctx.get<HostSessionControllerService>('sessionController');
+    if (controller) {
+      try {
+        const ac = new AbortController();
+        const raw = await controller.list({}, ac.signal);
+        const list = Array.isArray(raw)
+          ? raw
+          : (
+              raw as
+                | {
+                    readonly items?: readonly { readonly sessionId?: string; readonly id?: string }[];
+                    readonly sessions?: readonly { readonly sessionId?: string; readonly id?: string }[];
+                  }
+                | undefined
+            )?.items ??
+            (raw as { readonly sessions?: readonly { readonly sessionId?: string; readonly id?: string }[] } | undefined)
+              ?.sessions ??
+            [];
+        if (list.some((item) => (item.sessionId ?? item.id) === sessionId)) {
+          return true;
+        }
+      } catch {
+        // fall through to recreate
+      }
+    }
+    return false;
+  };
+
+  const ensureSessionInflight = new Map<string, Promise<{ readonly sessionId: string; readonly created: boolean }>>();
+
+  const ensureHiddenNativeSession = (
+    pmId: string,
+    kind: 'pm' | 'qa',
+    forceRecreate = false
+  ): Promise<{ readonly sessionId: string; readonly created: boolean }> => {
+    const inflightKey = `${pmId}:${kind}:${forceRecreate ? '1' : '0'}`;
+    const existingPromise = ensureSessionInflight.get(inflightKey);
+    if (existingPromise) return existingPromise;
+
+    const run = (async (): Promise<{ readonly sessionId: string; readonly created: boolean }> => {
+      const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+      const meta = store.getMetaByArchiveId(archiveId);
+      const existingId = kind === 'pm' ? meta?.pmSessionId : meta?.quickQaSessionId;
+
+      const agents = ctx.get<HostAgentsService>('agents');
+      if (!agents) {
+        throw new Error('agents 服务不可用，无法创建原生 PM 会话');
+      }
+
+      // Only reuse an already-live agent directly if OUR controlled PM prompt + tool guard are attached.
+      // Otherwise DSH's sessionController could have auto-resumed it with the default coding preset!
+      if (existingId && !forceRecreate && agents.get(existingId) && agentPromptDisposers.has(existingId)) {
+        return { sessionId: existingId, created: false };
+      }
+
+      const resolveFastPmModel = async (): Promise<{
+        readonly provider?: string;
+        readonly model?: string;
+        readonly reasoningEffort?: string;
+      }> => {
+        const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
+        // External agent bridges (like antigravity ACP) spawn a separate full Cascade agent loop that ignores
+        // DSH tools.restrict/guard and takes minutes per turn. For PM dispatcher, prefer a direct LLM when available,
+        // keeping its native default reasoning effort untouched.
+        const isExternalBridge = (p?: string) => Boolean(p && /antigravity|agy/i.test(p));
+        if (kind === 'pm' && (!defaults?.provider || !defaults?.model || isExternalBridge(defaults.provider))) {
+          const llm = ctx.get<HostLlmService>('llm');
+          if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
+            try {
+              const providers = llm.listProviders().filter((p) => !isExternalBridge(p.id));
+              providers.sort((a, b) => {
+                const rank = (id: string) => (id === 'deepseek-official' ? 0 : id.includes('deepseek') ? 1 : 2);
+                return rank(a.id) - rank(b.id);
+              });
+              for (const p of providers) {
+                const models = await llm.listModels(p.id).catch(() => []);
+                if (!models || models.length === 0) continue;
+                const preferred =
+                  models.find((m) => /flash|chat/i.test(m.id)) ??
+                  models.find((m) => !/reasoner|r1/i.test(m.id)) ??
+                  models[0];
+                if (preferred) {
+                  return { provider: p.id, model: preferred.id };
+                }
+              }
+            } catch {
+              // fall back to default selection below
+            }
+          }
+        }
+        return {
+          provider: defaults?.provider,
+          model: defaults?.model,
+          reasoningEffort: defaults?.reasoningEffort
+        };
+      };
+
+      const resolvedModel = await resolveFastPmModel();
+      const defaultsSvc = ctx.get<HostAgentDefaultModelService>('agentDefaultModel');
+      const agentOptions =
+        resolvedModel.provider && resolvedModel.model
+          ? {
+              provider: resolvedModel.provider,
+              model: resolvedModel.model,
+              ...(resolvedModel.reasoningEffort ? { reasoningEffort: resolvedModel.reasoningEffort } : {})
+            }
+          : defaultsSvc
+            ? {
+                get provider() {
+                  return defaultsSvc.currentSelection()?.provider;
+                },
+                get model() {
+                  return defaultsSvc.currentSelection()?.model;
+                },
+                get reasoningEffort() {
+                  return defaultsSvc.currentSelection()?.reasoningEffort;
+                }
+              }
+            : undefined;
+      const modelLabel =
+        resolvedModel.provider && resolvedModel.model ? `${resolvedModel.provider} / ${resolvedModel.model}` : null;
+
+      // If a persisted PM/QA session exists on disk and has no live agent (e.g. after DSH restart or plugin reload),
+      // resume it OURSELVES with controlled PM setup so sessionController never auto-resumes it with the coding preset.
+      if (
+        existingId &&
+        !forceRecreate &&
+        !agents.get(existingId) &&
+        typeof agents.resume === 'function' &&
+        (await isKnownDshSession(existingId))
+      ) {
+        try {
+          const resumed = await agents.resume({
+            resumeSessionId: existingId,
+            ...(agentOptions ? { agentOptions } : {}),
+            setup: (agentCtx, agent) => {
+              attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
+            }
+          });
+          pmAgentHandles.set(resumed.agent.id, resumed);
+          if (kind === 'pm') {
+            store.setPmSessionId(archiveId, resumed.agent.id, modelLabel);
+          } else {
+            store.setQuickQaSessionId(archiveId, resumed.agent.id);
+          }
+          runtimeHub.notifyChanged();
+          return { sessionId: resumed.agent.id, created: false };
+        } catch {
+          // Fall through to mint a clean controlled PM session
+        }
+      }
+
+      const handle = await agents.create({
+        ...(agentOptions ? { agentOptions } : {}),
+        meta: {
+          cwd: ws.path,
+          origin: 'side'
+        },
+        setup: (agentCtx, agent) => {
+          attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
+        }
+      });
+      const sessionId = handle.agent.id;
+      pmAgentHandles.set(sessionId, handle);
+
+      if (kind === 'pm') {
+        store.setPmSessionId(archiveId, sessionId, modelLabel);
+      } else {
+        store.setQuickQaSessionId(archiveId, sessionId);
+        store.setQuickQa(archiveId, {
+          title: `${ws.name} 简单问答`,
+          updatedAt: new Date().toISOString(),
+          logs: []
+        });
+      }
+      runtimeHub.notifyChanged();
+      return { sessionId, created: true };
+    })();
+
+    ensureSessionInflight.set(inflightKey, run);
+    return run.finally(() => {
+      ensureSessionInflight.delete(inflightKey);
+    });
+  };
+
+  // Clean up controlled PM/QuickQA prompt & guard disposers when agents dispose
+  ctx.effect(() => {
+    const offDisposed = ctx.on('agent/disposed', (payload) => {
+      const p = payload as { agent?: { id?: string } } | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      agentPromptDisposers.get(sid)?.();
+      agentPromptDisposers.delete(sid);
+      pmAgentHandles.delete(sid);
+    });
+
+    return () => {
+      offDisposed();
+      for (const dispose of agentPromptDisposers.values()) {
+        try {
+          dispose();
+        } catch {
+          // ignore
+        }
+      }
+      agentPromptDisposers.clear();
+      for (const handle of pmAgentHandles.values()) {
+        void handle.dispose().catch(() => undefined);
+      }
+      pmAgentHandles.clear();
+    };
+  }, 'dsh-pixel-manager-panel-agent-prompts');
+
+  ctx.effect(() => {
+    const detachEvents = runtimeHub.attachHostEvents();
+    const unsubscribeSse = runtimeHub.subscribe((snapshot) => {
+      const frame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
+      for (const client of sseClients) {
+        try {
+          client.write(frame);
+        } catch {
+          sseClients.delete(client);
+        }
+      }
+    });
+
+    const warmupTimer = setTimeout(() => {
+      try {
+        runtimeHub.getSnapshot();
+      } catch {
+        // non-fatal warmup
+      }
+    }, 20);
+
+    const keepAliveTimer = setInterval(() => {
+      for (const client of sseClients) {
+        try {
+          client.write(': ping\n\n');
+        } catch {
+          sseClients.delete(client);
+        }
+      }
+    }, 20_000);
+
+    return () => {
+      clearTimeout(warmupTimer);
+      clearInterval(keepAliveTimer);
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      }
+      sseClients.clear();
+      unsubscribeSse();
+      detachEvents();
+    };
+  }, 'dsh-pixel-manager-panel-runtime');
+
+  ctx.effect(() => {
+    const webServer = ctx.get<HostWebServerService>('webServer');
+    if (!webServer) return;
+    return webServer.register({
+      kind: 'prefix',
+      path: '/api/pixel-office-pm',
+      auth: 'required',
+      handler: async (req, res) => {
+        const url = new URL(req.url ?? '/api/pixel-office-pm', 'http://localhost');
+        const subPath = url.pathname.replace(/^\/api\/pixel-office-pm/, '') || '/';
+        const method = (req.method ?? 'GET').toUpperCase();
+
+        try {
+          if (method === 'GET' && subPath === '/snapshot') {
+            sendJson(res, 200, runtimeHub.getSnapshot());
+            return;
+          }
+
+          if (method === 'GET' && subPath === '/events') {
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive'
+            });
+            sseClients.add(res);
+            res.write(`event: snapshot\ndata: ${JSON.stringify(runtimeHub.getSnapshot())}\n\n`);
+            req.on('close', () => {
+              sseClients.delete(res);
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pm/ensure-session') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const forceRecreate = body['forceRecreate'] === true;
+            if (!pmId) {
+              sendJson(res, 400, { error: 'pmId 不能为空' });
+              return;
+            }
+            const ensured = await ensureHiddenNativeSession(pmId, 'pm', forceRecreate);
+            sendJson(res, 200, { ok: true, ...ensured, snapshot: runtimeHub.getSnapshot() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/quick-qa/ensure-session') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const forceRecreate = body['forceRecreate'] === true;
+            if (!pmId) {
+              sendJson(res, 400, { error: 'pmId 不能为空' });
+              return;
+            }
+            const ensured = await ensureHiddenNativeSession(pmId, 'qa', forceRecreate);
+            sendJson(res, 200, { ok: true, ...ensured, snapshot: runtimeHub.getSnapshot() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pm/message') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const text = String(body['text'] ?? '').trim();
+            if (!pmId || !text) {
+              sendJson(res, 400, { error: 'pmId 和 text 不能为空' });
+              return;
+            }
+            const { leader, ws, tasks } = findWorkspaceAndLeader(pmId);
+            const result = await pmEngine.handlePmMessage(ws, leader, tasks, text);
+            const snapshot = runtimeHub.notifyChanged();
+            sendJson(res, 200, { ok: true, result, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/quick-qa/message') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const text = String(body['text'] ?? '').trim();
+            if (!pmId || !text) {
+              sendJson(res, 400, { error: 'pmId 和 text 不能为空' });
+              return;
+            }
+            const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+            const answer = await pmEngine.answerQuickQa(ws, archiveId, text);
+            const snapshot = runtimeHub.notifyChanged();
+            sendJson(res, 200, { ok: true, answer, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/quick-qa/close') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.setQuickQa(archiveId, null);
+            store.setQuickQaSessionId(archiveId, null);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/quick-qa/promote') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId, tasks } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const promoted = await pmEngine.promoteQuickQaToDesk(ws, archiveId, tasks);
+            store.setQuickQaSessionId(archiveId, null);
+            sendJson(res, 200, { ok: true, promoted, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/task/mark-read') {
+            const body = await readJsonBody(req);
+            const snapshot = runtimeHub.markTaskRead(String(body['pmId'] ?? ''), String(body['taskId'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/task/retry') {
+            const body = await readJsonBody(req);
+            const snapshot = await runtimeHub.retryErrorTask(String(body['taskId'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/file/save') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const fileName = body['fileName'] === 'project.md' ? 'project.md' : 'memory.md';
+            const content = String(body['content'] ?? '');
+            store.writeManagedFile(archiveId, fileName, content);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/file/clear-memory') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.writeManagedFile(archiveId, 'memory.md', `# ${ws.name} Memory\n\n## 协作口径与长期习惯\n`);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pending-note/add') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const text = String(body['text'] ?? '').trim();
+            const target = (body['target'] as PendingNoteTarget | undefined) ?? 'memory.md';
+            if (!text) {
+              sendJson(res, 400, { error: 'text 不能为空' });
+              return;
+            }
+            const note = store.addPendingNote(archiveId, text, '手动记录', target);
+            sendJson(res, 200, { ok: true, note, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pending-note/target') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.updatePendingNoteTarget(
+              archiveId,
+              String(body['noteId'] ?? ''),
+              body['target'] as PendingNoteTarget
+            );
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pending-note/commit') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId, tasks } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const committed = await pmEngine.commitPendingNote(
+              ws,
+              archiveId,
+              String(body['noteId'] ?? ''),
+              body['target'] as PendingNoteTarget | undefined,
+              tasks
+            );
+            sendJson(res, 200, { ok: true, committed, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/pending-note/dismiss') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.removePendingNote(archiveId, String(body['noteId'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/repo-source/add') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.addRepoSource(archiveId, ws.path, String(body['relPath'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/repo-source/remove') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.removeRepoSource(archiveId, String(body['relPath'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/prefs/set') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const current = store.readPrefOverrides(archiveId);
+            const patch = (body['overrides'] ?? {}) as PmPreferenceOverrides;
+            const globalPrefs = store.getGlobalPreferences();
+            const merged: PmPreferenceOverrides = { ...current, ...patch };
+            for (const key of Object.keys(merged) as (keyof PmPreferences)[]) {
+              if (merged[key] === globalPrefs[key]) {
+                delete merged[key];
+              }
+            }
+            store.writePrefOverrides(archiveId, merged);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/prefs/reset') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.writePrefOverrides(archiveId, {});
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/archive/rebind') {
+            const body = await readJsonBody(req);
+            const { ws } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.rebindArchive(ws, String(body['archiveId'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/worktree/merge') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const branch = String(body['branch'] ?? '');
+            const result = worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
+            const snapshot = runtimeHub.notifyChanged();
+            sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/worktree/keep') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const branch = String(body['branch'] ?? '');
+            const result = worktreeOrchestrator.keepBranchUnmerged(archiveId, ws.name, branch);
+            const snapshot = runtimeHub.notifyChanged();
+            sendJson(res, result.ok ? 200 : 404, { ...result, snapshot });
+            return;
+          }
+
+          sendJson(res, 404, { error: `Unknown endpoint: ${method} ${subPath}` });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          sendJson(res, 500, { error: message });
+        }
+      }
+    });
+  }, 'dsh-pixel-manager-panel-http');
+
+  // Expose non-authority application operations as an Agent tool (user-only merge stays UI-only!)
+  ctx.effect(() => {
+    const tools = ctx.get<HostToolsService>('tools');
+    if (!tools) return;
+    return tools.register({
+      name: 'pixel_pm_studio',
+      description:
+        'Virtual Studio PM dispatcher tool. Use dispatch_desk to open a new coding desk session, followup_desk to send follow-up instructions to an existing desk, start_quick_qa to spawn a standing read-only Q&A assistant, add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'snapshot',
+              'dispatch_desk',
+              'followup_desk',
+              'start_quick_qa',
+              'read_file',
+              'write_file',
+              'add_pending_note',
+              'rebind_archive'
+            ]
+          },
+          pmId: { type: 'string' },
+          scope: { type: 'string', enum: ['workspace', 'all'] },
+          sessionId: { type: 'string' },
+          fileName: { type: 'string', enum: ['project.md', 'memory.md'] },
+          content: { type: 'string' },
+          text: { type: 'string' },
+          title: { type: 'string' },
+          target: { type: 'string', enum: ['memory.md', 'project.md', 'change_task'] },
+          archiveId: { type: 'string' }
+        },
+        required: ['action'],
+        additionalProperties: false
+      },
+      output: {
+        schema: { type: 'object' },
+        render(_args, value) {
+          return [{ type: 'text', text: JSON.stringify(value, null, 2) }];
+        }
+      },
+      execute: async (args) => {
+        const action = String(args['action'] ?? '');
+        const pmId = String(args['pmId'] ?? '');
+        const scope = args['scope'] === 'all' ? 'all' : 'workspace';
+        if (action === 'snapshot') {
+          const full = runtimeHub.getSnapshot();
+          if (pmId && scope !== 'all') {
+            const leader = full.leaders.find((l) => l.id === pmId);
+            if (!leader) {
+              return { ok: false, error: `未找到 pmId=${pmId}` };
+            }
+            const scopedTasks = full.tasks
+              .filter((t) => t.pmId === pmId)
+              .map((t) => ({
+                id: t.id,
+                sessionId: t.sessionId ?? t.id,
+                title: t.title,
+                status: t.status,
+                progress: t.progress,
+                worktree: t.worktree?.branch ?? null
+              }));
+            return JSON.parse(
+              JSON.stringify({
+                scope: 'workspace',
+                pmId: leader.id,
+                workspaceId: leader.workspaceId,
+                workspaceName: leader.name,
+                workspacePath: leader.workspacePath,
+                tasks: scopedTasks,
+                quickQa: leader.quickQa
+                  ? { title: leader.quickQa.title, updatedAt: leader.quickQa.updatedAt }
+                  : null,
+                pendingNotes: (leader.pendingNotes ?? []).map((n) => ({ id: n.id, text: n.text })),
+                readyWorktrees: (leader.readyWorktrees ?? []).map((w) => ({
+                  branch: w.branch,
+                  status: w.status,
+                  titles: w.titles
+                }))
+              })
+            ) as Record<string, unknown>;
+          }
+          return JSON.parse(JSON.stringify(full)) as Record<string, unknown>;
+        }
+        const { ws, archiveId, tasks } = findWorkspaceAndLeader(pmId);
+        if (action === 'dispatch_desk') {
+          const title = String(args['title'] ?? args['text'] ?? '开发任务').slice(0, 60);
+          const promptText = String(args['text'] ?? title);
+          const dispatched = await pmEngine.dispatchCodingSession(ws, archiveId, title, promptText, tasks);
+          runtimeHub.notifyChanged();
+          return JSON.parse(
+            JSON.stringify({
+              ok: Boolean(dispatched),
+              async: true,
+              action: 'dispatch_desk',
+              workspaceName: ws.name,
+              title,
+              sessionId: dispatched?.sessionId ?? null,
+              nextStep: '工位已异步启动，禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+            })
+          ) as Record<string, unknown>;
+        }
+        if (action === 'followup_desk') {
+          const targetSessionId = String(args['sessionId'] ?? '');
+          const promptText = String(args['text'] ?? '').trim();
+          if (!targetSessionId || !promptText) {
+            return { ok: false, error: 'sessionId 和 text 不能为空' };
+          }
+          const controller = ctx.get<HostSessionControllerService>('sessionController');
+          if (!controller) {
+            return { ok: false, error: 'sessionController 不可用' };
+          }
+          const ac = new AbortController();
+          await controller.prompt(
+            {
+              requestId: randomUUID(),
+              sessionId: targetSessionId,
+              content: [{ type: 'text', text: promptText }],
+              mode: 'queue'
+            },
+            ac.signal
+          );
+          runtimeHub.notifyChanged();
+          return {
+            ok: true,
+            async: true,
+            action: 'followup_desk',
+            workspaceName: ws.name,
+            sessionId: targetSessionId,
+            nextStep: '指令已异步追加至原工位，禁止轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+          };
+        }
+        if (action === 'start_quick_qa') {
+          const question = String(args['text'] ?? args['title'] ?? '').trim();
+          if (!question) {
+            return { ok: false, error: 'text 不能为空' };
+          }
+          const ensured = await ensureHiddenNativeSession(pmId, 'qa');
+          const qaTitle = question.slice(0, 28);
+          store.setQuickQa(archiveId, {
+            title: qaTitle,
+            updatedAt: new Date().toISOString(),
+            logs: []
+          });
+          const controller = ctx.get<HostSessionControllerService>('sessionController');
+          if (controller) {
+            const ac = new AbortController();
+            await controller.prompt(
+              {
+                requestId: randomUUID(),
+                sessionId: ensured.sessionId,
+                content: [{ type: 'text', text: question }],
+                mode: 'queue'
+              },
+              ac.signal
+            );
+          }
+          runtimeHub.notifyChanged();
+          return {
+            ok: true,
+            async: true,
+            action: 'start_quick_qa',
+            workspaceName: ws.name,
+            title: qaTitle,
+            sessionId: ensured.sessionId,
+            nextStep: '桌旁只读简单问答小人已异步启动，用户点击桌旁小人即可看结果；禁止轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
+          };
+        }
+        if (action === 'read_file') {
+          const fileName = args['fileName'] === 'project.md' ? 'project.md' : 'memory.md';
+          return { fileName, content: store.readManagedFile(archiveId, fileName) };
+        }
+        if (action === 'write_file') {
+          const fileName = args['fileName'] === 'project.md' ? 'project.md' : 'memory.md';
+          const content = String(args['content'] ?? '');
+          store.writeManagedFile(archiveId, fileName, content);
+          runtimeHub.notifyChanged();
+          return { ok: true, fileName };
+        }
+        if (action === 'add_pending_note') {
+          const note = store.addPendingNote(
+            archiveId,
+            String(args['text'] ?? ''),
+            'Agent 上报',
+            (args['target'] as PendingNoteTarget | undefined) ?? 'memory.md'
+          );
+          runtimeHub.notifyChanged();
+          return JSON.parse(JSON.stringify({ ok: true, note })) as Record<string, unknown>;
+        }
+        if (action === 'rebind_archive') {
+          const targetArchiveId = String(args['archiveId'] ?? '');
+          store.rebindArchive(ws, targetArchiveId);
+          runtimeHub.notifyChanged();
+          return { ok: true, archiveId: targetArchiveId };
+        }
+        throw new Error(`Unsupported action: ${action}`);
+      }
+    });
+  }, 'dsh-pixel-manager-panel-tool');
+}

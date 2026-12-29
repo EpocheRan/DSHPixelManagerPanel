@@ -1,0 +1,14 @@
+id: no-wild-prompt-in-src
+language: TypeScript
+severity: error
+message: "Wild system prompt strings are forbidden in src/; author prompts under prompts/system/*.md and register them in src/prompts/registry.ts."
+files:
+  - "src/**/*.ts"
+ignores:
+  - "src/prompts/registry.ts"
+rule:
+  all:
+    - any:
+        - kind: string
+        - kind: template_string
+    - regex: "You are the DSH Project Manager|你是 DSH 项目经理|## 系统角色|## 路由规则"

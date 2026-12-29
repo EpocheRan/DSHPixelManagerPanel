@@ -1,0 +1,1144 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CHROME_CANDIDATES = [
+  path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+];
+
+function findBrowser() {
+  for (const p of CHROME_CANDIDATES) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('No Chrome/Edge executable found for headless E2E test');
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`E2E Assertion Failed: ${msg}`);
+}
+
+async function startMockDshHost() {
+  const tmpDshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-pm-e2e-home-'));
+  const wsDirA = path.join(tmpDshHome, 'ws-pixel');
+  const wsDirB = path.join(tmpDshHome, 'ws-downloads');
+  const wsDirC = path.join(tmpDshHome, 'ws-product');
+  fs.mkdirSync(wsDirA, { recursive: true });
+  fs.mkdirSync(wsDirB, { recursive: true });
+  fs.mkdirSync(wsDirC, { recursive: true });
+  fs.writeFileSync(path.join(wsDirA, 'AGENTS.md'), '# E2E Agents\n- Keep clean\n', 'utf8');
+
+  const workspaces = [
+    {
+      id: 'ws-a',
+      defaultEnvironmentId: 'env-a',
+      title: 'DSHPixelManagerPanel',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sessionIds: ['session-live-run-001', 'session-old-idle-002']
+    },
+    {
+      id: 'ws-b',
+      defaultEnvironmentId: 'env-b',
+      title: 'Downloads',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sessionIds: ['session-dl-idle-1', 'session-dl-idle-2', 'session-dl-blank-3']
+    },
+    {
+      id: 'ws-c',
+      defaultEnvironmentId: 'env-c',
+      title: 'DSHProductManager',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sessionIds: []
+    }
+  ];
+  const envPaths = { 'env-a': wsDirA, 'env-b': wsDirB, 'env-c': wsDirC };
+
+  // Live DSH session catalog (mirrors DSH Host sessions + ApiSessionList)
+  const liveSessions = new Map([
+    [
+      'session-live-run-001',
+      { id: 'session-live-run-001', title: '修复侧栏闪烁', running: true, blank: false, cwd: wsDirA, updatedAt: Date.now() }
+    ],
+    [
+      'session-old-idle-002',
+      { id: 'session-old-idle-002', title: '旧任务已读', running: false, blank: false, cwd: wsDirA, updatedAt: Date.now() - 3600_000 }
+    ],
+    [
+      'session-dl-idle-1',
+      { id: 'session-dl-idle-1', title: '历史下载整理1', running: false, blank: false, cwd: wsDirB, updatedAt: Date.now() - 7200_000 }
+    ],
+    [
+      'session-dl-idle-2',
+      { id: 'session-dl-idle-2', title: '历史下载整理2', running: false, blank: false, cwd: wsDirB, updatedAt: Date.now() - 7200_000 }
+    ],
+    [
+      'session-dl-blank-3',
+      { id: 'session-dl-blank-3', title: '', running: false, blank: true, cwd: wsDirB, updatedAt: Date.now() - 7200_000 }
+    ]
+  ]);
+
+  const registeredPromptSections = new Map();
+  const registeredToolRestrictions = new Map();
+  const registeredToolGuards = new Map();
+  const registeredAgentOptions = new Map();
+  let registeredStudioTool = null;
+  let prefixHandler = null;
+  let nextAgentSeq = 1;
+  const listeners = new Map();
+
+  const hostCtx = {
+    get(name) {
+      return services[name];
+    },
+    on(event, listener) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(listener);
+      return () => listeners.get(event)?.delete(listener);
+    },
+    effect(fn) {
+      const cleanup = fn();
+      return () => {
+        if (typeof cleanup === 'function') cleanup();
+      };
+    }
+  };
+
+  const services = {
+    profileContext: { dshHome: tmpDshHome, dshVersion: '0.4.0-rc.1' },
+    agentDefaultModel: {
+      currentSelection: () => ({ provider: 'antigravity', model: 'gemini-4-neon', reasoningEffort: 'high' })
+    },
+    llm: {
+      listProviders: () => [
+        { id: 'antigravity', name: 'Antigravity' },
+        { id: 'deepseek-official', name: 'DeepSeek' }
+      ],
+      listModels: async (provider) =>
+        provider === 'deepseek-official'
+          ? [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }]
+          : [{ id: 'gemini-4-neon', name: 'Gemini Neon' }],
+      resolveModelInfo: async (provider, model) => ({
+        provider,
+        id: model,
+        reasoning: {
+          efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }],
+          defaultEffort: 'max'
+        }
+      })
+    },
+    workspaceRegistry: {
+      environments: { mainDirectory: (id) => envPaths[id] },
+      list: () => workspaces,
+      get: (id) => workspaces.find((w) => w.id === id),
+      resolveBySession: (sid) => workspaces.find((w) => w.sessionIds.includes(sid)),
+      archiveSession: async () => undefined,
+      unarchiveSession: async () => undefined
+    },
+    sessions: {
+      get: (id) => {
+        const s = liveSessions.get(id);
+        return s ? { id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } } : undefined;
+      },
+      list: () => [...liveSessions.values()].map((s) => ({ id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } }))
+    },
+    sessionController: {
+      list: async () => ({
+        items: [...liveSessions.values()].map((s) => ({
+          sessionId: s.id,
+          id: s.id,
+          title: s.title,
+          running: s.running,
+          blank: s.blank,
+          cwd: s.cwd,
+          origin: s.origin,
+          updatedAt: s.updatedAt
+        }))
+      }),
+      create: async ({ workspaceId, cwd }) => {
+        if (workspaceId && cwd) {
+          throw new Error('session.create accepts workspaceId or cwd, not both');
+        }
+        const id = `session-desk-${nextAgentSeq++}`;
+        const ws = workspaces.find((w) => w.id === workspaceId);
+        if (ws) ws.sessionIds.push(id);
+        liveSessions.set(id, { id, title: '新派发工位', running: true, blank: false, cwd: cwd ?? wsDirA, updatedAt: Date.now() });
+        return { sessionId: id };
+      },
+      prompt: async (req) => {
+        if (!req || typeof req.requestId !== 'string' || !req.requestId) {
+          throw new Error('session.prompt requires a non-empty requestId');
+        }
+        if (!req.sessionId || !req.mode) {
+          throw new Error('session.prompt requires sessionId and mode');
+        }
+        return { accepted: true };
+      },
+      rename: async () => ({ ok: true })
+    },
+    sessionQuery: {
+      readTitleSnapshots: async (ids) =>
+        ids
+          .filter((id) => liveSessions.has(id))
+          .map((id) => ({
+            sessionId: id,
+            title: { title: liveSessions.get(id).title },
+            header: { id, origin: liveSessions.get(id).origin }
+          }))
+    },
+    agents: {
+      list: () => [...liveSessions.values()].map((s) => ({ id: s.id })),
+      get: (id) => (liveSessions.has(id) ? { id } : undefined),
+      create: async (opts = {}) => {
+        const id = `pm-live-session-${nextAgentSeq++}`;
+        registeredAgentOptions.set(id, {
+          provider: opts.agentOptions?.provider,
+          model: opts.agentOptions?.model,
+          reasoningEffort: opts.agentOptions?.reasoningEffort
+        });
+        liveSessions.set(id, {
+          id,
+          title: '',
+          running: false,
+          blank: true,
+          cwd: opts.meta?.cwd,
+          origin: opts.meta?.origin,
+          updatedAt: Date.now()
+        });
+        const agent = { id };
+        const agentCtx = {
+          get: (name) => {
+            if (name === 'systemPrompt') {
+              return {
+                section: (sec) => {
+                  registeredPromptSections.set(id, sec);
+                  return () => registeredPromptSections.delete(id);
+                }
+              };
+            }
+            if (name === 'tools') {
+              return {
+                restrict: (filter) => {
+                  registeredToolRestrictions.set(id, filter);
+                  return () => registeredToolRestrictions.delete(id);
+                },
+                guard: (fn) => {
+                  registeredToolGuards.set(id, fn);
+                  return () => registeredToolGuards.delete(id);
+                }
+              };
+            }
+            return services[name];
+          },
+          effect: (fn) => {
+            const dispose = fn();
+            return () => {
+              if (typeof dispose === 'function') dispose();
+            };
+          }
+        };
+        if (typeof opts.setup === 'function') {
+          opts.setup(agentCtx, agent);
+        }
+        return {
+          agent,
+          dispose: async () => {
+            liveSessions.delete(id);
+          }
+        };
+      }
+    },
+    webServer: {
+      register: (route) => {
+        prefixHandler = route.handler;
+        return () => {
+          prefixHandler = null;
+        };
+      }
+    },
+    tools: {
+      register: (toolDef) => {
+        if (toolDef?.name === 'pixel_pm_studio') registeredStudioTool = toolDef;
+        return () => undefined;
+      }
+    }
+  };
+
+  // Load real compiled Host plugin isolated to tmpDshHome
+  const prevDshHome = process.env['DSH_HOME'];
+  process.env['DSH_HOME'] = tmpDshHome;
+  const hostMod = await import(`file:///${path.join(ROOT, 'dist', 'host', 'index.js').replace(/\\/g, '/')}`);
+  hostMod.apply(hostCtx);
+  if (prevDshHome === undefined) delete process.env['DSH_HOME'];
+  else process.env['DSH_HOME'] = prevDshHome;
+
+  // Wait for warmup and inject a STALE dead pmSessionId on ws-a to reproduce exact screenshot bug!
+  await new Promise((r) => setTimeout(r, 80));
+  const pmProjectsRoot = path.join(tmpDshHome, 'plugins', 'pixel-pm', 'projects');
+  const firstDir = fs.readdirSync(pmProjectsRoot).find((d) => d.startsWith('DSHPixelManagerPanel--'));
+  assert(firstDir, 'DSHPixelManagerPanel archive directory should exist after warmup');
+  const metaPath = path.join(pmProjectsRoot, firstDir, 'meta.json');
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  meta.pmSessionId = 'stale-dead-session-9cd60cee';
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+
+  // Serve both Host plugin routes + our E2E client harness page
+  const clientJs = fs.readFileSync(path.join(ROOT, 'dist', 'client', 'client.js'), 'utf8');
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname.startsWith('/api/pixel-office-pm')) {
+      void prefixHandler(req, res);
+      return;
+    }
+    if (url.pathname === '/api/mock/sessions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          workspaces: workspaces.map((w) => ({
+            workspaceId: w.id,
+            path: envPaths[w.defaultEnvironmentId],
+            title: w.title,
+            sessionIds: w.sessionIds
+          })),
+          sessions: [...liveSessions.values()]
+        })
+      );
+      return;
+    }
+    if (url.pathname === '/client.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(clientJs);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(buildHarnessHtml());
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    registeredPromptSections,
+    registeredToolRestrictions,
+    registeredToolGuards,
+    registeredAgentOptions,
+    getStudioTool: () => registeredStudioTool,
+    liveSessions,
+    close: () => {
+      server.close();
+      fs.rmSync(tmpDshHome, { recursive: true, force: true });
+    }
+  };
+}
+
+function buildHarnessHtml() {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root {
+    --dsw-alias-bg-base: #171717;
+    --dsw-alias-bg-layer-1: #212121;
+    --dsw-alias-bg-layer-2: #2b2b2b;
+    --dsw-alias-label-primary: #ececec;
+    --dsw-alias-label-secondary: #9a9a9a;
+    --dsw-alias-border-l1: rgba(255,255,255,0.1);
+    --dsw-alias-border-l2: rgba(255,255,255,0.18);
+    --dsw-alias-brand-primary: #ffffff;
+    --dsw-alias-state-business-primary: #4e8ef7;
+    --dsw-alias-state-success-primary: #34d399;
+    --dsw-alias-state-warn-primary: #facc15;
+    --dsw-alias-state-error-primary: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; background: #171717; color: #ececec; font-family: "Segoe UI", sans-serif; }
+  #app { display: flex; }
+  #sidebar { width: 220px; padding: 12px; border-right: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 10px; }
+  #main { flex: 1; min-width: 0; min-height: 0; display: flex; }
+  .mock-native-conv { flex: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 16px; }
+  .mock-native-composer { border: 1px solid rgba(255,255,255,0.16); border-radius: 12px; padding: 10px 12px; background: #212121; }
+  .mock-native-composer textarea { width: 100%; border: none; outline: none; background: transparent; color: #ececec; resize: none; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="sidebar"></div>
+  <div id="main"></div>
+</div>
+<script>
+// Minimal faithful React 19 hook runtime for real DOM rendering of dist/client/client.js
+const MiniReact = (() => {
+  const Fragment = Symbol('Fragment');
+  let roots = [];
+  let currentComp = null;
+  let hookIdx = 0;
+  const compStates = new Map();
+  let renderQueued = false;
+
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    queueMicrotask(() => {
+      renderQueued = false;
+      for (const r of roots) r.render();
+    });
+  }
+
+  function createElement(type, props, ...children) {
+    const flat = [];
+    const push = (c) => {
+      if (Array.isArray(c)) { for (const x of c) push(x); }
+      else if (c !== null && c !== undefined && c !== false && c !== true) flat.push(c);
+    };
+    push(children);
+    return { type, props: { ...(props || {}), children: flat } };
+  }
+
+  function ensureState(key) {
+    if (!compStates.has(key)) compStates.set(key, { hooks: [], effects: [] });
+    return compStates.get(key);
+  }
+
+  function useState(init) {
+    const st = currentComp;
+    const idx = hookIdx++;
+    if (idx >= st.hooks.length) {
+      st.hooks.push(typeof init === 'function' ? init() : init);
+    }
+    const set = (next) => {
+      const prev = st.hooks[idx];
+      const val = typeof next === 'function' ? next(prev) : next;
+      if (!Object.is(prev, val)) {
+        st.hooks[idx] = val;
+        scheduleRender();
+      }
+    };
+    return [st.hooks[idx], set];
+  }
+
+  function useRef(init) {
+    const st = currentComp;
+    const idx = hookIdx++;
+    if (idx >= st.hooks.length) st.hooks.push({ current: init });
+    return st.hooks[idx];
+  }
+
+  function depsChanged(prev, next) {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  }
+
+  function useMemo(factory, deps) {
+    const st = currentComp;
+    const idx = hookIdx++;
+    if (idx >= st.hooks.length || depsChanged(st.hooks[idx].deps, deps)) {
+      st.hooks[idx] = { value: factory(), deps };
+    }
+    return st.hooks[idx].value;
+  }
+
+  function useCallback(fn, deps) {
+    return useMemo(() => fn, deps);
+  }
+
+  function useEffect(fn, deps) {
+    const st = currentComp;
+    const idx = hookIdx++;
+    const prev = st.hooks[idx];
+    if (!prev || depsChanged(prev.deps, deps)) {
+      st.hooks[idx] = { deps, cleanup: prev ? prev.cleanup : null, pending: fn };
+      st.effects.push(idx);
+    }
+  }
+
+  function renderNode(vnode, pathKey, activeKeys) {
+    if (vnode === null || vnode === undefined || typeof vnode === 'boolean') return document.createTextNode('');
+    if (typeof vnode === 'string' || typeof vnode === 'number') return document.createTextNode(String(vnode));
+    if (Array.isArray(vnode)) {
+      const frag = document.createDocumentFragment();
+      vnode.forEach((c, i) => frag.appendChild(renderNode(c, pathKey + '/' + i, activeKeys)));
+      return frag;
+    }
+    if (vnode.type === Fragment) {
+      const frag = document.createDocumentFragment();
+      (vnode.props.children || []).forEach((c, i) => frag.appendChild(renderNode(c, pathKey + '/f' + i, activeKeys)));
+      return frag;
+    }
+    if (typeof vnode.type === 'function') {
+      const key = pathKey + ':' + (vnode.type.name || 'fn') + ':' + (vnode.props.key ?? '');
+      activeKeys.add(key);
+      const st = ensureState(key);
+      const prevComp = currentComp;
+      const prevIdx = hookIdx;
+      currentComp = st;
+      hookIdx = 0;
+      const out = vnode.type(vnode.props);
+      currentComp = prevComp;
+      hookIdx = prevIdx;
+      return renderNode(out, key, activeKeys);
+    }
+    const isSvg = vnode.type === 'svg' || vnode.type === 'path' || vnode.type === 'rect' || vnode.type === 'circle' || vnode.type === 'line' || vnode.type === 'polyline';
+    const el = isSvg ? document.createElementNS('http://www.w3.org/2000/svg', vnode.type) : document.createElement(vnode.type);
+    const props = vnode.props || {};
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'children' || k === 'key' || v === undefined || v === null) continue;
+      if (k === 'ref') {
+        if (typeof v === 'function') v(el);
+        else v.current = el;
+      } else if (k === 'className') {
+        el.setAttribute('class', String(v));
+      } else if (k === 'style' && typeof v === 'object') {
+        Object.assign(el.style, v);
+      } else if (k.startsWith('on') && typeof v === 'function') {
+        el.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (k === 'value' && ('value' in el)) {
+        el.value = String(v);
+      } else if (k === 'disabled' && ('disabled' in el)) {
+        el.disabled = Boolean(v);
+      } else {
+        el.setAttribute(k, String(v));
+      }
+    }
+    for (let i = 0; i < (props.children || []).length; i++) {
+      el.appendChild(renderNode(props.children[i], pathKey + '/' + i, activeKeys));
+    }
+    return el;
+  }
+
+  function mount(container, renderFn) {
+    const entry = {
+      render() {
+        const activeKeys = new Set();
+        const dom = renderNode(renderFn(), 'root:' + container.id, activeKeys);
+        container.innerHTML = '';
+        container.appendChild(dom);
+        for (const [k, st] of [...compStates.entries()]) {
+          if (k.startsWith('root:' + container.id) && !activeKeys.has(k)) {
+            for (const h of st.hooks) { if (h && typeof h.cleanup === 'function') h.cleanup(); }
+            compStates.delete(k);
+          }
+        }
+        for (const k of activeKeys) {
+          const st = compStates.get(k);
+          if (!st || st.effects.length === 0) continue;
+          const pending = st.effects.splice(0);
+          for (const idx of pending) {
+            const h = st.hooks[idx];
+            if (typeof h.cleanup === 'function') h.cleanup();
+            h.cleanup = h.pending() || null;
+            h.pending = null;
+          }
+        }
+      }
+    };
+    roots.push(entry);
+    entry.render();
+    return entry;
+  }
+
+  return { createElement, Fragment, useState, useEffect, useRef, useMemo, useCallback, mount, scheduleRender };
+})();
+
+window.E2E_METRICS = { errors: [], openedNativeSessions: [], retainCalls: [], conversationCalls: [] };
+window.addEventListener('error', (e) => window.E2E_METRICS.errors.push(e.message));
+window.addEventListener('unhandledrejection', (e) => window.E2E_METRICS.errors.push(String(e.reason)));
+
+async function boot() {
+  const initialData = await (await fetch('/api/mock/sessions')).json();
+  let wsItems = initialData.workspaces;
+  let sessionRows = initialData.sessions;
+
+  const toById = () => {
+    const byId = {};
+    for (const s of sessionRows) {
+      byId[s.id] = {
+        id: s.id,
+        title: s.title,
+        displayTitle: s.title || s.id,
+        cwd: s.cwd,
+        origin: s.origin,
+        running: Boolean(s.running),
+        blank: Boolean(s.blank),
+        updatedAt: s.updatedAt || Date.now()
+      };
+    }
+    return byId;
+  };
+
+  let activePanelId = 'pixel-studio';
+  const slotsMap = new Map();
+  const childDecls = new Map();
+
+  const ctx = {
+    slots: {
+      inject: (_key, fn) => fn(),
+      register: (opts, comp) => {
+        slotsMap.set(opts.name + (opts.key ? ':' + opts.key : ''), { opts, comp });
+        if (opts.children) {
+          for (const [k, v] of Object.entries(opts.children)) childDecls.set(k, v);
+        }
+        return () => slotsMap.delete(opts.name + (opts.key ? ':' + opts.key : ''));
+      }
+    },
+    effect: (fn) => { const c = fn(); return () => { if (typeof c === 'function') c(); }; },
+    get: (name) => {
+      if (name === 'layout') {
+        return {
+          selectPanel: (id) => { activePanelId = id; MiniReact.scheduleRender(); }
+        };
+      }
+      if (name === 'uiWorkspace') {
+        return {
+          openSession: (sid) => { window.E2E_METRICS.openedNativeSessions.push(sid); }
+        };
+      }
+      if (name === 'sessions') {
+        return {
+          list: { getSnapshot: () => ({ ids: sessionRows.map((s) => s.id), byId: toById(), phase: 'ready' }) },
+          refresh: async () => {
+            const latest = await (await fetch('/api/mock/sessions')).json();
+            wsItems = latest.workspaces;
+            sessionRows = latest.sessions;
+            MiniReact.scheduleRender();
+          },
+          retain: (id, opts) => {
+            window.E2E_METRICS.retainCalls.push({ id, facets: opts?.facets ?? null });
+            if (!opts?.facets || Array.isArray(opts.facets) || opts.facets.conversation !== true) {
+              throw new Error('sessions.retain MUST pass facets: { conversation: true } (record, not array!) or UiConversation stays empty!');
+            }
+            const found = sessionRows.find((s) => s.id === id);
+            if (!found) {
+              throw new Error('sessions.retain: unknown session ' + id);
+            }
+            return { sessionId: id, ready: Promise.resolve(), release: () => undefined };
+          }
+        };
+      }
+      return undefined;
+    }
+  };
+
+  // Load real compiled dist/client/client.js via exact DSH window.__ModuleLoader__.load contract!
+  let loadedPlugin = null;
+  window.__ModuleLoader__ = {
+    load(desc) {
+      loadedPlugin = desc.factory((id) => {
+        if (id === 'react') return MiniReact;
+        throw new Error('Unexpected hostRequire: ' + id);
+      });
+    }
+  };
+  const code = await (await fetch('/client.js')).text();
+  new Function(code)();
+  if (!loadedPlugin || typeof loadedPlugin.apply !== 'function') {
+    throw new Error('Client plugin did not register via __ModuleLoader__.load');
+  }
+  loadedPlugin.apply(ctx);
+
+  const sidebarEntry = slotsMap.get('sidebar.session.action')?.comp;
+  const mainEntry = slotsMap.get('main:pixel-studio')?.comp;
+  const convEntry = slotsMap.get('pixel.studio.conversation')?.comp;
+
+  if (!sidebarEntry || !mainEntry || !convEntry) {
+    throw new Error('Missing expected DSH slot registrations');
+  }
+  if (childDecls.get('pixel.studio.conversation')?.scope !== 'session') {
+    throw new Error('pixel.studio.conversation must declare scope: session');
+  }
+
+  let currentSessionRef = null;
+  function SessionProvider(p) {
+    currentSessionRef = p.session;
+    return MiniReact.createElement(MiniReact.Fragment, null, p.children);
+  }
+
+  // Exact replica of DSH ConversationContent.tsx:154 workspace/inert logic!
+  function renderFactorySlot(factoryName, input) {
+    window.E2E_METRICS.conversationCalls.push({ factoryName, ...input, sessionId: currentSessionRef?.sessionId });
+    const sid = currentSessionRef?.sessionId;
+    const inWorkspace = wsItems.some((w) => w.sessionIds.includes(sid));
+    const chipTitle = inWorkspace ? 'bound' : undefined;
+    const inert = sid === undefined || (input.hero && chipTitle === undefined);
+    return MiniReact.createElement(
+      'div',
+      { className: 'mock-native-conv', 'data-e2e-native-conv': sid, 'data-e2e-inert': String(inert), 'data-e2e-hero': String(Boolean(input.hero)) },
+      input.hero
+        ? MiniReact.createElement('div', { 'data-e2e-hero-picker': 'true' }, '选择工作区')
+        : MiniReact.createElement('div', { style: { fontSize: '12px', opacity: 0.65 } }, 'DSH 原生对话流已连接 · ' + sid),
+      MiniReact.createElement(
+        'div',
+        { className: 'mock-native-composer' },
+        MiniReact.createElement('textarea', {
+          'data-e2e-composer': 'true',
+          disabled: inert,
+          placeholder: inert ? '选择一个工作区开始' : '输入消息给项目经理...'
+        })
+      )
+    );
+  }
+
+  function renderSlot(slotName, ownerProps) {
+    if (slotName === 'pixel.studio.conversation') {
+      const sid = currentSessionRef?.sessionId;
+      const sObj = sessionRows.find((s) => s.id === sid);
+      return MiniReact.createElement(convEntry, {
+        sessionId: sid,
+        headline: ownerProps?.headline,
+        useSession: (sel) => sel({ blank: Boolean(sObj?.blank), awaitingFirstTurn: Boolean(sObj?.blank), running: Boolean(sObj?.running), promptAttempted: false, openState: 'open' }),
+        useConversation: (sel) => sel({ activeTargets: new Set() }),
+        useSessions: (sel) => sel({ ids: sessionRows.map((s) => s.id), byId: toById(), phase: 'ready' }),
+        renderFactorySlot
+      });
+    }
+    return null;
+  }
+
+  const usePanelInfo = (sel) => sel({ activePanelId });
+  const useWorkspaces = (sel) => sel({ items: wsItems, archivedSessionIds: [], phase: 'ready' });
+  const useSessions = (sel) => sel({ ids: sessionRows.map((s) => s.id), byId: toById(), phase: 'ready' });
+  const useSessionStatus = (sel) => {
+    const m = new Map();
+    for (const s of sessionRows) {
+      m.set(s.id, { running: Boolean(s.running), pendingInteraction: undefined, completionUnread: false, completionFailed: false });
+    }
+    return sel(m);
+  };
+
+  MiniReact.mount(document.getElementById('sidebar'), () =>
+    MiniReact.createElement(sidebarEntry, { wide: true, usePanelInfo })
+  );
+  MiniReact.mount(document.getElementById('main'), () =>
+    MiniReact.createElement(mainEntry, { SessionProvider, renderSlot, useWorkspaces, useSessions, useSessionStatus })
+  );
+  window.E2E_BOOTED = true;
+}
+
+void boot();
+</script>
+</body>
+</html>`;
+}
+
+async function runCdpTest(baseUrl) {
+  const browserPath = findBrowser();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-pm-chrome-'));
+  const chrome = spawn(
+    browserPath,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      '--window-size=1440,900',
+      'about:blank'
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let wsUrl = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for Chrome DevTools WS URL')), 15_000);
+    const onData = (chunk) => {
+      const m = String(chunk).match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) {
+        wsUrl = m[1];
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    chrome.stderr.on('data', onData);
+    chrome.stdout.on('data', onData);
+    chrome.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Chrome exited early (${code})`));
+    });
+  });
+
+  // Get first page target
+  const httpBase = wsUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/browser\/.*$/, '');
+  const targets = await (await fetch(`${httpBase}/json/list`)).json();
+  const pageTarget = targets.find((t) => t.type === 'page') ?? targets[0];
+  assert(pageTarget?.webSocketDebuggerUrl, 'No CDP page target found');
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+
+  let seq = 1;
+  const pending = new Map();
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = seq++;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  const evalJs = async (expression) => {
+    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) {
+      throw new Error(`Page eval error: ${JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value;
+  };
+
+  try {
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    const navStart = Date.now();
+    await send('Page.navigate', { url: baseUrl });
+
+    // Wait for boot + stale PM session auto-recovery + native conversation mount
+    let state = null;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      state = await evalJs(`(() => {
+        const composer = document.querySelector('[data-e2e-composer="true"]');
+        const conv = document.querySelector('[data-e2e-native-conv]');
+        const fallback = document.querySelector('.pm-studio-native-fallback');
+        const canvas = document.querySelector('canvas.pm-studio-canvas');
+        let nonZeroPixels = 0;
+        if (canvas && canvas.width > 0 && canvas.height > 0) {
+          try {
+            const c2d = canvas.getContext('2d');
+            const data = c2d.getImageData(0, 0, Math.min(canvas.width, 400), Math.min(canvas.height, 240)).data;
+            for (let p = 0; p < data.length; p += 16) {
+              if (data[p + 3] > 0 && (data[p] > 10 || data[p + 1] > 10 || data[p + 2] > 10)) nonZeroPixels++;
+            }
+          } catch {}
+        }
+        const bodyText = document.body.innerText || '';
+        const drawerRows = [...document.querySelectorAll('.pm-studio-drawer-row')].map(el => el.innerText.trim());
+        const wbButtons = [...document.querySelectorAll('.pm-studio-wb-top button')].map(el => el.innerText.trim());
+        return {
+          booted: Boolean(window.E2E_BOOTED),
+          hasCanvas: Boolean(canvas),
+          canvasW: canvas ? canvas.width : 0,
+          nonZeroPixels,
+          hasComposer: Boolean(composer),
+          composerDisabled: composer ? Boolean(composer.disabled) : null,
+          composerPlaceholder: composer ? composer.getAttribute('placeholder') : null,
+          convSessionId: conv ? conv.getAttribute('data-e2e-native-conv') : null,
+          convInert: conv ? conv.getAttribute('data-e2e-inert') : null,
+          convHero: conv ? conv.getAttribute('data-e2e-hero') : null,
+          fallbackText: fallback ? fallback.innerText : null,
+          hasWorkspacePicker: bodyText.includes('选择工作区'),
+          hasNoWorkspaceMsg: bodyText.includes('暂无已注册工作区'),
+          hasFakeSessionTitle: bodyText.includes('工位 session-'),
+          wbButtons,
+          drawerRows,
+          errors: window.E2E_METRICS?.errors ?? []
+        };
+      })()`);
+      if (state?.hasComposer && state?.hasCanvas && state?.nonZeroPixels > 500) break;
+    }
+    const loadMs = Date.now() - navStart;
+
+    console.log('[E2E] Render state:', JSON.stringify({ ...state, loadMs }, null, 2));
+
+    assert(state.booted, 'Harness failed to boot');
+    assert(state.errors.length === 0, `Uncaught page errors: ${state.errors.join('; ')}`);
+    assert(state.hasCanvas && state.canvasW > 400 && state.nonZeroPixels > 500, `Pixel studio canvas did not paint (canvasW=${state.canvasW}, nonZeroPixels=${state.nonZeroPixels})`);
+    assert(!state.hasNoWorkspaceMsg, 'False "暂无已注册工作区" shown');
+    assert(!state.fallbackText, `Native session failed with fallback: ${state.fallbackText}`);
+    assert(state.hasComposer, 'Native DSH composer did not mount');
+    assert(state.composerDisabled === false, 'Native DSH composer is DISABLED (inert)!');
+    assert(state.convHero === 'false', 'Embedded conversation entered hero mode!');
+    assert(!state.hasWorkspacePicker, 'Stray "选择工作区" workspace picker appeared!');
+    assert(!state.wbButtons.includes('简单问答'), 'Stray "简单问答" button appeared in PM header!');
+    assert(!state.hasFakeSessionTitle, 'Fake "工位 session-" title appeared!');
+    assert(state.convSessionId && state.convSessionId !== 'stale-dead-session-9cd60cee', 'Stale PM session was NOT auto-recovered!');
+
+    // Expand bottom TaskDrawer and assert only the 1 real running task appears (zero phantom Downloads tasks)
+    await evalJs(`(() => {
+      const handle = document.querySelector('.pm-studio-drawer-head');
+      if (handle) handle.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 120));
+
+    const drawerRows = await evalJs(`[...document.querySelectorAll('.pm-studio-drawer-body > div')].map(el => el.innerText.trim())`);
+    console.log('[E2E] Expanded drawer rows:', JSON.stringify(drawerRows));
+    assert(drawerRows.length === 1 && drawerRows[0].includes('修复侧栏闪烁'), `Expected exactly 1 real running task, got: ${JSON.stringify(drawerRows)}`);
+    assert(!drawerRows.some((r) => r.includes('Downloads') || r.includes('工位 session-')), 'Phantom Downloads or fake session title leaked into TaskDrawer!');
+
+    // Switch to 项目状态 tab and verify 4 collapsible sections + zero Emoji
+    await evalJs(`(() => {
+      const tabs = [...document.querySelectorAll('.pm-studio-tab')];
+      const statusTab = tabs.find(t => t.innerText.trim() === '项目状态');
+      if (statusTab) statusTab.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 120));
+
+    const statusState = await evalJs(`(() => {
+      const text = document.body.innerText || '';
+      const hasEmoji = /[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/u.test(text);
+      return {
+        hasProgress: text.includes('当前进展'),
+        hasInbox: text.includes('待定口径'),
+        hasFiles: text.includes('记忆与规范'),
+        hasPrefs: text.includes('PM 协作偏好'),
+        hasEmoji
+      };
+    })()`);
+    assert(statusState.hasProgress && statusState.hasInbox && statusState.hasFiles && statusState.hasPrefs, `Missing 项目状态 sections: ${JSON.stringify(statusState)}`);
+    assert(!statusState.hasEmoji, 'Emoji detected in rendered DOM!');
+
+    // Expand 记忆与规范 and capture 项目状态 tab screenshot for visual QA
+    await evalJs(`(() => {
+      const heads = [...document.querySelectorAll('.pm-studio-sec-head')];
+      const filesHead = heads.find(el => el.innerText.includes('记忆与规范'));
+      if (filesHead) filesHead.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const segCount = await evalJs(`document.querySelectorAll('.pm-studio-pb-seg-btn').length`);
+    assert(segCount >= 10, `Expected v0.7 segmented pref buttons in 项目状态, got ${segCount}`);
+
+    // Verify wood floor fills full canvas scroll viewport height AND vertical splitter resizes left/right!
+    const layoutMetrics = await evalJs(`(() => {
+      const scroller = document.querySelector('.pm-studio-canvas-scroll');
+      const canvas = document.querySelector('canvas.pm-studio-canvas');
+      const rightWrap = document.querySelector('.pm-studio-right-wrap');
+      const split = document.querySelector('.pm-studio-vsplit');
+      return {
+        scrollerH: scroller ? scroller.clientHeight : 0,
+        canvasCssH: canvas ? canvas.getBoundingClientRect().height : 0,
+        rightWBefore: rightWrap ? rightWrap.getBoundingClientRect().width : 0,
+        splitRect: split ? { x: split.getBoundingClientRect().left + 3, y: split.getBoundingClientRect().top + 100 } : null
+      };
+    })()`);
+    console.log('[E2E] Floor & splitter metrics:', JSON.stringify(layoutMetrics));
+    assert(
+      layoutMetrics.canvasCssH >= layoutMetrics.scrollerH - 2,
+      `Wood floor did not fill full height: canvasCssH=${layoutMetrics.canvasCssH} < scrollerH=${layoutMetrics.scrollerH}`
+    );
+    assert(layoutMetrics.splitRect, 'Horizontal resize splitter (.pm-studio-vsplit) missing!');
+
+    // Drag splitter 120px to the left (widening right workbench by 120px)
+    const sx = layoutMetrics.splitRect.x;
+    const sy = layoutMetrics.splitRect.y;
+    await evalJs(`(() => {
+      const split = document.querySelector('.pm-studio-vsplit');
+      split.dispatchEvent(new MouseEvent('mousedown', { clientX: ${sx}, clientY: ${sy}, bubbles: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: ${sx - 120}, clientY: ${sy}, bubbles: true }));
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: ${sx - 120}, clientY: ${sy}, bubbles: true }));
+    })()`);
+    await new Promise((r) => setTimeout(r, 120));
+    const rightWAfter = await evalJs(`document.querySelector('.pm-studio-right-wrap')?.getBoundingClientRect().width ?? 0`);
+    console.log('[E2E] Right width after 120px drag:', rightWAfter);
+    assert(
+      Math.abs(rightWAfter - (layoutMetrics.rightWBefore + 120)) <= 4,
+      `Horizontal splitter did not resize workbench: before=${layoutMetrics.rightWBefore}, after=${rightWAfter}`
+    );
+
+    // Zero-oscillation stress test across tricky non-divisible widths (e.g. 699, 701, 703)
+    const oscSamples = await evalJs(`(async () => {
+      const scroller = document.querySelector('.pm-studio-canvas-scroll');
+      const canvas = document.querySelector('canvas.pm-studio-canvas');
+      const widths = new Set();
+      for (let i = 0; i < 12; i++) {
+        await new Promise(r => requestAnimationFrame(r));
+        widths.add(scroller.clientWidth + 'x' + canvas.width);
+      }
+      return [...widths];
+    })()`);
+    console.log('[E2E] Canvas width stability samples (12 RAF frames):', JSON.stringify(oscSamples));
+    assert(oscSamples.length === 1, `Canvas oscillated across RAF frames: ${JSON.stringify(oscSamples)}`);
+
+    // Regression guard: verify ZERO canvas/scrollbar oscillation across tricky viewport sizes, DPRs, and zoom scales
+    const jitterCases = [
+      { width: 1453, height: 651, dpr: 1.5, scaleLabel: '中' },
+      { width: 1421, height: 645, dpr: 1.5, scaleLabel: '中' },
+      { width: 1417, height: 644, dpr: 1.25, scaleLabel: '中' },
+      { width: 1453, height: 651, dpr: 1.5, scaleLabel: '小' },
+      { width: 1453, height: 651, dpr: 1.5, scaleLabel: '大' },
+      { width: 1020, height: 540, dpr: 1.5, scaleLabel: '大' }
+    ];
+    for (const tc of jitterCases) {
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: tc.width,
+        height: tc.height,
+        deviceScaleFactor: tc.dpr,
+        mobile: false
+      });
+      await evalJs(`(() => {
+        const btns = [...document.querySelectorAll('.pm-studio-seg-btn')];
+        const target = btns.find((b) => b.innerText.trim() === ${JSON.stringify(tc.scaleLabel)});
+        if (target) target.click();
+      })()`);
+      const samples = await evalJs(`new Promise((resolve) => {
+        const out = [];
+        let warmup = 4;
+        const step = () => {
+          if (warmup > 0) {
+            warmup -= 1;
+            requestAnimationFrame(step);
+            return;
+          }
+          const sc = document.querySelector('.pm-studio-canvas-scroll');
+          const cv = document.querySelector('canvas.pm-studio-canvas');
+          out.push({
+            cw: sc ? sc.clientWidth : 0,
+            ch: sc ? sc.clientHeight : 0,
+            sw: sc ? sc.scrollWidth : 0,
+            sh: sc ? sc.scrollHeight : 0,
+            bw: cv ? cv.width : 0,
+            bh: cv ? cv.height : 0
+          });
+          if (out.length >= 16) resolve(out);
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      })`);
+      const first = JSON.stringify(samples[0]);
+      const unstable = samples.some((s) => JSON.stringify(s) !== first);
+      assert(
+        !unstable,
+        `Canvas/scrollbar jitter detected at ${tc.width}x${tc.height}@${tc.dpr}x (${tc.scaleLabel}): ${JSON.stringify(samples.slice(0, 6))}`
+      );
+    }
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await evalJs(`(() => {
+      const btns = [...document.querySelectorAll('.pm-studio-seg-btn')];
+      const target = btns.find((b) => b.innerText.trim() === '中');
+      if (target) target.click();
+    })()`);
+    console.log(`[E2E] Anti-jitter guard passed across ${jitterCases.length} viewport/DPR/scale combinations.`);
+
+    const statusShotPath = process.env['E2E_STATUS_SCREENSHOT_PATH'];
+    if (statusShotPath) {
+      const statusShot = await send('Page.captureScreenshot', { format: 'png' });
+      if (statusShot?.data) {
+        fs.mkdirSync(path.dirname(statusShotPath), { recursive: true });
+        fs.writeFileSync(statusShotPath, Buffer.from(statusShot.data, 'base64'));
+        console.log(`[E2E] Saved status tab screenshot: ${statusShotPath}`);
+      }
+    }
+
+    // Switch back to 对话 tab and capture screenshot for visual verification
+    await evalJs(`(() => {
+      const tabs = [...document.querySelectorAll('.pm-studio-tab')];
+      const chatTab = tabs.find(t => t.innerText.trim() === '对话');
+      if (chatTab) chatTab.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    const outPath = process.env['E2E_SCREENSHOT_PATH'];
+    if (outPath && shot?.data) {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, Buffer.from(shot.data, 'base64'));
+      console.log(`[E2E] Saved screenshot: ${outPath}`);
+    }
+
+    return { loadMs, convSessionId: state.convSessionId };
+  } finally {
+    ws.close();
+    chrome.kill();
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      // Windows Chrome lock cleanup best-effort
+    }
+  }
+}
+
+const host = await startMockDshHost();
+try {
+  // 1. Measure real Host snapshot API latency (warmed cache)
+  const t0 = performance.now();
+  const snapRes = await fetch(`${host.baseUrl}/api/pixel-office-pm/snapshot`);
+  const snapJson = await snapRes.json();
+  const snapMs = Math.round((performance.now() - t0) * 10) / 10;
+  console.log(`[E2E] Host /snapshot latency: ${snapMs}ms (${snapJson.leaders.length} leaders, ${snapJson.tasks.length} host tasks)`);
+  assert(snapMs < 150, `Snapshot too slow: ${snapMs}ms`);
+
+  // 2. Run real headless Chrome CDP E2E test
+  const result = await runCdpTest(host.baseUrl);
+
+  // 3. Verify Host attached exclusive PM system prompt (complete: true) AND restricted tools to ONLY pixel_pm_studio
+  const sec = host.registeredPromptSections.get(result.convSessionId);
+  assert(sec && sec.name === 'pixel-pm-leader' && sec.complete === true, 'PM systemPrompt.section must be registered with complete: true!');
+  const promptText = typeof sec.text === 'function' ? sec.text() : sec.text;
+  assert(promptText.includes('project.md') && promptText.includes('pixel_pm_studio'), 'Injected PM prompt missing project.md / tool guidance');
+  const restriction = host.registeredToolRestrictions.get(result.convSessionId);
+  assert(
+    restriction && Array.isArray(restriction.allow) && restriction.allow.length === 1 && restriction.allow[0] === 'pixel_pm_studio',
+    `PM agent tools must be restricted strictly to ['pixel_pm_studio'], got: ${JSON.stringify(restriction)}`
+  );
+  const agentOpts = host.registeredAgentOptions.get(result.convSessionId);
+  assert(
+    agentOpts &&
+      agentOpts.provider === 'deepseek-official' &&
+      agentOpts.model === 'deepseek-flash' &&
+      agentOpts.reasoningEffort === undefined,
+    `PM agent must pick fast direct LLM with native default reasoningEffort (not forced off), got: ${JSON.stringify(agentOpts)}`
+  );
+  const guardFn = host.registeredToolGuards.get(result.convSessionId);
+  assert(typeof guardFn === 'function', 'PM agent must register a monotonic tools.guard');
+  assert(
+    typeof guardFn({ name: 'cua_run_code' }) === 'string' && guardFn({ name: 'pixel_pm_studio' }) === undefined,
+    'PM tools.guard must deny cua_run_code and allow pixel_pm_studio'
+  );
+  const studioTool = host.getStudioTool();
+  assert(studioTool, 'pixel_pm_studio tool must be registered on Host');
+  const scopedSnap = await studioTool.execute({ action: 'snapshot', pmId: snapJson.leaders[0].id });
+  const scopedStr = JSON.stringify(scopedSnap);
+  assert(
+    scopedSnap.scope === 'workspace' &&
+      scopedSnap.workspaceName === 'DSHPixelManagerPanel' &&
+      !scopedStr.includes('Downloads') &&
+      !scopedStr.includes('DSHProductManager'),
+    `Scoped PM snapshot leaked other workspaces: ${scopedStr.slice(0, 300)}`
+  );
+  const globalSnap = await studioTool.execute({ action: 'snapshot', scope: 'all' });
+  assert(Array.isArray(globalSnap.leaders) && globalSnap.leaders.length === 3, 'Global snapshot (scope: "all") must still return all workspaces');
+  const dispatchResult = await studioTool.execute({
+    action: 'dispatch_desk',
+    pmId: snapJson.leaders[0].id,
+    title: '缩短工作区短名',
+    text: '把底部抽屉当前工作区短名显示缩短'
+  });
+  assert(
+    dispatchResult && dispatchResult.ok === true && dispatchResult.async === true && dispatchResult.sessionId,
+    `dispatch_desk failed: ${JSON.stringify(dispatchResult)}`
+  );
+  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + dispatch_desk assertions passed! (total ${result.loadMs}ms)`);
+} finally {
+  host.close();
+}
+process.exit(0);

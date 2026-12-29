@@ -1,0 +1,1216 @@
+import type {
+  OfficeTask,
+  PendingNoteTarget,
+  PmLeader,
+  PmPreferences,
+  UnboundArchiveSummary
+} from '../../contracts/office-panel.schema.js';
+import { renderIcon } from '../icons.js';
+import type {
+  ActiveTarget,
+  ClientContext,
+  ReactElementLike,
+  ReactRuntime,
+  RenderSlotFn,
+  SessionProviderComponent
+} from '../types.js';
+import { createNativeSessionPane } from './NativeConversationHost.js';
+
+export interface PmWorkbenchProps {
+  readonly leader: PmLeader | null;
+  readonly tasks: readonly OfficeTask[];
+  readonly activeTarget: ActiveTarget | null;
+  readonly globalPreferences: PmPreferences;
+  readonly unboundArchives: readonly UnboundArchiveSummary[];
+  readonly busy: boolean;
+  readonly statusMessage: string | null;
+  readonly SessionProvider?: SessionProviderComponent;
+  readonly renderSlot?: RenderSlotFn;
+  readonly onSelectTarget: (target: ActiveTarget) => void;
+  readonly onOpenNativeSession: (sessionId: string) => void;
+  readonly onRecoverPmSession: (pmId: string) => void;
+  readonly onRecoverQaSession: (pmId: string) => void;
+  readonly onCloseQuickQa: (pmId: string) => void;
+  readonly onPromoteQuickQa: (pmId: string) => void;
+  readonly onSaveManagedFile: (pmId: string, fileName: 'project.md' | 'memory.md', content: string) => void;
+  readonly onClearMemory: (pmId: string) => void;
+  readonly onAddPendingNote: (pmId: string, text: string, target: PendingNoteTarget) => void;
+  readonly onChangePendingTarget: (pmId: string, noteId: string, target: PendingNoteTarget) => void;
+  readonly onCommitPendingNote: (pmId: string, noteId: string, target: PendingNoteTarget) => void;
+  readonly onDismissPendingNote: (pmId: string, noteId: string) => void;
+  readonly onAddRepoSource: (pmId: string, relPath: string) => void;
+  readonly onRemoveRepoSource: (pmId: string, relPath: string) => void;
+  readonly onSetPref: <K extends keyof PmPreferences>(pmId: string, key: K, value: PmPreferences[K]) => void;
+  readonly onResetPrefs: (pmId: string) => void;
+  readonly onRebindArchive: (pmId: string, archiveId: string) => void;
+  readonly onMergeBranch: (pmId: string, branch: string) => void;
+  readonly onKeepBranch: (pmId: string, branch: string) => void;
+  readonly onMarkTaskRead: (pmId: string, taskId: string) => void;
+  readonly onRetryTask: (taskId: string) => void;
+}
+
+const PREF_CONTROLS: readonly {
+  key: keyof PmPreferences;
+  label: string;
+  control: 'segmented' | 'select';
+  options: readonly { value: string; label: string }[];
+}[] = [
+  {
+    key: 'isolation',
+    label: '并行隔离',
+    control: 'segmented',
+    options: [
+      { value: 'worktree', label: 'Worktree' },
+      { value: 'shared', label: '共用' },
+      { value: 'ask', label: '询问' }
+    ]
+  },
+  {
+    key: 'mergePolicy',
+    label: '分支合并',
+    control: 'segmented',
+    options: [
+      { value: 'confirm', label: '人工确认' },
+      { value: 'auto_green', label: '绿测自动合' }
+    ]
+  },
+  {
+    key: 'contextPolicy',
+    label: '高水位上下文',
+    control: 'segmented',
+    options: [
+      { value: 'auto', label: '自动处理' },
+      { value: 'notify', label: '交接前提醒' }
+    ]
+  },
+  {
+    key: 'archivePolicy',
+    label: '完结自动归档',
+    control: 'select',
+    options: [
+      { value: 'on_read', label: '已读即归档' },
+      { value: '3d', label: '静默 3 天' },
+      { value: 'manual', label: '手动归档' }
+    ]
+  },
+  {
+    key: 'reportStyle',
+    label: '进度汇报',
+    control: 'segmented',
+    options: [
+      { value: 'urgent', label: '仅异常/完成' },
+      { value: 'milestone', label: '关键节点' }
+    ]
+  },
+  {
+    key: 'pmRollover',
+    label: 'PM 历史切段',
+    control: 'segmented',
+    options: [
+      { value: 'day_and_ctx', label: '跨天+超长' },
+      { value: 'ctx_only', label: '仅超长' }
+    ]
+  }
+];
+
+export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
+  const h = React.createElement;
+  const NativeSessionPane = createNativeSessionPane(React, ctx);
+
+  return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
+    const [tab, setTab] = React.useState<'chat' | 'status'>('chat');
+    const [flashDomId, setFlashDomId] = React.useState<string | null>(null);
+
+    // Collapsible sections in 项目状态 (记忆与规范 default collapsed per Spec)
+    const [sections, setSections] = React.useState<{
+      progress: boolean;
+      inbox: boolean;
+      files: boolean;
+      prefs: boolean;
+    }>({ progress: true, inbox: true, files: false, prefs: true });
+
+    const [openFile, setOpenFile] = React.useState<'project.md' | 'memory.md' | null>(null);
+    const [fileDraft, setFileDraft] = React.useState<string>('');
+    const [selectedRepoId, setSelectedRepoId] = React.useState<string | null>(null);
+    const [showRecovery, setShowRecovery] = React.useState<boolean>(false);
+    const [newRepoPath, setNewRepoPath] = React.useState<string>('');
+    const [showAddRepo, setShowAddRepo] = React.useState<boolean>(false);
+    const [newNoteText, setNewNoteText] = React.useState<string>('');
+    const [showAddNote, setShowAddNote] = React.useState<boolean>(false);
+
+    const leader = props.leader;
+    const target = props.activeTarget;
+
+    React.useEffect(() => {
+      setOpenFile(null);
+      setSelectedRepoId(null);
+      setShowRecovery(false);
+    }, [leader?.id]);
+
+    const jumpToDomId = (domId: string) => {
+      const el = document.getElementById(domId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setFlashDomId(domId);
+        setTimeout(() => setFlashDomId((cur) => (cur === domId ? null : cur)), 1200);
+      }
+    };
+
+    if (!leader || !target) {
+      return h(
+        'div',
+        { className: 'pm-studio-right' },
+        h(
+          'div',
+          { style: { padding: '32px 18px', fontSize: '13px', opacity: 0.68 } },
+          '选择左侧工作区 PM 或工位查看详情。'
+        )
+      );
+    }
+
+    // --- 1. Quick Q&A View (Standing side-figure, native read-only DSH session) ---
+    if (target.type === 'qa') {
+      const qa = leader.quickQa;
+      const hasQaSession = Boolean(qa || leader.quickQaSessionId);
+
+      return h(
+        'div',
+        { className: 'pm-studio-right' },
+        h(
+          'div',
+          { className: 'pm-studio-wb-head' },
+          h(
+            'div',
+            { className: 'pm-studio-wb-top' },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 600, fontSize: '13px' } },
+              renderIcon(React, 'message', 14, '#38bdf8'),
+              h('span', null, qa?.title ?? '简单问答')
+            ),
+            h(
+              'div',
+              { style: { display: 'inline-flex', gap: '6px' } },
+              hasQaSession
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm primary',
+                      disabled: props.busy,
+                      onClick: () => props.onPromoteQuickQa(leader.id)
+                    },
+                    '转入工位'
+                  )
+                : null,
+              hasQaSession
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm',
+                      disabled: props.busy,
+                      onClick: () => props.onCloseQuickQa(leader.id)
+                    },
+                    '结束问答'
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-btn sm',
+                  onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
+                },
+                '返回 PM'
+              )
+            )
+          )
+        ),
+        props.statusMessage
+          ? h(
+              'div',
+              { style: { padding: '5px 12px', fontSize: '11.5px', color: 'var(--dsw-alias-state-warn-primary, #facc15)' } },
+              props.statusMessage
+            )
+          : null,
+        h(NativeSessionPane, {
+          sessionId: leader.quickQaSessionId ?? null,
+          headline: `${leader.name} · 简单问答（只读）`,
+          loadingText: '正在启动原生简单问答会话...',
+          SessionProvider: props.SessionProvider,
+          renderSlot: props.renderSlot,
+          onSessionMissing: () => props.onRecoverQaSession(leader.id)
+        })
+      );
+    }
+
+    // --- 2. Desk Task View -> Embedded Native DSH Conversation + Full-Width Handoff ---
+    if (target.type === 'task') {
+      const task = props.tasks.find((t) => t.id === target.taskId);
+      if (!task) {
+        return h(
+          'div',
+          { className: 'pm-studio-right' },
+          h(
+            'div',
+            { style: { padding: '24px 16px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'pm-studio-btn',
+                onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
+              },
+              `返回 ${leader.short}`
+            )
+          )
+        );
+      }
+
+      const taskSessionId = task.sessionId ?? task.id;
+
+      return h(
+        'div',
+        { className: 'pm-studio-right' },
+        h(
+          'div',
+          { className: 'pm-studio-wb-head' },
+          h(
+            'div',
+            { className: 'pm-studio-wb-top' },
+            h(
+              'div',
+              { style: { minWidth: 0, flex: 1, fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              task.title
+            ),
+            h(
+              'div',
+              { style: { display: 'inline-flex', gap: '6px', flexShrink: 0 } },
+              task.status === 'error'
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm',
+                      onClick: () => props.onRetryTask(task.id)
+                    },
+                    '重试'
+                  )
+                : null,
+              task.status === 'done'
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm',
+                      onClick: () => props.onMarkTaskRead(task.pmId, task.id)
+                    },
+                    '已读'
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-btn sm primary',
+                  onClick: () => props.onOpenNativeSession(taskSessionId)
+                },
+                renderIcon(React, 'external', 12, '#ffffff'),
+                '全屏打开'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-btn sm',
+                  onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
+                },
+                '返回 PM'
+              )
+            )
+          )
+        ),
+        task.worktree
+          ? h(
+              'div',
+              { className: 'pm-studio-merge-sticky' },
+              h(
+                'span',
+                { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                renderIcon(React, 'branch', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
+                `${task.worktree.branch}（${task.worktree.changedFiles} 文件变更）`
+              )
+            )
+          : null,
+        h(NativeSessionPane, {
+          sessionId: taskSessionId,
+          headline: task.title,
+          loadingText: '正在载入工位原生会话...',
+          SessionProvider: props.SessionProvider,
+          renderSlot: props.renderSlot
+        })
+      );
+    }
+
+    // --- 3. PM Leader Workbench (Strictly 2 Tabs: 对话 | 项目状态, Native DSH Conversation) ---
+    const leaderTasks = props.tasks.filter((t) => t.pmId === leader.id);
+    const pendingMerges = (leader.readyWorktrees ?? []).filter((w) => w.status === 'pending');
+    const pendingNotes = leader.pendingNotes ?? [];
+    const repoSources = leader.repoSources ?? [];
+    const prefOverrides = leader.prefOverrides ?? {};
+    const overrideCount = Object.keys(prefOverrides).length;
+
+    const renderChatTab = () =>
+      h(
+        'div',
+        { className: 'pm-studio-stream-wrap' },
+        pendingMerges.length > 0
+          ? h(
+              'div',
+              { className: 'pm-studio-merge-banner' },
+              ...pendingMerges.map((card) => {
+                const cardDomId = `pm-merge-${card.branch}`;
+                return h(
+                  'div',
+                  {
+                    key: card.branch,
+                    id: cardDomId,
+                    className: 'pm-studio-merge-card',
+                    style:
+                      flashDomId === cardDomId
+                        ? { marginTop: 0, outline: '2px solid var(--dsw-alias-state-business-primary, #4e8ef7)' }
+                        : { marginTop: 0 }
+                  },
+                  h(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '12px', fontWeight: 600 } },
+                    h(
+                      'span',
+                      { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                      renderIcon(React, 'branch', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
+                      `${card.branch} → ${card.baseBranch}`
+                    ),
+                    h(
+                      'span',
+                      { style: { fontSize: '11px', opacity: 0.72 } },
+                      `${card.changedFiles} 文件 · ${card.conflicts === 0 ? '零冲突' : `${card.conflicts} 冲突`}`
+                    )
+                  ),
+                  h(
+                    'div',
+                    { style: { display: 'flex', gap: '8px' } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pm-studio-btn sm primary',
+                        disabled: props.busy,
+                        onClick: () => props.onMergeBranch(leader.id, card.branch)
+                      },
+                      `合并到 ${card.baseBranch}`
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pm-studio-btn sm',
+                        disabled: props.busy,
+                        onClick: () => props.onKeepBranch(leader.id, card.branch)
+                      },
+                      '暂不合并'
+                    )
+                  )
+                );
+              })
+            )
+          : null,
+        props.statusMessage
+          ? h(
+              'div',
+              { style: { padding: '5px 12px', fontSize: '11.5px', color: 'var(--dsw-alias-state-warn-primary, #facc15)' } },
+              props.statusMessage
+            )
+          : null,
+        h(NativeSessionPane, {
+          sessionId: leader.pmSessionId ?? null,
+          headline: `${leader.name} · 项目经理`,
+          loadingText: '正在初始化原生 PM 会话...',
+          SessionProvider: props.SessionProvider,
+          renderSlot: props.renderSlot,
+          onSessionMissing: () => props.onRecoverPmSession(leader.id)
+        })
+      );
+
+    const renderStatusTab = () => {
+      const activeRepo = repoSources.find((r) => r.id === selectedRepoId) ?? null;
+      const openManagedFile = (fileName: 'project.md' | 'memory.md') => {
+        if (openFile === fileName) {
+          setOpenFile(null);
+          return;
+        }
+        setOpenFile(fileName);
+        setFileDraft(fileName === 'project.md' ? leader.projectFile ?? '' : leader.memoryFile ?? '');
+      };
+
+      const runningCount = leaderTasks.filter((t) => t.status === 'running').length;
+      const urgentCount = leaderTasks.filter((t) => t.status === 'error' || t.status === 'confirm').length;
+      const doneCount = leaderTasks.filter((t) => t.status === 'done').length;
+
+      const summaryParts: string[] = [];
+      if (runningCount > 0) summaryParts.push(`${runningCount} 进行中`);
+      if (urgentCount > 0) summaryParts.push(`${urgentCount} 需处理`);
+      if (doneCount > 0) summaryParts.push(`${doneCount} 待读`);
+      const summaryBadge = summaryParts.length > 0 ? summaryParts.join(' · ') : '暂无进行中';
+
+      const goalLine =
+        (leader.projectFile ?? '')
+          .split(/\r?\n/)
+          .find((l) => l.startsWith('- '))
+          ?.slice(2)
+          .trim() || '等待分配首个研发目标';
+
+      const formatBytes = (text: string | undefined): string => {
+        const len = (text ?? '').length;
+        return len >= 1024 ? `${(len / 1024).toFixed(1)} KB` : `${len} 字`;
+      };
+
+      const storageDir = leader.archiveId || leader.name;
+
+      return h(
+        'div',
+        { className: 'pm-studio-board' },
+        h(
+          'div',
+          { className: 'pm-studio-board-inner' },
+
+          // Compact inline recovery banner ONLY when a matching soft-unbound archive exists
+          leader.suggestedRecovery
+            ? h(
+                'div',
+                { className: 'pm-studio-recovery-row' },
+                h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
+                  h(
+                    'div',
+                    { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 500 } },
+                    renderIcon(React, 'restore', 12, '#93c5fd'),
+                    h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `发现历史档案：${leader.suggestedRecovery.workspaceName}`),
+                    h('span', { className: 'pm-studio-match-tag' }, leader.suggestedRecovery.matchReason === 'git' ? 'Git 匹配' : '路径匹配')
+                  ),
+                  h(
+                    'div',
+                    { style: { fontSize: '10.5px', opacity: 0.65 } },
+                    'project.md + memory.md 可无损重新绑定'
+                  )
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pm-studio-btn sm primary',
+                    disabled: props.busy,
+                    onClick: () => props.onRebindArchive(leader.id, leader.suggestedRecovery!.archiveId)
+                  },
+                  '一键恢复'
+                )
+              )
+            : null,
+
+          // 1. 当前进展 (Collapsible Overview Card)
+          h(
+            'div',
+            { className: 'pm-studio-sec' },
+            h(
+              'div',
+              {
+                className: 'pm-studio-sec-head',
+                onClick: () => setSections((s) => ({ ...s, progress: !s.progress }))
+              },
+              h(
+                'span',
+                { className: 'pm-studio-sec-title' },
+                renderIcon(React, sections.progress ? 'chevDown' : 'chevRight', 12, '#787886'),
+                h('span', null, '当前进展'),
+                h('span', { className: 'pm-studio-sec-badge' }, summaryBadge)
+              )
+            ),
+            sections.progress
+              ? h(
+                  'div',
+                  { className: 'pm-studio-summary-box' },
+                  h('div', { className: 'pm-studio-headline' }, goalLine),
+                  pendingMerges.length > 0 || leaderTasks.length > 0
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-stream-list' },
+                        ...pendingMerges.map((w) =>
+                          h(
+                            'div',
+                            { key: `merge-${w.branch}`, className: 'pm-studio-stream-row merge-ready' },
+                            h(
+                              'div',
+                              { className: 'pm-studio-stream-row-left' },
+                              h('span', {
+                                style: {
+                                  width: '7px',
+                                  height: '7px',
+                                  borderRadius: '50%',
+                                  background: '#34d399',
+                                  marginTop: '6px',
+                                  flexShrink: 0
+                                }
+                              }),
+                              h(
+                                'div',
+                                { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
+                                h(
+                                  'div',
+                                  { className: 'pm-studio-stream-row-title' },
+                                  h(
+                                    'span',
+                                    { className: 'pm-studio-wt-chip' },
+                                    renderIcon(React, 'branch', 10, '#6ee7b7'),
+                                    w.branch
+                                  )
+                                ),
+                                h(
+                                  'div',
+                                  { className: 'pm-studio-stream-row-desc' },
+                                  `${w.changedFiles} 文件 · ${w.conflicts === 0 ? '无冲突' : `${w.conflicts} 冲突`} · 待合并到 ${w.baseBranch}`
+                                )
+                              )
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm ok',
+                                onClick: () => {
+                                  setTab('chat');
+                                  setTimeout(() => jumpToDomId(`pm-merge-${w.branch}`), 60);
+                                }
+                              },
+                              '去合并'
+                            )
+                          )
+                        ),
+                        ...leaderTasks.map((t) => {
+                          const dotColor =
+                            t.status === 'error'
+                              ? '#f87171'
+                              : t.status === 'confirm'
+                                ? '#facc15'
+                                : t.status === 'done'
+                                  ? '#34d399'
+                                  : '#4e8ef7';
+                          return h(
+                            'div',
+                            {
+                              key: t.id,
+                              className: 'pm-studio-stream-row',
+                              style: { cursor: 'pointer' },
+                              onClick: () => props.onSelectTarget({ type: 'task', taskId: t.id, pmId: leader.id })
+                            },
+                            h(
+                              'div',
+                              { className: 'pm-studio-stream-row-left' },
+                              h('span', {
+                                style: {
+                                  width: '7px',
+                                  height: '7px',
+                                  borderRadius: '50%',
+                                  background: dotColor,
+                                  marginTop: '6px',
+                                  flexShrink: 0
+                                }
+                              }),
+                              h(
+                                'div',
+                                { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
+                                h(
+                                  'div',
+                                  { className: 'pm-studio-stream-row-title' },
+                                  h('span', null, t.title),
+                                  t.worktree
+                                    ? h(
+                                        'span',
+                                        { className: 'pm-studio-wt-chip' },
+                                        renderIcon(React, 'branch', 10, '#6ee7b7'),
+                                        t.worktree.branch
+                                      )
+                                    : null
+                                ),
+                                h('div', { className: 'pm-studio-stream-row-desc' }, t.progress)
+                              )
+                            )
+                          );
+                        })
+                      )
+                    : null
+                )
+              : null
+          ),
+
+          // 2. 待定口径 (Target-Routed Inbox)
+          h(
+            'div',
+            { className: 'pm-studio-sec' },
+            h(
+              'div',
+              {
+                className: 'pm-studio-sec-head',
+                onClick: () => setSections((s) => ({ ...s, inbox: !s.inbox }))
+              },
+              h(
+                'span',
+                { className: 'pm-studio-sec-title' },
+                renderIcon(React, sections.inbox ? 'chevDown' : 'chevRight', 12, '#787886'),
+                h('span', null, '待定口径'),
+                h('span', { className: 'pm-studio-sec-badge' }, String(pendingNotes.length))
+              ),
+              h(
+                'div',
+                { className: 'pm-studio-sec-right', onClick: (ev: MouseEvent) => ev.stopPropagation() },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pm-studio-btn sm',
+                    onClick: () => {
+                      setSections((s) => ({ ...s, inbox: true }));
+                      setShowAddNote((v) => !v);
+                    }
+                  },
+                  renderIcon(React, 'plus', 11, '#93c5fd'),
+                  '记一条'
+                )
+              )
+            ),
+            sections.inbox
+              ? h(
+                  'div',
+                  { className: 'pm-studio-inbox-list' },
+                  showAddNote
+                    ? h(
+                        'div',
+                        { style: { display: 'flex', gap: '6px' } },
+                        h('input', {
+                          type: 'text',
+                          value: newNoteText,
+                          placeholder: '输入待定口径...',
+                          style: {
+                            flex: 1,
+                            height: '26px',
+                            padding: '0 8px',
+                            borderRadius: '6px',
+                            border: '1px solid var(--dsw-alias-border-l2, rgba(255,255,255,0.14))',
+                            background: 'var(--dsw-alias-bg-base, #16161b)',
+                            color: 'var(--dsw-alias-label-primary, #ececec)',
+                            fontSize: '12px',
+                            outline: 'none'
+                          },
+                          onChange: (ev: { target: { value: string } }) => setNewNoteText(ev.target.value)
+                        }),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm primary',
+                            onClick: () => {
+                              if (!newNoteText.trim()) return;
+                              props.onAddPendingNote(leader.id, newNoteText.trim(), 'memory.md');
+                              setNewNoteText('');
+                              setShowAddNote(false);
+                            }
+                          },
+                          '添加'
+                        )
+                      )
+                    : null,
+                  pendingNotes.length === 0
+                    ? h('div', { style: { fontSize: '11.5px', color: '#666674', padding: '2px 4px' } }, '暂无')
+                    : pendingNotes.map((note) =>
+                        h(
+                          'div',
+                          { key: note.id, className: 'pm-studio-inbox-row' },
+                          h(
+                            'div',
+                            { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
+                            h('div', { className: 'pm-studio-inbox-text' }, note.text),
+                            h('div', { className: 'pm-studio-inbox-meta' }, note.source)
+                          ),
+                          h(
+                            'div',
+                            { style: { display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 } },
+                            h(
+                              'select',
+                              {
+                                className: 'pm-studio-select',
+                                value: note.target,
+                                onChange: (ev: { target: { value: string } }) =>
+                                  props.onChangePendingTarget(leader.id, note.id, ev.target.value as PendingNoteTarget)
+                              },
+                              h('option', { value: 'memory.md' }, '→ memory.md'),
+                              h('option', { value: 'project.md' }, '→ project.md'),
+                              h('option', { value: 'change_task' }, '→ 建变更任务')
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm primary',
+                                onClick: () => props.onCommitPendingNote(leader.id, note.id, note.target)
+                              },
+                              '沉淀'
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm',
+                                style: { padding: '0 6px' },
+                                title: '忽略',
+                                onClick: () => props.onDismissPendingNote(leader.id, note.id)
+                              },
+                              renderIcon(React, 'close', 11, '#8c8c98')
+                            )
+                          )
+                        )
+                      )
+                )
+              : null
+          ),
+
+          // 3. 记忆与规范 (Default Collapsed, Managed Files + Clean Whitelist Repo Refs)
+          h(
+            'div',
+            { className: 'pm-studio-sec' },
+            h(
+              'div',
+              {
+                className: 'pm-studio-sec-head',
+                onClick: () => setSections((s) => ({ ...s, files: !s.files }))
+              },
+              h(
+                'span',
+                { className: 'pm-studio-sec-title' },
+                renderIcon(React, sections.files ? 'chevDown' : 'chevRight', 12, '#787886'),
+                h('span', null, '记忆与规范'),
+                h('span', { className: 'pm-studio-sec-badge' }, 'project.md · memory.md')
+              ),
+              h(
+                'div',
+                { className: 'pm-studio-sec-right', onClick: (ev: MouseEvent) => ev.stopPropagation() },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pm-studio-btn sm',
+                    onClick: () => {
+                      setSections((s) => ({ ...s, files: true }));
+                      setShowRecovery((v) => !v);
+                    }
+                  },
+                  renderIcon(React, 'restore', 11, '#93c5fd'),
+                  '恢复档案'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pm-studio-btn sm',
+                    onClick: () => {
+                      setSections((s) => ({ ...s, files: true }));
+                      setShowAddRepo((v) => !v);
+                    }
+                  },
+                  renderIcon(React, 'plus', 11, '#93c5fd'),
+                  '引用'
+                )
+              )
+            ),
+            sections.files
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '7px' } },
+                  showRecovery
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-recovery-panel' },
+                        props.unboundArchives.length === 0
+                          ? h('div', { style: { fontSize: '11.5px', color: '#787e92' } }, '暂无已解绑的历史档案')
+                          : props.unboundArchives.map((arch) =>
+                              h(
+                                'div',
+                                { key: arch.archiveId, className: 'pm-studio-recovery-row' },
+                                h(
+                                  'div',
+                                  { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
+                                  h(
+                                    'div',
+                                    { style: { fontSize: '11.5px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '6px' } },
+                                    h('span', null, arch.workspaceName),
+                                    arch.matchReason !== 'manual'
+                                      ? h('span', { className: 'pm-studio-match-tag' }, arch.matchReason === 'git' ? 'Git 匹配' : '路径匹配')
+                                      : null
+                                  ),
+                                  h(
+                                    'div',
+                                    { style: { fontSize: '10.5px', color: '#84899c', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                                    arch.lastPath
+                                  )
+                                ),
+                                h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'pm-studio-btn sm primary',
+                                    onClick: () => props.onRebindArchive(leader.id, arch.archiveId)
+                                  },
+                                  '恢复'
+                                )
+                              )
+                            )
+                      )
+                    : null,
+
+                  // Managed project.md row
+                  h(
+                    'div',
+                    { className: 'pm-studio-file-row', onClick: () => openManagedFile('project.md') },
+                    h(
+                      'div',
+                      { className: 'pm-studio-file-left' },
+                      renderIcon(React, 'file', 13, '#7dd3fc'),
+                      h('span', { className: 'pm-studio-file-name' }, 'project.md'),
+                      h('span', { className: 'pm-studio-file-path' }, `~/.dsh/plugins/pixel-pm/projects/${storageDir}/project.md`)
+                    ),
+                    h(
+                      'div',
+                      { className: 'pm-studio-sec-right' },
+                      h('span', { className: 'pm-studio-sec-badge' }, formatBytes(leader.projectFile)),
+                      h('span', { style: { fontSize: '11px', color: '#93c5fd' } }, openFile === 'project.md' ? '收起' : '编辑')
+                    )
+                  ),
+                  openFile === 'project.md'
+                    ? h(
+                        'div',
+                        { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+                        h('textarea', {
+                          className: 'pm-studio-editor',
+                          value: fileDraft,
+                          onChange: (ev: { target: { value: string } }) => setFileDraft(ev.target.value)
+                        }),
+                        h(
+                          'div',
+                          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', color: '#747484' } },
+                          h('span', null, `projects/${storageDir}/project.md`),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'pm-studio-btn sm primary',
+                              onClick: () => props.onSaveManagedFile(leader.id, 'project.md', fileDraft)
+                            },
+                            '保存'
+                          )
+                        )
+                      )
+                    : null,
+
+                  // Managed memory.md row
+                  h(
+                    'div',
+                    { className: 'pm-studio-file-row', onClick: () => openManagedFile('memory.md') },
+                    h(
+                      'div',
+                      { className: 'pm-studio-file-left' },
+                      renderIcon(React, 'file', 13, '#facc15'),
+                      h('span', { className: 'pm-studio-file-name' }, 'memory.md'),
+                      h('span', { className: 'pm-studio-file-path' }, `~/.dsh/plugins/pixel-pm/projects/${storageDir}/memory.md`)
+                    ),
+                    h(
+                      'div',
+                      { className: 'pm-studio-sec-right' },
+                      h('span', { className: 'pm-studio-sec-badge' }, formatBytes(leader.memoryFile)),
+                      h('span', { style: { fontSize: '11px', color: '#93c5fd' } }, openFile === 'memory.md' ? '收起' : '编辑')
+                    )
+                  ),
+                  openFile === 'memory.md'
+                    ? h(
+                        'div',
+                        { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+                        h('textarea', {
+                          className: 'pm-studio-editor',
+                          value: fileDraft,
+                          onChange: (ev: { target: { value: string } }) => setFileDraft(ev.target.value)
+                        }),
+                        h(
+                          'div',
+                          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', color: '#747484' } },
+                          h('span', null, `projects/${storageDir}/memory.md`),
+                          h(
+                            'div',
+                            { style: { display: 'flex', gap: '6px' } },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm',
+                                onClick: () => {
+                                  props.onClearMemory(leader.id);
+                                  setFileDraft(`# ${leader.name} Memory\n\n## 协作口径与长期习惯\n`);
+                                }
+                              },
+                              renderIcon(React, 'trash', 11),
+                              '清空'
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm primary',
+                                onClick: () => props.onSaveManagedFile(leader.id, 'memory.md', fileDraft)
+                              },
+                              '保存'
+                            )
+                          )
+                        )
+                      )
+                    : null,
+
+                  showAddRepo
+                    ? h(
+                        'div',
+                        { style: { display: 'flex', gap: '6px' } },
+                        h('input', {
+                          type: 'text',
+                          value: newRepoPath,
+                          placeholder: '相对路径，如 docs/spec.md',
+                          style: {
+                            flex: 1,
+                            height: '26px',
+                            padding: '0 8px',
+                            borderRadius: '6px',
+                            border: '1px solid var(--dsw-alias-border-l2, rgba(255,255,255,0.14))',
+                            background: 'var(--dsw-alias-bg-base, #16161b)',
+                            color: 'var(--dsw-alias-label-primary, #ececec)',
+                            fontSize: '12px',
+                            outline: 'none'
+                          },
+                          onChange: (ev: { target: { value: string } }) => setNewRepoPath(ev.target.value)
+                        }),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm primary',
+                            onClick: () => {
+                              if (!newRepoPath.trim()) return;
+                              props.onAddRepoSource(leader.id, newRepoPath.trim());
+                              setNewRepoPath('');
+                              setShowAddRepo(false);
+                            }
+                          },
+                          '挂载'
+                        )
+                      )
+                    : null,
+
+                  // Clean whitelist repo reference pills (zero count badges!)
+                  repoSources.length > 0
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-repo-grid' },
+                        ...repoSources.map((src) => {
+                          const isSelected = selectedRepoId === src.id;
+                          return h(
+                            'div',
+                            {
+                              key: src.id,
+                              className: `pm-studio-repo-pill${isSelected ? ' active' : ''}`,
+                              onClick: () => setSelectedRepoId((cur) => (cur === src.id ? null : src.id))
+                            },
+                            renderIcon(React, 'folder', 11, isSelected ? '#93c5fd' : '#8a8a98'),
+                            h('span', null, src.path),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-repo-rm',
+                                title: '取消引用',
+                                onClick: (ev: MouseEvent) => {
+                                  ev.stopPropagation();
+                                  props.onRemoveRepoSource(leader.id, src.path);
+                                }
+                              },
+                              renderIcon(React, 'close', 10)
+                            )
+                          );
+                        })
+                      )
+                    : null,
+                  activeRepo
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-repo-preview' },
+                        h(
+                          'div',
+                          { style: { color: '#d8d8e4', fontFamily: 'ui-monospace, monospace', fontSize: '11px', marginBottom: '4px' } },
+                          activeRepo.path
+                        ),
+                        activeRepo.preview
+                      )
+                    : null
+                )
+              : null
+          ),
+
+          // 4. PM 协作偏好 (v0.7 Card + Segmented Controls, 2-Tier Inheritance)
+          h(
+            'div',
+            { className: 'pm-studio-sec' },
+            h(
+              'div',
+              {
+                className: 'pm-studio-sec-head',
+                onClick: () => setSections((s) => ({ ...s, prefs: !s.prefs }))
+              },
+              h(
+                'span',
+                { className: 'pm-studio-sec-title' },
+                renderIcon(React, sections.prefs ? 'chevDown' : 'chevRight', 12, '#787886'),
+                h('span', null, 'PM 协作偏好')
+              ),
+              h(
+                'div',
+                { className: 'pm-studio-sec-right', onClick: (ev: MouseEvent) => ev.stopPropagation() },
+                overrideCount > 0
+                  ? h(
+                      React.Fragment,
+                      null,
+                      h('span', { className: 'pm-studio-override-tag' }, '本项目已覆盖'),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pm-studio-btn sm',
+                          onClick: () => props.onResetPrefs(leader.id)
+                        },
+                        '还原默认'
+                      )
+                    )
+                  : h('span', { className: 'pm-studio-default-tag' }, '全局默认')
+              )
+            ),
+            sections.prefs
+              ? h(
+                  'div',
+                  { className: 'pm-studio-pref-list' },
+                  ...PREF_CONTROLS.map((ctrl) => {
+                    const effective = prefOverrides[ctrl.key] ?? props.globalPreferences[ctrl.key];
+                    return h(
+                      'div',
+                      { key: ctrl.key, className: 'pm-studio-pref-row' },
+                      h('span', { className: 'pm-studio-pref-name' }, ctrl.label),
+                      ctrl.control === 'segmented'
+                        ? h(
+                            'div',
+                            { className: 'pm-studio-pb-seg' },
+                            ...ctrl.options.map((o) =>
+                              h(
+                                'button',
+                                {
+                                  key: o.value,
+                                  type: 'button',
+                                  className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
+                                  onClick: () =>
+                                    props.onSetPref(leader.id, ctrl.key, o.value as PmPreferences[typeof ctrl.key])
+                                },
+                                o.label
+                              )
+                            )
+                          )
+                        : h(
+                            'select',
+                            {
+                              className: 'pm-studio-select',
+                              value: effective,
+                              onChange: (ev: { target: { value: string } }) =>
+                                props.onSetPref(leader.id, ctrl.key, ev.target.value as PmPreferences[typeof ctrl.key])
+                            },
+                            ...ctrl.options.map((o) => h('option', { key: o.value, value: o.value }, o.label))
+                          )
+                    );
+                  })
+                )
+              : null
+          )
+        )
+      );
+    };
+
+    return h(
+      'div',
+      { className: 'pm-studio-right' },
+      h(
+        'div',
+        { className: 'pm-studio-wb-head' },
+        h(
+          'div',
+          { className: 'pm-studio-wb-top' },
+          h(
+            'div',
+            { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontWeight: 600, fontSize: '13.5px', minWidth: 0 } },
+            h('span', {
+              style: {
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                background: leader.accent,
+                flexShrink: 0
+              }
+            }),
+            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, leader.name)
+          ),
+          leader.pmModelLabel
+            ? h(
+                'span',
+                {
+                  className: 'pm-studio-sec-badge',
+                  title: `PM 驱动模型：${leader.pmModelLabel}`,
+                  style: { maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+                },
+                leader.pmModelLabel
+              )
+            : null
+        ),
+        h(
+          'div',
+          { className: 'pm-studio-wb-tabs' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: `pm-studio-tab${tab === 'chat' ? ' active' : ''}`,
+              onClick: () => setTab('chat')
+            },
+            '对话'
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: `pm-studio-tab${tab === 'status' ? ' active' : ''}`,
+              onClick: () => setTab('status')
+            },
+            '项目状态'
+          )
+        )
+      ),
+      tab === 'chat' ? renderChatTab() : renderStatusTab()
+    );
+  };
+}

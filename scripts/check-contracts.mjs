@@ -1,0 +1,134 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// 1. Build full Host + Client bundle into dist/
+execFileSync(process.execPath, ['scripts/build-bundle.mjs'], {
+  stdio: 'inherit'
+});
+
+const distEntry = pathToFileURL(path.resolve(process.cwd(), 'dist/index.js')).href;
+const mod = await import(distEntry);
+
+// 2. Verify TypeBox Leader, Task & Bento Grid alignment invariants
+const sampleLeaders = [
+  { id: 'pm-a', name: 'DSHProductManager', short: 'ProductMgr', accent: '#5b8def', quickQa: null, chat: [] },
+  { id: 'pm-b', name: 'DSHCortexCV', short: 'CortexCV', accent: '#a78bfa', quickQa: null, chat: [] }
+];
+
+const sampleTasks = Array.from({ length: 4 }, (_, i) => ({
+  id: `t-${i}`,
+  pmId: 'pm-a',
+  status: i === 0 ? 'error' : 'running',
+  subagents: i,
+  title: `任务 ${i + 1}`,
+  progress: '执行中',
+  logs: []
+}));
+
+sampleLeaders.forEach((l) => mod.assertValidContract(mod.PmLeaderSchema, l, l.id));
+sampleTasks.forEach((t) => mod.assertValidContract(mod.OfficeTaskSchema, t, t.id));
+
+const res = mod.computeBentoPodLayouts(sampleLeaders, sampleTasks, {
+  podW: 132,
+  podH: 58,
+  gapX: 8,
+  gapY: 8,
+  padTop: 38,
+  gridStartX: 10,
+  gridCols: 3
+});
+
+const pmA = res.layouts.find((x) => x.leaderId === 'pm-a');
+const pmB = res.layouts.find((x) => x.leaderId === 'pm-b');
+if (!pmA || pmA.colSpan !== 2 || pmA.desksPerRow !== 8 || !pmB || pmB.col !== 2 || pmB.row !== 0) {
+  throw new Error(`Unexpected Bento grid layout: ${JSON.stringify(res.layouts)}`);
+}
+
+// 3. Verify controlled prompt registry & loader
+if (!Array.isArray(mod.PROMPT_REGISTRY) || mod.PROMPT_REGISTRY.length < 2) {
+  throw new Error('PROMPT_REGISTRY must contain registered prompts');
+}
+const promptChars = mod.verifyAllManagedPrompts();
+if (promptChars <= 0 || promptChars > mod.GLOBAL_PROMPT_MAX_CHARS) {
+  throw new Error(`Invalid prompt total chars: ${promptChars}`);
+}
+
+// 4. Verify Context Governor 3-tier + 4-dimension + 2-compaction hard handoff rule
+const dWarn = mod.evaluateContextGovernance({
+  pressureTokens: 76000,
+  contextWindow: 100000,
+  consecutiveCompactions: 0,
+  noiseRatio: 0.1,
+  milestoneConverged: false,
+  recentUserInteraction: true
+});
+if (dWarn.action !== 'warn') throw new Error(`Expected warn at 76%, got ${dWarn.action}`);
+
+const dForcedHandoff = mod.evaluateContextGovernance({
+  pressureTokens: 82000,
+  contextWindow: 100000,
+  consecutiveCompactions: 2,
+  noiseRatio: 0.05,
+  milestoneConverged: false,
+  recentUserInteraction: true
+});
+if (dForcedHandoff.action !== 'handoff') {
+  throw new Error(`Expected forced handoff after 2 compactions, got ${dForcedHandoff.action}`);
+}
+
+const packetText = mod.formatHandoffPacketMarkdown({
+  goal: '完成 M1-M3 工程落地',
+  gitRef: 'main@abc1234',
+  completed: ['已搭建存储底座'],
+  decisions: ['零工作区污染'],
+  nextSteps: ['安装并验证插件'],
+  sourceSessionId: 'sess-001'
+});
+if (packetText.length > 1200 || !packetText.includes('main@abc1234')) {
+  throw new Error('Handoff packet invariant violated');
+}
+
+// 5. Verify DSH-root zero-pollution storage + soft-unbind + 3-anchor recovery
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pixel-pm-test-'));
+const fakeDshHome = path.join(tmpRoot, 'dsh-home');
+const fakeRepo = path.join(tmpRoot, 'clean-repo');
+fs.mkdirSync(fakeRepo, { recursive: true });
+fs.writeFileSync(path.join(fakeRepo, 'AGENTS.md'), '# Rules\n', 'utf8');
+
+try {
+  const store = new mod.PmStore(fakeDshHome);
+  const ws1 = { workspaceId: 'ws-1', name: 'DemoProj', path: fakeRepo };
+  const bundle = store.ensureProjectArchive(ws1);
+
+  // Hard invariant: ZERO hidden files written inside user project directory!
+  const repoFiles = fs.readdirSync(fakeRepo);
+  if (repoFiles.length !== 1 || repoFiles[0] !== 'AGENTS.md') {
+    throw new Error(`Workspace pollution detected: ${JSON.stringify(repoFiles)}`);
+  }
+
+  store.appendPmMessage(bundle.meta.archiveId, ws1.name, { role: 'user', text: '测试持久化消息' });
+  store.syncSoftUnbinds(new Set()); // simulate deleting workspace
+  const unbound = store.listUnboundArchives({ workspaceId: 'ws-2', name: 'DemoProj', path: fakeRepo });
+  if (unbound.length !== 1 || unbound[0].matchReason !== 'path') {
+    throw new Error(`Expected soft-unbound archive matched by path, got ${JSON.stringify(unbound)}`);
+  }
+
+  const rebound = store.rebindArchive({ workspaceId: 'ws-2', name: 'DemoProj', path: fakeRepo }, bundle.meta.archiveId);
+  if (rebound.meta.workspaceId !== 'ws-2' || rebound.meta.unboundAt !== null) {
+    throw new Error('Rebind archive failed to restore workspaceId');
+  }
+
+  // Verify Host module exports cleanly
+  const hostEntry = pathToFileURL(path.resolve(process.cwd(), 'dist/host/index.js')).href;
+  const hostMod = await import(hostEntry);
+  if (typeof hostMod.apply !== 'function') {
+    throw new Error('Host plugin must export apply(ctx)');
+  }
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+}
+
+console.log('[OK] TypeBox contracts, Bento grid, Context Governor, Zero-Pollution Store & DSH bundle verified.');
