@@ -239,7 +239,7 @@ export function apply(ctx: HostContext): void {
     kind: 'pm' | 'qa',
     forceRecreate = false
   ): Promise<{ readonly sessionId: string; readonly created: boolean }> => {
-    const inflightKey = `${pmId}:${kind}:${forceRecreate ? '1' : '0'}`;
+    const inflightKey = `${pmId}:${kind}`;
     const existingPromise = ensureSessionInflight.get(inflightKey);
     if (existingPromise) return existingPromise;
 
@@ -253,11 +253,12 @@ export function apply(ctx: HostContext): void {
         throw new Error('agents 服务不可用，无法创建原生 PM 会话');
       }
 
-      // Only reuse an already-live agent directly if OUR controlled PM prompt + tool guard are attached.
-      // Otherwise DSH's sessionController could have auto-resumed it with the default coding preset!
+      // Fast path: already live and guarded by our controlled PM prompt + tool guard.
       if (existingId && !forceRecreate && agents.get(existingId) && agentPromptDisposers.has(existingId)) {
         return { sessionId: existingId, created: false };
       }
+
+      const isExternalBridge = (p?: string) => Boolean(p && /antigravity|agy/i.test(p));
 
       const resolveFastPmModel = async (): Promise<{
         readonly provider?: string;
@@ -268,7 +269,6 @@ export function apply(ctx: HostContext): void {
         // External agent bridges (like antigravity ACP) spawn a separate full Cascade agent loop that ignores
         // DSH tools.restrict/guard and takes minutes per turn. For PM dispatcher, prefer a direct LLM when available,
         // keeping its native default reasoning effort untouched.
-        const isExternalBridge = (p?: string) => Boolean(p && /antigravity|agy/i.test(p));
         if (kind === 'pm' && (!defaults?.provider || !defaults?.model || isExternalBridge(defaults.provider))) {
           const llm = ctx.get<HostLlmService>('llm');
           if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
@@ -326,33 +326,70 @@ export function apply(ctx: HostContext): void {
       const modelLabel =
         resolvedModel.provider && resolvedModel.model ? `${resolvedModel.provider} / ${resolvedModel.model}` : null;
 
-      // If a persisted PM/QA session exists on disk and has no live agent (e.g. after DSH restart or plugin reload),
-      // resume it OURSELVES with controlled PM setup so sessionController never auto-resumes it with the coding preset.
-      if (
-        existingId &&
-        !forceRecreate &&
-        !agents.get(existingId) &&
-        typeof agents.resume === 'function' &&
-        (await isKnownDshSession(existingId))
-      ) {
-        try {
-          const resumed = await agents.resume({
-            resumeSessionId: existingId,
-            ...(agentOptions ? { agentOptions } : {}),
-            setup: (agentCtx, agent) => {
-              attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
+      const adoptLiveAgent = (liveAgent: NonNullable<ReturnType<HostAgentsService['get']>>) => {
+        if (!agentPromptDisposers.has(liveAgent.id) && liveAgent.ctx) {
+          attachPmPromptToAgent(liveAgent.ctx, liveAgent.id, archiveId, kind);
+        }
+        if (kind === 'pm' && resolvedModel.provider && resolvedModel.model && typeof liveAgent.model?.select === 'function') {
+          const curProvider = liveAgent.model.current?.()?.provider;
+          if (!curProvider || isExternalBridge(curProvider)) {
+            try {
+              liveAgent.model.select({
+                provider: resolvedModel.provider,
+                model: resolvedModel.model
+              });
+            } catch {
+              // ignore if model selection is temporarily unavailable
             }
-          });
-          pmAgentHandles.set(resumed.agent.id, resumed);
-          if (kind === 'pm') {
-            store.setPmSessionId(archiveId, resumed.agent.id, modelLabel);
-          } else {
-            store.setQuickQaSessionId(archiveId, resumed.agent.id);
           }
+        }
+        if (kind === 'pm' && modelLabel && meta?.pmModelLabel !== modelLabel) {
+          store.setPmSessionId(archiveId, liveAgent.id, modelLabel);
           runtimeHub.notifyChanged();
-          return { sessionId: resumed.agent.id, created: false };
-        } catch {
-          // Fall through to mint a clean controlled PM session
+        }
+      };
+
+      // If DSH already resumed the existing persisted session (e.g. via webController.promote or auto-resume),
+      // NEVER overwrite or discard the conversation — adopt the live agent in place with our prompt + tool guard!
+      if (existingId && !forceRecreate) {
+        const existingLive = agents.get(existingId);
+        if (existingLive) {
+          adoptLiveAgent(existingLive);
+          return { sessionId: existingId, created: false };
+        }
+
+        // If the persisted PM/QA session exists on disk and has no live agent (e.g. after DSH restart or plugin reload),
+        // resume it OURSELVES with controlled PM setup so history is preserved 100%.
+        if (await isKnownDshSession(existingId)) {
+          if (typeof agents.resume === 'function') {
+            try {
+              const resumed = await agents.resume({
+                resumeSessionId: existingId,
+                ...(agentOptions ? { agentOptions } : {}),
+                setup: (agentCtx, agent) => {
+                  attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
+                }
+              });
+              pmAgentHandles.set(resumed.agent.id, resumed);
+              if (kind === 'pm') {
+                store.setPmSessionId(archiveId, resumed.agent.id, modelLabel);
+              } else {
+                store.setQuickQaSessionId(archiveId, resumed.agent.id);
+              }
+              runtimeHub.notifyChanged();
+              return { sessionId: resumed.agent.id, created: false };
+            } catch (resumeErr) {
+              // A concurrent DSH auto-resume may have just brought existingId live — adopt it instead of failing/overwriting!
+              const racedLive = agents.get(existingId);
+              if (racedLive) {
+                adoptLiveAgent(racedLive);
+                return { sessionId: existingId, created: false };
+              }
+              const detail = resumeErr instanceof Error ? resumeErr.message : String(resumeErr);
+              throw new Error(`历史会话 ${existingId} 恢复失败（已保护历史对话不被覆盖）：${detail}`);
+            }
+          }
+          return { sessionId: existingId, created: false };
         }
       }
 
@@ -389,8 +426,23 @@ export function apply(ctx: HostContext): void {
     });
   };
 
-  // Clean up controlled PM/QuickQA prompt & guard disposers when agents dispose
+  // Attach controlled PM/QuickQA prompt & guard on any DSH auto-resumed PM/QA agent, and clean up on disposal
   ctx.effect(() => {
+    const offCreated = ctx.on('agent/created', (payload) => {
+      const p = payload as { agent?: { id?: string; ctx?: HostContext } } | undefined;
+      const agent = p?.agent;
+      if (!agent?.id || !agent.ctx || agentPromptDisposers.has(agent.id)) return;
+      const pmMeta = store.findMetaByPmSessionId(agent.id);
+      if (pmMeta) {
+        attachPmPromptToAgent(agent.ctx, agent.id, pmMeta.archiveId, 'pm');
+        return;
+      }
+      const qaMeta = store.findMetaByQuickQaSessionId(agent.id);
+      if (qaMeta) {
+        attachPmPromptToAgent(agent.ctx, agent.id, qaMeta.archiveId, 'qa');
+      }
+    });
+
     const offDisposed = ctx.on('agent/disposed', (payload) => {
       const p = payload as { agent?: { id?: string } } | undefined;
       const sid = p?.agent?.id;
@@ -401,6 +453,7 @@ export function apply(ctx: HostContext): void {
     });
 
     return () => {
+      offCreated();
       offDisposed();
       for (const dispose of agentPromptDisposers.values()) {
         try {

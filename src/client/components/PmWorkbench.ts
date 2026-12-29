@@ -24,6 +24,8 @@ export interface PmWorkbenchProps {
   readonly unboundArchives: readonly UnboundArchiveSummary[];
   readonly busy: boolean;
   readonly statusMessage: string | null;
+  readonly verifiedPmSessionId?: string | null;
+  readonly verifiedQaSessionId?: string | null;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
   readonly onSelectTarget: (target: ActiveTarget) => void;
@@ -235,7 +237,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             )
           : null,
         h(NativeSessionPane, {
-          sessionId: leader.quickQaSessionId ?? null,
+          sessionId: props.verifiedQaSessionId !== undefined ? props.verifiedQaSessionId : (leader.quickQaSessionId ?? null),
           headline: `${leader.name} · 简单问答（只读）`,
           loadingText: '正在启动原生简单问答会话...',
           SessionProvider: props.SessionProvider,
@@ -433,7 +435,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             )
           : null,
         h(NativeSessionPane, {
-          sessionId: leader.pmSessionId ?? null,
+          sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,

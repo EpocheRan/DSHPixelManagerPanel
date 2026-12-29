@@ -92,6 +92,13 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
             if (cancelled) return;
             known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
           }
+          if (!known && typeof sessions.refresh === 'function') {
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            if (cancelled) return;
+            await sessions.refresh();
+            if (cancelled) return;
+            known = Boolean(sessions.list?.getSnapshot().byId[targetId]);
+          }
           if (!known) {
             if (onMissingRef.current && !recoveredRef.current.has(targetId)) {
               recoveredRef.current.add(targetId);

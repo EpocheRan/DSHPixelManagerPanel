@@ -107,6 +107,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const ensuringQaRef = React.useRef<Set<string>>(new Set<string>());
     const verifiedPmSessionRef = React.useRef<Map<string, string>>(new Map<string, string>());
     const verifiedQaSessionRef = React.useRef<Map<string, string>>(new Map<string, string>());
+    const [verifiedPmSessions, setVerifiedPmSessions] = React.useState<Record<string, string>>({});
+    const [verifiedQaSessions, setVerifiedQaSessions] = React.useState<Record<string, string>>({});
 
     const applySnapshot = React.useCallback((next: StudioSnapshot) => {
       cachedStudioSnapshot = next;
@@ -265,7 +267,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       void api
         .ensurePmSession(pmId)
         .then((res) => {
-          if (res.sessionId) verifiedPmSessionRef.current.set(pmId, res.sessionId);
+          if (res.sessionId) {
+            verifiedPmSessionRef.current.set(pmId, res.sessionId);
+            setVerifiedPmSessions((cur) => (cur[pmId] === res.sessionId ? cur : { ...cur, [pmId]: res.sessionId }));
+          }
           if (res.snapshot) applySnapshot(res.snapshot);
         })
         .catch((err: unknown) => {
@@ -288,7 +293,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       void api
         .ensureQuickQaSession(pmId)
         .then((res) => {
-          if (res.sessionId) verifiedQaSessionRef.current.set(pmId, res.sessionId);
+          if (res.sessionId) {
+            verifiedQaSessionRef.current.set(pmId, res.sessionId);
+            setVerifiedQaSessions((cur) => (cur[pmId] === res.sessionId ? cur : { ...cur, [pmId]: res.sessionId }));
+          }
           if (res.snapshot) applySnapshot(res.snapshot);
         })
         .catch((err: unknown) => {
@@ -390,6 +398,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 unboundArchives: snapshot.unboundArchives,
                 busy,
                 statusMessage,
+                verifiedPmSessionId: activeLeader ? (verifiedPmSessions[activeLeader.id] ?? null) : null,
+                verifiedQaSessionId: activeLeader ? (verifiedQaSessions[activeLeader.id] ?? null) : null,
                 SessionProvider: props.SessionProvider,
                 renderSlot: props.renderSlot,
                 onSelectTarget: setActiveTarget,
@@ -398,9 +408,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                   ensuringPmRef.current.delete(pmId);
                   verifiedPmSessionRef.current.delete(pmId);
                   void api
-                    .ensurePmSession(pmId, true)
+                    .ensurePmSession(pmId, false)
                     .then((res) => {
-                      if (res.sessionId) verifiedPmSessionRef.current.set(pmId, res.sessionId);
+                      if (res.sessionId) {
+                        verifiedPmSessionRef.current.set(pmId, res.sessionId);
+                        setVerifiedPmSessions((cur) => (cur[pmId] === res.sessionId ? cur : { ...cur, [pmId]: res.sessionId }));
+                      }
                       if (res.snapshot) applySnapshot(res.snapshot);
                     })
                     .catch((err: unknown) => {
@@ -411,9 +424,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                   ensuringQaRef.current.delete(pmId);
                   verifiedQaSessionRef.current.delete(pmId);
                   void api
-                    .ensureQuickQaSession(pmId, true)
+                    .ensureQuickQaSession(pmId, false)
                     .then((res) => {
-                      if (res.sessionId) verifiedQaSessionRef.current.set(pmId, res.sessionId);
+                      if (res.sessionId) {
+                        verifiedQaSessionRef.current.set(pmId, res.sessionId);
+                        setVerifiedQaSessions((cur) => (cur[pmId] === res.sessionId ? cur : { ...cur, [pmId]: res.sessionId }));
+                      }
                       if (res.snapshot) applySnapshot(res.snapshot);
                     })
                     .catch((err: unknown) => {
@@ -422,6 +438,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 },
                 onCloseQuickQa: (pmId) => {
                   ensuringQaRef.current.delete(pmId);
+                  verifiedQaSessionRef.current.delete(pmId);
+                  setVerifiedQaSessions((cur) => {
+                    if (!(pmId in cur)) return cur;
+                    const next = { ...cur };
+                    delete next[pmId];
+                    return next;
+                  });
                   void runAction(async () => {
                     const res = await api.closeQuickQa(pmId);
                     setActiveTarget({ type: 'leader', pmId });
@@ -430,6 +453,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 },
                 onPromoteQuickQa: (pmId) => {
                   ensuringQaRef.current.delete(pmId);
+                  verifiedQaSessionRef.current.delete(pmId);
+                  setVerifiedQaSessions((cur) => {
+                    if (!(pmId in cur)) return cur;
+                    const next = { ...cur };
+                    delete next[pmId];
+                    return next;
+                  });
                   void runAction(async () => {
                     const res = await api.promoteQuickQaToDesk(pmId);
                     setActiveTarget({ type: 'leader', pmId });

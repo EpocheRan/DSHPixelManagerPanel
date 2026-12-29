@@ -81,6 +81,10 @@ interface HostAgent {
   readonly session?: HostSession;
   readonly status?: string;
   readonly ctx?: HostContext;
+  readonly model?: {
+    current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined;
+    select?(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }): void;
+  };
 }
 
 export interface HostAgentsService {

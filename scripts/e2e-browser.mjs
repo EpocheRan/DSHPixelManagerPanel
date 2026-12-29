@@ -89,6 +89,7 @@ async function startMockDshHost() {
   const registeredToolRestrictions = new Map();
   const registeredToolGuards = new Map();
   const registeredAgentOptions = new Map();
+  const liveAgentCtxs = new Map();
   let registeredStudioTool = null;
   let prefixHandler = null;
   let nextAgentSeq = 1;
@@ -194,8 +195,8 @@ async function startMockDshHost() {
           }))
     },
     agents: {
-      list: () => [...liveSessions.values()].map((s) => ({ id: s.id })),
-      get: (id) => (liveSessions.has(id) ? { id } : undefined),
+      list: () => [...liveSessions.values()].map((s) => ({ id: s.id, ctx: liveAgentCtxs.get(s.id) })),
+      get: (id) => (liveSessions.has(id) ? { id, ctx: liveAgentCtxs.get(id) } : undefined),
       create: async (opts = {}) => {
         const id = `pm-live-session-${nextAgentSeq++}`;
         registeredAgentOptions.set(id, {
@@ -212,7 +213,6 @@ async function startMockDshHost() {
           origin: opts.meta?.origin,
           updatedAt: Date.now()
         });
-        const agent = { id };
         const agentCtx = {
           get: (name) => {
             if (name === 'systemPrompt') {
@@ -244,6 +244,8 @@ async function startMockDshHost() {
             };
           }
         };
+        liveAgentCtxs.set(id, agentCtx);
+        const agent = { id, ctx: agentCtx };
         if (typeof opts.setup === 'function') {
           opts.setup(agentCtx, agent);
         }
@@ -251,6 +253,7 @@ async function startMockDshHost() {
           agent,
           dispose: async () => {
             liveSessions.delete(id);
+            liveAgentCtxs.delete(id);
           }
         };
       }
@@ -333,6 +336,9 @@ async function startMockDshHost() {
     registeredAgentOptions,
     getStudioTool: () => registeredStudioTool,
     liveSessions,
+    emitEvent: (event, payload) => {
+      for (const fn of listeners.get(event) ?? []) fn(payload);
+    },
     close: () => {
       server.close();
       fs.rmSync(tmpDshHome, { recursive: true, force: true });
@@ -1137,7 +1143,26 @@ try {
     dispatchResult && dispatchResult.ok === true && dispatchResult.async === true && dispatchResult.sessionId,
     `dispatch_desk failed: ${JSON.stringify(dispatchResult)}`
   );
-  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + dispatch_desk assertions passed! (total ${result.loadMs}ms)`);
+
+  // 4. Regression: if DSH auto-resumes a persisted PM session without our disposer (e.g. post-reload race),
+  // ensure-pm-session MUST preserve the exact same pmSessionId and re-attach PM prompt + tool guard in place!
+  host.emitEvent('agent/disposed', { agent: { id: result.convSessionId } });
+  assert(!host.registeredPromptSections.has(result.convSessionId), 'Prompt section should clear on agent/disposed');
+  const adoptRes = await fetch(`${host.baseUrl}/api/pixel-office-pm/pm/ensure-session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pmId: snapJson.leaders[0].id, forceRecreate: false })
+  });
+  const adoptJson = await adoptRes.json();
+  assert(
+    adoptJson.sessionId === result.convSessionId && adoptJson.created === false,
+    `Existing live PM session MUST be adopted in place without creating a blank replacement! got: ${JSON.stringify(adoptJson)}`
+  );
+  assert(
+    host.registeredPromptSections.has(result.convSessionId) && host.registeredToolGuards.has(result.convSessionId),
+    'Adopted PM session must immediately regain controlled prompt + tool guard'
+  );
+  console.log(`[E2E] PASS: All browser + Host + facets:{conversation:true} + guard + scoped-snapshot + session-preservation + dispatch_desk assertions passed! (total ${result.loadMs}ms)`);
 } finally {
   host.close();
 }
