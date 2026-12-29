@@ -37,6 +37,9 @@ export interface ReactRuntime {
 }
 
 export interface ClientLayoutService {
+  readonly panelInfo?: {
+    getSnapshot(): { readonly activePanelId: string | null };
+  };
   selectPanel(panelId: string | null): void;
   toggleSidebar?(): void;
 }

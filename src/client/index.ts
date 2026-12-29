@@ -5,7 +5,10 @@ import {
 import { createSidebarEntryComponent, STUDIO_PANEL_ID } from './components/SidebarEntry.js';
 import { createStudioMainPanel } from './components/StudioMainPanel.js';
 import { STUDIO_CSS } from './styles.js';
-import type { ClientContext, ReactRuntime } from './types.js';
+import type { ClientContext, ClientLayoutService, ReactRuntime } from './types.js';
+
+const RELOAD_RESTORE_PANEL_KEY = 'dsh.pixel-studio.reload-restore-at';
+const RELOAD_RESTORE_TTL_MS = 15_000;
 
 export function createClientPlugin(React: ReactRuntime) {
   return {
@@ -56,7 +59,35 @@ export function createClientPlugin(React: ReactRuntime) {
           )
         );
 
+        // If the user was inside Virtual Studio right before a plugin hot-reload, restore the panel
+        // immediately so DSH's retainMainPanels cleanup never strands them on a blank New Session page.
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            const savedAt = Number(sessionStorage.getItem(RELOAD_RESTORE_PANEL_KEY) ?? '');
+            sessionStorage.removeItem(RELOAD_RESTORE_PANEL_KEY);
+            if (Number.isFinite(savedAt) && Date.now() - savedAt < RELOAD_RESTORE_TTL_MS) {
+              const layout = ctx.get<ClientLayoutService>('layout');
+              if (layout && layout.panelInfo?.getSnapshot().activePanelId !== STUDIO_PANEL_ID) {
+                layout.selectPanel(STUDIO_PANEL_ID);
+              }
+            }
+          }
+        } catch {
+          // ignore storage/layout errors
+        }
+
         return () => {
+          try {
+            const layout = ctx.get<ClientLayoutService>('layout');
+            if (
+              typeof sessionStorage !== 'undefined' &&
+              layout?.panelInfo?.getSnapshot().activePanelId === STUDIO_PANEL_ID
+            ) {
+              sessionStorage.setItem(RELOAD_RESTORE_PANEL_KEY, String(Date.now()));
+            }
+          } catch {
+            // ignore storage errors
+          }
           disposeConv();
           disposeSidebar();
           disposeMain();

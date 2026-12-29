@@ -9,7 +9,7 @@ import * as api from '../api.js';
 import type {
   ActiveTarget,
   ClientContext,
-  ClientLayoutService,
+  ClientSessionsService,
   ClientUiWorkspaceService,
   MainPanelSlotProps,
   ReactElementLike,
@@ -19,8 +19,28 @@ import { createPixelStudioCanvas } from './PixelStudioCanvas.js';
 import { createPmWorkbench } from './PmWorkbench.js';
 import { createTaskDrawer } from './TaskDrawer.js';
 
+const ACTIVE_TARGET_KEY = 'dsh.pixel-studio.active-target';
+
+function readSavedActiveTarget(): ActiveTarget | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(ACTIVE_TARGET_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveTarget> | null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.pmId !== 'string') return null;
+    if (parsed.type === 'leader') return { type: 'leader', pmId: parsed.pmId };
+    if (parsed.type === 'qa') return { type: 'qa', pmId: parsed.pmId };
+    if (parsed.type === 'task' && typeof (parsed as { taskId?: unknown }).taskId === 'string') {
+      return { type: 'task', pmId: parsed.pmId, taskId: (parsed as { taskId: string }).taskId };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 let cachedStudioSnapshot: StudioSnapshot | null = null;
-let cachedActiveTarget: ActiveTarget | null = null;
+let cachedActiveTarget: ActiveTarget | null = readSavedActiveTarget();
 
 const WB_WIDTH_KEY = 'dsh.pixel-studio.wb-width';
 
@@ -93,6 +113,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         setActiveTargetState((prev) => {
           const resolved = typeof next === 'function' ? next(prev) : next;
           cachedActiveTarget = resolved;
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              if (resolved) sessionStorage.setItem(ACTIVE_TARGET_KEY, JSON.stringify(resolved));
+              else sessionStorage.removeItem(ACTIVE_TARGET_KEY);
+            }
+          } catch {
+            // ignore storage errors
+          }
           return resolved;
         });
       },
@@ -213,8 +241,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           const isConfirm = Boolean(st?.pendingInteraction);
           const isRunning = Boolean(st?.running ?? sum.running);
           const isDoneUnread = Boolean(st?.completionUnread) && !readSet.has(sid);
+          const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
 
-          if (!isError && !isConfirm && !isRunning && !isDoneUnread) {
+          if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isSelectedDesk) {
             continue;
           }
 
@@ -256,7 +285,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       }
 
       return liveTasks;
-    }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds]);
+    }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, activeTarget]);
 
     const activeLeader = activeTarget
       ? leaders.find((l) => l.id === activeTarget.pmId) ?? leaders[0] ?? null
@@ -331,11 +360,29 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     const handleOpenNativeSession = (sessionId: string) => {
       const uiWorkspace = ctx.get<ClientUiWorkspaceService>('uiWorkspace');
-      const layout = ctx.get<ClientLayoutService>('layout');
-      if (uiWorkspace) {
-        uiWorkspace.openSession(sessionId);
+      if (!uiWorkspace) {
+        setStatusMessage('DSH 工作区导航服务暂未就绪，请稍后重试');
+        return;
       }
-      layout?.selectPanel(null);
+      const sessions = ctx.get<ClientSessionsService>('sessions');
+      const openNow = () => {
+        try {
+          // uiWorkspace.openSession atomically retains mainView and switches layout to conversation only on success.
+          uiWorkspace.openSession(sessionId);
+        } catch (err: unknown) {
+          setStatusMessage(err instanceof Error ? err.message : `无法打开会话 ${sessionId}`);
+        }
+      };
+      if (sessions && !sessions.list.getSnapshot().byId[sessionId] && typeof sessions.refresh === 'function') {
+        void sessions
+          .refresh()
+          .then(() => openNow())
+          .catch((err: unknown) => {
+            setStatusMessage(err instanceof Error ? err.message : String(err));
+          });
+        return;
+      }
+      openNow();
     };
 
     const handleMarkTaskRead = (pmId: string, taskId: string) => {
