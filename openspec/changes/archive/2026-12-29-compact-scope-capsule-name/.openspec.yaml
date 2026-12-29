@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-29
+goal: Keep the TaskDrawer scope capsule single-line and non-squeezing without
+  duplicate truncation marks, while preserving counts and active state.

@@ -10,6 +10,21 @@ const DRAWER_MIN = 44;
 const DRAWER_DEFAULT_OPEN = 250;
 const DRAWER_FALLBACK_MAX = 480;
 const STORAGE_KEY_HEIGHT = 'dsh-pixel-pm-drawer-height';
+const SCOPE_WORKSPACE_MAX_CHARS = 10;
+const SCOPE_WORKSPACE_TRUNCATION_MARKS = /[~…]+$/u;
+
+/**
+ * 作用域胶囊专用紧凑工作区名：最多保留 10 个可见字符（含末尾省略号）。
+ * 先剥离全局短名已有的 `~` / `…`，避免二次截断出现重复省略标记；
+ * 完整工作区名仍由按钮原生 title 悬浮提示保留。
+ */
+function formatScopeWorkspaceName(shortName: string, fullName: string): string {
+  const short = shortName.trim().replace(SCOPE_WORKSPACE_TRUNCATION_MARKS, '').trim();
+  const source = short || fullName.trim();
+  const chars = Array.from(source);
+  if (chars.length <= SCOPE_WORKSPACE_MAX_CHARS) return source;
+  return `${chars.slice(0, SCOPE_WORKSPACE_MAX_CHARS - 1).join('')}…`;
+}
 
 const STATUS_META: Record<
   TaskStatus,
@@ -232,6 +247,7 @@ export function createTaskDrawer(React: ReactRuntime) {
               {
                 type: 'button',
                 className: `pm-studio-scope-btn${scope === 'current' ? ' active' : ''}`,
+                title: activeLeader ? activeLeader.name : '当前项目',
                 onClick: () => selectScope('current')
               },
               activeLeader
@@ -240,7 +256,18 @@ export function createTaskDrawer(React: ReactRuntime) {
                     style: { background: activeLeader.accent }
                   })
                 : null,
-              h('span', null, activeLeader ? `当前 · ${activeLeader.short}` : '当前项目'),
+              h(
+                'span',
+                { className: 'pm-studio-scope-label' },
+                activeLeader ? '当前 · ' : '当前项目',
+                activeLeader
+                  ? h(
+                      'span',
+                      { className: 'pm-studio-scope-name' },
+                      formatScopeWorkspaceName(activeLeader.short, activeLeader.name)
+                    )
+                  : null
+              ),
               h('span', { className: 'pm-studio-scope-cnt' }, String(activePmTasks.length))
             )
           )

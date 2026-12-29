@@ -434,6 +434,7 @@ export const STUDIO_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
   white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
 }
@@ -446,6 +447,20 @@ export const STUDIO_CSS = `
   background: #272936;
   color: #f0f0f6;
   font-weight: 600;
+}
+
+.pm-studio-scope-label {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pm-studio-scope-name {
+  display: inline-block;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
 }
 
 .pm-studio-scope-cnt {
