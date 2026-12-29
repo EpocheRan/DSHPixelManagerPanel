@@ -465,12 +465,24 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       if (doneCount > 0) summaryParts.push(`${doneCount} 待读`);
       const summaryBadge = summaryParts.length > 0 ? summaryParts.join(' · ') : '暂无进行中';
 
-      const goalLine =
-        (leader.projectFile ?? '')
-          .split(/\r?\n/)
-          .find((l) => l.startsWith('- '))
-          ?.slice(2)
-          .trim() || '等待分配首个研发目标';
+      const extractProjectGoalLine = (md: string | undefined): string | null => {
+        if (!md) return null;
+        const lines = md.split(/\r?\n/);
+        const headingIdx = lines.findIndex((l) => /^##\s*当前主线\s*$/.test(l.trim()));
+        if (headingIdx < 0) return null;
+        for (let i = headingIdx + 1; i < lines.length; i += 1) {
+          const line = (lines[i] ?? '').trim();
+          if (line.startsWith('## ')) break;
+          if (!line.startsWith('- ')) continue;
+          const val = line.slice(2).trim();
+          if (!val || /^(等待分配首个研发目标|暂无|待定|\(尚待扫描\)|无)$/.test(val)) {
+            continue;
+          }
+          return val;
+        }
+        return null;
+      };
+      const goalLine = extractProjectGoalLine(leader.projectFile);
 
       const formatBytes = (text: string | undefined): string => {
         const len = (text ?? '').length;
@@ -542,7 +554,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               ? h(
                   'div',
                   { className: 'pm-studio-summary-box' },
-                  h('div', { className: 'pm-studio-headline' }, goalLine),
+                  goalLine ? h('div', { className: 'pm-studio-headline' }, goalLine) : null,
                   pendingMerges.length > 0 || leaderTasks.length > 0
                     ? h(
                         'div',
@@ -650,7 +662,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           );
                         })
                       )
-                    : null
+                    : !goalLine
+                      ? h('div', { style: { fontSize: '12px', opacity: 0.52 } }, '暂无进行中的任务')
+                      : null
                 )
               : null
           ),

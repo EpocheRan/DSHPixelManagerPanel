@@ -152,7 +152,7 @@ function defaultProjectMarkdown(ws: WorkspaceDescriptor): string {
     `# ${ws.name}`,
     '',
     '## 当前主线',
-    '- 等待分配首个研发目标',
+    '- 暂无',
     '',
     '## 核心模块地图',
     ...(topEntries.length > 0 ? topEntries : ['- (尚待扫描)']),
