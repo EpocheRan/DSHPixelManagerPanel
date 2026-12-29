@@ -70,6 +70,7 @@ export const OfficeTaskSchema = Type.Object({
   subagents: Type.Integer({ minimum: 0, maximum: 32 }),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   taskTitle: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+  seatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
   progress: Type.String({ minLength: 1 }),
   updatedAt: Type.Optional(Type.String({ minLength: 1 })),
   question: Type.Optional(Type.String({ minLength: 1 })),
@@ -220,6 +221,10 @@ export const PmMetaSchema = Type.Object({
   pendingNotes: Type.Array(PmPendingNoteSchema),
   readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
   readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  deskSeatOrder: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
+  ),
+  nextDeskSeatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
@@ -305,7 +310,11 @@ export const PmLeaderSchema = Type.Object({
       Type.Null()
     ])
   ),
-  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  deskSeatOrder: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
+  )
 });
 
 export type PmLeader = Static<typeof PmLeaderSchema>;
@@ -373,6 +382,7 @@ export type ContextGovernanceDecision = Static<typeof ContextGovernanceDecisionS
 
 export const StudioSnapshotSchema = Type.Object({
   revision: Type.Integer({ minimum: 0 }),
+  hostInstanceId: Type.Optional(Type.String({ minLength: 1 })),
   dshVersion: Type.String({ minLength: 1 }),
   globalPreferences: PmPreferencesSchema,
   availableModels: Type.Optional(Type.Array(AvailableModelOptionSchema)),
@@ -382,3 +392,13 @@ export const StudioSnapshotSchema = Type.Object({
 });
 
 export type StudioSnapshot = Static<typeof StudioSnapshotSchema>;
+
+export const MarkTaskReadResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  taskId: Type.String(),
+  alreadyRead: Type.Optional(Type.Boolean()),
+  error: Type.Optional(Type.String({ minLength: 1 })),
+  snapshot: StudioSnapshotSchema
+});
+
+export type MarkTaskReadResponse = Static<typeof MarkTaskReadResponseSchema>;

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type {
-  PendingNoteTarget,
-  PmPreferenceOverrides,
-  PmPreferences
+import {
+  MarkTaskReadResponseSchema,
+  type PendingNoteTarget,
+  type PmPreferenceOverrides,
+  type PmPreferences
 } from '../contracts/office-panel.schema.js';
+import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
 import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
@@ -810,8 +812,19 @@ export function apply(ctx: HostContext): void {
 
           if (method === 'POST' && subPath === '/task/mark-read') {
             const body = await readJsonBody(req);
-            const snapshot = runtimeHub.markTaskRead(String(body['pmId'] ?? ''), String(body['taskId'] ?? ''));
-            sendJson(res, 200, { ok: true, snapshot });
+            const result = runtimeHub.markTaskRead(String(body['pmId'] ?? ''), String(body['taskId'] ?? ''));
+            const payload = assertValidContract(
+              MarkTaskReadResponseSchema,
+              {
+                ok: result.ok,
+                taskId: result.taskId,
+                ...(result.alreadyRead !== undefined ? { alreadyRead: result.alreadyRead } : {}),
+                ...(result.error ? { error: result.error } : {}),
+                snapshot: result.snapshot
+              },
+              'MarkTaskReadResponse'
+            );
+            sendJson(res, result.statusCode, payload);
             return;
           }
 

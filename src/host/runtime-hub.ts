@@ -195,6 +195,7 @@ interface WorkspaceProjection {
 }
 
 export class RuntimeHub {
+  private readonly hostInstanceId = randomUUID();
   private revision = 0;
   private readonly listeners = new Set<SnapshotListener>();
   private readonly runningSessions = new Set<string>();
@@ -207,6 +208,7 @@ export class RuntimeHub {
   private readonly taskTitleAttemptedSeq = new Map<string, number>();
   private readonly taskTitleInflight = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
+  private readonly sessionCreatedAt = new Map<string, number>();
   private readonly reportingSessions = new Set<string>();
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
   private availableModels: AvailableModelOption[] = [];
@@ -286,6 +288,7 @@ export class RuntimeHub {
       if (summary?.title) this.sessionTitles.set(sid, summary.title);
       if (summary?.running) this.runningSessions.add(sid);
       if (summary?.updatedAt) this.sessionUpdatedAt.set(sid, summary.updatedAt);
+      if (summary?.createdAt) this.sessionCreatedAt.set(sid, summary.createdAt);
       this.scheduleBroadcast();
     });
 
@@ -299,6 +302,7 @@ export class RuntimeHub {
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
+      this.sessionCreatedAt.delete(sid);
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
     });
@@ -530,6 +534,7 @@ export class RuntimeHub {
           if (item.title) this.sessionTitles.set(sid, item.title);
           if (item.running) this.runningSessions.add(sid);
           if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
+          if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
         }
       } catch {
         // Non-fatal during boot
@@ -1104,6 +1109,54 @@ export class RuntimeHub {
       const pmId = `pm-${ws.workspaceId}`;
       const flatChat = bundle.timeline.flatMap((seg) => seg.messages);
 
+      const readSet = new Set(bundle.meta.readCompletedSessionIds);
+      const wsSessionIds = wsEntity?.sessionIds ?? [];
+      const wsSessionSet = new Set(wsSessionIds);
+      const existingSeatMap = bundle.meta.deskSeatOrder ?? {};
+      const unassignedCandidates: { readonly sid: string; readonly firstSeenMs: number; readonly wsIdx: number }[] = [];
+      wsSessionIds.forEach((sid, wsIdx) => {
+        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) return;
+        if (sid in existingSeatMap) return;
+        const liveSession = sessionsSvc?.get(sid);
+        if (
+          liveSession?.header?.parentSession ||
+          liveSession?.header?.origin === 'subagent' ||
+          liveSession?.header?.origin === 'side'
+        ) {
+          return;
+        }
+        const liveAgent = agentsSvc?.get(sid);
+        const isActiveNow =
+          this.errorSessions.has(sid) ||
+          this.pausedSessions.has(sid) ||
+          this.runningSessions.has(sid) ||
+          liveAgent?.status === 'running' ||
+          this.completedSessions.has(sid);
+        if (!isActiveNow && readSet.has(sid)) return;
+        const dispatchedAtRaw = bundle.meta.dispatchedSessions?.[sid]?.dispatchedAt;
+        const dispatchedMs = dispatchedAtRaw ? Date.parse(dispatchedAtRaw) : NaN;
+        const createdMs = this.sessionCreatedAt.get(sid);
+        const firstSeenMs = Number.isFinite(dispatchedMs)
+          ? dispatchedMs
+          : typeof createdMs === 'number' && Number.isFinite(createdMs)
+            ? createdMs
+            : Number.MAX_SAFE_INTEGER;
+        unassignedCandidates.push({ sid, firstSeenMs, wsIdx });
+      });
+      unassignedCandidates.sort((a, b) => {
+        if (a.firstSeenMs !== b.firstSeenMs) return a.firstSeenMs - b.firstSeenMs;
+        if (a.wsIdx !== b.wsIdx) return a.wsIdx - b.wsIdx;
+        return a.sid.localeCompare(b.sid);
+      });
+      const seatOrderMap =
+        unassignedCandidates.length > 0
+          ? this.store.ensureDeskSeatOrders(
+              bundle.meta.archiveId,
+              unassignedCandidates.map((c) => c.sid),
+              wsSessionSet
+            ).deskSeatOrder
+          : existingSeatMap;
+
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
@@ -1139,12 +1192,13 @@ export class RuntimeHub {
         pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
         pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
-        quickQaSessionId: bundle.meta.quickQaSessionId ?? null
+        quickQaSessionId: bundle.meta.quickQaSessionId ?? null,
+        readCompletedSessionIds: [...bundle.meta.readCompletedSessionIds],
+        deskSeatOrder: { ...seatOrderMap }
       });
 
-      const readSet = new Set(bundle.meta.readCompletedSessionIds);
-
-      for (const sid of wsEntity?.sessionIds ?? []) {
+      const wsTasks: OfficeTask[] = [];
+      for (const sid of wsSessionIds) {
         if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) {
           continue;
         }
@@ -1211,8 +1265,9 @@ export class RuntimeHub {
         const sessionTitle = this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
         const title = generatedTaskTitle ?? sessionTitle;
         const updatedTs = this.sessionUpdatedAt.get(sid);
+        const seatOrder = seatOrderMap[sid];
 
-        tasks.push({
+        wsTasks.push({
           id: sid,
           pmId,
           sessionId: sid,
@@ -1220,6 +1275,7 @@ export class RuntimeHub {
           subagents: this.subagentCounts.get(sid) ?? 0,
           title: title.slice(0, 120),
           ...(generatedTaskTitle ? { taskTitle: generatedTaskTitle } : {}),
+          ...(seatOrder !== undefined ? { seatOrder } : {}),
           progress,
           updatedAt: updatedTs ? new Date(updatedTs).toISOString() : undefined,
           errorMsg: isError ? resolvedErrorMsg : undefined,
@@ -1228,12 +1284,20 @@ export class RuntimeHub {
           logs: []
         });
       }
+
+      wsTasks.sort((a, b) => {
+        const sa = a.seatOrder ?? Number.MAX_SAFE_INTEGER;
+        const sb = b.seatOrder ?? Number.MAX_SAFE_INTEGER;
+        return sa !== sb ? sa - sb : a.id.localeCompare(b.id);
+      });
+      tasks.push(...wsTasks);
     }
 
     const snapshot: StudioSnapshot = assertValidContract(
       StudioSnapshotSchema,
       {
         revision: this.revision,
+        hostInstanceId: this.hostInstanceId,
         dshVersion: profileCtx?.runtimeVersion ?? '0.4.0-rc.1',
         globalPreferences: this.store.getGlobalPreferences(),
         availableModels: this.availableModels,
@@ -1311,14 +1375,147 @@ export class RuntimeHub {
     };
   }
 
-  public markTaskRead(pmId: string, sessionId: string): StudioSnapshot {
-    const wsId = pmId.replace(/^pm-/, '');
-    const meta = this.store.findMetaByWorkspaceId(wsId);
-    if (meta) {
-      this.store.markSessionCompletedRead(meta.archiveId, sessionId);
+  public markTaskRead(
+    rawPmId: string,
+    rawSessionId: string
+  ): {
+    readonly ok: boolean;
+    readonly statusCode: 200 | 400 | 404 | 409;
+    readonly taskId: string;
+    readonly alreadyRead?: boolean;
+    readonly error?: string;
+    readonly snapshot: StudioSnapshot;
+  } {
+    const pmId = rawPmId.trim();
+    const sessionId = rawSessionId.trim();
+    if (!pmId || !sessionId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        taskId: sessionId,
+        error: 'pmId 和 taskId 不能为空',
+        snapshot: this.getSnapshot()
+      };
     }
+
+    const wsId = pmId.replace(/^pm-/, '');
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    const wsEntity = wsReg?.get(wsId);
+    let meta = this.store.findMetaByWorkspaceId(wsId);
+    if (!meta && wsEntity) {
+      const wsPath = this.resolveWorkspacePath(wsEntity.defaultEnvironmentId);
+      if (wsPath) {
+        meta = this.store.ensureProjectArchive({
+          workspaceId: wsEntity.id,
+          name: wsEntity.title,
+          path: wsPath
+        }).meta;
+      }
+    }
+    if (!meta) {
+      return {
+        ok: false,
+        statusCode: 404,
+        taskId: sessionId,
+        error: '未找到对应项目工作区或档案',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    if (sessionId === meta.pmSessionId || sessionId === meta.quickQaSessionId) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: 'PM 对话或简单问答会话不支持任务已读归档',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const inWorkspace = Boolean(wsEntity?.sessionIds.includes(sessionId));
+    const knownCompleted =
+      this.completedSessions.has(sessionId) || meta.readCompletedSessionIds.includes(sessionId);
+    if (wsEntity && !inWorkspace && !knownCompleted) {
+      return {
+        ok: false,
+        statusCode: 404,
+        taskId: sessionId,
+        error: '未在当前项目工作区找到对应任务会话',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
+    const liveSession = sessionsSvc?.get(sessionId);
+    if (
+      liveSession?.header?.parentSession ||
+      liveSession?.header?.origin === 'subagent' ||
+      liveSession?.header?.origin === 'side'
+    ) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '非一级工位任务会话不支持任务已读归档',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const liveAgent = agentsSvc?.get(sessionId);
+    const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
+    const wtFailureMsg =
+      wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
+    const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
+
+    const isError = this.errorSessions.has(sessionId) || Boolean(wtFailureMsg);
+    const isConfirm = this.pausedSessions.has(sessionId);
+    const isRunning =
+      this.runningSessions.has(sessionId) ||
+      (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
+      isWtCreating;
+
+    if (isError) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '报错中的任务不能标记已读，请先重试或排障',
+        snapshot: this.getSnapshot()
+      };
+    }
+    if (isConfirm) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '待确认任务不能标记已读，请先进入会话确认处理',
+        snapshot: this.getSnapshot()
+      };
+    }
+    if (isRunning) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '运行中的任务不能标记已读，请等待任务完成',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const alreadyRead =
+      meta.readCompletedSessionIds.includes(sessionId) && !this.completedSessions.has(sessionId);
+    this.store.markSessionCompletedRead(meta.archiveId, sessionId);
     this.completedSessions.delete(sessionId);
-    return this.notifyChanged();
+    const snapshot = this.notifyChanged();
+    return {
+      ok: true,
+      statusCode: 200,
+      taskId: sessionId,
+      alreadyRead,
+      snapshot
+    };
   }
 
   public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {
