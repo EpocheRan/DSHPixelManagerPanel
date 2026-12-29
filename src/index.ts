@@ -57,6 +57,6 @@ export {
   formatHandoffPacketMarkdown,
   type ContextSignalInput
 } from './host/context-governor.js';
-export { WorktreeOrchestrator, detectDefaultBaseBranch, type MergePreflightResult } from './host/worktree-orchestrator.js';
+export { WorktreeOrchestrator, type MergePreflightResult } from './host/worktree-orchestrator.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';

@@ -295,11 +295,12 @@ async function testMergePendingCard() {
   assert(!idleMerge, 'idle merge card must not be marked pending');
   assert(textOf(tree).includes('合并到 main'), 'idle merge card must show the merge label');
   assert(!textOf(tree).includes('正在预检冲突'), 'idle merge card must not show progress copy');
+  assert(textOf(tree).includes('检测到 1 处冲突'), 'conflicting card must warn that merge preflight will reject');
 
   tree = renderTree({
     ...baseProps,
     busy: true,
-    pendingBranchAction: { branch: 'pm/task-2b0li9', kind: 'merge' }
+    pendingBranchAction: { pmId: 'pm-1', branch: 'pm/task-2b0li9', kind: 'merge' }
   });
   const pending = findByData(tree, 'data-pm-merge-pending', 'true');
   assert(pending, 'merge card must expose a pending marker immediately');
@@ -311,7 +312,7 @@ async function testMergePendingCard() {
   tree = renderTree({
     ...baseProps,
     busy: true,
-    pendingBranchAction: { branch: 'pm/task-2b0li9', kind: 'keep' }
+    pendingBranchAction: { pmId: 'pm-1', branch: 'pm/task-2b0li9', kind: 'keep' }
   });
   const keeping = findByData(tree, 'data-pm-keep-pending', 'true');
   assert(keeping && textOf(keeping).includes('处理中'), 'keep pending label must change immediately');

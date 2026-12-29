@@ -13,8 +13,10 @@
 
 1. **即时 optimistic pending 反馈（客户端）**：点击合并/暂不合并时，在事件处理同步阶段进入 pending：按钮文案改「合并中… / 处理中…」，设置 `disabled`、`aria-busy` 与 `data-pm-*-pending` 标记，并在卡片内显示带旋转指示的「正在预检冲突并合并到目标分支，请稍候…」；所有操作加 `actionLockRef` 同步防连点；完成后（成功/失败）恢复。
 2. **错误提示不被 SSE 消失**：`StudioMainPanel` 仅在清理 SSE 传输错误时清对应消息，收到 snapshot 不再无条件清空 `statusMessage`；`runAction` 的错误会一直显示到下一次用户操作或新错误。
-3. **宿主合并异步化 / 不阻塞事件循环**：`mergeApprovedBranch` 改为 async，改用已有 `preflightMergeAsync`（status/rev-parse 并行、diff/merge-tree 并行）与 `runGitSafeAsync`（checkout/merge/abort/worktree remove/branch -d）；加 archive 级 in-flight 守卫，重复合并返回可读忙碌提示；失败预检不调用 `notifyChanged()`，只返回当前 snapshot 与 409 错误信息；成功后再广播。任务收口时的 `recordBranchReadyForAcceptance` 也改为异步 preflight，避免回合结束瞬间同步 git 阻塞宿主。
-4. **回归验证**：新增 `scripts/test-merge-feedback.mjs` 覆盖 15 文件/1 冲突的异步 preflight、20ms 定时器 lag（断言 `<150ms`）、15 文件完整合并、in-flight 守卫、worktree/branch 清理与 project.md 记录；`scripts/test-pm-history-ui.mjs` 增加合并/暂缓 pending 文案、disabled、aria-busy 与进度 copy 断言；JS DOM 点击实验验证 click→pending 约 5ms、双击只 1 次 POST、409 错误在随后 SSE 后仍可见、成功后卡片移除。
+3. **宿主合并异步化 / 不阻塞事件循环**：`mergeApprovedBranch` 改为 async，改用已有 `preflightMergeAsync`（status/rev-parse 并行、diff/merge-tree 并行）与 `runGitSafeAsync`（checkout/merge/abort）；加 archive 级 in-flight 守卫，重复合并返回可读忙碌提示；失败预检不调用 `notifyChanged()`（除非刷新了卡片冲突数），只返回当前 snapshot 与 409 错误信息；成功后再广播。任务收口时的 `recordBranchReadyForAcceptance` 也改为异步 preflight，避免回合结束瞬间同步 git 阻塞宿主。删除不再使用的同步 `detectDefaultBaseBranch/preflightMerge/runGitSafe`，并为 `runGitSafeAsync` 注入 `GIT_OPTIONAL_LOCKS=0` 避免只读命令争抢 index 锁。
+4. **成功路径去除 `worktree remove` 长尾**：真实仓库 `git worktree remove` 实测约 835ms（占成功合并约 60%）。合并提交与 `meta.json`（`status: merged`）落盘后立即返回 200，把 `git worktree remove`、失败时的 `fs.promises.rm` + `worktree prune` 兜底与 `branch -d` 移到后台执行，避免 HTTP 响应与按钮 pending 被目录清理拖住。
+5. **冲突数真实化与卡片一致**：从 `git merge-tree` 输出解析真实冲突文件数（不再硬编码 1）；预检发现冲突数变化时回写卡片并广播，避免“卡片显示零冲突、报错说有冲突”；卡片存在冲突时显示冲突提示，明确需先在工位解决。
+6. **回归验证**：新增 `scripts/test-merge-feedback.mjs` 覆盖 15 文件/1 冲突的异步 preflight、20ms 定时器 lag（断言 `<150ms`）、15 文件完整合并、in-flight 守卫、后台 worktree/branch 清理、冲突数回写与 project.md 记录；`scripts/test-pm-history-ui.mjs` 增加合并/暂缓 pending 文案、disabled、aria-busy、进度 copy 与冲突提示断言；JS DOM 点击实验验证 click→pending 约 5ms、双击只 1 次 POST、409 错误在随后 SSE 后仍可见、失败后卡片冲突数刷新、成功后卡片移除。
 
 ## Impact
 

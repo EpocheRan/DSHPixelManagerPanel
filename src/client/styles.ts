@@ -1353,6 +1353,13 @@ export const STUDIO_CSS = `
   color: var(--dsw-alias-label-secondary, #b8b8c0);
 }
 
+.pm-studio-merge-conflict-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-warn-primary, #facc15);
+  opacity: 0.9;
+}
+
 .pm-studio-merge-spinner {
   width: 11px;
   height: 11px;

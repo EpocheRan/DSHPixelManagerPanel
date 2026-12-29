@@ -81,6 +81,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [busy, setBusy] = React.useState<boolean>(false);
     const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
     const [pendingBranchAction, setPendingBranchAction] = React.useState<{
+      readonly pmId: string;
       readonly branch: string;
       readonly kind: 'merge' | 'keep';
     } | null>(null);
@@ -188,7 +189,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [verifiedPmSessions, setVerifiedPmSessions] = React.useState<Record<string, string>>({});
     const [verifiedQaSessions, setVerifiedQaSessions] = React.useState<Record<string, string>>({});
     const latestRevisionRef = React.useRef<number>(-1);
-    const actionLockRef = React.useRef(false);
+    const actionLocksRef = React.useRef<Set<string>>(new Set<string>());
     const sseErrorActiveRef = React.useRef(false);
 
     const applySnapshot = React.useCallback((next: StudioSnapshot) => {
@@ -351,6 +352,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const activeLeader = activeTarget
       ? leaders.find((l) => l.id === activeTarget.pmId) ?? leaders[0] ?? null
       : leaders[0] ?? null;
+    const activeTaskId = activeTarget?.type === 'task' ? activeTarget.taskId : '';
+
+    // Merge/ensure errors belong to the target where they happened; don't let
+    // them stick to another PM or task after the user switches away.
+    React.useEffect(() => {
+      setStatusMessage(null);
+    }, [activeLeader?.id, activeTarget?.type, activeTaskId]);
 
     // Always verify/resume hidden native DSH session for the active PM leader whenever missing or unverified
     // so DSH never auto-resumes a dormant PM session with the default coding-agent preset, and hot-reload never hangs.
@@ -407,12 +415,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     const runAction = async (
       fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>,
-      pending?: { readonly branch: string; readonly kind: 'merge' | 'keep' } | null
+      pending?: { readonly pmId: string; readonly branch: string; readonly kind: 'merge' | 'keep' } | null
     ) => {
       // A React state update is async; a ref blocks double-clicks in the same
       // tick before the disabled button paints.
-      if (actionLockRef.current) return;
-      actionLockRef.current = true;
+      const lockKey = pending ? `${pending.kind}:${pending.pmId}:${pending.branch}` : 'other';
+      if (actionLocksRef.current.has(lockKey)) return;
+      actionLocksRef.current.add(lockKey);
       setBusy(true);
       setStatusMessage(null);
       sseErrorActiveRef.current = false;
@@ -424,7 +433,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       } catch (err) {
         setStatusMessage(err instanceof Error ? err.message : String(err));
       } finally {
-        actionLockRef.current = false;
+        actionLocksRef.current.delete(lockKey);
         setBusy(false);
         setPendingBranchAction(null);
       }
@@ -641,12 +650,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 },
                 onMergeBranch: (pmId, branch) => {
                   void runAction(() => api.mergeWorktreeBranch(pmId, branch), {
+                    pmId,
                     branch,
                     kind: 'merge'
                   });
                 },
                 onKeepBranch: (pmId, branch) => {
                   void runAction(() => api.keepWorktreeBranch(pmId, branch), {
+                    pmId,
                     branch,
                     kind: 'keep'
                   });

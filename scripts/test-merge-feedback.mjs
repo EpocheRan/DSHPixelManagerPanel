@@ -132,6 +132,13 @@ async function main() {
       git(conflictRepo.repo, ['log', '-1', '--format=%s']) === 'chore: conflicting main change',
       'conflict preflight must not change main'
     );
+    const updatedConflictCard = store
+      .getMetaByArchiveId(conflictArchive)
+      ?.readyWorktrees.find((w) => w.branch === conflictRepo.branch);
+    assert(
+      updatedConflictCard?.conflicts === 1,
+      `conflict preflight must refresh the stored card conflict count, got ${JSON.stringify(updatedConflictCard)}`
+    );
 
     // 2. Clean 15-file branch: merge succeeds, worktree/branch are cleaned up,
     // card becomes merged, and the event loop is not blocked for the merge duration.
@@ -162,16 +169,23 @@ async function main() {
       .getMetaByArchiveId(cleanArchive)
       ?.readyWorktrees.find((w) => w.branch === cleanRepo.branch);
     assert(card?.status === 'merged', `merged card status expected, got ${JSON.stringify(card)}`);
+    let branchGone = false;
+    const cleanupDeadline = Date.now() + 10_000;
+    while (Date.now() < cleanupDeadline) {
+      if (!fs.existsSync(cleanRepo.worktreePath)) {
+        try {
+          git(cleanRepo.repo, ['rev-parse', '--verify', cleanRepo.branch]);
+        } catch {
+          branchGone = true;
+        }
+      }
+      if (!fs.existsSync(cleanRepo.worktreePath) && branchGone) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     assert(
       !fs.existsSync(cleanRepo.worktreePath),
-      `worktree directory should be removed after merge: ${cleanRepo.worktreePath}`
+      `worktree directory should be cleaned in the background: ${cleanRepo.worktreePath}`
     );
-    let branchGone = false;
-    try {
-      git(cleanRepo.repo, ['rev-parse', '--verify', cleanRepo.branch]);
-    } catch {
-      branchGone = true;
-    }
     assert(branchGone, 'merged branch should be deleted');
     assert(
       /已合并/.test(store.readManagedFile(cleanArchive, 'project.md')),

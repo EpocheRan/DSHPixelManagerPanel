@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WorktreeAcceptanceCard, WorktreeInfo } from '../contracts/office-panel.schema.js';
@@ -19,6 +19,7 @@ export interface MergePreflightResult {
   readonly branch: string;
   readonly changedFiles: number;
   readonly conflicts: number;
+  readonly conflictFiles?: readonly string[];
   readonly dirtyMain: boolean;
   readonly message: string;
 }
@@ -179,25 +180,6 @@ const DEFAULT_BASE_BRANCH_CACHE = new Map<string, { readonly branch: string; rea
 const DEFAULT_BASE_BRANCH_TTL_MS = 60_000;
 const WORKTREE_INSPECT_TTL_MS = 5_000;
 
-function runGitSafe(cwd: string, args: string[], timeoutMs = 8000): GitExecResult {
-  try {
-    const stdout = execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      stdio: ['ignore', 'pipe', 'pipe']
-    }).trim();
-    return { ok: true, stdout, stderr: '' };
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
-    return {
-      ok: false,
-      stdout: String(e.stdout ?? '').trim(),
-      stderr: String(e.stderr ?? e.message ?? 'git failed').trim()
-    };
-  }
-}
-
 function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
   return new Promise((resolve) => {
     execFile(
@@ -207,7 +189,10 @@ function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise
         cwd,
         encoding: 'utf8',
         timeout: timeoutMs,
-        windowsHide: true
+        windowsHide: true,
+        // Read-only queries should never take the optional index lock; write
+        // commands still take the locks they require.
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
       },
       (err, stdout, stderr) => {
         if (!err) {
@@ -225,23 +210,19 @@ function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise
   });
 }
 
-export function detectDefaultBaseBranch(repoRoot: string): string {
-  const key = path.resolve(repoRoot);
-  const cached = DEFAULT_BASE_BRANCH_CACHE.get(key);
-  if (cached && Date.now() - cached.at < DEFAULT_BASE_BRANCH_TTL_MS) {
-    return cached.branch;
-  }
-  for (const candidate of ['main', 'master']) {
-    const check = runGitSafe(repoRoot, ['rev-parse', '--verify', candidate]);
-    if (check.ok) {
-      DEFAULT_BASE_BRANCH_CACHE.set(key, { branch: candidate, at: Date.now() });
-      return candidate;
+/** Extract conflicted paths from `git merge-tree --write-tree` output. */
+function extractConflictFiles(output: string): string[] {
+  const files = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    const stage = /^[0-7]{6} [0-9a-f]{40} [123]\t(.+)$/.exec(line);
+    if (stage?.[1]) {
+      files.add(stage[1]);
+      continue;
     }
+    const conflict = /^CONFLICT \([^)]*\): Merge conflict in (.+)$/.exec(line);
+    if (conflict?.[1]) files.add(conflict[1]);
   }
-  const cur = runGitSafe(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  const resolved = cur.ok && cur.stdout ? cur.stdout : 'main';
-  DEFAULT_BASE_BRANCH_CACHE.set(key, { branch: resolved, at: Date.now() });
-  return resolved;
+  return [...files];
 }
 
 async function detectDefaultBaseBranchAsync(repoRoot: string): Promise<string> {
@@ -1060,67 +1041,6 @@ export class WorktreeOrchestrator {
     };
   }
 
-  public preflightMerge(repoRoot: string, branch: string, baseBranch?: string): MergePreflightResult {
-    const targetBase = baseBranch ?? detectDefaultBaseBranch(repoRoot);
-    const statusMain = runGitSafe(repoRoot, ['status', '--porcelain']);
-    const dirtyMain = Boolean(statusMain.ok && statusMain.stdout.length > 0);
-
-    const branchExists = runGitSafe(repoRoot, ['rev-parse', '--verify', branch]);
-    if (!branchExists.ok) {
-      return {
-        ok: false,
-        baseBranch: targetBase,
-        branch,
-        changedFiles: 0,
-        conflicts: 0,
-        dirtyMain,
-        message: `未找到特性分支 ${branch}`
-      };
-    }
-
-    const diffNames = runGitSafe(repoRoot, ['diff', '--name-only', `${targetBase}...${branch}`]);
-    const changedFiles =
-      diffNames.ok && diffNames.stdout ? diffNames.stdout.split(/\r?\n/).filter(Boolean).length : 0;
-
-    // Non-destructive conflict probe via git merge-tree --write-tree (Git 2.38+)
-    const probe = runGitSafe(repoRoot, ['merge-tree', '--write-tree', targetBase, branch]);
-    const hasConflicts = !probe.ok && /CONFLICT/i.test(`${probe.stdout}\n${probe.stderr}`);
-
-    if (dirtyMain) {
-      return {
-        ok: false,
-        baseBranch: targetBase,
-        branch,
-        changedFiles,
-        conflicts: hasConflicts ? 1 : 0,
-        dirtyMain: true,
-        message: `主工作区存在未提交改动，请先提交或暂存后再合并 ${branch} 到 ${targetBase}`
-      };
-    }
-
-    if (hasConflicts) {
-      return {
-        ok: false,
-        baseBranch: targetBase,
-        branch,
-        changedFiles,
-        conflicts: 1,
-        dirtyMain: false,
-        message: `预检发现 ${branch} 与 ${targetBase} 存在合并冲突，已中止自动合并`
-      };
-    }
-
-    return {
-      ok: true,
-      baseBranch: targetBase,
-      branch,
-      changedFiles,
-      conflicts: 0,
-      dirtyMain: false,
-      message: `预检通过：${changedFiles} 个文件变更，零冲突`
-    };
-  }
-
   private upsertAcceptanceCardFromPreflight(
     archiveId: string,
     workspaceName: string,
@@ -1212,6 +1132,10 @@ export class WorktreeOrchestrator {
     const changedFiles =
       diffNames.ok && diffNames.stdout ? diffNames.stdout.split(/\r?\n/).filter(Boolean).length : 0;
     const hasConflicts = !probe.ok && /CONFLICT/i.test(`${probe.stdout}\n${probe.stderr}`);
+    const conflictFiles = hasConflicts
+      ? extractConflictFiles(`${probe.stdout}\n${probe.stderr}`)
+      : [];
+    const conflicts = hasConflicts ? Math.max(1, conflictFiles.length) : 0;
 
     if (dirtyMain) {
       return {
@@ -1219,7 +1143,8 @@ export class WorktreeOrchestrator {
         baseBranch: targetBase,
         branch,
         changedFiles,
-        conflicts: hasConflicts ? 1 : 0,
+        conflicts,
+        ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
         dirtyMain: true,
         message: `主工作区存在未提交改动，请先提交或暂存后再合并 ${branch} 到 ${targetBase}`
       };
@@ -1230,9 +1155,10 @@ export class WorktreeOrchestrator {
         baseBranch: targetBase,
         branch,
         changedFiles,
-        conflicts: 1,
+        conflicts,
+        ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
         dirtyMain: false,
-        message: `预检发现 ${branch} 与 ${targetBase} 存在合并冲突，已中止自动合并`
+        message: `预检发现 ${branch} 与 ${targetBase} 存在合并冲突（${conflicts} 个文件），已中止自动合并`
       };
     }
     return {
@@ -1373,7 +1299,21 @@ export class WorktreeOrchestrator {
       const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
 
       if (!preflight.ok) {
-        return { ok: false, message: preflight.message };
+        let updatedCard: WorktreeAcceptanceCard | undefined;
+        if (existing && existing.conflicts !== preflight.conflicts) {
+          updatedCard = {
+            ...existing,
+            conflicts: preflight.conflicts,
+            updatedAt: new Date().toISOString()
+          };
+          this.store.upsertReadyWorktree(archiveId, updatedCard);
+          this.invalidateSessionWorktreeCache();
+        }
+        return {
+          ok: false,
+          message: preflight.message,
+          ...(updatedCard ? { card: updatedCard } : {})
+        };
       }
 
       const checkout = await runGitSafeAsync(repoRoot, ['checkout', baseBranch], 5000);
@@ -1391,11 +1331,10 @@ export class WorktreeOrchestrator {
         return { ok: false, message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}` };
       }
 
-      // Best-effort cleanup of clean worktree directory & branch
-      if (existing?.worktreePath && fs.existsSync(existing.worktreePath)) {
-        await runGitSafeAsync(repoRoot, ['worktree', 'remove', existing.worktreePath], 10_000);
-      }
-      await runGitSafeAsync(repoRoot, ['branch', '-d', branch], 5000);
+      // The merge is already committed. Clean the worktree directory and
+      // branch in the background so the HTTP response does not wait for
+      // Windows directory removal (measured ~0.8s on the real repo).
+      void this.cleanupMergedWorktree(repoRoot, existing?.worktreePath, branch).catch(() => undefined);
 
       for (const [sid, binding] of this.boundWorktrees.entries()) {
         if (binding.branch === branch) {
@@ -1439,6 +1378,27 @@ export class WorktreeOrchestrator {
     } finally {
       this.mergeInflight.delete(archiveId);
     }
+  }
+
+  private async cleanupMergedWorktree(
+    repoRoot: string,
+    worktreePath: string | undefined,
+    branch: string
+  ): Promise<void> {
+    if (worktreePath && fs.existsSync(worktreePath)) {
+      const removed = await runGitSafeAsync(repoRoot, ['worktree', 'remove', worktreePath], 10_000);
+      if (!removed.ok && fs.existsSync(worktreePath)) {
+        // Windows can leave locked/empty worktree directories behind; fall
+        // back to a recursive delete and prune git's worktree metadata.
+        try {
+          await fs.promises.rm(worktreePath, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
+        } catch {
+          // Best effort: the branch deletion below still runs.
+        }
+        await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
+      }
+    }
+    await runGitSafeAsync(repoRoot, ['branch', '-d', branch], 5000);
   }
 
   public keepBranchUnmerged(

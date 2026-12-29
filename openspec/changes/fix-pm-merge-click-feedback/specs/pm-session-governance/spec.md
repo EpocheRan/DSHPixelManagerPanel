@@ -17,7 +17,11 @@
 - **THEN** 卡片仍保持可见，错误提示仍显示冲突原因，按钮恢复为「合并到 main」可再次点击；成功后卡片随新快照移除
 
 ### Requirement: 宿主合并链路异步且不阻塞事件循环
-`WorktreeOrchestrator.mergeApprovedBranch()` MUST 为异步实现，使用异步 git 子进程（`preflightMergeAsync` 并行 status/rev-parse 与 diff/merge-tree，`runGitSafeAsync` 执行 checkout/merge/abort/worktree remove/branch -d），MUST NOT 在合并期间用 `execFileSync` 独占宿主事件循环；`recordBranchReadyForAcceptance()` 同样 SHALL 使用异步 preflight；同一 archive 的并发合并 SHALL 被 in-flight 守卫拒绝并返回可读忙碌提示；预检失败 MUST NOT 触发 `notifyChanged()` 快照广播，成功后才广播并清理 worktree/分支。
+`WorktreeOrchestrator.mergeApprovedBranch()` MUST 为异步实现，使用异步 git 子进程（`preflightMergeAsync` 并行 status/rev-parse 与 diff/merge-tree，`runGitSafeAsync` 执行 checkout/merge/abort），MUST NOT 在合并期间用 `execFileSync` 独占宿主事件循环；`recordBranchReadyForAcceptance()` 同样 SHALL 使用异步 preflight；同一 archive 的并发合并 SHALL 被 in-flight 守卫拒绝并返回可读忙碌提示；预检失败 MUST NOT 触发 `notifyChanged()` 快照广播（冲突数刷新时除外），成功后才广播；提交与卡片落盘后 SHALL 立即返回，`worktree remove`/`branch -d` 后台执行并在失败时用递归删除 + `worktree prune` 兜底。
+
+#### Scenario: 冲突数真实回写且成功合并不等目录清理
+- **WHEN** 卡片初始 `conflicts=0`，预检发现多个冲突文件（真实仓库历史场景为 2 个文件），或 15 文件零冲突合并成功后 Windows 目录删除耗时约 0.8s
+- **THEN** 合并接口返回 409 时真实冲突文件数已回写卡片并广播，错误文案与卡片一致；成功合并的 HTTP 响应在提交与卡片落盘后即返回，不等待 `worktree remove`，后台随后完成目录与分支清理且无空孤儿目录残留
 
 #### Scenario: 15 文件合并与冲突预检不卡住宿主事件循环
 - **WHEN** 合成仓库存在 15 个变更文件的分支，分别执行 1 冲突预检与完整合并，同时存在 20ms 定时器

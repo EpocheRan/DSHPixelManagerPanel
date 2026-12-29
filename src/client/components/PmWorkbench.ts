@@ -29,6 +29,7 @@ export interface PmWorkbenchProps {
   readonly busy: boolean;
   readonly statusMessage: string | null;
   readonly pendingBranchAction?: {
+    readonly pmId: string;
     readonly branch: string;
     readonly kind: 'merge' | 'keep';
   } | null;
@@ -436,9 +437,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 const cardDomId = `pm-merge-${card.branch}`;
                 const isMerging =
                   props.pendingBranchAction?.kind === 'merge' &&
+                  props.pendingBranchAction.pmId === leader.id &&
                   props.pendingBranchAction.branch === card.branch;
                 const isKeeping =
                   props.pendingBranchAction?.kind === 'keep' &&
+                  props.pendingBranchAction.pmId === leader.id &&
                   props.pendingBranchAction.branch === card.branch;
                 const isPending = isMerging || isKeeping;
                 return h(
@@ -495,6 +498,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                       isKeeping ? '处理中…' : '暂不合并'
                     )
                   ),
+                  card.conflicts > 0 && !isPending
+                    ? h(
+                        'div',
+                        { className: 'pm-studio-merge-conflict-hint', 'data-pm-merge-conflict': 'true' },
+                        `检测到 ${card.conflicts} 处冲突：合并预检会拒绝，请先在工位解决冲突。`
+                      )
+                    : null,
                   isPending
                     ? h(
                         'div',

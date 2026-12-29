@@ -886,7 +886,9 @@ export function apply(ctx: HostContext): void {
             const result = await worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
             // A failed preflight changed no state: skip the broadcast so an
             // error toast cannot be overwritten by a redundant SSE frame.
-            const snapshot = result.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
+            // A conflict can refresh the card's `conflicts` count even though
+            // the merge is rejected; broadcast only when state actually changed.
+            const snapshot = result.ok || result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
             return;
           }
