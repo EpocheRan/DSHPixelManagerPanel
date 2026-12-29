@@ -1467,6 +1467,64 @@ async function runCdpTest(baseUrl) {
     );
     console.log('[E2E] Row 7 新任务模型偏好 DSH-style Chrome UI check passed (同PM开关, 搜索, provider分组, 滑块, 刷新回显, 切页记忆恢复, 全局/覆盖, 失效回退, 零溢出).');
 
+    // Regression guard: HTTP 409 responses returning { ok: false, message } (e.g. /worktree/merge dirtyMain)
+    // MUST display the real backend message in the status banner instead of generic "Request failed (409)"!
+    const http409UiCheck = await evalJs(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const snap = await (await fetch('/api/pixel-office-pm/snapshot')).json();
+      const pmId = snap.leaders[0].id;
+      const real409Res = await fetch('/api/pixel-office-pm/worktree/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pmId, branch: 'pm/missing-branch-409-test' })
+      });
+      const real409Body = await real409Res.json();
+
+      // Intercept one client POST call to simulate /worktree/merge 409 { ok: false, message } through bundled postJson
+      const origFetch = window.fetch.bind(window);
+      let intercepted = false;
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (!intercepted && url.includes('/api/pixel-office-pm/prefs/set')) {
+          intercepted = true;
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              message: '主工作区存在未提交改动，请先提交或暂存后再合并 pm/7-ui-xajmmh 到 main'
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return origFetch(input, init);
+      };
+      try {
+        const noBtn = document.querySelector('[data-pm-task-model-follow="no"]');
+        if (noBtn) noBtn.click();
+        await wait(120);
+      } finally {
+        window.fetch = origFetch;
+      }
+      const chatTabForBanner = [...document.querySelectorAll('.pm-studio-tab')].find((t) => t.innerText.trim() === '对话');
+      if (chatTabForBanner) chatTabForBanner.click();
+      await wait(80);
+      const rightText = document.querySelector('.pm-studio-right')?.innerText ?? '';
+      return {
+        real409Status: real409Res.status,
+        real409Message: real409Body?.message ?? null,
+        bannerShowsRealReason: rightText.includes('主工作区存在未提交改动，请先提交或暂存后再合并 pm/7-ui-xajmmh 到 main'),
+        bannerShowsGeneric409: rightText.includes('Request failed (409)')
+      };
+    })()`);
+    assert(
+      http409UiCheck.real409Status === 409 &&
+        typeof http409UiCheck.real409Message === 'string' &&
+        http409UiCheck.real409Message.includes('pm/missing-branch-409-test') &&
+        http409UiCheck.bannerShowsRealReason === true &&
+        http409UiCheck.bannerShowsGeneric409 === false,
+      `HTTP 409 backend message propagation check failed: ${JSON.stringify(http409UiCheck)}`
+    );
+    console.log('[E2E] HTTP 409 backend message propagation check passed (surfaces exact backend reason instead of Request failed (409)).');
+
     // Switch back to 对话 tab and capture screenshot for visual verification
     await evalJs(`(() => {
       const tabs = [...document.querySelectorAll('.pm-studio-tab')];

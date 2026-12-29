@@ -15,11 +15,16 @@ async function postJson<T>(path: string, body: Record<string, unknown>): Promise
     credentials: 'same-origin',
     body: JSON.stringify(body)
   });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
+  let data: (T & { error?: string; message?: string }) | null = null;
+  try {
+    data = (await res.json()) as T & { error?: string; message?: string };
+  } catch {
+    data = null;
   }
-  return data;
+  if (!res.ok) {
+    throw new Error(data?.error || data?.message || `Request failed (${res.status})`);
+  }
+  return data as T;
 }
 
 export async function fetchStudioSnapshot(): Promise<StudioSnapshot> {
