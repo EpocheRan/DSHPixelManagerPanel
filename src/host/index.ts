@@ -88,6 +88,13 @@ export function apply(ctx: HostContext): void {
   const contextGovernor = new ContextGovernor(ctx, store);
   const pmSessionGovernor = new PmSessionGovernor(ctx, store);
   const archiveGovernor = new WorkspaceArchiveGovernor(ctx, store, contextGovernor);
+  worktreeOrchestrator.setExternalMergeHandler((archiveId, sessionId) => {
+    const currentMeta = store.getMetaByArchiveId(archiveId);
+    if (!currentMeta || !store.isSessionDispatchedByPm(currentMeta, sessionId)) return;
+    const existingLc = currentMeta.sessionLifecycles?.[sessionId];
+    if (existingLc?.missionEnded === 'merged' || existingLc?.archivedAt) return;
+    archiveGovernor.markMissionEnded(archiveId, sessionId, 'merged');
+  });
   const legacyMigrator = new LegacySessionMigrator(ctx, store, archiveGovernor);
   const runtimeHub = new RuntimeHub(
     ctx,

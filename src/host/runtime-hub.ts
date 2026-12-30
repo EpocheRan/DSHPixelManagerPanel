@@ -2986,6 +2986,10 @@ export class RuntimeHub {
           worktreeBranch = wt.branch;
           worktreeChangedFiles = wt.changedFiles;
           worktreePath = wt.path;
+        } else if (!effectiveErrorMsg && !effectiveTruncation) {
+          await this.worktreeOrchestrator
+            .detectSettledExternalMergeAsync(liveSession, meta.lastPath, meta.archiveId)
+            .catch(() => undefined);
         }
       }
 

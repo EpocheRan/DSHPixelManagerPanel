@@ -64,6 +64,7 @@
     "test:session-archive-v4": "node scripts/build-bundle.mjs && node scripts/test-session-archive-v4.mjs",
     "test:archive-suggestion": "node scripts/build-bundle.mjs && node scripts/test-archive-suggestion-persistence.mjs",
     "test:auto-archive-receipt": "node scripts/build-bundle.mjs && node scripts/test-auto-archive-receipt-persistence.mjs",
+    "test:decoupled-archive": "node scripts/build-bundle.mjs && node scripts/test-decoupled-auto-archive.mjs",
     "test:multi-qa": "node scripts/build-bundle.mjs && node scripts/test-multi-qa-scheduling.mjs",
     "test:merge-policy": "node scripts/build-bundle.mjs && node scripts/test-merge-policy-and-isolation.mjs",
     "test:merge-truth": "node scripts/build-bundle.mjs && node scripts/test-merge-card-git-truth.mjs",

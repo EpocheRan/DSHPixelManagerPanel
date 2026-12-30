@@ -339,11 +339,11 @@ export const PmPreferencesSchema = Type.Object({
   autoArchiveDigestNotice: Type.Optional(
     Type.Union([Type.Literal('show'), Type.Literal('hide')])
   ),
-  /** Minutes a completed acknowledged desk stays seated before leaving the canvas (default 20). */
-  deskIdleOffMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 240 })),
-  /** Hours of user inactivity before the next user message starts a new work round (default 5). */
+  /** Minutes a completed acknowledged desk stays seated before leaving the canvas (0 = immediately, default 20). */
+  deskIdleOffMinutes: Type.Optional(Type.Integer({ minimum: 0, maximum: 240 })),
+  /** Hours of user inactivity before PM rotates to a fresh offwork segment / next work round (default 5). */
   workRoundGapHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 48 })),
-  /** Minutes after a new work round starts (or mission ends) before untouched sessions archive (default 30). */
+  /** Minutes after a completed debt-free PM session becomes idle (or new round starts) before auto-archiving (default 30). */
   roundSweepGraceMinutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 240 })),
   /** Working weekdays using ISO numbering 1=Mon .. 7=Sun (default [1,2,3,4,5]; 996=[1,2,3,4,5,6]). */
   workDays: Type.Optional(Type.Array(Type.Integer({ minimum: 1, maximum: 7 }), { minItems: 1, maxItems: 7 })),

@@ -16,7 +16,7 @@ import { createTaskModelPicker } from './TaskModelPicker.js';
 
 type ScalarPrefKey = Exclude<keyof PmPreferences, 'taskModel' | 'workDays' | 'workStartHour' | 'workEndHour'>;
 
-type PrefGroupId = 'coding' | 'archive' | 'pm';
+type PrefGroupId = 'coding' | 'desk' | 'archive' | 'pm';
 
 interface PrefControlDef {
   readonly group: PrefGroupId;
@@ -71,16 +71,46 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 'auto_green', label: '自动合并' }
     ]
   },
-  // Group 3: 旧会话下桌与自动归档
+  // Group 2: 虚拟工作室 · 小人离场（只管像素画布，不动侧栏归档）
+  {
+    group: 'desk',
+    key: 'deskIdleOffMinutes',
+    label: '工位小人停留时长',
+    hint: '任务完成并已读后，小人在画布保留一会儿方便原地追问，到点撤下画布（仍留侧栏直到归档）；桌旁调研小兄弟交卷后默认 10 分钟离场',
+    control: 'segmented',
+    defaultValue: 20,
+    options: [
+      { value: 0, label: '立即撤下' },
+      { value: 10, label: '10 分钟' },
+      { value: 20, label: '20 分钟' },
+      { value: 30, label: '30 分钟' },
+      { value: 60, label: '60 分钟' }
+    ]
+  },
+  // Group 3: 左侧栏 · 旧会话自动归档（只管 DSH 侧栏清理，按单条会话独立计时）
   {
     group: 'archive',
     key: 'archivePolicy',
-    label: '旧会话自动整理',
-    hint: '只管 PM 派出的会话；你手开的会话只给建议不自动收',
+    label: 'PM 派出会话自动归档',
+    hint: '只自动收 PM 派出的已完成无欠账会话（无运行/报错/待审批/未合并代码/置顶）；你手开的会话只给建议绝不自动收',
     control: 'segmented',
     options: [
-      { value: 'rounds', label: '按开工轮次收' },
+      { value: 'rounds', label: '开启' },
       { value: 'manual', label: '全手动' }
+    ]
+  },
+  {
+    group: 'archive',
+    key: 'roundSweepGraceMinutes',
+    label: '完结后多久自动归档',
+    hint: '单条 PM 会话完结、无欠账且无人再互动满此时长后自动软归档（随时可恢复），持续跟 PM 对话也会自动保持侧栏清爽',
+    control: 'segmented',
+    defaultValue: 30,
+    options: [
+      { value: 15, label: '15 分钟' },
+      { value: 30, label: '30 分钟' },
+      { value: 60, label: '1 小时' },
+      { value: 120, label: '2 小时' }
     ]
   },
   {
@@ -95,48 +125,7 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 'hide', label: '隐藏' }
     ]
   },
-  {
-    group: 'archive',
-    key: 'deskIdleOffMinutes',
-    label: '看完后留在工位多久',
-    hint: '点已读只消绿勾，超过这段时间没人碰再自动下桌（仍留侧栏）',
-    control: 'segmented',
-    defaultValue: 20,
-    options: [
-      { value: 10, label: '10 分钟' },
-      { value: 20, label: '20 分钟' },
-      { value: 30, label: '30 分钟' },
-      { value: 60, label: '60 分钟' }
-    ]
-  },
-  {
-    group: 'archive',
-    key: 'workRoundGapHours',
-    label: '多久没消息算新一轮',
-    hint: '工作时间内离开超过这个时长，下次开口也算新一轮开工',
-    control: 'segmented',
-    defaultValue: 5,
-    options: [
-      { value: 3, label: '3 小时' },
-      { value: 5, label: '5 小时' },
-      { value: 8, label: '8 小时' },
-      { value: 12, label: '12 小时' }
-    ]
-  },
-  {
-    group: 'archive',
-    key: 'roundSweepGraceMinutes',
-    label: '新一轮开工后多久收旧会话',
-    hint: '新一轮开始后的缓冲期，给你留出瞄一眼上一轮会话的时间',
-    control: 'segmented',
-    defaultValue: 30,
-    options: [
-      { value: 15, label: '15 分钟' },
-      { value: 30, label: '30 分钟' },
-      { value: 60, label: '60 分钟' }
-    ]
-  },
-  // Group 4: PM 自身行为
+  // Group 4: PM 自身行为（换段、作息、接棒、汇报与权限）
   {
     group: 'pm',
     key: 'contextPolicy',
@@ -170,6 +159,20 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     options: [
       { value: 'day_and_ctx', label: '下班+聊满都换' },
       { value: 'ctx_only', label: '只看聊满' }
+    ]
+  },
+  {
+    group: 'pm',
+    key: 'workRoundGapHours',
+    label: '离岗多久算收工换段',
+    hint: '整个项目超过这段时间没发消息，PM 在「下班+聊满都换」下后台悄悄换新上下文段（不影响单条已完结工位自动归档）',
+    control: 'segmented',
+    defaultValue: 5,
+    options: [
+      { value: 3, label: '3 小时' },
+      { value: 5, label: '5 小时' },
+      { value: 8, label: '8 小时' },
+      { value: 12, label: '12 小时' }
     ]
   },
   {
@@ -218,7 +221,7 @@ function summarizeWorkSchedule(workDays: readonly number[], startHour: number, e
   else if (sorted.join(',') === '1,2,3,4,5,6') dayDesc = '周一至周六（996）';
   else if (sorted.length === 7) dayDesc = '每天';
   else dayDesc = sorted.map((d) => WEEKDAY_ITEMS.find((w) => w.day === d)?.full ?? '').filter(Boolean).join('、');
-  const restText = restDays.length > 0 ? `${restDays.join('/')}休息 · 休息日与下班后不自动收会话` : '全周排班 · 下班后不自动收会话';
+  const restText = restDays.length > 0 ? `${restDays.join('/')}休息 · 用于 PM 收工换段与休息日建议停表` : '全周排班 · 用于 PM 收工换段';
   return `当前作息：${dayDesc} ${formatHourLabel(startHour)}–${formatHourLabel(endHour)}（${restText}）`;
 }
 
@@ -377,8 +380,19 @@ export function createPixelSettingsSection(React: ReactRuntime) {
     const isAllWeek = sortedDaysKey === '1,2,3,4,5,6,7';
 
     const codingControls = PREF_CONTROLS.filter((c) => c.group === 'coding');
+    const deskControls = PREF_CONTROLS.filter((c) => c.group === 'desk');
     const archiveControls = PREF_CONTROLS.filter((c) => c.group === 'archive');
     const pmControls = PREF_CONTROLS.filter((c) => c.group === 'pm');
+    const pmLeadControls = pmControls.filter(
+      (c) =>
+        c.key === 'contextPolicy' ||
+        c.key === 'maxAutoContinuations' ||
+        c.key === 'pmRollover' ||
+        c.key === 'workRoundGapHours'
+    );
+    const pmTailControls = pmControls.filter(
+      (c) => c.key === 'reportStyle' || c.key === 'pmToolPolicy'
+    );
 
     const renderPrefRow = (ctrl: PrefControlDef) => {
       const effective = globalPrefs[ctrl.key] ?? ctrl.defaultValue;
@@ -477,27 +491,52 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 })
               )
             ),
-            // 2. 上班作息
+            // 2. 虚拟工作室 · 小人离场
             h(
               'section',
-              { className: 'pm-settings-section', 'data-pref-group': 'schedule' },
+              { className: 'pm-settings-section', 'data-pref-group': 'desk' },
               h(
                 'div',
                 { className: 'pm-settings-sec-hd' },
-                h('span', { className: 'pm-settings-sec-title' }, '上班作息'),
-                h('span', { className: 'pm-settings-sec-sub' }, '按你的班次决定休息日停表与新一轮开工')
+                h('span', { className: 'pm-settings-sec-title' }, '虚拟工作室 · 小人离场'),
+                h('span', { className: 'pm-settings-sec-sub' }, '只管像素画布里小人何时撤下，不影响侧栏会话归档')
+              ),
+              h('div', { className: 'pm-settings-card' }, ...deskControls.map(renderPrefRow))
+            ),
+            // 3. 左侧栏 · 旧会话自动归档
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'archive' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, '左侧栏 · 旧会话自动归档'),
+                h('span', { className: 'pm-settings-sec-sub' }, '按单条会话独立计时，把 PM 派出且已完成无欠账的旧会话自动收进 DSH 归档')
+              ),
+              h('div', { className: 'pm-settings-card' }, ...archiveControls.map(renderPrefRow))
+            ),
+            // 4. PM 自身行为（含收工换段与上班作息排班）
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'pm' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
+                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 接棒、收工换段与作息排班、汇报和工具权限')
               ),
               h(
                 'div',
                 { className: 'pm-settings-card' },
+                ...pmLeadControls.map(renderPrefRow),
                 h(
                   'div',
-                  { className: 'pm-studio-pref-row pm-settings-row' },
+                  { className: 'pm-studio-pref-row pm-settings-row', 'data-pref-key': 'workSchedulePreset' },
                   h(
                     'div',
                     { className: 'pm-studio-pref-label-col' },
-                    h('span', { className: 'pm-studio-pref-name' }, '快捷班次'),
-                    h('span', { className: 'pm-studio-pref-desc' }, '一键套用常见排班，再按需微调下方天数和时间')
+                    h('span', { className: 'pm-studio-pref-name' }, '上班作息 · 快捷班次'),
+                    h('span', { className: 'pm-studio-pref-desc' }, '一键套用常见排班，用于 PM 收工换段与休息日手开建议停表')
                   ),
                   h(
                     'div',
@@ -540,12 +579,12 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 ),
                 h(
                   'div',
-                  { className: 'pm-studio-pref-row pm-settings-row' },
+                  { className: 'pm-studio-pref-row pm-settings-row', 'data-pref-key': 'workDays' },
                   h(
                     'div',
                     { className: 'pm-studio-pref-label-col' },
                     h('span', { className: 'pm-studio-pref-name' }, '工作日'),
-                    h('span', { className: 'pm-studio-pref-desc' }, '未选中的休息日计时停止，不会自动收旧会话')
+                    h('span', { className: 'pm-studio-pref-desc' }, '未选中的休息日暂停手开旧会话建议提示，不影响已完结 PM 工位自动归档')
                   ),
                   h(
                     'div',
@@ -575,12 +614,12 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 ),
                 h(
                   'div',
-                  { className: 'pm-studio-pref-row pm-settings-row' },
+                  { className: 'pm-studio-pref-row pm-settings-row', 'data-pref-key': 'workHours' },
                   h(
                     'div',
                     { className: 'pm-studio-pref-label-col' },
                     h('span', { className: 'pm-studio-pref-name' }, '开工 / 收工时间'),
-                    h('span', { className: 'pm-studio-pref-desc' }, '收工后次日开工自动算新一轮，PM 也会在收工后安静换新段')
+                    h('span', { className: 'pm-studio-pref-desc' }, '收工后 PM 在后台安静换新段，次日开工零等待')
                   ),
                   h(
                     'div',
@@ -624,35 +663,8 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                   'div',
                   { className: 'pm-studio-pref-schedule-note' },
                   summarizeWorkSchedule(effectiveWorkDays, effectiveStartHour, effectiveEndHour)
-                )
-              )
-            ),
-            // 3. 旧会话下桌与自动归档
-            h(
-              'section',
-              { className: 'pm-settings-section', 'data-pref-group': 'archive' },
-              h(
-                'div',
-                { className: 'pm-settings-sec-hd' },
-                h('span', { className: 'pm-settings-sec-title' }, '旧会话下桌与自动归档'),
-                h('span', { className: 'pm-settings-sec-sub' }, '管工位何时下桌、旧会话何时收进归档')
-              ),
-              h('div', { className: 'pm-settings-card' }, ...archiveControls.map(renderPrefRow))
-            ),
-            // 4. PM 自身行为
-            h(
-              'section',
-              { className: 'pm-settings-section', 'data-pref-group': 'pm' },
-              h(
-                'div',
-                { className: 'pm-settings-sec-hd' },
-                h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
-                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 怎么接棒、换段、汇报与工具权限')
-              ),
-              h(
-                'div',
-                { className: 'pm-settings-card' },
-                ...pmControls.map(renderPrefRow),
+                ),
+                ...pmTailControls.map(renderPrefRow),
                 h(
                   'div',
                   {

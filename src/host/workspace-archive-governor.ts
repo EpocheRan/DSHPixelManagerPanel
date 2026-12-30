@@ -170,6 +170,7 @@ export function isAcknowledgedDeskStillSeated(
   nowMs = Date.now(),
   deskIdleOffMs = SESSION_GOVERNANCE_DEFAULTS.deskIdleOffMs
 ): boolean {
+  if (deskIdleOffMs <= 0) return false;
   if (!lifecycle?.acknowledgedAt) return false;
   if (lifecycle.archivedAt) return false;
   const ackMs = Date.parse(lifecycle.acknowledgedAt);
@@ -412,21 +413,33 @@ export class WorkspaceArchiveGovernor {
         }
 
         const lastTouchMs = lifecycle?.lastTouchedAt ? Date.parse(lifecycle.lastTouchedAt) : NaN;
+        const ackMs = lifecycle?.acknowledgedAt ? Date.parse(lifecycle.acknowledgedAt) : NaN;
+        const hasMergedWorktreeCard = meta.readyWorktrees.some(
+          (card) => card.status === 'merged' && card.sourceSessionId === view.sessionId
+        );
+        const effectiveMissionEnded: 'merged' | 'handed_off' | 'qa_done' | null =
+          lifecycle?.missionEnded ?? (hasMergedWorktreeCard ? 'merged' : null);
 
-        // Exception 2: Mission-ended PM-dispatched sessions (merged, handed_off, or qa_done) -> graceMs untouched in same round
+        // Rule A: Mission-ended PM-dispatched sessions (merged, handed_off, or qa_done, including
+        // readyWorktrees.status === 'merged' fallback) -> auto-archive after graceMs untouched.
         if (
           dispatchedByPm &&
-          (lifecycle?.missionEnded === 'merged' ||
-            lifecycle?.missionEnded === 'handed_off' ||
-            lifecycle?.missionEnded === 'qa_done')
+          (effectiveMissionEnded === 'merged' ||
+            effectiveMissionEnded === 'handed_off' ||
+            effectiveMissionEnded === 'qa_done')
         ) {
-          const untouchedMs = Number.isFinite(lastTouchMs) ? nowMs - lastTouchMs : graceMs;
+          const refMs = Number.isFinite(lastTouchMs)
+            ? lastTouchMs
+            : Number.isFinite(ackMs)
+              ? ackMs
+              : NaN;
+          const untouchedMs = Number.isFinite(refMs) ? nowMs - refMs : graceMs;
           if (untouchedMs >= graceMs) {
-            const isQaDone = lifecycle.missionEnded === 'qa_done';
+            const isQaDone = effectiveMissionEnded === 'qa_done';
             const missionLabel =
-              lifecycle.missionEnded === 'merged'
+              effectiveMissionEnded === 'merged'
                 ? '已合并'
-                : lifecycle.missionEnded === 'handed_off'
+                : effectiveMissionEnded === 'handed_off'
                   ? '已被（续）接棒'
                   : '调研已完结';
             const itemKind = isQaDone ? 'qa' : 'desk';
@@ -454,6 +467,34 @@ export class WorkspaceArchiveGovernor {
             }
           }
           continue;
+        }
+
+        // Rule B: Per-session post-completion auto-archive for completed & acknowledged debt-free
+        // PM-dispatched sessions (independent of continuous PM conversation or rest-day schedule).
+        const isCompletedAckedPmSession =
+          dispatchedByPm &&
+          view.completed &&
+          (Boolean(lifecycle?.acknowledgedAt) || meta.readCompletedSessionIds.includes(view.sessionId));
+        if (isCompletedAckedPmSession && prefs.archivePolicy === 'rounds' && wsReg) {
+          const refMs =
+            Number.isFinite(lastTouchMs) && Number.isFinite(ackMs)
+              ? Math.max(lastTouchMs, ackMs)
+              : Number.isFinite(lastTouchMs)
+                ? lastTouchMs
+                : ackMs;
+          if (Number.isFinite(refMs) && nowMs - refMs >= graceMs) {
+            const ok = await this.softArchiveOne(archiveId, view.sessionId, 'rounds', nowIso, wsReg);
+            if (ok) {
+              archivedIds.push(view.sessionId);
+              archivedItems.push({
+                sessionId: view.sessionId,
+                title: view.title,
+                reason: '完结超期',
+                kind: lifecycle?.role === 'qa' ? 'qa' : 'desk'
+              });
+            }
+            continue;
+          }
         }
 
         // Rule 3: New work round sweep (30m grace elapsed, untouched in current round)
