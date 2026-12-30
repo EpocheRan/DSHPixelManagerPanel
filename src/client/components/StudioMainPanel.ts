@@ -1,8 +1,6 @@
 import type {
   OfficeTask,
   PendingNoteTarget,
-  PmPreferenceOverrides,
-  PmPreferences,
   StudioSnapshot
 } from '../../contracts/office-panel.schema.js';
 import * as api from '../api.js';
@@ -866,17 +864,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 onRemoveRepoSource: (pmId, relPath) => {
                   void runAction(() => api.removeRepoSource(pmId, relPath));
                 },
-                onSetPref: <K extends keyof PmPreferences>(pmId: string, key: K, value: PmPreferences[K]) => {
-                  void runAction(() => api.setPmPreferences(pmId, { [key]: value }));
-                },
-                onSetPrefs: (pmId: string, patch: PmPreferenceOverrides) => {
-                  void runAction(() => api.setPmPreferences(pmId, patch));
-                },
-                onSaveGlobalPrefs: (pmId) => {
-                  void runAction(() => api.setGlobalPmPreferences(pmId));
-                },
-                onResetPrefs: (pmId) => {
-                  void runAction(() => api.resetPmPreferences(pmId));
+                onSetProjectTaskModel: (pmId, taskModel) => {
+                  void runAction(() => api.setProjectTaskModelPreference(pmId, taskModel));
                 },
                 onRefreshModels: () => {
                   void api

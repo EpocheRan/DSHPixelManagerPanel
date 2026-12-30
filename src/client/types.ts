@@ -84,6 +84,7 @@ interface ClientSlotsService {
       readonly id?: string;
       readonly key?: string;
       readonly order?: number;
+      readonly label?: string | (() => string);
       readonly children?: Record<string, { readonly kind: 'single' | 'list' | 'keyed'; readonly scope: 'root' | 'session' | 'session-maybe' }>;
     },
     component: (props: Record<string, unknown>) => ReactNodeLike

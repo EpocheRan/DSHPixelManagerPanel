@@ -2,9 +2,9 @@ import type {
   AvailableModelOption,
   MarkTaskReadResponse,
   PendingNoteTarget,
-  PmPreferenceOverrides,
   PmPreferences,
-  StudioSnapshot
+  StudioSnapshot,
+  TaskModelPreference
 } from '../contracts/office-panel.schema.js';
 
 const API_BASE = '/api/pixel-office-pm';
@@ -156,22 +156,24 @@ export function removeRepoSource(pmId: string, relPath: string): Promise<{ ok: b
   return postJson('/repo-source/remove', { pmId, relPath });
 }
 
-export function setPmPreferences(
+export function setProjectTaskModelPreference(
   pmId: string,
-  overrides: PmPreferenceOverrides
+  taskModel: TaskModelPreference | null
 ): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/prefs/set', { pmId, overrides });
+  return postJson('/prefs/set', { pmId, overrides: { taskModel }, preserveExplicit: true });
 }
 
-export function setGlobalPmPreferences(
-  pmId: string,
-  preferences?: Partial<PmPreferences>
+export function updateGlobalPmPreferences(
+  preferences: Partial<PmPreferences>,
+  clearProjectOverrides = true
 ): Promise<{ ok: boolean; globalPreferences: PmPreferences; snapshot: StudioSnapshot }> {
-  return postJson('/prefs/global', preferences ? { pmId, preferences } : { pmId });
+  return postJson('/prefs/global', { preferences, clearProjectOverrides });
 }
 
-export function resetPmPreferences(pmId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/prefs/reset', { pmId });
+export function resetGlobalPmPreferences(
+  clearProjectOverrides = true
+): Promise<{ ok: boolean; globalPreferences: PmPreferences; snapshot: StudioSnapshot }> {
+  return postJson('/prefs/global', { resetToDefaults: true, clearProjectOverrides });
 }
 
 export async function fetchAvailableModels(): Promise<{

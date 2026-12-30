@@ -1,0 +1,689 @@
+import type {
+  AvailableModelOption,
+  PmPreferences,
+  StudioSnapshot,
+  TaskModelPreference
+} from '../../contracts/office-panel.schema.js';
+import * as api from '../api.js';
+import { renderIcon } from '../icons.js';
+import type { ReactElementLike, ReactRuntime } from '../types.js';
+import { createTaskModelPicker } from './TaskModelPicker.js';
+
+type ScalarPrefKey = Exclude<keyof PmPreferences, 'taskModel' | 'workDays' | 'workStartHour' | 'workEndHour'>;
+
+type PrefGroupId = 'coding' | 'archive' | 'pm';
+
+interface PrefControlDef {
+  readonly group: PrefGroupId;
+  readonly key: ScalarPrefKey;
+  readonly label: string;
+  readonly hint?: string;
+  readonly control: 'segmented' | 'select';
+  readonly defaultValue?: string | number;
+  readonly options: readonly { readonly value: string | number; readonly label: string }[];
+}
+
+const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
+  isolation: 'worktree',
+  mergePolicy: 'confirm',
+  contextPolicy: 'auto',
+  archivePolicy: 'rounds',
+  deskIdleOffMinutes: 20,
+  workRoundGapHours: 5,
+  roundSweepGraceMinutes: 30,
+  workDays: [1, 2, 3, 4, 5],
+  workStartHour: 9,
+  workEndHour: 18,
+  reportStyle: 'urgent',
+  pmRollover: 'day_and_ctx',
+  pmToolPolicy: 'full_access',
+  taskModel: { mode: 'follow_pm' }
+};
+
+const PREF_CONTROLS: readonly PrefControlDef[] = [
+  // Group 1: 开发与代码管理
+  {
+    group: 'coding',
+    key: 'isolation',
+    label: '多任务隔离代码',
+    hint: '同时改代码时是否自动开独立 Worktree 分支',
+    control: 'segmented',
+    options: [
+      { value: 'worktree', label: '各自独立分支' },
+      { value: 'shared', label: '共用主目录' },
+      { value: 'ask', label: '每次问我' }
+    ]
+  },
+  {
+    group: 'coding',
+    key: 'mergePolicy',
+    label: '分支合并方式',
+    hint: '独立分支开发完后如何合回主分支',
+    control: 'segmented',
+    options: [
+      { value: 'confirm', label: '我确认再合' },
+      { value: 'auto_green', label: '测试通过自动合' }
+    ]
+  },
+  // Group 3: 旧会话下桌与自动归档
+  {
+    group: 'archive',
+    key: 'archivePolicy',
+    label: '旧会话自动整理',
+    hint: '只管 PM 派出的会话；你手开的会话只给建议不自动收',
+    control: 'segmented',
+    options: [
+      { value: 'rounds', label: '按开工轮次收' },
+      { value: 'manual', label: '全手动' }
+    ]
+  },
+  {
+    group: 'archive',
+    key: 'deskIdleOffMinutes',
+    label: '看完后留在工位多久',
+    hint: '点已读只消绿勾，超过这段时间没人碰再自动下桌（仍留侧栏）',
+    control: 'segmented',
+    defaultValue: 20,
+    options: [
+      { value: 10, label: '10 分钟' },
+      { value: 20, label: '20 分钟' },
+      { value: 30, label: '30 分钟' },
+      { value: 60, label: '60 分钟' }
+    ]
+  },
+  {
+    group: 'archive',
+    key: 'workRoundGapHours',
+    label: '多久没消息算新一轮',
+    hint: '工作时间内离开超过这个时长，下次开口也算新一轮开工',
+    control: 'segmented',
+    defaultValue: 5,
+    options: [
+      { value: 3, label: '3 小时' },
+      { value: 5, label: '5 小时' },
+      { value: 8, label: '8 小时' },
+      { value: 12, label: '12 小时' }
+    ]
+  },
+  {
+    group: 'archive',
+    key: 'roundSweepGraceMinutes',
+    label: '新一轮开工后多久收旧会话',
+    hint: '新一轮开始后的缓冲期，给你留出瞄一眼上一轮会话的时间',
+    control: 'segmented',
+    defaultValue: 30,
+    options: [
+      { value: 15, label: '15 分钟' },
+      { value: 30, label: '30 分钟' },
+      { value: 60, label: '60 分钟' }
+    ]
+  },
+  // Group 4: PM 自身行为
+  {
+    group: 'pm',
+    key: 'contextPolicy',
+    label: '工位聊满时怎么接棒',
+    hint: 'DSH 已压过且水位 ≥80% 时，PM 派续接的处理方式',
+    control: 'segmented',
+    options: [
+      { value: 'auto', label: '自动开（续）接棒' },
+      { value: 'notify', label: '提醒我再开' }
+    ]
+  },
+  {
+    group: 'pm',
+    key: 'pmRollover',
+    label: 'PM 自动换新段',
+    hint: '后台悄悄换新隐藏段，对话不断流；压缩由 DSH 自动完成',
+    control: 'segmented',
+    options: [
+      { value: 'day_and_ctx', label: '下班+聊满都换' },
+      { value: 'ctx_only', label: '只看聊满' }
+    ]
+  },
+  {
+    group: 'pm',
+    key: 'reportStyle',
+    label: 'PM 主动汇报时机',
+    hint: '控制工位推进过程中 PM 何时主动向你同步进度',
+    control: 'segmented',
+    options: [
+      { value: 'urgent', label: '仅完成或出错' },
+      { value: 'milestone', label: '关键节点也报' }
+    ]
+  },
+  {
+    group: 'pm',
+    key: 'pmToolPolicy',
+    label: 'PM 工具权限',
+    hint: '默认继承 DSH 完整工具权限，也可切为仅负责派发调度',
+    control: 'segmented',
+    options: [
+      { value: 'full_access', label: '完全权限' },
+      { value: 'dispatcher_only', label: '仅调度' }
+    ]
+  }
+];
+
+const WEEKDAY_ITEMS: readonly { readonly day: number; readonly short: string; readonly full: string }[] = [
+  { day: 1, short: '一', full: '周一' },
+  { day: 2, short: '二', full: '周二' },
+  { day: 3, short: '三', full: '周三' },
+  { day: 4, short: '四', full: '周四' },
+  { day: 5, short: '五', full: '周五' },
+  { day: 6, short: '六', full: '周六' },
+  { day: 7, short: '日', full: '周日' }
+];
+
+function formatHourLabel(hour: number): string {
+  return `${String(hour).padStart(2, '0')}:00`;
+}
+
+function summarizeWorkSchedule(workDays: readonly number[], startHour: number, endHour: number): string {
+  const sorted = [...new Set(workDays)].sort((a, b) => a - b);
+  const restDays = WEEKDAY_ITEMS.filter((w) => !sorted.includes(w.day)).map((w) => w.full);
+  let dayDesc: string;
+  if (sorted.join(',') === '1,2,3,4,5') dayDesc = '周一至周五';
+  else if (sorted.join(',') === '1,2,3,4,5,6') dayDesc = '周一至周六（996）';
+  else if (sorted.length === 7) dayDesc = '每天';
+  else dayDesc = sorted.map((d) => WEEKDAY_ITEMS.find((w) => w.day === d)?.full ?? '').filter(Boolean).join('、');
+  const restText = restDays.length > 0 ? `${restDays.join('/')}休息 · 休息日与下班后不自动收会话` : '全周排班 · 下班后不自动收会话';
+  return `当前作息：${dayDesc} ${formatHourLabel(startHour)}–${formatHourLabel(endHour)}（${restText}）`;
+}
+
+export function createPixelSettingsIcon(React: ReactRuntime) {
+  const h = React.createElement;
+  return function PixelSettingsIcon(props: Record<string, unknown>): ReactElementLike {
+    const size = typeof props['size'] === 'number' && props['size'] > 0 ? props['size'] : 16;
+    return h(
+      'svg',
+      {
+        width: size,
+        height: size,
+        viewBox: '0 0 36 36',
+        fill: 'none',
+        'aria-hidden': true,
+        style: { display: 'inline-block', flexShrink: 0, verticalAlign: 'middle' }
+      },
+      h(
+        'defs',
+        null,
+        h(
+          'linearGradient',
+          { id: 'pm-nav-blue', x1: '5', y1: '5', x2: '18', y2: '20', gradientUnits: 'userSpaceOnUse' },
+          h('stop', { offset: '0%', stopColor: '#5E9FFF' }),
+          h('stop', { offset: '100%', stopColor: '#366FF0' })
+        ),
+        h(
+          'linearGradient',
+          { id: 'pm-nav-violet', x1: '20', y1: '5', x2: '31', y2: '14', gradientUnits: 'userSpaceOnUse' },
+          h('stop', { offset: '0%', stopColor: '#9A7DFF' }),
+          h('stop', { offset: '100%', stopColor: '#6F51ED' })
+        ),
+        h(
+          'linearGradient',
+          { id: 'pm-nav-mint', x1: '5', y1: '22', x2: '18', y2: '31', gradientUnits: 'userSpaceOnUse' },
+          h('stop', { offset: '0%', stopColor: '#34CC9C' }),
+          h('stop', { offset: '100%', stopColor: '#1DA67C' })
+        ),
+        h(
+          'linearGradient',
+          { id: 'pm-nav-amber', x1: '20', y1: '16', x2: '31', y2: '31', gradientUnits: 'userSpaceOnUse' },
+          h('stop', { offset: '0%', stopColor: '#F7B146' }),
+          h('stop', { offset: '100%', stopColor: '#E08522' })
+        )
+      ),
+      h('rect', { x: 5, y: 5, width: 13, height: 15, rx: 3.4, fill: 'url(#pm-nav-blue)' }),
+      h('rect', { x: 7.5, y: 8.2, width: 8, height: 5.6, rx: 1.5, fill: '#10254D' }),
+      h('rect', { x: 9.1, y: 9.9, width: 1.9, height: 2.2, rx: 0.6, fill: '#ECF4FF' }),
+      h('rect', { x: 12, y: 9.9, width: 1.9, height: 2.2, rx: 0.6, fill: '#ECF4FF' }),
+      h('rect', { x: 8.3, y: 15.7, width: 6.4, height: 1.8, rx: 0.9, fill: '#ECF4FF', fillOpacity: 0.92 }),
+      h('rect', { x: 20, y: 5, width: 11, height: 9, rx: 3, fill: 'url(#pm-nav-violet)' }),
+      h('path', {
+        d: 'M25.5 6.9L26.4 8.6L28.1 9.5L26.4 10.4L25.5 12.1L24.6 10.4L22.9 9.5L24.6 8.6L25.5 6.9Z',
+        fill: '#F5F3FF'
+      }),
+      h('rect', { x: 5, y: 22, width: 13, height: 9, rx: 3, fill: 'url(#pm-nav-mint)' }),
+      h('path', {
+        d: 'M8.7 26.7L10.7 28.6L14.6 24.6',
+        stroke: '#F0FDF9',
+        strokeWidth: 2.1,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round'
+      }),
+      h('rect', { x: 20, y: 16, width: 11, height: 15, rx: 3.4, fill: 'url(#pm-nav-amber)' }),
+      h('path', {
+        d: 'M23.6 20.5V27.2M23.6 25.8C23.6 23.6 27.4 24 27.4 21.8',
+        stroke: '#FFFBEB',
+        strokeWidth: 1.7,
+        strokeLinecap: 'round'
+      }),
+      h('circle', { cx: 23.6, cy: 19.9, r: 1.35, fill: '#FFFBEB' }),
+      h('circle', { cx: 23.6, cy: 27.4, r: 1.35, fill: '#FFFBEB' }),
+      h('circle', { cx: 27.4, cy: 21.2, r: 1.35, fill: '#FFFBEB' })
+    );
+  };
+}
+
+export function createPixelSettingsSection(React: ReactRuntime) {
+  const h = React.createElement;
+  const TaskModelPicker = createTaskModelPicker(React);
+
+  return function PixelSettingsSection(): ReactElementLike {
+    const [globalPrefs, setGlobalPrefs] = React.useState<PmPreferences>(DEFAULT_CLIENT_GLOBAL_PREFS);
+    const [availableModels, setAvailableModels] = React.useState<readonly AvailableModelOption[]>([]);
+    const [loading, setLoading] = React.useState<boolean>(true);
+    const [saving, setSaving] = React.useState<boolean>(false);
+    const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
+    const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+    const noticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const flashNotice = React.useCallback((text: string) => {
+      setSavedNotice(text);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = setTimeout(() => {
+        setSavedNotice(null);
+        noticeTimerRef.current = null;
+      }, 2200);
+    }, []);
+
+    React.useEffect(() => {
+      return () => {
+        if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      };
+    }, []);
+
+    const applyFromSnapshot = React.useCallback((snap: StudioSnapshot | undefined) => {
+      if (!snap) return;
+      if (snap.globalPreferences) {
+        setGlobalPrefs(snap.globalPreferences);
+      }
+      if (Array.isArray(snap.availableModels)) {
+        setAvailableModels(snap.availableModels);
+      }
+    }, []);
+
+    React.useEffect(() => {
+      let alive = true;
+      void api
+        .fetchAvailableModels()
+        .then((res) => {
+          if (!alive) return;
+          if (Array.isArray(res.models)) {
+            setAvailableModels(res.models);
+          }
+          if (res.snapshot) {
+            applyFromSnapshot(res.snapshot);
+          }
+          setErrorMsg(null);
+        })
+        .catch(() =>
+          api
+            .fetchStudioSnapshot()
+            .then((snap) => {
+              if (!alive) return;
+              applyFromSnapshot(snap);
+              setErrorMsg(null);
+            })
+            .catch((err) => {
+              if (!alive) return;
+              setErrorMsg(err instanceof Error ? err.message : '加载全局配置失败');
+            })
+        )
+        .finally(() => {
+          if (alive) setLoading(false);
+        });
+
+      const unsubscribe = api.subscribeStudioSnapshot((snap) => {
+        if (!alive) return;
+        applyFromSnapshot(snap);
+      });
+      return () => {
+        alive = false;
+        unsubscribe();
+      };
+    }, [applyFromSnapshot]);
+
+    const applyPatch = React.useCallback(
+      (patch: Partial<PmPreferences>, label = '已保存') => {
+        setGlobalPrefs((cur) => ({ ...cur, ...patch }));
+        setSaving(true);
+        setErrorMsg(null);
+        void api
+          .updateGlobalPmPreferences(patch, true)
+          .then((res) => {
+            if (res.globalPreferences) {
+              setGlobalPrefs(res.globalPreferences);
+            } else if (res.snapshot) {
+              applyFromSnapshot(res.snapshot);
+            }
+            flashNotice(label);
+          })
+          .catch((err) => {
+            setErrorMsg(err instanceof Error ? err.message : '保存失败');
+          })
+          .finally(() => {
+            setSaving(false);
+          });
+      },
+      [applyFromSnapshot, flashNotice]
+    );
+
+    const handleResetDefaults = React.useCallback(() => {
+      setSaving(true);
+      setErrorMsg(null);
+      void api
+        .resetGlobalPmPreferences(true)
+        .then((res) => {
+          if (res.globalPreferences) {
+            setGlobalPrefs(res.globalPreferences);
+          } else if (res.snapshot) {
+            applyFromSnapshot(res.snapshot);
+          }
+          flashNotice('已恢复默认');
+        })
+        .catch((err) => {
+          setErrorMsg(err instanceof Error ? err.message : '恢复默认失败');
+        })
+        .finally(() => {
+          setSaving(false);
+        });
+    }, [applyFromSnapshot, flashNotice]);
+
+    const effectiveWorkDays = globalPrefs.workDays ?? [1, 2, 3, 4, 5];
+    const effectiveStartHour = globalPrefs.workStartHour ?? 9;
+    const effectiveEndHour = globalPrefs.workEndHour ?? 18;
+    const effectiveTaskModel: TaskModelPreference = globalPrefs.taskModel ?? { mode: 'follow_pm' };
+
+    const sortedDaysKey = [...new Set(effectiveWorkDays)].sort((a, b) => a - b).join(',');
+    const isStandard5d = sortedDaysKey === '1,2,3,4,5' && effectiveStartHour === 9 && effectiveEndHour === 18;
+    const is996 = sortedDaysKey === '1,2,3,4,5,6' && effectiveStartHour === 9 && effectiveEndHour === 21;
+    const isAllWeek = sortedDaysKey === '1,2,3,4,5,6,7';
+
+    const codingControls = PREF_CONTROLS.filter((c) => c.group === 'coding');
+    const archiveControls = PREF_CONTROLS.filter((c) => c.group === 'archive');
+    const pmControls = PREF_CONTROLS.filter((c) => c.group === 'pm');
+
+    const renderPrefRow = (ctrl: PrefControlDef) => {
+      const effective = globalPrefs[ctrl.key] ?? ctrl.defaultValue;
+      return h(
+        'div',
+        { key: ctrl.key, className: 'pm-studio-pref-row pm-settings-row' },
+        h(
+          'div',
+          { className: 'pm-studio-pref-label-col' },
+          h('span', { className: 'pm-studio-pref-name' }, ctrl.label),
+          ctrl.hint ? h('span', { className: 'pm-studio-pref-desc' }, ctrl.hint) : null
+        ),
+        ctrl.control === 'segmented'
+          ? h(
+              'div',
+              { className: 'pm-studio-pb-seg' },
+              ...ctrl.options.map((o) =>
+                h(
+                  'button',
+                  {
+                    key: String(o.value),
+                    type: 'button',
+                    className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
+                    onClick: () => applyPatch({ [ctrl.key]: o.value } as Partial<PmPreferences>)
+                  },
+                  o.label
+                )
+              )
+            )
+          : h(
+              'select',
+              {
+                className: 'pm-studio-select',
+                value: String(effective ?? ''),
+                onChange: (ev: { target: { value: string } }) =>
+                  applyPatch({ [ctrl.key]: ev.target.value } as Partial<PmPreferences>)
+              },
+              ...ctrl.options.map((o) => h('option', { key: String(o.value), value: String(o.value) }, o.label))
+            )
+      );
+    };
+
+    return h(
+      'div',
+      { className: 'pm-settings-page', 'data-pixel-settings-page': 'true' },
+      h(
+        'div',
+        { className: 'pm-settings-head' },
+        h(
+          'div',
+          { className: 'pm-settings-title-wrap' },
+          h('h2', { className: 'pm-settings-title' }, '虚拟工作室'),
+          h('p', { className: 'pm-settings-sub' }, '全局 PM 协作偏好，修改后立即对所有工作区生效')
+        ),
+        h(
+          'div',
+          { className: 'pm-settings-actions' },
+          savedNotice
+            ? h(
+                'span',
+                { className: 'pm-studio-saved-tag', 'data-pm-pref-saved': 'true' },
+                renderIcon(React, 'check', 11, '#34d399'),
+                savedNotice
+              )
+            : null,
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-studio-btn sm',
+              disabled: loading || saving,
+              onClick: handleResetDefaults
+            },
+            '恢复默认'
+          )
+        )
+      ),
+      errorMsg ? h('div', { className: 'pm-settings-error' }, errorMsg) : null,
+      loading
+        ? h('div', { className: 'pm-settings-loading' }, '正在加载全局协作偏好…')
+        : h(
+            'div',
+            { className: 'pm-settings-groups' },
+            // 1. 开发与代码管理
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'coding' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, '开发与代码管理'),
+                h('span', { className: 'pm-settings-sec-sub' }, '工位怎么隔离代码、合分支、选模型')
+              ),
+              h(
+                'div',
+                { className: 'pm-settings-card' },
+                ...codingControls.map(renderPrefRow),
+                h(TaskModelPicker, {
+                  pmId: '__global__',
+                  value: effectiveTaskModel,
+                  availableModels,
+                  pmModelSelection: null,
+                  onChange: (next) => applyPatch({ taskModel: next })
+                })
+              )
+            ),
+            // 2. 上班作息
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'schedule' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, '上班作息'),
+                h('span', { className: 'pm-settings-sec-sub' }, '按你的班次决定休息日停表与新一轮开工')
+              ),
+              h(
+                'div',
+                { className: 'pm-settings-card' },
+                h(
+                  'div',
+                  { className: 'pm-studio-pref-row pm-settings-row' },
+                  h(
+                    'div',
+                    { className: 'pm-studio-pref-label-col' },
+                    h('span', { className: 'pm-studio-pref-name' }, '快捷班次'),
+                    h('span', { className: 'pm-studio-pref-desc' }, '一键套用常见排班，再按需微调下方天数和时间')
+                  ),
+                  h(
+                    'div',
+                    { className: 'pm-studio-pb-seg' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${isStandard5d ? ' active' : ''}`,
+                        onClick: () =>
+                          applyPatch({ workDays: [1, 2, 3, 4, 5], workStartHour: 9, workEndHour: 18 })
+                      },
+                      '双休 9-18'
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${is996 ? ' active' : ''}`,
+                        onClick: () =>
+                          applyPatch({ workDays: [1, 2, 3, 4, 5, 6], workStartHour: 9, workEndHour: 21 })
+                      },
+                      '996 周日休'
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${isAllWeek ? ' active' : ''}`,
+                        onClick: () =>
+                          applyPatch({
+                            workDays: [1, 2, 3, 4, 5, 6, 7],
+                            workStartHour: effectiveStartHour,
+                            workEndHour: effectiveEndHour
+                          })
+                      },
+                      '全周'
+                    )
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'pm-studio-pref-row pm-settings-row' },
+                  h(
+                    'div',
+                    { className: 'pm-studio-pref-label-col' },
+                    h('span', { className: 'pm-studio-pref-name' }, '工作日'),
+                    h('span', { className: 'pm-studio-pref-desc' }, '未选中的休息日计时停止，不会自动收旧会话')
+                  ),
+                  h(
+                    'div',
+                    { className: 'pm-studio-workdays', role: 'group', 'aria-label': '工作日' },
+                    ...WEEKDAY_ITEMS.map((item) => {
+                      const active = effectiveWorkDays.includes(item.day);
+                      return h(
+                        'button',
+                        {
+                          key: item.day,
+                          type: 'button',
+                          title: item.full,
+                          'aria-pressed': active,
+                          className: `pm-studio-workday-pill${active ? ' active' : ''}`,
+                          onClick: () => {
+                            const next = active
+                              ? effectiveWorkDays.filter((d) => d !== item.day)
+                              : [...effectiveWorkDays, item.day].sort((a, b) => a - b);
+                            if (next.length === 0) return;
+                            applyPatch({ workDays: next });
+                          }
+                        },
+                        item.short
+                      );
+                    })
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'pm-studio-pref-row pm-settings-row' },
+                  h(
+                    'div',
+                    { className: 'pm-studio-pref-label-col' },
+                    h('span', { className: 'pm-studio-pref-name' }, '开工 / 收工时间'),
+                    h('span', { className: 'pm-studio-pref-desc' }, '收工后次日开工自动算新一轮，PM 也会在收工后安静换新段')
+                  ),
+                  h(
+                    'div',
+                    { className: 'pm-studio-workhours' },
+                    h(
+                      'select',
+                      {
+                        className: 'pm-studio-select',
+                        'aria-label': '开工时间',
+                        value: String(effectiveStartHour),
+                        onChange: (ev: { target: { value: string } }) => {
+                          const nextStart = Number(ev.target.value);
+                          const nextEnd = effectiveEndHour > nextStart ? effectiveEndHour : Math.min(24, nextStart + 1);
+                          applyPatch({ workStartHour: nextStart, workEndHour: nextEnd });
+                        }
+                      },
+                      ...Array.from({ length: 24 }, (_, hr) =>
+                        h('option', { key: hr, value: String(hr) }, formatHourLabel(hr))
+                      )
+                    ),
+                    h('span', { className: 'pm-studio-workhours-sep' }, '～'),
+                    h(
+                      'select',
+                      {
+                        className: 'pm-studio-select',
+                        'aria-label': '收工时间',
+                        value: String(effectiveEndHour),
+                        onChange: (ev: { target: { value: string } }) => {
+                          const nextEnd = Number(ev.target.value);
+                          const nextStart = nextEnd > effectiveStartHour ? effectiveStartHour : Math.max(0, nextEnd - 1);
+                          applyPatch({ workStartHour: nextStart, workEndHour: nextEnd });
+                        }
+                      },
+                      ...Array.from({ length: 24 }, (_, i) => i + 1).map((hr) =>
+                        h('option', { key: hr, value: String(hr) }, formatHourLabel(hr))
+                      )
+                    )
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'pm-studio-pref-schedule-note' },
+                  summarizeWorkSchedule(effectiveWorkDays, effectiveStartHour, effectiveEndHour)
+                )
+              )
+            ),
+            // 3. 旧会话下桌与自动归档
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'archive' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, '旧会话下桌与自动归档'),
+                h('span', { className: 'pm-settings-sec-sub' }, '管工位何时下桌、旧会话何时收进归档')
+              ),
+              h('div', { className: 'pm-settings-card' }, ...archiveControls.map(renderPrefRow))
+            ),
+            // 4. PM 自身行为
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'pm' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
+                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 怎么接棒、换段、汇报与工具权限')
+              ),
+              h('div', { className: 'pm-settings-card' }, ...pmControls.map(renderPrefRow))
+            )
+          )
+    );
+  };
+}

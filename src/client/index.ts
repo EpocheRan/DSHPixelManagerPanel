@@ -3,6 +3,10 @@ import {
   PIXEL_STUDIO_CONV_SLOT,
   releaseRetainedSessionReferences
 } from './components/NativeConversationHost.js';
+import {
+  createPixelSettingsIcon,
+  createPixelSettingsSection
+} from './components/PixelSettingsSection.js';
 import { createSidebarEntryComponent, STUDIO_PANEL_ID } from './components/SidebarEntry.js';
 import { createStudioMainPanel } from './components/StudioMainPanel.js';
 import { installStudioSidebarRightBridge } from './sidebar-right-bridge.js';
@@ -46,6 +50,8 @@ export function createClientPlugin(React: ReactRuntime) {
         const SidebarEntry = createSidebarEntryComponent(React, ctx);
         const StudioMainPanel = createStudioMainPanel(React, ctx);
         const EmbeddedNativeConversation = createEmbeddedConversationComponent(React);
+        const PixelSettingsSection = createPixelSettingsSection(React);
+        const PixelSettingsIcon = createPixelSettingsIcon(React);
 
         const disposeSidebar = ctx.slots.inject('sidebar.session.action', () =>
           ctx.slots.register(
@@ -82,6 +88,29 @@ export function createClientPlugin(React: ReactRuntime) {
           )
         );
 
+        const disposeSettingsSection = ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.section',
+              id: 'dsh-pixel-manager-panel',
+              order: 28,
+              label: () => '虚拟工作室'
+            },
+            PixelSettingsSection as (props: Record<string, unknown>) => ReturnType<typeof PixelSettingsSection>
+          )
+        );
+
+        const disposeSettingsIcon = ctx.slots.inject('settings.section.icon', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.section.icon',
+              id: 'dsh-pixel-manager-panel',
+              order: 28
+            },
+            PixelSettingsIcon as (props: Record<string, unknown>) => ReturnType<typeof PixelSettingsIcon>
+          )
+        );
+
         // If the user was inside Virtual Studio right before a plugin hot-reload, restore the panel
         // immediately so DSH's retainMainPanels cleanup never strands them on a blank New Session page.
         try {
@@ -112,6 +141,8 @@ export function createClientPlugin(React: ReactRuntime) {
             // ignore storage errors
           }
           disposeSidebarRightBridge();
+          disposeSettingsIcon();
+          disposeSettingsSection();
           disposeConv();
           disposeSidebar();
           disposeMain();

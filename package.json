@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "DSHPixelManagerPanel — 像素虚拟办公室 × 统一任务抽屉 × 原生 DSH 对话工作台插件（零工作区污染 + 全链路治理）",
+  "icon": "./icon.svg",
   "engines": {
     "node": ">=22.0.0",
     "dsh": "^0.4.0-rc.1"

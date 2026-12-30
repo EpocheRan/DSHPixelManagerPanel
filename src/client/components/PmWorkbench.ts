@@ -3,7 +3,6 @@ import type {
   OfficeTask,
   PendingNoteTarget,
   PmLeader,
-  PmPreferenceOverrides,
   PmPreferences,
   TaskModelPreference,
   UnboundArchiveSummary
@@ -24,7 +23,7 @@ export interface PmWorkbenchProps {
   readonly leader: PmLeader | null;
   readonly tasks: readonly OfficeTask[];
   readonly activeTarget: ActiveTarget | null;
-  readonly globalPreferences: PmPreferences;
+  readonly globalPreferences?: PmPreferences;
   readonly availableModels?: readonly AvailableModelOption[];
   readonly unboundArchives: readonly UnboundArchiveSummary[];
   readonly busy: boolean;
@@ -55,10 +54,7 @@ export interface PmWorkbenchProps {
   readonly onDismissPendingNote: (pmId: string, noteId: string) => void;
   readonly onAddRepoSource: (pmId: string, relPath: string) => void;
   readonly onRemoveRepoSource: (pmId: string, relPath: string) => void;
-  readonly onSetPref: <K extends keyof PmPreferences>(pmId: string, key: K, value: PmPreferences[K]) => void;
-  readonly onSetPrefs?: (pmId: string, patch: PmPreferenceOverrides) => void;
-  readonly onSaveGlobalPrefs?: (pmId: string) => void;
-  readonly onResetPrefs: (pmId: string) => void;
+  readonly onSetProjectTaskModel?: (pmId: string, taskModel: TaskModelPreference | null) => void;
   readonly onRefreshModels?: () => void;
   readonly onRebindArchive: (pmId: string, archiveId: string) => void;
   readonly onMergeBranch: (pmId: string, branch: string) => void;
@@ -73,169 +69,6 @@ export interface PmWorkbenchProps {
   readonly onHandoffTask?: (pmId: string, sessionId: string, title?: string) => void;
 }
 
-type ScalarPrefKey = Exclude<keyof PmPreferences, 'taskModel' | 'workDays' | 'workStartHour' | 'workEndHour'>;
-
-type PrefGroupId = 'coding' | 'archive' | 'pm';
-
-interface PrefControlDef {
-  readonly group: PrefGroupId;
-  readonly key: ScalarPrefKey;
-  readonly label: string;
-  readonly hint?: string;
-  readonly control: 'segmented' | 'select';
-  readonly defaultValue?: string | number;
-  readonly options: readonly { readonly value: string | number; readonly label: string }[];
-}
-
-const PREF_CONTROLS: readonly PrefControlDef[] = [
-  // Group 1: 开发与代码管理
-  {
-    group: 'coding',
-    key: 'isolation',
-    label: '多任务隔离代码',
-    hint: '同时改代码时是否自动开独立 Worktree 分支',
-    control: 'segmented',
-    options: [
-      { value: 'worktree', label: '各自独立分支' },
-      { value: 'shared', label: '共用主目录' },
-      { value: 'ask', label: '每次问我' }
-    ]
-  },
-  {
-    group: 'coding',
-    key: 'mergePolicy',
-    label: '分支合并方式',
-    hint: '独立分支开发完后如何合回主分支',
-    control: 'segmented',
-    options: [
-      { value: 'confirm', label: '我确认再合' },
-      { value: 'auto_green', label: '测试通过自动合' }
-    ]
-  },
-  // Group 3: 旧会话下桌与自动归档
-  {
-    group: 'archive',
-    key: 'archivePolicy',
-    label: '旧会话自动整理',
-    hint: '只管 PM 派出的会话；你手开的会话只给建议不自动收',
-    control: 'segmented',
-    options: [
-      { value: 'rounds', label: '按开工轮次收' },
-      { value: 'manual', label: '全手动' }
-    ]
-  },
-  {
-    group: 'archive',
-    key: 'deskIdleOffMinutes',
-    label: '看完后留在工位多久',
-    hint: '点已读只消绿勾，超过这段时间没人碰再自动下桌（仍留侧栏）',
-    control: 'segmented',
-    defaultValue: 20,
-    options: [
-      { value: 10, label: '10 分钟' },
-      { value: 20, label: '20 分钟' },
-      { value: 30, label: '30 分钟' },
-      { value: 60, label: '60 分钟' }
-    ]
-  },
-  {
-    group: 'archive',
-    key: 'workRoundGapHours',
-    label: '多久没消息算新一轮',
-    hint: '工作时间内离开超过这个时长，下次开口也算新一轮开工',
-    control: 'segmented',
-    defaultValue: 5,
-    options: [
-      { value: 3, label: '3 小时' },
-      { value: 5, label: '5 小时' },
-      { value: 8, label: '8 小时' },
-      { value: 12, label: '12 小时' }
-    ]
-  },
-  {
-    group: 'archive',
-    key: 'roundSweepGraceMinutes',
-    label: '新一轮开工后多久收旧会话',
-    hint: '新一轮开始后的缓冲期，给你留出瞄一眼上一轮会话的时间',
-    control: 'segmented',
-    defaultValue: 30,
-    options: [
-      { value: 15, label: '15 分钟' },
-      { value: 30, label: '30 分钟' },
-      { value: 60, label: '60 分钟' }
-    ]
-  },
-  // Group 4: PM 自身行为
-  {
-    group: 'pm',
-    key: 'contextPolicy',
-    label: '工位聊满时怎么接棒',
-    hint: 'DSH 已压过且水位 ≥80% 时，PM 派续接的处理方式',
-    control: 'segmented',
-    options: [
-      { value: 'auto', label: '自动开（续）接棒' },
-      { value: 'notify', label: '提醒我再开' }
-    ]
-  },
-  {
-    group: 'pm',
-    key: 'pmRollover',
-    label: 'PM 自动换新段',
-    hint: '后台悄悄换新隐藏段，对话不断流；压缩由 DSH 自动完成',
-    control: 'segmented',
-    options: [
-      { value: 'day_and_ctx', label: '下班+聊满都换' },
-      { value: 'ctx_only', label: '只看聊满' }
-    ]
-  },
-  {
-    group: 'pm',
-    key: 'reportStyle',
-    label: 'PM 主动汇报时机',
-    control: 'segmented',
-    options: [
-      { value: 'urgent', label: '仅完成或出错' },
-      { value: 'milestone', label: '关键节点也报' }
-    ]
-  },
-  {
-    group: 'pm',
-    key: 'pmToolPolicy',
-    label: 'PM 工具权限',
-    control: 'segmented',
-    options: [
-      { value: 'full_access', label: '完全权限' },
-      { value: 'dispatcher_only', label: '仅调度' }
-    ]
-  }
-];
-
-const WEEKDAY_ITEMS: readonly { readonly day: number; readonly short: string; readonly full: string }[] = [
-  { day: 1, short: '一', full: '周一' },
-  { day: 2, short: '二', full: '周二' },
-  { day: 3, short: '三', full: '周三' },
-  { day: 4, short: '四', full: '周四' },
-  { day: 5, short: '五', full: '周五' },
-  { day: 6, short: '六', full: '周六' },
-  { day: 7, short: '日', full: '周日' }
-];
-
-function formatHourLabel(hour: number): string {
-  return `${String(hour).padStart(2, '0')}:00`;
-}
-
-function summarizeWorkSchedule(workDays: readonly number[], startHour: number, endHour: number): string {
-  const sorted = [...new Set(workDays)].sort((a, b) => a - b);
-  const restDays = WEEKDAY_ITEMS.filter((w) => !sorted.includes(w.day)).map((w) => w.full);
-  let dayDesc: string;
-  if (sorted.join(',') === '1,2,3,4,5') dayDesc = '周一至周五';
-  else if (sorted.join(',') === '1,2,3,4,5,6') dayDesc = '周一至周六（996）';
-  else if (sorted.length === 7) dayDesc = '每天';
-  else dayDesc = sorted.map((d) => WEEKDAY_ITEMS.find((w) => w.day === d)?.full ?? '').filter(Boolean).join('、');
-  const restText = restDays.length > 0 ? `${restDays.join('/')}休息 · 休息日与下班后不自动收会话` : '全周排班 · 下班后不自动收会话';
-  return `当前作息：${dayDesc} ${formatHourLabel(startHour)}–${formatHourLabel(endHour)}（${restText}）`;
-}
-
 export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
   const NativeSessionPane = createNativeSessionPane(React, ctx);
@@ -244,23 +77,23 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
     const [tab, setTab] = React.useState<'chat' | 'status'>('chat');
     const [flashDomId, setFlashDomId] = React.useState<string | null>(null);
-    const [prefSavedNotice, setPrefSavedNotice] = React.useState<string | null>(null);
-    const prefSavedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [modelSavedNotice, setModelSavedNotice] = React.useState<string | null>(null);
+    const modelSavedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const onRefreshModelsRef = React.useRef(props.onRefreshModels);
     onRefreshModelsRef.current = props.onRefreshModels;
 
-    const flashPrefSaved = React.useCallback((label = '已保存') => {
-      setPrefSavedNotice(label);
-      if (prefSavedTimerRef.current) clearTimeout(prefSavedTimerRef.current);
-      prefSavedTimerRef.current = setTimeout(() => {
-        setPrefSavedNotice(null);
-        prefSavedTimerRef.current = null;
+    const flashModelSaved = React.useCallback((label = '已保存') => {
+      setModelSavedNotice(label);
+      if (modelSavedTimerRef.current) clearTimeout(modelSavedTimerRef.current);
+      modelSavedTimerRef.current = setTimeout(() => {
+        setModelSavedNotice(null);
+        modelSavedTimerRef.current = null;
       }, 2200);
     }, []);
 
     React.useEffect(() => {
       return () => {
-        if (prefSavedTimerRef.current) clearTimeout(prefSavedTimerRef.current);
+        if (modelSavedTimerRef.current) clearTimeout(modelSavedTimerRef.current);
       };
     }, []);
 
@@ -275,9 +108,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       progress: boolean;
       inbox: boolean;
       files: boolean;
+      model: boolean;
       history: boolean;
-      prefs: boolean;
-    }>({ progress: true, inbox: true, files: false, history: false, prefs: true });
+    }>({ progress: true, inbox: true, files: false, model: true, history: false });
     const [segDividerOpen, setSegDividerOpen] = React.useState<boolean>(false);
 
     const [openFile, setOpenFile] = React.useState<'project.md' | 'memory.md' | null>(null);
@@ -642,8 +475,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     );
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];
-    const prefOverrides = leader.prefOverrides ?? {};
-    const overrideCount = Object.keys(prefOverrides).length;
 
     const renderChatTab = () =>
       h(
@@ -1593,349 +1424,69 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               : null
           ),
 
-          // 4. PM 协作偏好 (v0.7 Card + Segmented Controls, 2-Tier Inheritance, 7 rows incl. New Task Model)
+          // Project-level New Task Model Preference (跟随 PM / 全局设置 / 自定义)
           (() => {
-            const availableModels = props.availableModels ?? [];
-            const effectiveTaskModel: TaskModelPreference =
-              prefOverrides.taskModel ?? props.globalPreferences.taskModel ?? { mode: 'follow_pm' };
+            const projectOverride = leader.prefOverrides?.taskModel;
+            const globalTaskModel: TaskModelPreference = props.globalPreferences?.taskModel ?? { mode: 'follow_pm' };
+            const inheritGlobal = projectOverride === undefined;
+            const currentValue: TaskModelPreference = projectOverride ?? globalTaskModel;
+            const modeBadge = inheritGlobal
+              ? '全局设置'
+              : currentValue.mode === 'follow_pm'
+                ? '跟随 PM'
+                : '自定义';
 
             return h(
               'div',
-              { className: 'pm-studio-sec' },
+              { className: 'pm-studio-sec', 'data-pm-project-model-pref': 'true' },
               h(
                 'div',
                 {
                   className: 'pm-studio-sec-head',
-                  onClick: () => setSections((s) => ({ ...s, prefs: !s.prefs }))
+                  onClick: () => setSections((s) => ({ ...s, model: !s.model }))
                 },
                 h(
                   'span',
                   { className: 'pm-studio-sec-title' },
-                  renderIcon(React, sections.prefs ? 'chevDown' : 'chevRight', 12, '#787886'),
-                  h('span', null, 'PM 协作偏好')
+                  renderIcon(React, sections.model ? 'chevDown' : 'chevRight', 12, '#787886'),
+                  h('span', null, '项目模型偏好'),
+                  h('span', { className: inheritGlobal ? 'pm-studio-default-tag' : 'pm-studio-override-tag' }, modeBadge)
                 ),
                 h(
                   'div',
                   { className: 'pm-studio-sec-right', onClick: (ev: MouseEvent) => ev.stopPropagation() },
-                  prefSavedNotice
+                  modelSavedNotice
                     ? h(
                         'span',
                         { className: 'pm-studio-saved-tag', 'data-pm-pref-saved': 'true' },
                         renderIcon(React, 'check', 11, '#34d399'),
-                        prefSavedNotice
+                        modelSavedNotice
                       )
-                    : null,
-                  overrideCount > 0
-                    ? h(
-                        React.Fragment,
-                        null,
-                        h('span', { className: 'pm-studio-override-tag' }, '本项目已覆盖'),
-                        props.onSaveGlobalPrefs
-                          ? h(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'pm-studio-btn sm',
-                                title: '将当前项目偏好保存为所有项目的全局默认',
-                                onClick: () => {
-                                  props.onSaveGlobalPrefs?.(leader.id);
-                                  flashPrefSaved('已设为全局');
-                                }
-                              },
-                              '设为全局'
-                            )
-                          : null,
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'pm-studio-btn sm',
-                            onClick: () => {
-                              props.onResetPrefs(leader.id);
-                              flashPrefSaved('已还原默认');
-                            }
-                          },
-                          '还原默认'
-                        )
-                      )
-                    : h('span', { className: 'pm-studio-default-tag' }, '全局默认')
+                    : null
                 )
               ),
-              sections.prefs
-                ? (() => {
-                    const effectiveWorkDays =
-                      prefOverrides.workDays ?? props.globalPreferences.workDays ?? [1, 2, 3, 4, 5];
-                    const effectiveStartHour =
-                      prefOverrides.workStartHour ?? props.globalPreferences.workStartHour ?? 9;
-                    const effectiveEndHour =
-                      prefOverrides.workEndHour ?? props.globalPreferences.workEndHour ?? 18;
-                    const applyPatch = (patch: PmPreferenceOverrides) => {
-                      if (props.onSetPrefs) {
-                        props.onSetPrefs(leader.id, patch);
-                      } else {
-                        for (const [k, v] of Object.entries(patch)) {
-                          props.onSetPref(
-                            leader.id,
-                            k as keyof PmPreferences,
-                            v as PmPreferences[keyof PmPreferences]
-                          );
-                        }
+              sections.model
+                ? h(
+                    'div',
+                    { className: 'pm-studio-pref-list' },
+                    h(TaskModelPicker, {
+                      pmId: leader.id,
+                      scope: 'project',
+                      inheritGlobal,
+                      globalValue: globalTaskModel,
+                      value: currentValue,
+                      availableModels: props.availableModels ?? [],
+                      pmModelSelection: leader.pmModelSelection ?? null,
+                      onInheritGlobal: () => {
+                        props.onSetProjectTaskModel?.(leader.id, null);
+                        flashModelSaved('已切回全局设置');
+                      },
+                      onChange: (next) => {
+                        props.onSetProjectTaskModel?.(leader.id, next);
+                        flashModelSaved('已保存');
                       }
-                      flashPrefSaved('已保存');
-                    };
-                    const renderPrefRow = (ctrl: PrefControlDef) => {
-                      const effective =
-                        prefOverrides[ctrl.key] ?? props.globalPreferences[ctrl.key] ?? ctrl.defaultValue;
-                      return h(
-                        'div',
-                        { key: ctrl.key, className: 'pm-studio-pref-row' },
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-label-col' },
-                          h('span', { className: 'pm-studio-pref-name' }, ctrl.label),
-                          ctrl.hint ? h('span', { className: 'pm-studio-pref-desc' }, ctrl.hint) : null
-                        ),
-                        ctrl.control === 'segmented'
-                          ? h(
-                              'div',
-                              { className: 'pm-studio-pb-seg' },
-                              ...ctrl.options.map((o) =>
-                                h(
-                                  'button',
-                                  {
-                                    key: String(o.value),
-                                    type: 'button',
-                                    className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
-                                    onClick: () => {
-                                      props.onSetPref(leader.id, ctrl.key, o.value as PmPreferences[typeof ctrl.key]);
-                                      flashPrefSaved('已保存');
-                                    }
-                                  },
-                                  o.label
-                                )
-                              )
-                            )
-                          : h(
-                              'select',
-                              {
-                                className: 'pm-studio-select',
-                                value: String(effective ?? ''),
-                                onChange: (ev: { target: { value: string } }) => {
-                                  props.onSetPref(leader.id, ctrl.key, ev.target.value as PmPreferences[typeof ctrl.key]);
-                                  flashPrefSaved('已保存');
-                                }
-                              },
-                              ...ctrl.options.map((o) => h('option', { key: String(o.value), value: String(o.value) }, o.label))
-                            )
-                      );
-                    };
-
-                    const codingControls = PREF_CONTROLS.filter((c) => c.group === 'coding');
-                    const archiveControls = PREF_CONTROLS.filter((c) => c.group === 'archive');
-                    const pmControls = PREF_CONTROLS.filter((c) => c.group === 'pm');
-
-                    const isStandard5 =
-                      effectiveWorkDays.join(',') === '1,2,3,4,5' &&
-                      effectiveStartHour === 9 &&
-                      effectiveEndHour === 18;
-                    const is996 =
-                      effectiveWorkDays.join(',') === '1,2,3,4,5,6' &&
-                      effectiveStartHour === 9 &&
-                      effectiveEndHour === 21;
-                    const isAllWeek = effectiveWorkDays.length === 7;
-
-                    return h(
-                      'div',
-                      { className: 'pm-studio-pref-groups' },
-                      // 1. 开发与代码管理
-                      h(
-                        'div',
-                        { className: 'pm-studio-pref-group', 'data-pref-group': 'coding' },
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-group-hd' },
-                          h('span', null, '开发与代码管理'),
-                          h('span', { className: 'pm-studio-pref-group-sub' }, '工位怎么隔离代码、合分支、选模型')
-                        ),
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-list' },
-                          ...codingControls.map(renderPrefRow),
-                          h(TaskModelPicker, {
-                            key: 'taskModel',
-                            pmId: leader.id,
-                            value: effectiveTaskModel,
-                            availableModels,
-                            pmModelSelection: leader.pmModelSelection ?? null,
-                            onChange: (next) => {
-                              props.onSetPref(leader.id, 'taskModel', next);
-                              flashPrefSaved('已保存');
-                            }
-                          })
-                        )
-                      ),
-                      // 2. 上班作息（打通工作日、开工/收工时间与新一轮判定）
-                      h(
-                        'div',
-                        { className: 'pm-studio-pref-group', 'data-pref-group': 'schedule' },
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-group-hd' },
-                          h('span', null, '上班作息'),
-                          h(
-                            'div',
-                            { className: 'pm-studio-pb-seg' },
-                            h(
-                              'button',
-                              {
-                                type: 'button',
-                                className: `pm-studio-pb-seg-btn${isStandard5 ? ' active' : ''}`,
-                                onClick: () =>
-                                  applyPatch({ workDays: [1, 2, 3, 4, 5], workStartHour: 9, workEndHour: 18 })
-                              },
-                              '双休 9-18'
-                            ),
-                            h(
-                              'button',
-                              {
-                                type: 'button',
-                                className: `pm-studio-pb-seg-btn${is996 ? ' active' : ''}`,
-                                onClick: () =>
-                                  applyPatch({ workDays: [1, 2, 3, 4, 5, 6], workStartHour: 9, workEndHour: 21 })
-                              },
-                              '996 周日休'
-                            ),
-                            h(
-                              'button',
-                              {
-                                type: 'button',
-                                className: `pm-studio-pb-seg-btn${isAllWeek ? ' active' : ''}`,
-                                onClick: () =>
-                                  applyPatch({ workDays: [1, 2, 3, 4, 5, 6, 7], workStartHour: effectiveStartHour, workEndHour: effectiveEndHour })
-                              },
-                              '全周'
-                            )
-                          )
-                        ),
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-list' },
-                          h(
-                            'div',
-                            { className: 'pm-studio-pref-row' },
-                            h(
-                              'div',
-                              { className: 'pm-studio-pref-label-col' },
-                              h('span', { className: 'pm-studio-pref-name' }, '哪几天上班'),
-                              h('span', { className: 'pm-studio-pref-desc' }, '未选中的休息日计时停止，绝不自动收会话')
-                            ),
-                            h(
-                              'div',
-                              { className: 'pm-studio-workdays', role: 'group', 'aria-label': '工作日选择' },
-                              ...WEEKDAY_ITEMS.map((item) => {
-                                const active = effectiveWorkDays.includes(item.day);
-                                return h(
-                                  'button',
-                                  {
-                                    key: item.day,
-                                    type: 'button',
-                                    className: `pm-studio-workday-pill${active ? ' active' : ''}`,
-                                    'aria-pressed': active ? 'true' : 'false',
-                                    title: active ? `${item.full}：上班（点击设为休息日）` : `${item.full}：休息日（点击设为上班）`,
-                                    onClick: () => {
-                                      const next = active
-                                        ? effectiveWorkDays.filter((d) => d !== item.day)
-                                        : [...effectiveWorkDays, item.day].sort((a, b) => a - b);
-                                      if (next.length === 0) return;
-                                      props.onSetPref(leader.id, 'workDays', next);
-                                      flashPrefSaved('已保存');
-                                    }
-                                  },
-                                  item.short
-                                );
-                              })
-                            )
-                          ),
-                          h(
-                            'div',
-                            { className: 'pm-studio-pref-row' },
-                            h(
-                              'div',
-                              { className: 'pm-studio-pref-label-col' },
-                              h('span', { className: 'pm-studio-pref-name' }, '每天开工 / 收工时间'),
-                              h('span', { className: 'pm-studio-pref-desc' }, '下班后 PM 后台换新段；次日开工起算新一轮')
-                            ),
-                            h(
-                              'div',
-                              { className: 'pm-studio-workhours' },
-                              h(
-                                'select',
-                                {
-                                  className: 'pm-studio-select',
-                                  'aria-label': '开工时间',
-                                  value: String(effectiveStartHour),
-                                  onChange: (ev: { target: { value: string } }) => {
-                                    const nextStart = Number(ev.target.value);
-                                    const nextEnd = effectiveEndHour > nextStart ? effectiveEndHour : Math.min(24, nextStart + 1);
-                                    applyPatch({ workStartHour: nextStart, workEndHour: nextEnd });
-                                  }
-                                },
-                                ...Array.from({ length: 24 }, (_, hr) =>
-                                  h('option', { key: hr, value: String(hr) }, formatHourLabel(hr))
-                                )
-                              ),
-                              h('span', { className: 'pm-studio-workhours-sep' }, '～'),
-                              h(
-                                'select',
-                                {
-                                  className: 'pm-studio-select',
-                                  'aria-label': '收工时间',
-                                  value: String(effectiveEndHour),
-                                  onChange: (ev: { target: { value: string } }) => {
-                                    const nextEnd = Number(ev.target.value);
-                                    const nextStart = nextEnd > effectiveStartHour ? effectiveStartHour : Math.max(0, nextEnd - 1);
-                                    applyPatch({ workStartHour: nextStart, workEndHour: nextEnd });
-                                  }
-                                },
-                                ...Array.from({ length: 24 }, (_, i) => i + 1).map((hr) =>
-                                  h('option', { key: hr, value: String(hr) }, formatHourLabel(hr))
-                                )
-                              )
-                            )
-                          ),
-                          h(
-                            'div',
-                            { className: 'pm-studio-pref-schedule-note' },
-                            summarizeWorkSchedule(effectiveWorkDays, effectiveStartHour, effectiveEndHour)
-                          )
-                        )
-                      ),
-                      // 3. 旧会话下桌与自动归档
-                      h(
-                        'div',
-                        { className: 'pm-studio-pref-group', 'data-pref-group': 'archive' },
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-group-hd' },
-                          h('span', null, '旧会话下桌与自动归档'),
-                          h('span', { className: 'pm-studio-pref-group-sub' }, '管工位何时下桌、旧会话何时收进归档')
-                        ),
-                        h('div', { className: 'pm-studio-pref-list' }, ...archiveControls.map(renderPrefRow))
-                      ),
-                      // 4. PM 自身行为
-                      h(
-                        'div',
-                        { className: 'pm-studio-pref-group', 'data-pref-group': 'pm' },
-                        h(
-                          'div',
-                          { className: 'pm-studio-pref-group-hd' },
-                          h('span', null, 'PM 自身行为'),
-                          h('span', { className: 'pm-studio-pref-group-sub' }, '管 PM 怎么接棒、换段、汇报与工具权限')
-                        ),
-                        h('div', { className: 'pm-studio-pref-list' }, ...pmControls.map(renderPrefRow))
-                      )
-                    );
-                  })()
+                    })
+                  )
                 : null
             );
           })(),

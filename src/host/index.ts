@@ -9,7 +9,7 @@ import {
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
-import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
+import { arePrefValuesEqual, DEFAULT_GLOBAL_PREFERENCES, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
 import type {
   HostAgentDefaultModelService,
@@ -1337,15 +1337,25 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const current = store.readPrefOverrides(archiveId);
-            const patch = (body['overrides'] ?? {}) as PmPreferenceOverrides;
+            const rawPatch = (body['overrides'] ?? {}) as Record<string, unknown>;
+            const preserveExplicit = body['preserveExplicit'] === true;
             const globalPrefs = store.getGlobalPreferences();
-            const merged: PmPreferenceOverrides = { ...current, ...patch };
-            for (const key of Object.keys(merged) as (keyof PmPreferences)[]) {
-              if (arePrefValuesEqual(merged[key], globalPrefs[key])) {
+            const merged: Record<string, unknown> = { ...current };
+            for (const [key, val] of Object.entries(rawPatch)) {
+              if (val === null || val === undefined) {
                 delete merged[key];
+              } else {
+                merged[key] = val;
               }
             }
-            store.writePrefOverrides(archiveId, merged);
+            if (!preserveExplicit) {
+              for (const key of Object.keys(merged) as (keyof PmPreferences)[]) {
+                if (arePrefValuesEqual(merged[key], globalPrefs[key])) {
+                  delete merged[key];
+                }
+              }
+            }
+            store.writePrefOverrides(archiveId, merged as PmPreferenceOverrides);
             rebindLivePmAgents(archiveId);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
@@ -1354,9 +1364,13 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/prefs/global') {
             const body = await readJsonBody(req);
             const pmId = typeof body['pmId'] === 'string' ? body['pmId'].trim() : '';
+            const clearProjectOverrides = body['clearProjectOverrides'] === true;
+            const isReset = body['resetToDefaults'] === true;
             const currentGlobal = store.getGlobalPreferences();
             let nextGlobal: PmPreferences;
-            if (body['preferences'] && typeof body['preferences'] === 'object') {
+            if (isReset) {
+              nextGlobal = store.saveGlobalPreferences({ ...DEFAULT_GLOBAL_PREFERENCES });
+            } else if (body['preferences'] && typeof body['preferences'] === 'object') {
               nextGlobal = store.saveGlobalPreferences({
                 ...currentGlobal,
                 ...(body['preferences'] as Partial<PmPreferences>)
@@ -1368,6 +1382,19 @@ export function apply(ctx: HostContext): void {
               store.writePrefOverrides(archiveId, {});
             } else {
               nextGlobal = currentGlobal;
+            }
+            if (clearProjectOverrides) {
+              for (const meta of store.listAllMetas()) {
+                if (isReset) {
+                  store.writePrefOverrides(meta.archiveId, {});
+                } else {
+                  const existing = store.readPrefOverrides(meta.archiveId);
+                  const preserved: PmPreferenceOverrides = existing.taskModel
+                    ? { taskModel: existing.taskModel }
+                    : {};
+                  store.writePrefOverrides(meta.archiveId, preserved);
+                }
+              }
             }
             rebindLivePmAgents();
             sendJson(res, 200, { ok: true, globalPreferences: nextGlobal, snapshot: runtimeHub.notifyChanged() });

@@ -17,6 +17,10 @@ export interface TaskModelPickerProps {
   readonly value: TaskModelPreference;
   readonly availableModels: readonly AvailableModelOption[];
   readonly pmModelSelection?: PmModelSelectionHint | null;
+  readonly scope?: 'global' | 'project';
+  readonly inheritGlobal?: boolean;
+  readonly globalValue?: TaskModelPreference;
+  readonly onInheritGlobal?: () => void;
   readonly onChange: (next: TaskModelPreference) => void;
 }
 
@@ -56,7 +60,10 @@ export function createTaskModelPicker(React: ReactRuntime) {
     const [activeProvider, setActiveProvider] = React.useState<string>('');
 
     const groups = React.useMemo(() => groupModelsByProvider(props.availableModels), [props.availableModels]);
-    const isFollowPm = props.value.mode === 'follow_pm';
+    const isProjectScope = props.scope === 'project';
+    const isInheritGlobal = isProjectScope && props.inheritGlobal === true;
+    const isCustomActive = !isInheritGlobal && props.value.mode === 'custom';
+    const isFollowPm = !isInheritGlobal && props.value.mode === 'follow_pm';
 
     const matchedModel = React.useMemo(() => {
       const val = props.value;
@@ -67,6 +74,16 @@ export function createTaskModelPicker(React: ReactRuntime) {
         ) ?? null
       );
     }, [props.value, props.availableModels]);
+
+    const matchedGlobalModel = React.useMemo(() => {
+      const gv = props.globalValue;
+      if (!gv || gv.mode !== 'custom') return null;
+      return (
+        props.availableModels.find(
+          (m) => m.provider === gv.provider && m.model === gv.model
+        ) ?? null
+      );
+    }, [props.globalValue, props.availableModels]);
 
     const savedEffort = props.value.mode === 'custom' ? props.value.reasoningEffort : undefined;
     const isModelStale = props.value.mode === 'custom' && !matchedModel;
@@ -105,13 +122,13 @@ export function createTaskModelPicker(React: ReactRuntime) {
       }
     }, [props.pmId]);
 
-    // Collapse picker when returning to follow_pm
+    // Collapse picker when returning to follow_pm or inheritGlobal
     React.useEffect(() => {
-      if (isFollowPm) {
+      if (!isCustomActive) {
         setPickerOpen(false);
         setSearchQuery('');
       }
-    }, [isFollowPm]);
+    }, [isCustomActive]);
 
     const resolveFallbackCustomSelection = (): CustomTaskModel | null => {
       // 1. Prefer the last valid custom choice for this PM
@@ -176,15 +193,26 @@ export function createTaskModelPicker(React: ReactRuntime) {
         }
         return;
       }
-      if (!isFollowPm) {
+      if (isCustomActive) {
         setPickerOpen(true);
         return;
       }
-      const nextCustom = resolveFallbackCustomSelection();
+      const nextCustom =
+        isInheritGlobal && props.globalValue?.mode === 'custom' && matchedGlobalModel
+          ? props.globalValue
+          : resolveFallbackCustomSelection();
       if (!nextCustom) return;
       setActiveProvider(nextCustom.provider);
       setPickerOpen(true);
       props.onChange(nextCustom);
+    };
+
+    const handleSelectGlobal = () => {
+      setPickerOpen(false);
+      setSearchQuery('');
+      if (!isInheritGlobal) {
+        props.onInheritGlobal?.();
+      }
     };
 
     const handlePickModel = (target: AvailableModelOption) => {
@@ -257,53 +285,133 @@ export function createTaskModelPicker(React: ReactRuntime) {
           : props.value.provider
         : '';
 
+    const globalSummaryLabel =
+      props.globalValue && props.globalValue.mode === 'custom'
+        ? `${matchedGlobalModel ? matchedGlobalModel.modelName : props.globalValue.model}${
+            props.globalValue.reasoningEffort ? ` · ${props.globalValue.reasoningEffort}` : ''
+          }`
+        : '跟随 PM 模型';
+
     return h(
       'div',
       {
-        className: `pm-studio-pref-row pm-studio-pref-row-model${isModelStale || isEffortStale ? ' is-stale' : ''}`,
+        className: `pm-studio-pref-row pm-studio-pref-row-model${isCustomActive && (isModelStale || isEffortStale) ? ' is-stale' : ''}`,
         'data-pm-pref-row': 'taskModel'
       },
-      // Line 1: 新任务模型偏好 + 同 PM 模型 [是 | 否]
+      // Line 1: 新任务模型偏好 + mode toggle
       h(
         'div',
         { className: 'pm-studio-pref-model-main' },
-        h('span', { className: 'pm-studio-pref-name' }, '新任务模型偏好'),
         h(
           'div',
-          { className: 'pm-studio-pref-follow-wrap' },
-          h('span', { className: 'pm-studio-pref-sublabel' }, '同 PM 模型'),
+          { className: 'pm-studio-pref-label-col' },
+          h('span', { className: 'pm-studio-pref-name' }, '新任务模型偏好'),
           h(
-            'div',
-            { className: 'pm-studio-pb-seg', role: 'group', 'aria-label': '同 PM 模型' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: `pm-studio-pb-seg-btn${isFollowPm ? ' active' : ''}`,
-                'data-pm-task-model-follow': 'yes',
-                'aria-pressed': isFollowPm ? 'true' : 'false',
-                onClick: () => handleToggleFollowPm(true)
-              },
-              '是'
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: `pm-studio-pb-seg-btn${!isFollowPm ? ' active' : ''}`,
-                'data-pm-task-model-follow': 'no',
-                'aria-pressed': !isFollowPm ? 'true' : 'false',
-                disabled: isFollowPm && props.availableModels.length === 0,
-                onClick: () => handleToggleFollowPm(false)
-              },
-              '否'
-            )
+            'span',
+            { className: 'pm-studio-pref-desc' },
+            isProjectScope ? '仅对本项目新派发的开发工位生效' : '全局默认，单个项目也可单独覆盖'
           )
-        )
+        ),
+        isProjectScope
+          ? h(
+              'div',
+              { className: 'pm-studio-pb-seg', role: 'group', 'aria-label': '项目新任务模型偏好' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pm-studio-pb-seg-btn${isFollowPm ? ' active' : ''}`,
+                  'data-pm-task-model-follow': 'yes',
+                  'aria-pressed': isFollowPm ? 'true' : 'false',
+                  onClick: () => handleToggleFollowPm(true)
+                },
+                '跟随 PM'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pm-studio-pb-seg-btn${isInheritGlobal ? ' active' : ''}`,
+                  'data-pm-task-model-follow': 'global',
+                  'aria-pressed': isInheritGlobal ? 'true' : 'false',
+                  onClick: handleSelectGlobal
+                },
+                '全局设置'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pm-studio-pb-seg-btn${isCustomActive ? ' active' : ''}`,
+                  'data-pm-task-model-follow': 'no',
+                  'aria-pressed': isCustomActive ? 'true' : 'false',
+                  disabled: !isCustomActive && props.availableModels.length === 0,
+                  onClick: () => handleToggleFollowPm(false)
+                },
+                '自定义'
+              )
+            )
+          : h(
+              'div',
+              { className: 'pm-studio-pb-seg', role: 'group', 'aria-label': '新任务模型偏好' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pm-studio-pb-seg-btn${isFollowPm ? ' active' : ''}`,
+                  'data-pm-task-model-follow': 'yes',
+                  'aria-pressed': isFollowPm ? 'true' : 'false',
+                  onClick: () => handleToggleFollowPm(true)
+                },
+                '跟随 PM'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pm-studio-pb-seg-btn${isCustomActive ? ' active' : ''}`,
+                  'data-pm-task-model-follow': 'no',
+                  'aria-pressed': isCustomActive ? 'true' : 'false',
+                  disabled: !isCustomActive && props.availableModels.length === 0,
+                  onClick: () => handleToggleFollowPm(false)
+                },
+                '自定义'
+              )
+            )
       ),
 
-      // Line 2 (only when 同 PM 模型 = 否): Trigger button showing full model name + effort badge
-      !isFollowPm
+      // Project scope read-only summary when inheriting global or following PM
+      isProjectScope && isInheritGlobal
+        ? h(
+            'div',
+            { className: 'pm-studio-model-inherit-note', 'data-pm-task-model-inherit': 'global' },
+            props.globalValue?.mode === 'custom'
+              ? renderProviderIcon(
+                  React,
+                  props.globalValue.provider,
+                  matchedGlobalModel?.providerName ?? props.globalValue.provider,
+                  14
+                )
+              : null,
+            h('span', null, `当前沿用全局设置：${globalSummaryLabel}`)
+          )
+        : isProjectScope && isFollowPm && props.pmModelSelection
+          ? h(
+              'div',
+              { className: 'pm-studio-model-inherit-note', 'data-pm-task-model-inherit': 'pm' },
+              renderProviderIcon(React, props.pmModelSelection.provider, props.pmModelSelection.provider, 14),
+              h(
+                'span',
+                null,
+                `新任务固定跟随本项目 PM：${props.pmModelSelection.model}${
+                  props.pmModelSelection.reasoningEffort ? ` · ${props.pmModelSelection.reasoningEffort}` : ''
+                }`
+              )
+            )
+          : null,
+
+      // Line 2 (only when 自定义): Trigger button showing full model name + effort badge
+      isCustomActive
         ? h(
             'button',
             {
@@ -320,7 +428,12 @@ export function createTaskModelPicker(React: ReactRuntime) {
               h(
                 'span',
                 { className: 'pm-studio-model-trigger-icon' },
-                renderProviderIcon(React, props.value.provider, triggerProviderName, 18)
+                renderProviderIcon(
+                  React,
+                  props.value.mode === 'custom' ? props.value.provider : '',
+                  triggerProviderName,
+                  18
+                )
               ),
               h('span', { className: 'pm-studio-model-trigger-name' }, triggerLabel),
               triggerProviderName
@@ -340,8 +453,8 @@ export function createTaskModelPicker(React: ReactRuntime) {
           )
         : null,
 
-      // Line 3 (when picker open & 同 PM 模型 = 否): DSH-style Searchable Provider-Rail Picker + Effort Slider
-      !isFollowPm && pickerOpen
+      // Line 3 (when picker open & 自定义): DSH-style Searchable Provider-Rail Picker + Effort Slider
+      isCustomActive && pickerOpen
         ? h(
             'div',
             { className: 'pm-studio-mp-card', 'data-pm-task-model-picker': 'true' },
