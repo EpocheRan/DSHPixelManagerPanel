@@ -4256,4 +4256,132 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
   color: var(--dsw-alias-state-success-primary, #34d399);
   padding: 2px 4px;
 }
+
+.pm-studio-status-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 8px 6px 12px;
+  min-width: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 28%, var(--dsw-alias-border-l2, transparent));
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 10%, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base, transparent)));
+  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 72%, var(--dsw-alias-label-primary, currentColor));
+  font-family: var(--dsw-font-sans, inherit);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.pm-studio-status-banner-main {
+  flex: 1 1 150px;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pm-studio-status-banner-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-state-warn-primary, #d97706);
+}
+
+.pm-studio-status-banner-icon.spinning svg,
+.pm-studio-status-banner-reconnect-icon.spinning svg {
+  animation: pm-studio-merge-spin 0.9s linear infinite;
+}
+
+.pm-studio-status-banner-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pm-studio-status-banner-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.pm-studio-status-banner-reconnect {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 38%, var(--dsw-alias-border-l2, transparent));
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 14%, var(--dsw-alias-bg-layer-1, transparent));
+  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 78%, var(--dsw-alias-label-primary, currentColor));
+  font-family: var(--dsw-font-sans, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pm-studio-status-banner-reconnect:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 22%, var(--dsw-alias-bg-layer-1, transparent));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 54%, var(--dsw-alias-border-l2, transparent));
+}
+
+.pm-studio-status-banner-reconnect:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 28%, var(--dsw-alias-bg-layer-1, transparent));
+}
+
+.pm-studio-status-banner-reconnect:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.pm-studio-status-banner-reconnect:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4e8ef7));
+  outline-offset: 1px;
+}
+
+.pm-studio-status-banner-reconnect-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pm-studio-status-banner-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #8f96a6);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.pm-studio-status-banner-close:hover {
+  background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary, #ececec) 10%, transparent));
+  border-color: var(--dsw-alias-border-l2, transparent);
+  color: var(--dsw-alias-label-primary, #ececec);
+}
+
+.pm-studio-status-banner-close:active {
+  background: var(--dsw-alias-interactive-bg-active, color-mix(in srgb, var(--dsw-alias-label-primary, #ececec) 16%, transparent));
+  color: var(--dsw-alias-label-primary, #ececec);
+}
+
+.pm-studio-status-banner-close:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4e8ef7));
+  outline-offset: 1px;
+}
 `;

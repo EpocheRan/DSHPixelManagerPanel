@@ -8,7 +8,7 @@ import type {
   TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
-import type { DeliverableOpenApiResponse } from '../api.js';
+import { SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
 import { renderIcon } from '../icons.js';
 import {
   loadStudioUiState,
@@ -50,6 +50,10 @@ export interface PmWorkbenchProps {
   readonly isPmSessionRunning?: boolean;
   readonly isQaSessionRunning?: boolean;
   readonly statusMessage: string | null;
+  readonly statusKind?: 'sse' | 'error';
+  readonly sseReconnecting?: boolean;
+  readonly onDismissStatusMessage?: () => void;
+  readonly onReconnectSse?: () => void;
   readonly pendingBranchAction?: {
     readonly pmId: string;
     readonly branch: string;
@@ -255,10 +259,86 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       }
     };
 
+    const isSseStatus =
+      Boolean(props.statusMessage) &&
+      (props.statusKind === 'sse' || props.statusMessage === SSE_RETRY_STATUS_MESSAGE);
+
+    const renderStatusBanner = (): ReactElementLike | null => {
+      if (!props.statusMessage) return null;
+      const isReconnecting = Boolean(props.sseReconnecting);
+      return h(
+        'div',
+        {
+          className: `pm-studio-status-banner${isSseStatus ? ' is-sse' : ''}`,
+          role: isSseStatus ? 'status' : 'alert',
+          'aria-live': isSseStatus ? 'polite' : 'assertive',
+          'data-pm-status-banner': isSseStatus ? 'sse' : 'notice'
+        },
+        h(
+          'div',
+          { className: 'pm-studio-status-banner-main' },
+          h(
+            'span',
+            {
+              className: `pm-studio-status-banner-icon${isSseStatus && isReconnecting ? ' spinning' : ''}`,
+              'aria-hidden': 'true'
+            },
+            renderIcon(React, isSseStatus ? 'refresh' : 'alert', 13, 'currentColor')
+          ),
+          h(
+            'span',
+            { className: 'pm-studio-status-banner-text', title: props.statusMessage },
+            props.statusMessage
+          )
+        ),
+        h(
+          'div',
+          { className: 'pm-studio-status-banner-actions' },
+          isSseStatus && props.onReconnectSse
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-status-banner-reconnect',
+                  disabled: isReconnecting,
+                  'aria-busy': isReconnecting ? 'true' : undefined,
+                  'data-pm-status-reconnect': 'true',
+                  onClick: () => props.onReconnectSse?.()
+                },
+                h(
+                  'span',
+                  {
+                    className: `pm-studio-status-banner-reconnect-icon${isReconnecting ? ' spinning' : ''}`,
+                    'aria-hidden': 'true'
+                  },
+                  renderIcon(React, 'refresh', 11, 'currentColor')
+                ),
+                h('span', null, isReconnecting ? '重连中…' : '立即重连')
+              )
+            : null,
+          props.onDismissStatusMessage
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-status-banner-close',
+                  'aria-label': '关闭提示',
+                  title: '关闭提示',
+                  'data-pm-status-dismiss': 'true',
+                  onClick: () => props.onDismissStatusMessage?.()
+                },
+                renderIcon(React, 'close', 12, 'currentColor')
+              )
+            : null
+        )
+      );
+    };
+
     if (!leader || !target) {
       return h(
         'div',
         { className: 'pm-studio-right' },
+        renderStatusBanner(),
         h(
           'div',
           { style: { padding: '32px 18px', fontSize: '13px', opacity: 0.68 } },
@@ -398,13 +478,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               )
             : null
         ),
-        props.statusMessage
-          ? h(
-              'div',
-              { style: { padding: '5px 12px', fontSize: '11.5px', color: 'var(--dsw-alias-state-warn-primary, #facc15)' } },
-              props.statusMessage
-            )
-          : null,
+        renderStatusBanner(),
         qa?.truncation?.truncated
           ? h(
               'div',
@@ -574,20 +648,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             )
           )
         ),
-        props.statusMessage
-          ? h(
-              'div',
-              {
-                role: 'alert',
-                style: {
-                  padding: '5px 12px',
-                  fontSize: '11.5px',
-                  color: 'var(--dsw-alias-state-warn-primary, #facc15)'
-                }
-              },
-              props.statusMessage
-            )
-          : null,
+        renderStatusBanner(),
         task.truncation?.truncated
           ? h(
               'div',
@@ -828,13 +889,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               })
             )
           : null,
-        props.statusMessage
-          ? h(
-              'div',
-              { style: { padding: '5px 12px', fontSize: '11.5px', color: 'var(--dsw-alias-state-warn-primary, #facc15)' } },
-              props.statusMessage
-            )
-          : null,
+        renderStatusBanner(),
         (() => {
           const digest = leader.archiveDigest;
           if (!digest || digest.dismissedAt) return null;

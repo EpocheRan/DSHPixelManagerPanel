@@ -132,7 +132,21 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [rootWidth, setRootWidth] = React.useState<number>(0);
     const [draggingSplit, setDraggingSplit] = React.useState<boolean>(false);
     const [busy, setBusy] = React.useState<boolean>(false);
-    const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
+    const [statusNotice, setStatusNotice] = React.useState<{
+      readonly message: string;
+      readonly kind: 'sse' | 'error';
+    } | null>(null);
+    const [sseReconnecting, setSseReconnecting] = React.useState<boolean>(false);
+    const setStatusMessage = React.useCallback((message: string | null) => {
+      setStatusNotice(message ? { message, kind: 'error' } : null);
+    }, []);
+    const isMountedRef = React.useRef<boolean>(true);
+    React.useEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
     const [drawerActionError, setDrawerActionError] = React.useState<string | null>(null);
     const [pendingBranchAction, setPendingBranchAction] = React.useState<{
       readonly pmId: string;
@@ -294,7 +308,6 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const retryingTaskIdsRef = React.useRef<Set<string>>(new Set<string>());
     const retryingTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
     const [retryingTaskIds, setRetryingTaskIds] = React.useState<readonly string[]>([]);
-    const sseErrorActiveRef = React.useRef(false);
 
     const applySnapshot = React.useCallback(
       (next: StudioSnapshot, options?: { readonly allowRevisionReset?: boolean }) => {
@@ -362,18 +375,21 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       const unsubscribe = api.subscribeStudioSnapshot(
         (snap) => {
           if (alive) {
-            if (sseErrorActiveRef.current) {
-              sseErrorActiveRef.current = false;
-              // Clear only the transport warning; keep action errors visible.
-              setStatusMessage((current) => (current === 'SSE 连接重试中' ? null : current));
-            }
             applySnapshot(snap);
           }
         },
         (msg) => {
           if (alive) {
-            sseErrorActiveRef.current = true;
-            setStatusMessage(msg);
+            setSseReconnecting(false);
+            setStatusNotice((current) =>
+              current && current.kind === 'error' ? current : { message: msg, kind: 'sse' }
+            );
+          }
+        },
+        () => {
+          if (alive) {
+            setSseReconnecting(false);
+            setStatusNotice((current) => (current?.kind === 'sse' ? null : current));
           }
         }
       );
@@ -665,8 +681,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       if (actionLocksRef.current.has(lockKey)) return { ok: false };
       actionLocksRef.current.add(lockKey);
       setBusy(true);
-      setStatusMessage(null);
-      sseErrorActiveRef.current = false;
+      setStatusNotice((current) => (current?.kind === 'sse' ? current : null));
       setPendingBranchAction(pending ?? null);
       try {
         const res = await fn();
@@ -687,6 +702,19 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         setPendingBranchAction(null);
       }
     };
+
+    const handleDismissStatusMessage = React.useCallback(() => {
+      setStatusNotice(null);
+    }, []);
+
+    const handleReconnectSse = React.useCallback(() => {
+      setSseReconnecting(true);
+      void api.reconnectStudioSnapshot().finally(() => {
+        if (isMountedRef.current) {
+          setSseReconnecting(false);
+        }
+      });
+    }, []);
 
     const handleOpenNativeSession = (sessionId: string) => {
       const uiWorkspace = ctx.get<ClientUiWorkspaceService>('uiWorkspace');
@@ -1005,7 +1033,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                     (statusSnap?.byId[activeQaSessionId]?.running ??
                       sessSnap?.byId[activeQaSessionId]?.running)
                 ),
-                statusMessage,
+                statusMessage: statusNotice?.message ?? null,
+                statusKind: statusNotice?.kind,
+                sseReconnecting,
+                onDismissStatusMessage: handleDismissStatusMessage,
+                onReconnectSse: handleReconnectSse,
                 pendingBranchAction,
                 historySegmentBannerDismissed: Boolean(studioUiState.pmHistorySegmentBannerDismissed),
                 onSetHistorySegmentBannerDismissed: handleSetHistorySegmentBannerDismissed,
