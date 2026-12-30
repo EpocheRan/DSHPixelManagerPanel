@@ -87,7 +87,7 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 60, label: '60 分钟' }
     ]
   },
-  // Group 3: 左侧栏 · 旧会话自动归档（只管 DSH 侧栏清理，按单条会话独立计时）
+  // Group 3: 会话管理（自动归档、接力、续写与新任务模型）
   {
     group: 'archive',
     key: 'archivePolicy',
@@ -125,11 +125,10 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 'hide', label: '隐藏' }
     ]
   },
-  // Group 4: PM 自身行为（换段、作息、接棒、汇报与权限）
   {
-    group: 'pm',
+    group: 'archive',
     key: 'contextPolicy',
-    label: '工位聊满时怎么接棒',
+    label: '会话接力模式',
     hint: 'DSH 已压过且水位 ≥80% 时，PM 派续接的处理方式',
     control: 'segmented',
     options: [
@@ -138,10 +137,10 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     ]
   },
   {
-    group: 'pm',
+    group: 'archive',
     key: 'maxAutoContinuations',
     label: '输出截断自动续写',
-    hint: '单轮回复触及输出 token 上限时自动断点续写次数上限，耗尽后转人工与 PM 处理',
+    hint: '工作区会话单轮回复触及输出 token 上限时自动断点续写次数上限，耗尽后转人工与 PM 处理',
     control: 'segmented',
     defaultValue: 2,
     options: [
@@ -150,6 +149,7 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 3, label: '3 次' }
     ]
   },
+  // Group 4: PM 自身行为（换段、汇报与权限）
   {
     group: 'pm',
     key: 'pmRollover',
@@ -494,7 +494,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, '会话管理'),
-                h('span', { className: 'pm-settings-sec-sub' }, '按单条会话独立计时自动归档无欠账旧会话，并设置新任务默认模型')
+                h('span', { className: 'pm-settings-sec-sub' }, '管理会话自动归档、接力续写与新任务默认模型')
               ),
               h(
                 'div',
@@ -517,7 +517,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
-                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 接棒、收工换段、汇报和工具权限')
+                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 收工换段、汇报时机和工具权限')
               ),
               h(
                 'div',
