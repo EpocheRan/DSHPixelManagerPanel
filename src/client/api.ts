@@ -319,7 +319,13 @@ export function restoreArchivedSession(
 export function archiveSuggestedSession(
   pmId: string,
   sessionId: string
-): Promise<{ ok: boolean; message?: string; snapshot: StudioSnapshot }> {
+): Promise<{
+  ok: boolean;
+  remainingSuggestedCount?: number;
+  message?: string;
+  error?: string;
+  snapshot: StudioSnapshot;
+}> {
   return postJson('/archive/apply-suggested', { pmId, sessionId });
 }
 

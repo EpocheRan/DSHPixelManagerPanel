@@ -54,6 +54,20 @@ export interface SweepArchiveResult {
   readonly digestCreated: boolean;
 }
 
+interface ArchiveSuggestedResult {
+  readonly ok: boolean;
+  readonly sessionId: string;
+  readonly reason?: string;
+  readonly blockedBy?:
+    | readonly SessionDebtReason[]
+    | 'protected_session'
+    | 'service_unavailable'
+    | 'archive_failed'
+    | 'archive_not_found';
+  readonly alreadyArchived?: boolean;
+  readonly remainingSuggestedCount: number;
+}
+
 const DEBT_LABEL_MAP: Record<SessionDebtReason, string> = {
   running: '任务仍在运行中',
   confirm: '任务正在等待你的审批确认',
@@ -428,13 +442,15 @@ export class WorkspaceArchiveGovernor {
                 });
               }
             } else if (roundSweepDue) {
-              suggestedIds.push(view.sessionId);
-              suggestedItems.push({
-                sessionId: view.sessionId,
-                title: `${view.title}（${missionLabel}）`,
-                reason: isQaDone ? '调研已完结 · 建议收' : '使命结束 · 建议收',
-                kind: itemKind
-              });
+              if (!this.store.isArchiveSuggestionDismissed(meta, view.sessionId)) {
+                suggestedIds.push(view.sessionId);
+                suggestedItems.push({
+                  sessionId: view.sessionId,
+                  title: `${view.title}（${missionLabel}）`,
+                  reason: isQaDone ? '调研已完结 · 建议收' : '使命结束 · 建议收',
+                  kind: itemKind
+                });
+              }
             }
           }
           continue;
@@ -447,24 +463,29 @@ export class WorkspaceArchiveGovernor {
 
         if (!dispatchedByPm) {
           // Exception 3: User-opened manual sessions are NEVER auto-archived, only suggested
-          suggestedIds.push(view.sessionId);
-          suggestedItems.push({
-            sessionId: view.sessionId,
-            title: view.title,
-            reason: '你手开的旧会话 · 建议收',
-            kind: 'manual'
-          });
+          // Respect durable per-session dismissal so ignored manual sessions never re-pop.
+          if (!this.store.isArchiveSuggestionDismissed(meta, view.sessionId)) {
+            suggestedIds.push(view.sessionId);
+            suggestedItems.push({
+              sessionId: view.sessionId,
+              title: view.title,
+              reason: '你手开的旧会话 · 建议收',
+              kind: 'manual'
+            });
+          }
           continue;
         }
 
         if (prefs.archivePolicy === 'manual') {
-          suggestedIds.push(view.sessionId);
-          suggestedItems.push({
-            sessionId: view.sessionId,
-            title: view.title,
-            reason: '上一轮没碰 · 建议收',
-            kind: 'desk'
-          });
+          if (!this.store.isArchiveSuggestionDismissed(meta, view.sessionId)) {
+            suggestedIds.push(view.sessionId);
+            suggestedItems.push({
+              sessionId: view.sessionId,
+              title: view.title,
+              reason: '上一轮没碰 · 建议收',
+              kind: 'desk'
+            });
+          }
           continue;
         }
 
@@ -499,12 +520,20 @@ export class WorkspaceArchiveGovernor {
           existingDigest.roundId === (round?.roundId ?? existingDigest.roundId) &&
           !roundSweepDue;
 
+        const isStillSuggestible = (sid: string): boolean => {
+          if (this.store.isArchiveSuggestionDismissed(latestMeta, sid)) return false;
+          if (latestMeta?.sessionLifecycles?.[sid]?.archivedAt) return false;
+          return true;
+        };
+
         const mergedArchivedIds = sameRoundActiveDigest
           ? [...new Set([...existingDigest.archivedSessionIds, ...archivedIds])]
           : archivedIds;
-        const mergedSuggestedIds = sameRoundActiveDigest
-          ? [...new Set([...existingDigest.suggestedSessionIds, ...suggestedIds])]
-          : suggestedIds;
+        const mergedSuggestedIds = (
+          sameRoundActiveDigest
+            ? [...new Set([...existingDigest.suggestedSessionIds, ...suggestedIds])]
+            : suggestedIds
+        ).filter(isStillSuggestible);
         const mergedDebtIds = sameRoundActiveDigest
           ? [...new Set([...existingDigest.debtSessionIds, ...debtIds])]
           : debtIds;
@@ -516,14 +545,16 @@ export class WorkspaceArchiveGovernor {
               )
             ]
           : archivedItems;
-        const mergedSuggestedItems = sameRoundActiveDigest
-          ? [
-              ...(existingDigest.suggestedItems ?? []),
-              ...suggestedItems.filter(
-                (item) => !(existingDigest.suggestedItems ?? []).some((e) => e.sessionId === item.sessionId)
-              )
-            ]
-          : suggestedItems;
+        const mergedSuggestedItems = (
+          sameRoundActiveDigest
+            ? [
+                ...(existingDigest.suggestedItems ?? []),
+                ...suggestedItems.filter(
+                  (item) => !(existingDigest.suggestedItems ?? []).some((e) => e.sessionId === item.sessionId)
+                )
+              ]
+            : suggestedItems
+        ).filter((item) => isStillSuggestible(item.sessionId));
         const mergedDebtItems = sameRoundActiveDigest
           ? [
               ...(existingDigest.debtItems ?? []),
@@ -533,20 +564,26 @@ export class WorkspaceArchiveGovernor {
             ]
           : debtItems;
 
-        const digest: ArchiveDigest = {
-          roundId: round?.roundId ?? `round-${nowMs}`,
-          archivedSessionIds: mergedArchivedIds,
-          suggestedSessionIds: mergedSuggestedIds,
-          debtSessionIds: mergedDebtIds,
-          archivedItems: mergedArchivedItems,
-          suggestedItems: mergedSuggestedItems,
-          debtItems: mergedDebtItems,
-          createdAt: nowIso,
-          dismissedAt: null
-        };
-        this.store.setArchiveDigest(archiveId, digest);
-        digestCreated = true;
-        provider.onDigestOrArchiveChanged?.();
+        if (
+          mergedArchivedIds.length > 0 ||
+          mergedSuggestedIds.length > 0 ||
+          mergedDebtIds.length > 0
+        ) {
+          const digest: ArchiveDigest = {
+            roundId: round?.roundId ?? `round-${nowMs}`,
+            archivedSessionIds: mergedArchivedIds,
+            suggestedSessionIds: mergedSuggestedIds,
+            debtSessionIds: mergedDebtIds,
+            archivedItems: mergedArchivedItems,
+            suggestedItems: mergedSuggestedItems,
+            debtItems: mergedDebtItems,
+            createdAt: nowIso,
+            dismissedAt: null
+          };
+          this.store.setArchiveDigest(archiveId, digest);
+          digestCreated = true;
+          provider.onDigestOrArchiveChanged?.();
+        }
       }
 
       return {
@@ -558,13 +595,23 @@ export class WorkspaceArchiveGovernor {
     });
   }
 
-  public async softArchiveOne(
+  public async dismissArchiveDigest(
+    archiveId: string,
+    nowIso = new Date().toISOString()
+  ): Promise<PmMeta> {
+    return this.withArchiveLock(archiveId, async () => {
+      this.store.flushDeferredWrites();
+      return this.store.dismissArchiveDigest(archiveId, nowIso);
+    });
+  }
+
+  private async softArchiveOneDetailed(
     archiveId: string,
     sessionId: string,
     archivedBy: 'rounds' | 'mission' | 'user' | 'migration',
     nowIso: string,
     wsReg: WorkspaceRegistryService
-  ): Promise<boolean> {
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
     this.internalArchivingSessions.add(sessionId);
     try {
       await wsReg.archiveSession(sessionId, { stopActivity: false });
@@ -581,12 +628,26 @@ export class WorkspaceArchiveGovernor {
         archivedAt: nowIso,
         archivedBy
       });
-      return true;
-    } catch {
-      return false;
+      return { ok: true };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
     } finally {
       this.internalArchivingSessions.delete(sessionId);
     }
+  }
+
+  public async softArchiveOne(
+    archiveId: string,
+    sessionId: string,
+    archivedBy: 'rounds' | 'mission' | 'user' | 'migration',
+    nowIso: string,
+    wsReg: WorkspaceRegistryService
+  ): Promise<boolean> {
+    const res = await this.softArchiveOneDetailed(archiveId, sessionId, archivedBy, nowIso, wsReg);
+    return res.ok;
   }
 
   /**
@@ -622,37 +683,112 @@ export class WorkspaceArchiveGovernor {
   public async archiveSuggestedSession(
     archiveId: string,
     sessionId: string,
+    provider?: WorkspaceRuntimeStateProvider,
     nowMs = Date.now()
-  ): Promise<boolean> {
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
-    if (!wsReg) return false;
-    const nowIso = new Date(nowMs).toISOString();
-    const ok = await this.softArchiveOne(archiveId, sessionId, 'user', nowIso, wsReg);
-    if (ok) {
+  ): Promise<ArchiveSuggestedResult> {
+    return this.withArchiveLock(archiveId, async () => {
+      this.store.flushDeferredWrites();
       const meta = this.store.getMetaByArchiveId(archiveId);
-      if (meta?.archiveDigest) {
-        const nextSuggestedIds = meta.archiveDigest.suggestedSessionIds.filter((id) => id !== sessionId);
-        const nextSuggestedItems = (meta.archiveDigest.suggestedItems ?? []).filter(
-          (item) => item.sessionId !== sessionId
-        );
-        const nextArchivedIds = meta.archiveDigest.archivedSessionIds.includes(sessionId)
-          ? meta.archiveDigest.archivedSessionIds
-          : [...meta.archiveDigest.archivedSessionIds, sessionId];
-        const moved = (meta.archiveDigest.suggestedItems ?? []).find((item) => item.sessionId === sessionId);
-        const nextArchivedItems = [
-          ...(meta.archiveDigest.archivedItems ?? []),
-          ...(moved ? [{ ...moved, reason: '手动采纳建议' }] : [])
-        ];
-        this.store.setArchiveDigest(archiveId, {
-          ...meta.archiveDigest,
-          suggestedSessionIds: nextSuggestedIds,
-          suggestedItems: nextSuggestedItems,
-          archivedSessionIds: nextArchivedIds,
-          archivedItems: nextArchivedItems
-        });
+      const currentRemaining = () => {
+        const latest = this.store.getMetaByArchiveId(archiveId);
+        return latest?.archiveDigest?.suggestedItems?.length ?? latest?.archiveDigest?.suggestedSessionIds.length ?? 0;
+      };
+      if (!meta) {
+        return {
+          ok: false,
+          sessionId,
+          blockedBy: 'archive_not_found',
+          reason: '未找到对应工作区档案，无法归档。',
+          remainingSuggestedCount: 0
+        };
       }
-    }
-    return ok;
+
+      const nowIso = new Date(nowMs).toISOString();
+      const isProtectedPm =
+        meta.pmSessionId === sessionId ||
+        Boolean(meta.previousPmSessionIds?.includes(sessionId)) ||
+        Boolean(meta.archivedPmSessions?.includes(sessionId));
+      const isRunningQuickQa =
+        (meta.quickQaSessionId === sessionId && meta.quickQa?.status === 'running') ||
+        Boolean(meta.quickQas?.some((q) => q.sessionId === sessionId && q.status === 'running'));
+      if (isProtectedPm || isRunningQuickQa) {
+        return {
+          ok: false,
+          sessionId,
+          blockedBy: 'protected_session',
+          reason: isProtectedPm
+            ? '无法归档：该会话属于受保护的 PM 主会话/历史分段。'
+            : '无法归档：该快速问答会话仍在运行中。',
+          remainingSuggestedCount: currentRemaining()
+        };
+      }
+
+      const view = provider?.getSessionRuntimeView(archiveId, sessionId) ?? null;
+      if (view?.archived || meta.sessionLifecycles?.[sessionId]?.archivedAt) {
+        this.store.pruneSuggestedSessionFromDigest(archiveId, sessionId, nowIso);
+        return {
+          ok: true,
+          sessionId,
+          alreadyArchived: true,
+          remainingSuggestedCount: currentRemaining()
+        };
+      }
+
+      const dispatchedByPm = this.store.isSessionDispatchedByPm(meta, sessionId);
+      if (view) {
+        const debts = computeSessionDebts(meta, view, dispatchedByPm);
+        if (debts.length > 0) {
+          return {
+            ok: false,
+            sessionId,
+            blockedBy: debts,
+            reason: `无法归档：${debts.map(describeDebtReason).join('、')}，请先处理后再试。`,
+            remainingSuggestedCount: currentRemaining()
+          };
+        }
+      } else if (
+        meta.readyWorktrees.some((card) => card.status === 'pending' && card.sourceSessionId === sessionId)
+      ) {
+        return {
+          ok: false,
+          sessionId,
+          blockedBy: ['unmerged_worktree'],
+          reason: `无法归档：${describeDebtReason('unmerged_worktree')}，请先处理后再试。`,
+          remainingSuggestedCount: currentRemaining()
+        };
+      }
+
+      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+      if (!wsReg) {
+        return {
+          ok: false,
+          sessionId,
+          blockedBy: 'service_unavailable',
+          reason: '归档失败：工作区归档服务暂不可用，请稍后重试。',
+          remainingSuggestedCount: currentRemaining()
+        };
+      }
+
+      const archived = await this.softArchiveOneDetailed(archiveId, sessionId, 'user', nowIso, wsReg);
+      if (!archived.ok) {
+        return {
+          ok: false,
+          sessionId,
+          blockedBy: 'archive_failed',
+          reason: archived.error
+            ? `归档失败：${archived.error}`
+            : '归档失败：底层归档服务未能完成操作，请稍后重试。',
+          remainingSuggestedCount: currentRemaining()
+        };
+      }
+
+      this.store.pruneSuggestedSessionFromDigest(archiveId, sessionId, nowIso);
+      return {
+        ok: true,
+        sessionId,
+        remainingSuggestedCount: currentRemaining()
+      };
+    });
   }
 
   public async onSessionUnarchived(
@@ -744,6 +880,7 @@ export class WorkspaceArchiveGovernor {
         archivedAt: nowIso,
         archivedBy: 'user'
       });
+      this.store.pruneSuggestedSessionFromDigest(archiveId, sid, nowIso);
       provider.onDigestOrArchiveChanged?.();
     });
 

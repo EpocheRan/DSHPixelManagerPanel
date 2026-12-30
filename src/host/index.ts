@@ -1830,10 +1830,21 @@ export function apply(ctx: HostContext): void {
               sendJson(res, 400, { error: 'sessionId 不能为空' });
               return;
             }
-            const ok = await archiveGovernor.archiveSuggestedSession(archiveId, sessionId);
-            sendJson(res, ok ? 200 : 409, {
-              ok,
-              message: ok ? '已将所选会话软归档，随时可在归档区恢复。' : '无法归档该会话，请检查是否仍有未完成操作。',
+            const result = await archiveGovernor.archiveSuggestedSession(
+              archiveId,
+              sessionId,
+              runtimeHub.createWorkspaceStateProvider()
+            );
+            const successMsg = result.alreadyArchived
+              ? '该会话已在归档区，已从建议列表移除。'
+              : '已将所选会话软归档，随时可在归档区恢复。';
+            const errorMsg = result.reason || '无法归档该会话，请检查是否仍有未完成操作。';
+            sendJson(res, result.ok ? 200 : 409, {
+              ok: result.ok,
+              remainingSuggestedCount: result.remainingSuggestedCount,
+              ...(result.ok
+                ? { message: successMsg }
+                : { error: errorMsg, message: errorMsg }),
               snapshot: runtimeHub.notifyChanged()
             });
             return;
@@ -1842,7 +1853,7 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/archive/dismiss-digest') {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
-            store.dismissArchiveDigest(archiveId);
+            await archiveGovernor.dismissArchiveDigest(archiveId);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
