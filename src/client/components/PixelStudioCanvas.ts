@@ -1,6 +1,7 @@
 import type {
   OfficeTask,
   PmLeader,
+  QuickQaSession,
   TaskStatus
 } from '../../contracts/office-panel.schema.js';
 import { computeBentoPodLayoutsCore, type BentoLayoutRaw } from '../../layout/bento-core.js';
@@ -340,10 +341,36 @@ function drawStandingQuickQa(
   }
 }
 
+const QA_STEP_X = 11;
+
+function getLeaderStandingQuickQas(leader: PmLeader): readonly QuickQaSession[] {
+  if (leader.quickQas && leader.quickQas.length > 0) {
+    return leader.quickQas;
+  }
+  if (leader.quickQa) {
+    return [
+      {
+        ...leader.quickQa,
+        ...(leader.quickQa.sessionId
+          ? {}
+          : leader.quickQaSessionId
+            ? { sessionId: leader.quickQaSessionId }
+            : {})
+      }
+    ];
+  }
+  return [];
+}
+
+function getQaHitId(leaderId: string, qa: QuickQaSession, qIdx: number): string {
+  return qa.sessionId ?? `${leaderId}:qa:${qIdx}`;
+}
+
 interface Hitbox {
   readonly type: 'leader' | 'qa' | 'task' | 'pod';
   readonly id: string;
   readonly pmId: string;
+  readonly sessionId?: string;
   readonly x: number;
   readonly y: number;
   readonly w: number;
@@ -361,6 +388,7 @@ interface PreparedLeaderGroup {
   readonly idx: number;
   readonly lay: BentoLayoutRaw;
   readonly sortedTasks: readonly OfficeTask[];
+  readonly standingQas: readonly QuickQaSession[];
   readonly hasError: boolean;
   readonly hasConfirm: boolean;
   readonly hasDone: boolean;
@@ -486,13 +514,15 @@ function buildLayoutCache(
           : hasRunning
             ? 'running'
             : 'idle';
-    const hasQuickQa = Boolean(leader.quickQa);
+    const standingQas = getLeaderStandingQuickQas(leader);
+    const hasQuickQa = standingQas.length > 0;
 
     groups.push({
       leader,
       idx,
       lay,
       sortedTasks,
+      standingQas,
       hasError,
       hasConfirm,
       hasDone,
@@ -503,6 +533,8 @@ function buildLayoutCache(
 
     const lx = bx + 6;
     const ly = by + 19;
+    const rowStrideY = 62;
+    const maxQaPerRow = lay.maxQaPerRow;
     if (hasQuickQa) {
       hitboxes.push({
         type: 'leader',
@@ -513,14 +545,21 @@ function buildLayoutCache(
         w: 26,
         h: Math.min(bh - 4, 54)
       });
-      hitboxes.push({
-        type: 'qa',
-        id: leader.id,
-        pmId: leader.id,
-        x: lx + 22,
-        y: ly - 4,
-        w: 15,
-        h: 32
+      standingQas.forEach((qa, qIdx) => {
+        const qRow = Math.floor(qIdx / maxQaPerRow);
+        const qCol = qIdx % maxQaPerRow;
+        const qx = lx + 24 + qCol * QA_STEP_X;
+        const qy = ly + 8 + qRow * rowStrideY;
+        hitboxes.push({
+          type: 'qa',
+          id: getQaHitId(leader.id, qa, qIdx),
+          pmId: leader.id,
+          ...(qa.sessionId ? { sessionId: qa.sessionId } : {}),
+          x: qx - 1,
+          y: qy - 6,
+          w: 10,
+          h: 24
+        });
       });
     } else {
       hitboxes.push({
@@ -536,13 +575,13 @@ function buildLayoutCache(
 
     const totalDesks = desksPerRow * deskRows;
     const stepX = colSpan === 2 ? 27 : 26;
-    const rowStrideY = 62;
+    const deskStartX = lay.deskStartX;
     for (let sIdx = 0; sIdx < totalDesks; sIdx++) {
       const task = sortedTasks[sIdx];
       if (!task) continue;
       const rIdx = Math.floor(sIdx / desksPerRow);
       const cIdx = sIdx % desksPerRow;
-      const dx = bx + 52 + cIdx * stepX;
+      const dx = deskStartX + cIdx * stepX;
       const dy = by + 20 + rIdx * rowStrideY;
       hitboxes.push({
         type: 'task',
@@ -821,6 +860,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             idx,
             lay: podLay,
             sortedTasks,
+            standingQas,
             hasError,
             hasConfirm,
             hasDone,
@@ -828,7 +868,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             leaderStatus,
             hasQuickQa
           } = group;
-          const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows } = podLay;
+          const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows, maxQaPerRow, qaRows, dividerX, deskStartX } = podLay;
           const totalDesks = desksPerRow * deskRows;
           const activeTaskCount = sortedTasks.filter((task) => task.read !== true).length;
 
@@ -874,8 +914,6 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           const lx = bx + 6;
           const ly = by + 19;
           const lHover = hovered?.type === 'leader' && hovered.id === leader.id;
-          const qaSel = hasQuickQa && cur.activeTarget?.type === 'qa' && cur.activeTarget.pmId === leader.id;
-          const qaHover = hasQuickQa && hovered?.type === 'qa' && hovered.id === leader.id;
           if (lHover || (cur.activeTarget?.type === 'leader' && cur.activeTarget.pmId === leader.id)) {
             px(ctx2d, lx - 2, ly - 5, hasQuickQa ? 24 : 38, 35, `${leader.accent}1e`);
           }
@@ -903,16 +941,31 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           );
           drawMiniMonitor(ctx2d, lx + 2, ly + 12, leaderStatus, leader.accent, f + idx * 13);
 
+          const rowStrideY = 62;
           if (hasQuickQa) {
-            drawStandingQuickQa(
-              ctx2d,
-              lx + 24,
-              ly + 8,
-              f + idx * 19,
-              qaSel,
-              qaHover,
-              leader.quickQa?.status ?? 'done'
-            );
+            standingQas.forEach((qa, qIdx) => {
+              const qRow = Math.floor(qIdx / maxQaPerRow);
+              const qCol = qIdx % maxQaPerRow;
+              const qx = lx + 24 + qCol * QA_STEP_X;
+              const qy = ly + 8 + qRow * rowStrideY;
+              const qaHitId = getQaHitId(leader.id, qa, qIdx);
+              const qaSel =
+                cur.activeTarget?.type === 'qa' &&
+                cur.activeTarget.pmId === leader.id &&
+                (cur.activeTarget.sessionId
+                  ? cur.activeTarget.sessionId === qa.sessionId
+                  : qIdx === standingQas.length - 1);
+              const qaHover = hovered?.type === 'qa' && hovered.id === qaHitId;
+              drawStandingQuickQa(
+                ctx2d,
+                qx,
+                qy,
+                f + idx * 19 + qIdx * 11,
+                qaSel,
+                qaHover,
+                qa.status ?? 'done'
+              );
+            });
           } else {
             px(ctx2d, lx + 25, ly + 20, 7, 4, 'rgba(255,255,255,0.03)');
           }
@@ -924,23 +977,24 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             px(ctx2d, lx + 6, py + 4, 4, 1, '#94a3b8');
             px(ctx2d, lx + 2, py + 9, 12, 5, '#463e54');
             px(ctx2d, lx + 6, py + 11, 4, 1, '#94a3b8');
-            px(ctx2d, lx + 22, py + 9, 7, 7, '#7c4d3a');
-            px(ctx2d, lx + 21, py + 8, 9, 2, '#9a5f48');
-            px(ctx2d, lx + 23, py + 3, 5, 5, '#22c55e');
-            px(ctx2d, lx + 21, py + 5, 3, 3, '#16a34a');
-            px(ctx2d, lx + 27, py + 4, 3, 4, '#4ade80');
+            if (qaRows < 2) {
+              px(ctx2d, lx + 22, py + 9, 7, 7, '#7c4d3a');
+              px(ctx2d, lx + 21, py + 8, 9, 2, '#9a5f48');
+              px(ctx2d, lx + 23, py + 3, 5, 5, '#22c55e');
+              px(ctx2d, lx + 21, py + 5, 3, 3, '#16a34a');
+              px(ctx2d, lx + 27, py + 4, 3, 4, '#4ade80');
+            }
           }
 
           for (let dy = by + 14; dy < by + bh - 4; dy += 4) {
-            px(ctx2d, bx + 47, dy, 1, 2, '#342e3d');
+            px(ctx2d, dividerX, dy, 1, 2, '#342e3d');
           }
 
           const stepX = colSpan === 2 ? 27 : 26;
-          const rowStrideY = 62;
           for (let sIdx = 0; sIdx < totalDesks; sIdx++) {
             const rIdx = Math.floor(sIdx / desksPerRow);
             const cIdx = sIdx % desksPerRow;
-            const dx = bx + 52 + cIdx * stepX;
+            const dx = deskStartX + cIdx * stepX;
             const dy = by + 20 + rIdx * rowStrideY;
             const task = sortedTasks[sIdx];
             const tSel = Boolean(task && cur.activeTarget?.type === 'task' && cur.activeTarget.taskId === task.id);
@@ -1130,7 +1184,11 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       if (hit.type === 'leader' || hit.type === 'pod') {
         props.onSelectTarget({ type: 'leader', pmId: hit.pmId });
       } else if (hit.type === 'qa') {
-        props.onSelectTarget({ type: 'qa', pmId: hit.pmId });
+        props.onSelectTarget({
+          type: 'qa',
+          pmId: hit.pmId,
+          ...(hit.sessionId ? { sessionId: hit.sessionId } : {})
+        });
       } else if (hit.type === 'task') {
         if (props.dismissingReadTasks?.[hit.id]) return;
         props.onSelectTarget({ type: 'task', taskId: hit.id, pmId: hit.pmId });
@@ -1192,9 +1250,19 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         );
       };
 
-      if (hit.type === 'qa' && leader.quickQa) {
-        const last = leader.quickQa.logs[leader.quickQa.logs.length - 1];
+      const standingQas = getLeaderStandingQuickQas(leader);
+      if (hit.type === 'qa' && standingQas.length > 0) {
+        const matchedQa =
+          standingQas.find((qa, qIdx) => getQaHitId(leader.id, qa, qIdx) === hit.id) ??
+          standingQas[standingQas.length - 1]!;
+        const last = matchedQa.logs[matchedQa.logs.length - 1];
         const preview = last?.text ?? '';
+        const qaStatusLabel =
+          matchedQa.status === 'running'
+            ? '调研中'
+            : matchedQa.status === 'error'
+              ? '异常'
+              : '已完成';
         return h(
           'div',
           { className: 'pm-studio-hover-card', style },
@@ -1205,17 +1273,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               'span',
               { style: { color: '#38bdf8', display: 'inline-flex', alignItems: 'center', gap: '5px' } },
               renderIcon(React, 'message', 13, '#38bdf8'),
-              '简单问答'
+              `简单问答 · ${qaStatusLabel}`
             ),
             h('span', { style: { color: '#686876', fontSize: '10.5px' } }, leader.short)
           ),
-          h('div', { style: { fontWeight: 500, marginBottom: '4px' } }, leader.quickQa.title),
+          h('div', { style: { fontWeight: 500, marginBottom: '4px' } }, matchedQa.title),
           h(
             'div',
             { style: { color: '#9b9ba8', fontSize: '11.5px', lineHeight: 1.45, marginBottom: '6px' } },
             `${preview.slice(0, 72)}${preview.length > 72 ? '...' : ''}`
           ),
-          h('div', { style: { fontSize: '10.5px', color: '#7dd3fc' } }, '点击打开问答会话')
+          h('div', { style: { fontSize: '10.5px', color: '#7dd3fc' } }, '点击打开该问答会话')
         );
       }
 
@@ -1263,7 +1331,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         .filter((t) => t.pmId === leader.id && !props.dismissingReadTasks?.[t.id])
         .sort((a, b) => compareTasksByStableSeatOrder(a, b));
       const activePmTasks = pmTasks.filter((t) => t.read !== true);
-      const totalCount = activePmTasks.length + (leader.quickQa ? 1 : 0);
+      const totalCount = activePmTasks.length + standingQas.length;
       const urgentList = activePmTasks.filter((t) => t.status !== 'running');
       const runningList = activePmTasks.filter((t) => t.status === 'running');
 
@@ -1352,7 +1420,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                     ...runningList.map(renderHoverRow)
                   )
                 : null,
-              leader.quickQa
+              standingQas.length > 0
                 ? h(
                     'div',
                     { className: 'pm-studio-hover-group' },
@@ -1360,16 +1428,18 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                       'div',
                       { className: 'pm-studio-hover-group-label' },
                       h('span', null, '简单问答'),
-                      h('span', null, '1')
+                      h('span', null, String(standingQas.length))
                     ),
-                    h(
-                      'div',
-                      { className: 'pm-studio-hover-row st-qa' },
+                    ...standingQas.map((qa, qIdx) =>
                       h(
                         'div',
-                        { className: 'pm-studio-hover-row-left' },
-                        renderIcon(React, 'message', 12, '#38bdf8'),
-                        h('span', { className: 'pm-studio-hover-row-title' }, leader.quickQa.title)
+                        { key: getQaHitId(leader.id, qa, qIdx), className: 'pm-studio-hover-row st-qa' },
+                        h(
+                          'div',
+                          { className: 'pm-studio-hover-row-left' },
+                          renderIcon(React, 'message', 12, '#38bdf8'),
+                          h('span', { className: 'pm-studio-hover-row-title' }, qa.title)
+                        )
                       )
                     )
                   )

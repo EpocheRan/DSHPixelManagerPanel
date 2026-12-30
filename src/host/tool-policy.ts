@@ -18,7 +18,8 @@ export const QA_DENY_WRITE_TOOLS = [
   'subagent_fork',
   'cua_run_code',
   'enter_worktree',
-  'exit_worktree'
+  'exit_worktree',
+  'pixel_pm_studio'
 ] as const;
 
 interface ToolRestrictionFilter {

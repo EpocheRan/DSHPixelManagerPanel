@@ -42,6 +42,9 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
   for (const leader of leaders) {
     if (leader.pmSessionId) hiddenSessions.add(leader.pmSessionId);
     if (leader.quickQaSessionId) hiddenSessions.add(leader.quickQaSessionId);
+    for (const qa of leader.quickQas ?? []) {
+      if (qa.sessionId) hiddenSessions.add(qa.sessionId);
+    }
     for (const qaSid of leader.quickQaSessionIds ?? []) hiddenSessions.add(qaSid);
     for (const oldPmSid of leader.archivedPmSessions ?? []) hiddenSessions.add(oldPmSid);
     for (const opt of leader.pmSessionHistory ?? []) hiddenSessions.add(opt.sessionId);

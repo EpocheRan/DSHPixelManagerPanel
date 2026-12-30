@@ -50,8 +50,12 @@ const {
   PmEngine,
   evaluateContextGovernance,
   evaluatePmRotation,
+  hasCrossedOffworkToNewWorkday,
   inspectSessionLogMetrics,
   isAcknowledgedDeskStillSeated,
+  isScheduledWorkDay,
+  isWithinScheduledWorkHours,
+  resolveWorkSchedule,
   sanitizeArchivePolicy,
   DEFAULT_GLOBAL_PREFERENCES,
   SESSION_GOVERNANCE_DEFAULTS
@@ -64,10 +68,35 @@ assert(DEFAULT_GLOBAL_PREFERENCES.archivePolicy === 'rounds', 'default archivePo
 assert(DEFAULT_GLOBAL_PREFERENCES.deskIdleOffMinutes === 20, 'default deskIdleOffMinutes must be 20');
 assert(DEFAULT_GLOBAL_PREFERENCES.workRoundGapHours === 5, 'default workRoundGapHours must be 5');
 assert(DEFAULT_GLOBAL_PREFERENCES.roundSweepGraceMinutes === 30, 'default roundSweepGraceMinutes must be 30');
+assert(DEFAULT_GLOBAL_PREFERENCES.workDays.join(',') === '1,2,3,4,5', 'default workDays must be Mon-Fri');
+assert(DEFAULT_GLOBAL_PREFERENCES.workStartHour === 9 && DEFAULT_GLOBAL_PREFERENCES.workEndHour === 18, 'default work hours must be 9..18');
 assert(sanitizeArchivePolicy('on_read') === 'rounds', 'legacy on_read must migrate to rounds');
 assert(sanitizeArchivePolicy('3d') === 'rounds', 'legacy 3d must migrate to rounds');
 assert(sanitizeArchivePolicy('manual') === 'manual', 'manual must stay manual');
-console.log('[PASS] Preferences default & archivePolicy migration (on_read/3d -> rounds, 20m/5h/30m defaults)');
+
+// 996 schedule verification (Mon-Sat 09:00-21:00, Sun off)
+const sched996 = resolveWorkSchedule({ workDays: [1, 2, 3, 4, 5, 6], workStartHour: 9, workEndHour: 21 });
+// 2026-12-26 is Saturday, 2026-12-27 is Sunday, 2026-12-28 is Monday (local time)
+const sat10Local = new Date(2026, 11, 26, 10, 0, 0).getTime();
+const sat22Local = new Date(2026, 11, 26, 22, 0, 0).getTime();
+const sun11Local = new Date(2026, 11, 27, 11, 0, 0).getTime();
+const mon09Local = new Date(2026, 11, 28, 9, 0, 0).getTime();
+assert(isScheduledWorkDay(sat10Local, sched996), '996: Saturday must be a workday');
+assert(isWithinScheduledWorkHours(sat10Local, sched996), '996: Saturday 10:00 must be within work hours');
+assert(!isWithinScheduledWorkHours(sat22Local, sched996), '996: Saturday 22:00 must be after work hours');
+assert(!isScheduledWorkDay(sun11Local, sched996), '996: Sunday must be a rest day');
+assert(hasCrossedOffworkToNewWorkday(sat22Local, mon09Local, sched996), '996: Sat night -> Mon 09:00 must cross into new workday');
+const dPmScheduleOff = evaluatePmRotation({
+  ratio: 0.4,
+  compactionCount: 0,
+  compactionFailedOrStuck: false,
+  idleSinceLastUserMs: 70 * 60_000,
+  effectiveTurns: 5,
+  pmRollover: 'day_and_ctx',
+  scheduleOffworkReady: true
+});
+assert(dPmScheduleOff.shouldRotate && dPmScheduleOff.reason === 'offwork', '996: PM must pre-rotate after workEndHour + 1h idle');
+console.log('[PASS] Preferences default, archivePolicy migration & 996 work schedule (Mon-Sat 9-21, Sun rest)');
 
 // =============================================================================
 // TC-PM-01..04: PM Main Session Rotation (No plugin compactNow, 3 triggers, CAS, backoff)

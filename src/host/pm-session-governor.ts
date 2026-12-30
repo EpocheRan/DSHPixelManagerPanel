@@ -4,6 +4,10 @@ import {
   inspectSessionLogMetrics,
   SESSION_GOVERNANCE_DEFAULTS
 } from './context-governor.js';
+import {
+  isWithinScheduledWorkHours,
+  resolveWorkSchedule
+} from './workspace-archive-governor.js';
 import type {
   HostAgentsService,
   HostContext,
@@ -21,6 +25,8 @@ export interface PmRotationSignalInput {
   readonly effectiveTurns: number;
   readonly pmRollover: PmPreferences['pmRollover'];
   readonly offworkGapMs?: number;
+  /** True when local time is outside scheduled work hours / on a rest day and user has been idle >= 1h. */
+  readonly scheduleOffworkReady?: boolean;
 }
 
 export interface PmRotationDecision {
@@ -63,13 +69,15 @@ export function evaluatePmRotation(input: PmRotationSignalInput): PmRotationDeci
   const offworkGapMs = input.offworkGapMs ?? SESSION_GOVERNANCE_DEFAULTS.workRoundGapMs;
   if (
     input.pmRollover === 'day_and_ctx' &&
-    input.idleSinceLastUserMs >= offworkGapMs &&
-    input.effectiveTurns >= SESSION_GOVERNANCE_DEFAULTS.pmMinTurnsForOffwork
+    input.effectiveTurns >= SESSION_GOVERNANCE_DEFAULTS.pmMinTurnsForOffwork &&
+    (input.idleSinceLastUserMs >= offworkGapMs || input.scheduleOffworkReady === true)
   ) {
     return {
       shouldRotate: true,
       reason: 'offwork',
-      summary: `距离你上次发消息已满 ${Math.round(offworkGapMs / 3_600_000)} 小时，收工后台换新段以便次日零等待`
+      summary: input.scheduleOffworkReady
+        ? '已过收工时间且持续静默，后台换新段以便次日开工零等待'
+        : `距离你上次发消息已满 ${Math.round(offworkGapMs / 3_600_000)} 小时，收工后台换新段以便次日零等待`
     };
   }
 
@@ -243,6 +251,12 @@ export class PmSessionGovernor {
       const compactionFailedOrStuck =
         metrics.lastCompactionFailed || this.postCompactionNoShrinkSessions.has(oldSessionId);
 
+      const schedule = resolveWorkSchedule(prefs);
+      const scheduleOffworkReady =
+        lastUserAt > 0 &&
+        !isWithinScheduledWorkHours(nowMs, schedule) &&
+        idleSinceLastUserMs >= 60 * 60_000;
+
       const decision = evaluatePmRotation({
         ratio,
         compactionCount: metrics.compactionCount,
@@ -252,7 +266,8 @@ export class PmSessionGovernor {
         pmRollover: prefs.pmRollover,
         ...(prefs.workRoundGapHours !== undefined
           ? { offworkGapMs: prefs.workRoundGapHours * 60 * 60_000 }
-          : {})
+          : {}),
+        scheduleOffworkReady
       });
 
       if (!decision.shouldRotate || !decision.reason) {

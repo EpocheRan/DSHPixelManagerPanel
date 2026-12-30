@@ -2031,6 +2031,103 @@ export const STUDIO_CSS = `
   border-radius: 4px;
 }
 
+.pm-studio-pref-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pm-studio-pref-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pm-studio-pref-group-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary, #9a9aa8);
+}
+
+.pm-studio-pref-group-sub {
+  font-size: 10.5px;
+  font-weight: 400;
+  opacity: 0.72;
+}
+
+.pm-studio-pref-label-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pm-studio-pref-desc {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary, #828292);
+  line-height: 1.35;
+}
+
+.pm-studio-workdays {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pm-studio-workday-pill {
+  width: 26px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.12));
+  background: var(--dsw-alias-bg-base, #141418);
+  color: var(--dsw-alias-label-secondary, #828292);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.12s ease;
+}
+
+.pm-studio-workday-pill:hover {
+  color: var(--dsw-alias-label-primary, #e4e4ee);
+  border-color: rgba(91, 141, 239, 0.45);
+}
+
+.pm-studio-workday-pill.active {
+  background: rgba(91, 141, 239, 0.22);
+  border-color: rgba(91, 141, 239, 0.6);
+  color: #dbeafe;
+  font-weight: 600;
+}
+
+.pm-studio-workhours {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pm-studio-workhours-sep {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #828292);
+}
+
+.pm-studio-pref-schedule-note {
+  padding: 6px 12px 8px;
+  font-size: 11px;
+  color: #93c5fd;
+  background: rgba(91, 141, 239, 0.06);
+  border-top: 1px dashed var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.06));
+}
+
 .pm-studio-pref-list {
   background: var(--dsw-alias-bg-layer-1, #1c1c21);
   border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));

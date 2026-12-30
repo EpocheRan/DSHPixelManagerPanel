@@ -99,10 +99,15 @@ export {
 export {
   computeSessionDebts,
   describeDebtReason,
+  hasCrossedOffworkToNewWorkday,
   isAcknowledgedDeskStillSeated,
+  isScheduledWorkDay,
+  isWithinScheduledWorkHours,
+  resolveWorkSchedule,
   WorkspaceArchiveGovernor,
   type SessionDebtReason,
   type SweepArchiveResult,
+  type WorkScheduleConfig,
   type WorkspaceRuntimeStateProvider,
   type WorkspaceSessionRuntimeView
 } from './host/workspace-archive-governor.js';

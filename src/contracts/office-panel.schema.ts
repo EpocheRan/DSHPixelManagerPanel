@@ -26,6 +26,7 @@ export const ChatMessageSchema = Type.Object({
 export type ChatMessage = Static<typeof ChatMessageSchema>;
 
 export const QuickQaSessionSchema = Type.Object({
+  sessionId: Type.Optional(Type.String({ minLength: 1 })),
   title: Type.String({ minLength: 1, maxLength: 80 }),
   updatedAt: Type.String({ minLength: 1 }),
   status: Type.Optional(
@@ -198,6 +199,12 @@ export const PmPreferencesSchema = Type.Object({
   workRoundGapHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 48 })),
   /** Minutes after a new work round starts (or mission ends) before untouched sessions archive (default 30). */
   roundSweepGraceMinutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 240 })),
+  /** Working weekdays using ISO numbering 1=Mon .. 7=Sun (default [1,2,3,4,5]; 996=[1,2,3,4,5,6]). */
+  workDays: Type.Optional(Type.Array(Type.Integer({ minimum: 1, maximum: 7 }), { minItems: 1, maxItems: 7 })),
+  /** Daily workday start hour in local time 0..23 (default 9). */
+  workStartHour: Type.Optional(Type.Integer({ minimum: 0, maximum: 23 })),
+  /** Daily workday end hour in local time 1..24 (default 18). */
+  workEndHour: Type.Optional(Type.Integer({ minimum: 1, maximum: 24 })),
   reportStyle: Type.Union([
     Type.Literal('urgent'),
     Type.Literal('milestone')
@@ -286,11 +293,17 @@ export type WorkRoundState = Static<typeof WorkRoundStateSchema>;
 export const WorkspaceSessionLifecycleSchema = Type.Object({
   sessionId: Type.String({ minLength: 1 }),
   dispatchedByPm: Type.Boolean(),
+  role: Type.Optional(Type.Union([Type.Literal('desk'), Type.Literal('qa')])),
   acknowledgedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   lastTouchedAt: Type.Optional(Type.String({ minLength: 1 })),
   lastTouchedRoundId: Type.Optional(Type.String({ minLength: 1 })),
   missionEnded: Type.Optional(
-    Type.Union([Type.Literal('merged'), Type.Literal('handed_off'), Type.Null()])
+    Type.Union([
+      Type.Literal('merged'),
+      Type.Literal('handed_off'),
+      Type.Literal('qa_done'),
+      Type.Null()
+    ])
   ),
   handoffChildSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   archivedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
@@ -314,6 +327,7 @@ export const ArchiveDigestItemSchema = Type.Object({
   kind: Type.Optional(
     Type.Union([
       Type.Literal('desk'),
+      Type.Literal('qa'),
       Type.Literal('empty'),
       Type.Literal('pm'),
       Type.Literal('manual')
@@ -388,6 +402,7 @@ export const PmMetaSchema = Type.Object({
     Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 0 }))
   ),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
+  quickQas: Type.Optional(Type.Array(QuickQaSessionSchema)),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
@@ -469,6 +484,7 @@ export const PmLeaderSchema = Type.Object({
   hair: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   skin: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
+  quickQas: Type.Optional(Type.Array(QuickQaSessionSchema)),
   chat: Type.Optional(Type.Array(ChatMessageSchema)),
   timeline: Type.Optional(Type.Array(PmHistorySegmentSchema)),
   projectFile: Type.Optional(Type.String()),
@@ -521,8 +537,13 @@ export const BentoPodLayoutSchema = Type.Object({
   y: Type.Number({ minimum: 0 }),
   w: Type.Number({ exclusiveMinimum: 0 }),
   h: Type.Number({ exclusiveMinimum: 0 }),
-  desksPerRow: Type.Union([Type.Literal(3), Type.Literal(8)]),
-  deskRows: Type.Integer({ minimum: 1 })
+  desksPerRow: Type.Integer({ minimum: 1 }),
+  deskRows: Type.Integer({ minimum: 1 }),
+  qaCols: Type.Optional(Type.Integer({ minimum: 0 })),
+  qaRows: Type.Optional(Type.Integer({ minimum: 0 })),
+  maxQaPerRow: Type.Optional(Type.Integer({ minimum: 1 })),
+  dividerX: Type.Optional(Type.Number({ minimum: 0 })),
+  deskStartX: Type.Optional(Type.Number({ minimum: 0 }))
 });
 
 export type BentoPodLayout = Static<typeof BentoPodLayoutSchema>;

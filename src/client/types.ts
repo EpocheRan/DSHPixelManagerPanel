@@ -210,5 +210,5 @@ export interface EmbeddedConversationSlotProps {
 
 export type ActiveTarget =
   | { readonly type: 'leader'; readonly pmId: string }
-  | { readonly type: 'qa'; readonly pmId: string }
+  | { readonly type: 'qa'; readonly pmId: string; readonly sessionId?: string }
   | { readonly type: 'task'; readonly taskId: string; readonly pmId: string };

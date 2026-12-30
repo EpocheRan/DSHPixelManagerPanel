@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DSHPixelManagerPanel · 增量调度方案 v2（无限小兄弟 · 同轮并行 · 对齐已落地 v4 归档）</title>
+<style>
+  :root {
+    --bg: #0a0d14; --bg-card: #151c2b; --bg-soft: #1d273b; --bg-deep: #111827;
+    --border: #253149; --border-strong: #344566;
+    --text: #e6edf7; --muted: #93a3bd; --dim: #6c7c98;
+    --blue: #5b8def; --blue-bg: rgba(91,141,239,.13); --blue-bd: rgba(91,141,239,.38);
+    --green: #34d399; --green-bg: rgba(52,211,153,.12); --green-bd: rgba(52,211,153,.36);
+    --amber: #fbbf24; --amber-bg: rgba(251,191,36,.12); --amber-bd: rgba(251,191,36,.36);
+    --red: #f87171; --red-bg: rgba(248,113,113,.12); --red-bd: rgba(248,113,113,.38);
+    --violet: #a78bfa; --violet-bg: rgba(167,139,250,.13); --violet-bd: rgba(167,139,250,.38);
+    --cyan: #38bdf8; --cyan-bg: rgba(56,189,248,.12); --cyan-bd: rgba(56,189,248,.36);
+    --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+    --sans: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--text); font-family: var(--sans); font-size: 14.5px; line-height: 1.65; background: radial-gradient(1000px 520px at 12% -10%, rgba(56,189,248,.12), transparent 60%), radial-gradient(900px 480px at 88% 0%, rgba(167,139,250,.12), transparent 55%), var(--bg); }
+  code { font-family: var(--mono); font-size: .86em; background: rgba(148,163,184,.12); border: 1px solid rgba(148,163,184,.18); border-radius: 5px; padding: 1px 5px; color: #cbd5f5; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 20px 64px; }
+  .hero { background: linear-gradient(160deg, rgba(18,32,52,.92), rgba(15,20,32,.98)); border: 1px solid var(--cyan-bd); border-radius: 18px; padding: 24px 28px; }
+  .hero h1 { margin: 0 0 8px; font-size: 25px; line-height: 1.3; }
+  .hero p { margin: 0; color: var(--muted); }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .p-green { background: var(--green-bg); border: 1px solid var(--green-bd); color: #6ee7b7; }
+  .p-cyan { background: var(--cyan-bg); border: 1px solid var(--cyan-bd); color: #7dd3fc; }
+  .p-violet { background: var(--violet-bg); border: 1px solid var(--violet-bd); color: #c4b5fd; }
+  .p-amber { background: var(--amber-bg); border: 1px solid var(--amber-bd); color: #fde68a; }
+  .p-red { background: var(--red-bg); border: 1px solid var(--red-bd); color: #fca5a5; }
+  .section { margin-top: 28px; }
+  .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .sec-head h2 { margin: 0; font-size: 19px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 14px; }
+  .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+  .card h3 { margin: 0 0 8px; font-size: 15.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  ul { margin: 6px 0 0; padding-left: 18px; }
+  li { margin: 4px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; background: rgba(17,24,39,.6); }
+  .demo { background: var(--bg-deep); border: 1px solid var(--border-strong); border-radius: 12px; padding: 16px; }
+  .ctrl { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; font-size: 13.5px; }
+  .ctrl input[type="range"] { width: 160px; accent-color: #38bdf8; }
+  svg { max-width: 100%; height: auto; display: block; }
+  @media (max-width: 860px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="hero">
+    <h1>任务 / 小兄弟 / 马仔 增量调度方案 v2（已对齐落地 v4 归档）</h1>
+    <p>会话管理与归档主方案 v4（<code>implement-pm-session-archive-v4</code>）已在仓库完工；本版删掉所有重复建设与冲突设计，只保留基于 v4 底座的 5 项增量改造，并落地已拍板的 3 条核心规则。</p>
+    <div class="pills">
+      <span class="pill p-green">v4 已落地：DSH 管压缩 · CAS 换段 · 开工轮次归档</span>
+      <span class="pill p-cyan">拍板 1：同轮允许并发派发多个不同任务</span>
+      <span class="pill p-violet">拍板 2：小兄弟无上限 · PM 右侧弹性横排/双列/折排</span>
+      <span class="pill p-amber">拍板 3：小兄弟归档统一并入 WorkspaceArchiveGovernor</span>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="sec-head"><span class="pill p-red">1</span><h2>这版增量要解决的 5 个真实问题</h2></div>
+    <div class="grid-3">
+      <div class="card">
+        <h3>1. 小兄弟接入 v4 归档</h3>
+        <p class="small muted">以前小兄弟不进 <code>dispatchedSessionIds</code> 和 <code>sessionLifecycles</code>，离开画布后会被 v4 误当成“手开旧会话”反复建议收。</p>
+        <p class="small"><b>改法</b>：统一写入 <code>sessionLifecycles</code>（<code>role: 'qa'</code>），交卷或关闭时清等待锁并标 <code>missionEnded: 'qa_done'</code>，由 <code>WorkspaceArchiveGovernor</code> 按使命结束 30 分钟自动软归档。</p>
+      </div>
+      <div class="card">
+        <h3>2. 修复「（续）」续接断层</h3>
+        <p class="small muted">v4 的 <code>followupCodingSession</code> 已经会开「（续）」，但 <code>host/index.ts</code> 仍把旧 <code>targetSessionId</code> 写进 <code>waitGuard</code> 并返回给 PM。</p>
+        <p class="small"><b>改法</b>：沿 <code>handoffChildSessionId</code> 自动改投；已归档会话续接前先自动 <code>unarchiveSession</code>；<code>waitGuard</code> 与工具返回值透传实际生效的 <code>followed.sessionId</code>。</p>
+      </div>
+      <div class="card">
+        <h3>3. 多小兄弟无上限托管</h3>
+        <p class="small muted">原来 <code>quickQa</code>/<code>quickQaSessionId</code> 是单槽位，新派就覆盖旧的，关闭/转正也不带 <code>sessionId</code>。</p>
+        <p class="small"><b>改法</b>：升级为 <code>quickQas[]</code>（同时镜像单数旧字段向后兼容），每个小兄弟独立计时撤画布、独立点开、独立转正、独立关闭，绝不进入 <code>deskSeatOrder</code>。</p>
+      </div>
+      <div class="card">
+        <h3>4. 同轮连派多个不同任务</h3>
+        <p class="small muted">原护栏派完第 1 个任务就整轮封死，用户一句“同时查 A/B/C”同轮只能派出 1 个小兄弟。</p>
+        <p class="small"><b>改法</b>：保留同轮拦截 <code>snapshot</code>/<code>read_file</code>/<code>write_file</code> 与同指纹重复派发，放行不同任务指纹的并发派发，统一加入等待清单。</p>
+      </div>
+      <div class="card">
+        <h3>5. PM 右侧弹性像素画布</h3>
+        <p class="small muted">原领队区虚线写死在 <code>bx + 47</code>，PM 右侧仅剩 <code>20px</code>，站 2~3 个小兄弟必踩马仔工位。</p>
+        <p class="small"><b>改法</b>：小兄弟在 PM 右侧按 <code>11px</code> 横排推进虚线与工位起点；挤不下时自动扩双列（<code>colSpan = 2</code>）；超过单排上限（单列 5 / 双列 7）折入 PM 右侧第二排并联动 <code>rowSpan</code>。</p>
+      </div>
+      <div class="card">
+        <h3>回传瘦身与不硬杀</h3>
+        <p class="small muted">取消原草稿的 8 分钟硬杀 <code>abort</code> 与易误伤的白名单只读锁。</p>
+        <p class="small"><b>改法</b>：小兄弟自动回传截断至 <code>1200</code> 字（马仔 <code>2600</code> 字）；保留有 ADR-0003 授权的写工具黑名单（补充 <code>pixel_pm_studio</code> 防递归派活）；不强杀长调研。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="sec-head"><span class="pill p-violet">2</span><h2>交互演示：PM 右侧无限小兄弟 + 马仔弹性布局</h2></div>
+    <div class="card">
+      <div class="demo">
+        <div class="ctrl">
+          <label>小兄弟数量：<b id="qa-val">3</b> <input id="qa-range" type="range" min="0" max="12" value="3" /></label>
+          <label>在岗马仔：<b id="desk-val">2</b> <input id="desk-range" type="range" min="0" max="8" value="2" /></label>
+          <span class="pill p-cyan" id="layout-meta">单列 · 1 排小兄弟 · 每排 2 工位</span>
+        </div>
+        <svg id="office-svg" viewBox="0 0 600 220" role="img" aria-label="弹性画布示意图"></svg>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="sec-head"><span class="pill p-green">3</span><h2>精简后的实施清单（一次交付 + 全量门禁）</h2></div>
+    <div class="card">
+      <table>
+        <thead><tr><th>层</th><th>改动文件</th><th>核心内容</th></tr></thead>
+        <tbody>
+          <tr><td>OpenSpec</td><td><code>openspec/changes/unify-multi-qa-dispatch-scheduling/</code></td><td>补齐多小兄弟、同轮并行派发、续接改投/恢复、弹性画布 Spec 并通过 <code>openspec:check</code></td></tr>
+          <tr><td>契约 &amp; 存储</td><td><code>src/contracts/office-panel.schema.ts</code><br/><code>src/storage/pm-store.ts</code></td><td><code>QuickQaSession.sessionId</code>、<code>quickQas[]</code>、<code>WorkspaceSessionLifecycle.role</code> &amp; <code>qa_done</code>、<code>BentoPodLayout</code> 弹性几何字段；<code>qa</code> 写入花名册且不占座</td></tr>
+          <tr><td>Host 调度</td><td><code>src/host/pm-dispatch-wait-guard.ts</code><br/><code>src/host/pm-engine.ts</code><br/><code>src/host/workspace-archive-governor.ts</code><br/><code>src/host/runtime-hub.ts</code><br/><code>src/host/index.ts</code></td><td>同轮不同任务放行；<code>followup_desk</code> 改投 + 自动 unarchive + 透传实际 <code>sessionId</code>；多小兄弟独立状态/退场/转正/归档；<code>qa</code> 回传 1200 字</td></tr>
+          <tr><td>布局 &amp; 画布</td><td><code>src/layout/bento-core.ts</code><br/><code>src/layout/bento-grid.ts</code><br/><code>src/client/components/PixelStudioCanvas.ts</code><br/><code>src/client/components/PmWorkbench.ts</code><br/><code>src/client/components/StudioMainPanel.ts</code></td><td>PM 右侧弹性横排/自动双列/折排算法；按 <code>sessionId</code> 点击/悬停/关闭/转正任意小兄弟</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<script>
+(function () {
+  var qaInput = document.getElementById('qa-range');
+  var deskInput = document.getElementById('desk-range');
+  var qaVal = document.getElementById('qa-val');
+  var deskVal = document.getElementById('desk-val');
+  var metaEl = document.getElementById('layout-meta');
+  var svg = document.getElementById('office-svg');
+
+  function computeLayout(qaCount, taskCount) {
+    var POD_W = 132, GAP_X = 8, QA_STEP = 11;
+    var singleQaCols = Math.min(qaCount, 5);
+    var singleExtra = Math.max(0, singleQaCols - 1) * QA_STEP;
+    var singleDeskStart = 52 + singleExtra;
+    var singleDesksPerRow = Math.max(1, Math.floor((POD_W - singleDeskStart - 2) / 26));
+    var needCol2 = qaCount > 5 || taskCount >= 4 || (qaCount > 1 && taskCount > singleDesksPerRow);
+    var colSpan = needCol2 ? 2 : 1;
+    var w = colSpan === 2 ? POD_W * 2 + GAP_X : POD_W;
+    var maxQaPerRow = colSpan === 2 ? 7 : 5;
+    var qaCols = Math.min(qaCount, maxQaPerRow);
+    var qaRows = qaCount > 0 ? Math.ceil(qaCount / maxQaPerRow) : 0;
+    var extraW = Math.max(0, qaCols - 1) * QA_STEP;
+    var dividerX = 47 + extraW;
+    var deskStartX = dividerX + 5;
+    var stepX = colSpan === 2 ? 27 : 26;
+    var padRight = colSpan === 2 ? 4 : 2;
+    var desksPerRow = Math.max(1, Math.floor((w - deskStartX - padRight) / stepX));
+    var deskRows = Math.max(1, Math.ceil(Math.max(1, taskCount) / desksPerRow));
+    var rowSpan = Math.max(deskRows, qaRows || 1);
+    return { colSpan: colSpan, rowSpan: rowSpan, w: w, qaCols: qaCols, qaRows: qaRows, maxQaPerRow: maxQaPerRow, dividerX: dividerX, deskStartX: deskStartX, stepX: stepX, desksPerRow: desksPerRow };
+  }
+
+  function render() {
+    var qa = Number(qaInput.value);
+    var desks = Number(deskInput.value);
+    qaVal.textContent = String(qa);
+    deskVal.textContent = String(desks);
+    var l = computeLayout(qa, desks);
+    metaEl.textContent = (l.colSpan === 2 ? '双列 (272px)' : '单列 (132px)') + ' · ' + l.rowSpan + ' 行高 · 虚线 x=' + l.dividerX + ' · 每排 ' + l.desksPerRow + ' 工位';
+    var scale = 2;
+    var ox = 20, oy = 18;
+    var pw = l.w * scale;
+    var ph = (l.rowSpan * 58 + (l.rowSpan - 1) * 8) * scale;
+    svg.setAttribute('viewBox', '0 0 ' + Math.max(600, pw + 40) + ' ' + Math.max(160, ph + 36));
+    var out = [];
+    out.push('<rect x="' + ox + '" y="' + oy + '" width="' + pw + '" height="' + ph + '" rx="8" fill="#1c1a24" stroke="#5b8def" stroke-width="2"/>');
+    out.push('<rect x="' + (ox + 6*scale) + '" y="' + (oy + 33*scale) + '" width="' + (21*scale) + '" height="' + (8*scale) + '" fill="#6b5045"/>');
+    out.push('<rect x="' + (ox + 13*scale) + '" y="' + (oy + 21*scale) + '" width="' + (7*scale) + '" height="' + (12*scale) + '" fill="#34d399"/>');
+    out.push('<rect x="' + (ox + 14*scale) + '" y="' + (oy + 17*scale) + '" width="' + (5*scale) + '" height="' + (3*scale) + '" fill="#fbbf24"/>');
+    out.push('<text x="' + (ox + 16*scale) + '" y="' + (oy + 12*scale) + '" fill="#93c5fd" font-size="11" font-weight="700" text-anchor="middle">PM</text>');
+    for (var i = 0; i < qa; i++) {
+      var r = Math.floor(i / l.maxQaPerRow);
+      var c = i % l.maxQaPerRow;
+      var qx = ox + (30 + c * 11) * scale;
+      var qy = oy + (27 + r * 62) * scale;
+      out.push('<rect x="' + qx + '" y="' + qy + '" width="' + (8*scale) + '" height="' + (14*scale) + '" rx="2" fill="#38bdf8"/>');
+      out.push('<text x="' + (qx + 4*scale) + '" y="' + (qy - 3) + '" fill="#7dd3fc" font-size="9" text-anchor="middle">Q' + (i + 1) + '</text>');
+    }
+    var dxLine = ox + l.dividerX * scale;
+    out.push('<line x1="' + dxLine + '" y1="' + (oy + 14) + '" x2="' + dxLine + '" y2="' + (oy + ph - 10) + '" stroke="#475569" stroke-width="2" stroke-dasharray="6 6"/>');
+    for (var d = 0; d < desks; d++) {
+      var dr = Math.floor(d / l.desksPerRow);
+      var dc = d % l.desksPerRow;
+      var ddx = ox + (l.deskStartX + dc * l.stepX) * scale;
+      var ddy = oy + (20 + dr * 62) * scale;
+      out.push('<rect x="' + ddx + '" y="' + ddy + '" width="' + (18*scale) + '" height="' + (22*scale) + '" rx="3" fill="#2d2638" stroke="#fb923c" stroke-width="1.5"/>');
+      out.push('<text x="' + (ddx + 9*scale) + '" y="' + (ddy + 13*scale) + '" fill="#fed7aa" font-size="10" text-anchor="middle">M' + (d + 1) + '</text>');
+    }
+    svg.innerHTML = out.join('');
+  }
+  qaInput.addEventListener('input', render);
+  deskInput.addEventListener('input', render);
+  render();
+})();
+</script>
+</body>
+</html>

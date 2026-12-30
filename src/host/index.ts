@@ -431,16 +431,21 @@ export function apply(ctx: HostContext): void {
   const ensureHiddenNativeSession = (
     pmId: string,
     kind: 'pm' | 'qa',
-    forceRecreate = false
+    forceRecreate = false,
+    requestedSessionId?: string
   ): Promise<{ readonly sessionId: string; readonly created: boolean }> => {
-    const inflightKey = `${pmId}:${kind}`;
+    const cleanRequestedId = requestedSessionId?.trim() || undefined;
+    const inflightKey = cleanRequestedId ? `${pmId}:${kind}:${cleanRequestedId}` : `${pmId}:${kind}`;
     const existingPromise = ensureSessionInflight.get(inflightKey);
     if (existingPromise) return existingPromise;
 
     const run = (async (): Promise<{ readonly sessionId: string; readonly created: boolean }> => {
       const { ws, archiveId } = findWorkspaceAndLeader(pmId);
       const meta = store.getMetaByArchiveId(archiveId);
-      const existingId = kind === 'pm' ? meta?.pmSessionId : meta?.quickQaSessionId;
+      const existingId =
+        kind === 'pm'
+          ? meta?.pmSessionId
+          : (cleanRequestedId ?? meta?.quickQaSessionId);
 
       const agents = ctx.get<HostAgentsService>('agents');
       if (!agents) {
@@ -570,7 +575,7 @@ export function apply(ctx: HostContext): void {
               pmAgentHandles.set(resumed.agent.id, resumed);
               if (kind === 'pm') {
                 store.setPmSessionId(archiveId, resumed.agent.id, modelLabel);
-              } else {
+              } else if (!cleanRequestedId) {
                 store.setQuickQaSessionId(archiveId, resumed.agent.id);
               }
               runtimeHub.notifyChanged();
@@ -606,8 +611,8 @@ export function apply(ctx: HostContext): void {
       if (kind === 'pm') {
         store.setPmSessionId(archiveId, sessionId, modelLabel);
       } else {
-        store.setQuickQaSessionId(archiveId, sessionId);
-        store.setQuickQa(archiveId, {
+        store.upsertQuickQa(archiveId, sessionId, {
+          sessionId,
           title: `${ws.name} 简单问答`,
           updatedAt: new Date().toISOString(),
           logs: []
@@ -737,7 +742,11 @@ export function apply(ctx: HostContext): void {
         );
         const shortId = report.sessionId.replace(/^session-/, '').slice(0, 8);
         const cleanTitle = report.title.replace(/\s+/g, ' ').trim().slice(0, 40) || (report.kind === 'qa' ? '只读调研' : '工位任务');
-        const clipped = report.outputText.length > 2600 ? `${report.outputText.slice(0, 2600)}\n...(已截断)` : report.outputText;
+        const maxReportChars = report.kind === 'qa' ? 1200 : 2600;
+        const clipped =
+          report.outputText.length > maxReportChars
+            ? `${report.outputText.slice(0, maxReportChars)}\n...(已截断)`
+            : report.outputText;
         const wtNote =
           report.worktreeBranch && (report.worktreeChangedFiles ?? 0) > 0
             ? `，分支 \`${report.worktreeBranch}\` 有 ${report.worktreeChangedFiles} 个文件变更待验收`
@@ -1118,11 +1127,12 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const pmId = String(body['pmId'] ?? '');
             const forceRecreate = body['forceRecreate'] === true;
+            const targetSessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : undefined;
             if (!pmId) {
               sendJson(res, 400, { error: 'pmId 不能为空' });
               return;
             }
-            const ensured = await ensureHiddenNativeSession(pmId, 'qa', forceRecreate);
+            const ensured = await ensureHiddenNativeSession(pmId, 'qa', forceRecreate, targetSessionId);
             sendJson(res, 200, { ok: true, ...ensured, snapshot: runtimeHub.getSnapshot() });
             return;
           }
@@ -1160,13 +1170,16 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/quick-qa/close') {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
-            const prevQaSid = store.getMetaByArchiveId(archiveId)?.quickQaSessionId;
-            if (prevQaSid) {
-              await runtimeHub.markSessionReadForArchive(archiveId, prevQaSid, { retired: true });
+            const requestedSessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : undefined;
+            const { removedSessionId } = store.removeQuickQa(archiveId, requestedSessionId);
+            if (removedSessionId) {
+              waitGuard.unlockSession(removedSessionId, 'manual_close', {
+                archiveId,
+                clearPersisted: true
+              });
+              await runtimeHub.markSessionReadForArchive(archiveId, removedSessionId, { retired: true });
             }
-            store.setQuickQa(archiveId, null);
-            store.setQuickQaSessionId(archiveId, null);
-            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            sendJson(res, 200, { ok: true, sessionId: removedSessionId, snapshot: runtimeHub.notifyChanged() });
             return;
           }
 
@@ -1696,7 +1709,7 @@ export function apply(ctx: HostContext): void {
                 tasks: scopedTasks,
                 quickQa: leader.quickQa
                   ? {
-                      sessionId: leader.quickQaSessionId ?? null,
+                      sessionId: leader.quickQa.sessionId ?? leader.quickQaSessionId ?? null,
                       title: leader.quickQa.title,
                       status: leader.quickQa.status ?? 'done',
                       updatedAt: leader.quickQa.updatedAt,
@@ -1704,6 +1717,14 @@ export function apply(ctx: HostContext): void {
                         [...leader.quickQa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
                     }
                   : null,
+                quickQas: (leader.quickQas ?? []).map((qa) => ({
+                  sessionId: qa.sessionId ?? null,
+                  title: qa.title,
+                  status: qa.status ?? 'done',
+                  updatedAt: qa.updatedAt,
+                  lastAnswer:
+                    [...qa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
+                })),
                 pendingNotes: (leader.pendingNotes ?? []).map((n) => ({ id: n.id, text: n.text })),
                 readyWorktrees: (leader.readyWorktrees ?? []).map((w) => ({
                   branch: w.branch,
@@ -1849,14 +1870,15 @@ export function apply(ctx: HostContext): void {
               })
             ) as Record<string, unknown>;
           }
+          const effectiveSessionId = followed.sessionId;
           const awaitingSessions = waitGuard.recordDispatchSuccess({
             archiveId,
             pmId,
             ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
-            sessionId: targetSessionId,
+            sessionId: effectiveSessionId,
             kind: 'desk',
             action: 'followup_desk',
-            title: taskTitle,
+            title: followed.title ?? taskTitle,
             args,
             sealTurn: isPmAgentCaller
           });
@@ -1868,11 +1890,15 @@ export function apply(ctx: HostContext): void {
               async: true,
               action: 'followup_desk',
               workspaceName: ws.name,
-              sessionId: targetSessionId,
+              sessionId: effectiveSessionId,
+              requestedSessionId: targetSessionId,
               promotedFromQa: Boolean(followed.promotedFromQa),
+              ...(followed.handoffRedirected ? { handoffRedirected: true } : {}),
+              ...(followed.handedOffToContinuation ? { handedOffToContinuation: true } : {}),
+              ...(followed.unarchived ? { unarchived: true } : {}),
               turnSealed: isPmAgentCaller,
               awaitingReturn: true,
-              awaitingSessionId: targetSessionId,
+              awaitingSessionId: effectiveSessionId,
               awaitingSessions,
               usedWorktree: followed.usedWorktree,
               worktreeReused: Boolean(followed.worktreeReused),
@@ -1881,10 +1907,14 @@ export function apply(ctx: HostContext): void {
               ...(followed.mutationClass ? { mutationClass: followed.mutationClass } : {}),
               ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
               nextStep: followupAttachmentWarning
-                ? `指令已异步追加至原工位但触发附件提醒（${followupAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
+                ? `指令已异步追加至工位（${effectiveSessionId}）但触发附件提醒（${followupAttachmentWarning}）；完成后会自动回传，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
                 : followed.promotedFromQa
-                  ? '原只读调研会话已原位转正为工位并继续执行该指令，上下文保持不变；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户（说明已在原会话转正）即可结束本轮。'
-                  : '指令已异步追加至原工位，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+                  ? `原只读调研会话（${effectiveSessionId}）已原位转正为工位并继续执行该指令，上下文保持不变；禁止轮询 snapshot，若还有其他独立任务可同轮并行派发，否则用 1~2 句告知用户即可结束本轮。`
+                  : followed.handedOffToContinuation
+                    ? `原工位已压过且水位较高，已自动开新会话「${followed.title ?? taskTitle}」（${effectiveSessionId}）接棒续跑；禁止轮询 snapshot，请用 1~2 句告知用户即可结束本轮。`
+                    : followed.handoffRedirected
+                      ? `原会话已交棒，指令已自动改投至接班工位（${effectiveSessionId}）；禁止轮询 snapshot，请用 1~2 句告知用户即可结束本轮。`
+                      : `指令已异步追加至工位（${effectiveSessionId}），完成后系统会自动回传；禁止轮询 snapshot，若还有其他独立任务可同轮并行派发，否则用 1~2 句告知用户即可结束本轮。`
             })
           ) as Record<string, unknown>;
         }

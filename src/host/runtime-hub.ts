@@ -1507,20 +1507,26 @@ export class RuntimeHub {
         clearPersisted: false
       });
 
-      // Update standing Quick Q&A status & summary logs for hover card and visual badge
-      if (record.kind === 'qa' && meta.quickQaSessionId === sessionId && meta.quickQa) {
+      // Update standing Quick Q&A status & summary logs for hover card and visual badge (supports multiple concurrent QAs)
+      if (record.kind === 'qa') {
+        const latestMeta = this.store.getMetaByArchiveId(meta.archiveId) ?? meta;
+        const standingList = this.store.getStandingQuickQas(latestMeta);
+        const existingQa = standingList.find((q) => q.sessionId === sessionId);
         const now = new Date().toISOString();
-        const clipped = (errorMsg ? `执行异常：${errorMsg}` : outputText).slice(0, 600);
-        this.store.setQuickQa(meta.archiveId, {
-          title: meta.quickQa.title,
-          updatedAt: now,
-          status: errorMsg ? 'error' : 'done',
-          logs: [
-            ...meta.quickQa.logs.slice(-6),
-            { role: errorMsg ? 'err' : 'ai', text: clipped, timestamp: now }
-          ]
-        });
-        this.scheduleBroadcast();
+        if (existingQa) {
+          const clipped = (errorMsg ? `执行异常：${errorMsg}` : outputText).slice(0, 600);
+          this.store.upsertQuickQa(meta.archiveId, sessionId, {
+            sessionId,
+            title: existingQa.title,
+            updatedAt: now,
+            status: errorMsg ? 'error' : 'done',
+            logs: [
+              ...existingQa.logs.slice(-6),
+              { role: errorMsg ? 'err' : 'ai', text: clipped, timestamp: now }
+            ]
+          });
+          this.scheduleBroadcast();
+        }
       }
 
       let worktreeBranch: string | undefined;
@@ -1550,9 +1556,13 @@ export class RuntimeHub {
           ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {})
         });
         // Rule 1 · Acknowledgment: once PM receives the completion report (and no error),
-        // the result counts as delivered/acknowledged so the desk enters the 20m standby window.
+        // the result counts as delivered/acknowledged so desks enter the 20m standby window
+        // and completed QA assistants enter WorkspaceArchiveGovernor's mission-ended (qa_done) path.
         if (!errorMsg && record.kind === 'desk') {
           this.archiveGovernor.recordSessionAcknowledged(meta.archiveId, sessionId);
+          this.scheduleBroadcast();
+        } else if (!errorMsg && record.kind === 'qa') {
+          this.archiveGovernor.markMissionEnded(meta.archiveId, sessionId, 'qa_done');
           this.scheduleBroadcast();
         }
       }
@@ -1642,21 +1652,46 @@ export class RuntimeHub {
     const idleMs = resolveQuickQaIdleDismissMs();
     let changed = false;
     for (const meta of this.store.listAllMetas()) {
-      if (!meta.quickQa && !meta.quickQaSessionId) continue;
+      const standing = this.store.getStandingQuickQas(meta);
+      if (standing.length === 0 && !meta.quickQa && !meta.quickQaSessionId) continue;
+
+      if (standing.length > 0) {
+        for (const item of standing) {
+          const qaSid = item.sessionId ?? null;
+          if (qaSid && this.runningSessions.has(qaSid)) continue;
+          const updatedTs = item.updatedAt ? Date.parse(item.updatedAt) : 0;
+          const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
+          const lastActiveMs = Math.max(Number.isFinite(updatedTs) ? updatedTs : 0, activityTs);
+          if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
+
+          if (qaSid) {
+            void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
+            this.completedSessions.delete(qaSid);
+            this.waitGuard?.unlockSession(qaSid, 'manual_close', {
+              archiveId: meta.archiveId,
+              clearPersisted: true
+            });
+          }
+          this.store.removeQuickQa(meta.archiveId, qaSid ?? undefined);
+          changed = true;
+        }
+        continue;
+      }
+
+      // Legacy fallback: orphaned quickQaSessionId without standing card
       const qaSid = meta.quickQaSessionId ?? null;
       if (qaSid && this.runningSessions.has(qaSid)) continue;
-
-      const updatedTs = meta.quickQa?.updatedAt ? Date.parse(meta.quickQa.updatedAt) : 0;
       const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
-      const lastActiveMs = Math.max(Number.isFinite(updatedTs) ? updatedTs : 0, activityTs);
-      if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
-
+      if (activityTs > 0 && nowMs - activityTs < idleMs) continue;
       if (qaSid) {
         void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
         this.completedSessions.delete(qaSid);
+        this.waitGuard?.unlockSession(qaSid, 'manual_close', {
+          archiveId: meta.archiveId,
+          clearPersisted: true
+        });
       }
-      this.store.setQuickQa(meta.archiveId, null);
-      this.store.setQuickQaSessionId(meta.archiveId, null);
+      this.store.removeQuickQa(meta.archiveId, qaSid ?? undefined);
       changed = true;
     }
     if (changed && broadcastOnChange) {
@@ -1893,11 +1928,14 @@ export class RuntimeHub {
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
       const wsEntity = wsReg?.get(ws.workspaceId);
-      const qaHiddenSids = new Set<string>();
-      if (bundle.meta.quickQaSessionId) qaHiddenSids.add(bundle.meta.quickQaSessionId);
-      for (const [sid, record] of Object.entries(bundle.meta.dispatchedSessions ?? {})) {
-        if (record.kind === 'qa') qaHiddenSids.add(sid);
-      }
+      const qaHiddenSids = new Set<string>(this.store.collectQuickQaSessionIds(bundle.meta));
+      const hiddenPmSids = new Set<string>(
+        [
+          bundle.meta.pmSessionId,
+          ...(bundle.meta.previousPmSessionIds ?? []),
+          ...(bundle.meta.archivedPmSessions ?? [])
+        ].filter((id): id is string => Boolean(id))
+      );
       const wsSessionIds = new Set(wsEntity?.sessionIds ?? []);
       const readCompletedSessionIds = bundle.meta.readCompletedSessionIds.filter((sid) => {
         if (!wsSessionIds.has(sid)) return false;
@@ -1924,7 +1962,7 @@ export class RuntimeHub {
       const existingSeatMap = bundle.meta.deskSeatOrder ?? {};
       const unassignedCandidates: { readonly sid: string; readonly firstSeenMs: number; readonly wsIdx: number }[] = [];
       wsSessionIdsList.forEach((sid, wsIdx) => {
-        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) return;
+        if (hiddenPmSids.has(sid) || qaHiddenSids.has(sid) || this.archivedSessions.has(sid)) return;
         if (sid in existingSeatMap) return;
         const liveSession = sessionsSvc?.get(sid);
         if (
@@ -1968,6 +2006,16 @@ export class RuntimeHub {
       const gitCapability = this.worktreeOrchestrator.getCachedWorkspaceGitCapability(ws.path, () => {
         this.scheduleBroadcast();
       });
+      const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => ({
+        ...qa,
+        status:
+          qa.sessionId && this.runningSessions.has(qa.sessionId)
+            ? ('running' as const)
+            : qa.sessionId && this.errorSessions.has(qa.sessionId)
+              ? ('error' as const)
+              : (qa.status ?? ('done' as const))
+      }));
+      const latestStandingQuickQa = liveStandingQuickQas[liveStandingQuickQas.length - 1] ?? null;
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
@@ -1980,17 +2028,8 @@ export class RuntimeHub {
         shirt: pal.shirt,
         hair: pal.hair,
         skin: pal.skin,
-        quickQa: bundle.meta.quickQa
-          ? {
-              ...bundle.meta.quickQa,
-              status:
-                bundle.meta.quickQaSessionId && this.runningSessions.has(bundle.meta.quickQaSessionId)
-                  ? 'running'
-                  : bundle.meta.quickQaSessionId && this.errorSessions.has(bundle.meta.quickQaSessionId)
-                    ? 'error'
-                    : (bundle.meta.quickQa.status ?? 'done')
-            }
-          : null,
+        quickQa: latestStandingQuickQa,
+        ...(liveStandingQuickQas.length > 0 ? { quickQas: liveStandingQuickQas } : {}),
         timeline: projectTimelineForSnapshot(bundle.timeline),
         projectFile: bundle.projectMd,
         memoryFile: bundle.memoryMd,
@@ -2025,13 +2064,6 @@ export class RuntimeHub {
 
       const effectivePrefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
       const deskIdleOffMs = (effectivePrefs.deskIdleOffMinutes ?? 20) * 60_000;
-      const hiddenPmSids = new Set<string>(
-        [
-          bundle.meta.pmSessionId,
-          ...(bundle.meta.previousPmSessionIds ?? []),
-          ...(bundle.meta.archivedPmSessions ?? [])
-        ].filter((id): id is string => Boolean(id))
-      );
       const nowMs = Date.now();
       const wsTasks: OfficeTask[] = [];
       for (const sid of wsSessionIdsList) {

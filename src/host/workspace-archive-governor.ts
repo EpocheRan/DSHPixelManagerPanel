@@ -2,6 +2,7 @@ import type {
   ArchiveDigest,
   ArchiveDigestItem,
   PmMeta,
+  PmPreferences,
   WorkRoundState,
   WorkspaceSessionLifecycle
 } from '../contracts/office-panel.schema.js';
@@ -98,6 +99,58 @@ export function computeSessionDebts(
  * 20 minutes after ack/touch so the user can follow up in place, then leaves the
  * canvas while remaining in the native sidebar.
  */
+export interface WorkScheduleConfig {
+  readonly workDays: readonly number[];
+  readonly workStartHour: number;
+  readonly workEndHour: number;
+}
+
+export function resolveWorkSchedule(prefs?: Partial<PmPreferences> | null): WorkScheduleConfig {
+  const workDays =
+    Array.isArray(prefs?.workDays) && prefs.workDays.length > 0 ? prefs.workDays : [1, 2, 3, 4, 5];
+  const workStartHour = typeof prefs?.workStartHour === 'number' ? prefs.workStartHour : 9;
+  const rawEnd = typeof prefs?.workEndHour === 'number' ? prefs.workEndHour : 18;
+  const workEndHour = rawEnd > workStartHour ? rawEnd : Math.min(24, workStartHour + 1);
+  return { workDays, workStartHour, workEndHour };
+}
+
+function getLocalIsoWeekday(ms: number): number {
+  const day = new Date(ms).getDay();
+  return day === 0 ? 7 : day;
+}
+
+function getLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+export function isScheduledWorkDay(ms: number, schedule: WorkScheduleConfig): boolean {
+  return schedule.workDays.includes(getLocalIsoWeekday(ms));
+}
+
+export function isWithinScheduledWorkHours(ms: number, schedule: WorkScheduleConfig): boolean {
+  if (!isScheduledWorkDay(ms, schedule)) return false;
+  const d = new Date(ms);
+  const hourFloat = d.getHours() + d.getMinutes() / 60;
+  return hourFloat >= schedule.workStartHour && hourFloat < schedule.workEndHour;
+}
+
+/**
+ * Returns true when the user crossed from a previous day into a new scheduled workday
+ * (after at least 4h rest so late-night coding across midnight never splits a round).
+ */
+export function hasCrossedOffworkToNewWorkday(
+  prevMs: number,
+  nowMs: number,
+  schedule: WorkScheduleConfig
+): boolean {
+  if (nowMs - prevMs < 4 * 60 * 60_000) return false;
+  if (getLocalDateKey(prevMs) === getLocalDateKey(nowMs)) return false;
+  if (!isScheduledWorkDay(nowMs, schedule)) return false;
+  const nowHour = new Date(nowMs).getHours();
+  return nowHour >= Math.max(0, schedule.workStartHour - 1);
+}
+
 export function isAcknowledgedDeskStillSeated(
   lifecycle: WorkspaceSessionLifecycle | undefined,
   nowMs = Date.now(),
@@ -168,6 +221,7 @@ export class WorkspaceArchiveGovernor {
       return { round: fresh, startedNewRound: true };
     }
     const prefs = this.store.resolveEffectivePreferences(archiveId);
+    const schedule = resolveWorkSchedule(prefs);
     const resolvedGapMs =
       gapMs ??
       (prefs.workRoundGapHours !== undefined
@@ -176,7 +230,9 @@ export class WorkspaceArchiveGovernor {
 
     const prev = meta.workRound;
     const prevLastMsgMs = prev?.lastUserMessageAt ? Date.parse(prev.lastUserMessageAt) : NaN;
-    if (!prev || !Number.isFinite(prevLastMsgMs) || nowMs - prevLastMsgMs >= resolvedGapMs) {
+    const crossedNewWorkday =
+      Number.isFinite(prevLastMsgMs) && hasCrossedOffworkToNewWorkday(prevLastMsgMs, nowMs, schedule);
+    if (!prev || !Number.isFinite(prevLastMsgMs) || nowMs - prevLastMsgMs >= resolvedGapMs || crossedNewWorkday) {
       const nextRound: WorkRoundState = {
         roundId: `round-${nowMs}`,
         roundStartedAt: nowIso,
@@ -221,7 +277,7 @@ export class WorkspaceArchiveGovernor {
   public markMissionEnded(
     archiveId: string,
     sessionId: string,
-    missionEnded: 'merged' | 'handed_off',
+    missionEnded: 'merged' | 'handed_off' | 'qa_done',
     nowMs = Date.now(),
     handoffChildSessionId?: string
   ): void {
@@ -257,6 +313,7 @@ export class WorkspaceArchiveGovernor {
       }
 
       const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const schedule = resolveWorkSchedule(prefs);
       const graceMs =
         prefs.roundSweepGraceMinutes !== undefined
           ? prefs.roundSweepGraceMinutes * 60_000
@@ -266,8 +323,11 @@ export class WorkspaceArchiveGovernor {
       const nowIso = new Date(nowMs).toISOString();
       const round = meta.workRound;
       const roundStartedMs = round?.roundStartedAt ? Date.parse(round.roundStartedAt) : NaN;
+      // Pause automatic round sweeps on scheduled rest days (e.g., Sunday for 996, Sat/Sun for Mon-Fri).
+      const onWorkDay = isScheduledWorkDay(nowMs, schedule);
       const roundSweepDue = Boolean(
-        round &&
+        onWorkDay &&
+          round &&
           !round.sweptAt &&
           Number.isFinite(roundStartedMs) &&
           nowMs - roundStartedMs >= graceMs
@@ -283,7 +343,6 @@ export class WorkspaceArchiveGovernor {
       const hiddenPmSet = new Set<string>(
         [
           meta.pmSessionId,
-          meta.quickQaSessionId,
           ...(meta.previousPmSessionIds ?? []),
           ...(meta.archivedPmSessions ?? [])
         ].filter((id): id is string => Boolean(id))
@@ -334,11 +393,23 @@ export class WorkspaceArchiveGovernor {
 
         const lastTouchMs = lifecycle?.lastTouchedAt ? Date.parse(lifecycle.lastTouchedAt) : NaN;
 
-        // Exception 2: Mission-ended PM-dispatched sessions (merged or handed_off) -> graceMs untouched in same round
-        if (dispatchedByPm && (lifecycle?.missionEnded === 'merged' || lifecycle?.missionEnded === 'handed_off')) {
+        // Exception 2: Mission-ended PM-dispatched sessions (merged, handed_off, or qa_done) -> graceMs untouched in same round
+        if (
+          dispatchedByPm &&
+          (lifecycle?.missionEnded === 'merged' ||
+            lifecycle?.missionEnded === 'handed_off' ||
+            lifecycle?.missionEnded === 'qa_done')
+        ) {
           const untouchedMs = Number.isFinite(lastTouchMs) ? nowMs - lastTouchMs : graceMs;
           if (untouchedMs >= graceMs) {
-            const missionLabel = lifecycle.missionEnded === 'merged' ? '已合并' : '已被（续）接棒';
+            const isQaDone = lifecycle.missionEnded === 'qa_done';
+            const missionLabel =
+              lifecycle.missionEnded === 'merged'
+                ? '已合并'
+                : lifecycle.missionEnded === 'handed_off'
+                  ? '已被（续）接棒'
+                  : '调研已完结';
+            const itemKind = isQaDone ? 'qa' : 'desk';
             if (prefs.archivePolicy === 'rounds' && wsReg) {
               const ok = await this.softArchiveOne(archiveId, view.sessionId, 'mission', nowIso, wsReg);
               if (ok) {
@@ -346,8 +417,8 @@ export class WorkspaceArchiveGovernor {
                 archivedItems.push({
                   sessionId: view.sessionId,
                   title: `${view.title}（${missionLabel}）`,
-                  reason: '使命结束',
-                  kind: 'desk'
+                  reason: isQaDone ? '调研已完结' : '使命结束',
+                  kind: itemKind
                 });
               }
             } else if (roundSweepDue) {
@@ -355,8 +426,8 @@ export class WorkspaceArchiveGovernor {
               suggestedItems.push({
                 sessionId: view.sessionId,
                 title: `${view.title}（${missionLabel}）`,
-                reason: '使命结束 · 建议收',
-                kind: 'desk'
+                reason: isQaDone ? '调研已完结 · 建议收' : '使命结束 · 建议收',
+                kind: itemKind
               });
             }
           }
@@ -492,6 +563,14 @@ export class WorkspaceArchiveGovernor {
     try {
       await wsReg.archiveSession(sessionId, { stopActivity: false });
       this.store.markDispatchedSessionReported(archiveId, sessionId);
+      const currentMeta = this.store.getMetaByArchiveId(archiveId);
+      if (
+        currentMeta &&
+        (currentMeta.quickQaSessionId === sessionId ||
+          currentMeta.quickQas?.some((q) => q.sessionId === sessionId))
+      ) {
+        this.store.removeQuickQa(archiveId, sessionId);
+      }
       this.store.upsertSessionLifecycle(archiveId, sessionId, {
         archivedAt: nowIso,
         archivedBy

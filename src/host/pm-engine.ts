@@ -51,6 +51,10 @@ export type CodingDispatchResult =
   | {
       readonly ok: true;
       readonly sessionId: string;
+      readonly requestedSessionId?: string;
+      readonly handoffRedirected?: true;
+      readonly handedOffToContinuation?: true;
+      readonly unarchived?: true;
       readonly title?: string;
       readonly promotedFromQa?: true;
       readonly usedWorktree: boolean;
@@ -517,6 +521,55 @@ export class PmEngine {
     });
   }
 
+  private resolveHandoffTargetSessionId(
+    meta: PmMeta | null,
+    requestedSessionId: string
+  ): { readonly sessionId: string; readonly redirected: boolean } {
+    if (!meta?.sessionLifecycles) {
+      return { sessionId: requestedSessionId, redirected: false };
+    }
+    let current = requestedSessionId;
+    const visited = new Set<string>([current]);
+    for (let hop = 0; hop < 10; hop++) {
+      const child = meta.sessionLifecycles[current]?.handoffChildSessionId;
+      if (!child || visited.has(child)) break;
+      visited.add(child);
+      current = child;
+    }
+    return { sessionId: current, redirected: current !== requestedSessionId };
+  }
+
+  private async ensureSessionUnarchivedIfNeeded(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    sessionId: string
+  ): Promise<boolean> {
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const archivedInLifecycle = Boolean(meta?.sessionLifecycles?.[sessionId]?.archivedAt);
+    const wsEntity = wsReg?.get(ws.workspaceId);
+    const missingFromActiveWs = Boolean(
+      wsEntity &&
+        !wsEntity.sessionIds.includes(sessionId) &&
+        meta &&
+        this.store.isSessionDispatchedByPm(meta, sessionId)
+    );
+    if (!archivedInLifecycle && !missingFromActiveWs) {
+      return false;
+    }
+    if (wsReg && typeof wsReg.unarchiveSession === 'function') {
+      await wsReg.unarchiveSession(sessionId).catch(() => undefined);
+    }
+    const nowIso = new Date().toISOString();
+    this.store.upsertSessionLifecycle(archiveId, sessionId, {
+      archivedAt: null,
+      archivedBy: null,
+      lastTouchedAt: nowIso,
+      ...(meta?.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {})
+    });
+    return true;
+  }
+
   public async followupCodingSession(
     ws: WorkspaceDescriptor,
     archiveId: string,
@@ -532,9 +585,13 @@ export class PmEngine {
     }
   ): Promise<CodingDispatchResult> {
     const beforeLockMeta = this.store.getMetaByArchiveId(archiveId);
-    if (beforeLockMeta && this.isQuickQaSessionTarget(beforeLockMeta, targetSessionId)) {
+    const resolvedBeforeLock = this.resolveHandoffTargetSessionId(beforeLockMeta, targetSessionId);
+    const effectiveInitialTargetId = resolvedBeforeLock.sessionId;
+    const handoffRedirected = resolvedBeforeLock.redirected;
+
+    if (beforeLockMeta && this.isQuickQaSessionTarget(beforeLockMeta, effectiveInitialTargetId)) {
       return this.promoteQuickQaToDesk(ws, archiveId, activeTasks, {
-        sessionId: targetSessionId,
+        sessionId: effectiveInitialTargetId,
         text: promptText,
         title: options?.title,
         isolationOverride: options?.isolationOverride,
@@ -556,10 +613,15 @@ export class PmEngine {
         };
       }
 
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      const resolvedInLock = this.resolveHandoffTargetSessionId(meta, effectiveInitialTargetId);
+      const effectiveTargetId = resolvedInLock.sessionId;
+      const wasRedirected = handoffRedirected || resolvedInLock.redirected;
+      const unarchived = await this.ensureSessionUnarchivedIfNeeded(ws, archiveId, effectiveTargetId);
+
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       const resolvedTasks = resolveActiveTasks(activeTasks);
-      const meta = this.store.getMetaByArchiveId(archiveId);
-      const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
+      const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === effectiveTargetId);
       const resolvedTitle = options?.title ?? matchedTask?.title ?? promptText.slice(0, 28);
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
@@ -568,11 +630,11 @@ export class PmEngine {
         resolvedTasks,
         meta,
         wsEntity?.sessionIds,
-        targetSessionId
+        effectiveTargetId
       );
 
       const sessions = this.ctx.get<HostSessionsService>('sessions');
-      const liveSession = sessions?.get(targetSessionId);
+      const liveSession = sessions?.get(effectiveTargetId);
       const existingWt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
         liveSession,
         ws.path,
@@ -590,12 +652,12 @@ export class PmEngine {
       // open a fresh「标题（续）」session, inherit the source Worktree via worktrees.enter,
       // and send a real git-diff handoff packet instead of piling onto the saturated session.
       if (this.contextGovernor && prefs.contextPolicy !== 'notify') {
-        const handoffCheck = await this.contextGovernor.evaluateWorkerFollowupHandoff(targetSessionId);
+        const handoffCheck = await this.contextGovernor.evaluateWorkerFollowupHandoff(effectiveTargetId);
         if (handoffCheck.shouldHandoff) {
           const handoff = await this.contextGovernor.executeWorkerHandoff({
             ws,
             archiveId,
-            sourceSessionId: targetSessionId,
+            sourceSessionId: effectiveTargetId,
             title: resolvedTitle,
             followupPrompt: promptText,
             mutationClass,
@@ -606,6 +668,10 @@ export class PmEngine {
             return {
               ok: true,
               sessionId: handoff.newSessionId,
+              requestedSessionId: targetSessionId,
+              ...(wasRedirected ? { handoffRedirected: true } : {}),
+              handedOffToContinuation: true,
+              ...(unarchived ? { unarchived: true } : {}),
               title: handoff.title ?? resolvedTitle,
               usedWorktree: Boolean(handoff.usedWorktree),
               gitCapability,
@@ -647,7 +713,7 @@ export class PmEngine {
 
       if (decision.action === 'create_worktree') {
         const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
-          targetSessionId,
+          effectiveTargetId,
           liveSession,
           resolvedTitle,
           ws.path,
@@ -672,7 +738,7 @@ export class PmEngine {
         forwardedAttachments = await sendPromptWithPmAttachments(
           this.ctx,
           sessionController,
-          targetSessionId,
+          effectiveTargetId,
           promptText,
           controller.signal,
           {
@@ -689,10 +755,13 @@ export class PmEngine {
         };
       }
 
-      this.store.trackDispatchedSession(archiveId, targetSessionId, 'desk', resolvedTitle, mutationClass);
+      this.store.trackDispatchedSession(archiveId, effectiveTargetId, 'desk', resolvedTitle, mutationClass);
       return {
         ok: true,
-        sessionId: targetSessionId,
+        sessionId: effectiveTargetId,
+        requestedSessionId: targetSessionId,
+        ...(wasRedirected ? { handoffRedirected: true } : {}),
+        ...(unarchived ? { unarchived: true } : {}),
         usedWorktree,
         gitCapability,
         mutationClass,
@@ -735,8 +804,8 @@ export class PmEngine {
       .catch(() => undefined);
 
     const now = new Date().toISOString();
-    this.store.setQuickQaSessionId(archiveId, created.sessionId);
-    this.store.setQuickQa(archiveId, {
+    this.store.upsertQuickQa(archiveId, created.sessionId, {
+      sessionId: created.sessionId,
       title: cleanTitle,
       updatedAt: now,
       status: 'running',
@@ -773,7 +842,8 @@ export class PmEngine {
       );
     } catch (err) {
       this.store.markDispatchedSessionReported(archiveId, created.sessionId);
-      this.store.setQuickQa(archiveId, {
+      this.store.upsertQuickQa(archiveId, created.sessionId, {
+        sessionId: created.sessionId,
         title: cleanTitle,
         updatedAt: new Date().toISOString(),
         status: 'error',
@@ -938,7 +1008,7 @@ export class PmEngine {
 
   private isQuickQaSessionTarget(meta: PmMeta | null, sessionId: string): boolean {
     if (!meta) return false;
-    return meta.quickQaSessionId === sessionId || meta.dispatchedSessions?.[sessionId]?.kind === 'qa';
+    return this.store.isQuickQaSession(meta, sessionId);
   }
 
   private async readLatestHumanUserSeq(sessionId: string): Promise<number | undefined> {
@@ -1008,7 +1078,12 @@ export class PmEngine {
         return fail('ARCHIVE_NOT_FOUND', 'PM 项目档案不存在，无法转正调研会话', '请重新绑定项目档案后重试。');
       }
       const requestedSid = options?.sessionId?.trim() ?? '';
-      const targetSid = requestedSid || meta.quickQaSessionId || '';
+      const standingList = this.store.getStandingQuickQas(meta);
+      const targetSid =
+        requestedSid ||
+        standingList[standingList.length - 1]?.sessionId ||
+        meta.quickQaSessionId ||
+        '';
       if (!targetSid) {
         return fail(
           'QA_SESSION_NOT_FOUND',
@@ -1016,11 +1091,10 @@ export class PmEngine {
           '请先发起只读调研；已有正式工位请直接用 followup_desk 续接。'
         );
       }
-      const activeQuickQa = meta.quickQaSessionId === targetSid;
+      const isQa = this.store.isQuickQaSession(meta, targetSid);
       const tracked = meta.dispatchedSessions?.[targetSid];
-      const trackedQa = tracked?.kind === 'qa';
-      if (!activeQuickQa && !trackedQa) {
-        if (tracked?.kind === 'desk') {
+      if (!isQa) {
+        if (tracked?.kind === 'desk' || meta.sessionLifecycles?.[targetSid]?.role === 'desk') {
           return fail(
             'TARGET_ALREADY_DESK',
             '目标会话已经是正式工位，无需重复转正',
@@ -1033,6 +1107,8 @@ export class PmEngine {
           '请从当前桌旁调研或历史只读调研记录中选择目标会话。'
         );
       }
+
+      await this.ensureSessionUnarchivedIfNeeded(ws, archiveId, targetSid);
 
       if (options?.ensureReadOnlySessionLive) {
         let liveReady = false;
@@ -1078,10 +1154,11 @@ export class PmEngine {
         );
       }
 
+      const matchedStandingQa = standingList.find((q) => q.sessionId === targetSid);
       const configuredTitle = options?.title?.trim();
       const title = (
-        (activeQuickQa
-          ? meta.quickQa?.title?.trim() || configuredTitle || tracked?.title?.trim()
+        (matchedStandingQa
+          ? matchedStandingQa.title?.trim() || configuredTitle || tracked?.title?.trim()
           : configuredTitle || tracked?.title?.trim()) || '开发任务'
       ).slice(0, 60);
       const promptText = buildPromotionPrompt(options?.text);

@@ -215,10 +215,18 @@ async function createHostHarness({ workspaces = [{ id: 'ws-1', title: 'AlphaRepo
     'pixel_pm_studio MUST declare isConcurrencySafe() === false for serial batch enforcement'
   );
 
-  const callHttp = async (method, subPath) => {
+  const callHttp = async (method, subPath, payload) => {
     let statusCode = 200;
     let body = '';
-    const req = { method, url: `/api/pixel-office-pm${subPath}`, on: () => undefined };
+    const chunks = payload === undefined ? [] : [Buffer.from(JSON.stringify(payload), 'utf8')];
+    const req = {
+      method,
+      url: `/api/pixel-office-pm${subPath}`,
+      on: () => undefined,
+      async *[Symbol.asyncIterator]() {
+        for (const chunk of chunks) yield chunk;
+      }
+    };
     const res = {
       writeHead: (code) => {
         statusCode = code;
@@ -432,21 +440,42 @@ async function run() {
         'Denied write_file MUST NOT actually mutate memory.md!'
       );
 
+      // Same-turn DUPLICATE dispatch_desk -> HARD DENIED (zero side effects!)
       const defRedispatch = await h.invokeAsPm(
         'ws-1',
-        { action: 'dispatch_desk', pmId: pm1.pmId, title: '重复派发', text: '不应该被创建' },
+        { action: 'dispatch_desk', pmId: pm1.pmId, title: '修登录Bug', text: '修复登录鉴权失效问题' },
         { bypassGuard: true }
       );
       assert(
         defRedispatch.execResult.ok === false &&
           defRedispatch.execResult.blocked === true &&
-          defRedispatch.execResult.code === 'PM_TURN_DISPATCH_SEALED',
-        'Same-turn second dispatch_desk must be hard-denied'
+          defRedispatch.execResult.code === 'PM_DUPLICATE_AWAITING_DISPATCH',
+        `Same-turn duplicate dispatch_desk must be hard-denied: ${JSON.stringify(defRedispatch)}`
       );
       assert(
         h.createdWorkerIds.length === workerCountAfterW1 && h.promptCalls.length === promptCountAfterW1,
-        'Denied same-turn dispatch MUST NOT create or prompt any worker session'
+        'Denied same-turn duplicate dispatch MUST NOT create or prompt any worker session'
       );
+
+      // Same-turn DISTINCT parallel start_quick_qa -> ALLOWED (multi-task fan-out!)
+      const parallelQa = await h.invokeAsPm('ws-1', {
+        action: 'start_quick_qa',
+        pmId: pm1.pmId,
+        title: '并发调研',
+        text: '同步排查登录日志位置'
+      });
+      assert(
+        !parallelQa.deniedByGuard &&
+          parallelQa.execResult.ok === true &&
+          parallelQa.execResult.awaitingSessions.length === 2,
+        `Same-turn distinct parallel start_quick_qa must be allowed: ${JSON.stringify(parallelQa)}`
+      );
+      // Cleanly close the extra parallel QA via HTTP /quick-qa/close -> unlocks waitGuard so subsequent suites see w1 only
+      const closeRes = await h.callHttp('POST', '/quick-qa/close', {
+        pmId: pm1.pmId,
+        sessionId: parallelQa.execResult.sessionId
+      });
+      assert(closeRes.status === 200 && closeRes.json.ok === true, `Closing parallel QA failed: ${JSON.stringify(closeRes)}`);
 
       // Runaway-loop safety fuse via agent/pre-step (blockedCount >= 3 -> reject extra step!)
       const preStepFn = h.agentPreStepListeners.get(pm1.pmSessionId);

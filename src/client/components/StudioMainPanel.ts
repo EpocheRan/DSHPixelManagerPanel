@@ -1,6 +1,7 @@
 import type {
   OfficeTask,
   PendingNoteTarget,
+  PmPreferenceOverrides,
   PmPreferences,
   StudioSnapshot
 } from '../../contracts/office-panel.schema.js';
@@ -251,8 +252,15 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           if (cur) {
             const matchedLeader = next.leaders.find((l) => l.id === cur.pmId);
             if (matchedLeader) {
-              if (cur.type === 'qa' && !matchedLeader.quickQa && !matchedLeader.quickQaSessionId) {
-                return { type: 'leader', pmId: matchedLeader.id };
+              if (cur.type === 'qa') {
+                const standingQas = matchedLeader.quickQas ?? [];
+                const stillExists = cur.sessionId
+                  ? standingQas.some((q) => q.sessionId === cur.sessionId) ||
+                    matchedLeader.quickQaSessionId === cur.sessionId
+                  : standingQas.length > 0 || Boolean(matchedLeader.quickQa || matchedLeader.quickQaSessionId);
+                if (!stillExists) {
+                  return { type: 'leader', pmId: matchedLeader.id };
+                }
               }
               if (
                 cur.type === 'task' &&
@@ -494,21 +502,32 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         });
     }, [activeLeader?.id, activeLeader?.pmSessionId, applySnapshot]);
 
-    // Always verify/resume hidden native DSH session when viewing Quick Q&A
+    // Always verify/resume native DSH session when viewing a specific Quick Q&A assistant
+    const activeQaSessionId =
+      activeTarget?.type === 'qa'
+        ? (activeTarget.sessionId ?? activeLeader?.quickQaSessionId ?? undefined)
+        : undefined;
     React.useEffect(() => {
       if (activeTarget?.type !== 'qa' || !activeLeader) return;
       const pmId = activeLeader.id;
-      if (activeLeader.quickQaSessionId && verifiedQaSessionRef.current.get(pmId) === activeLeader.quickQaSessionId) {
+      const qaCacheKey = activeQaSessionId ? `${pmId}:${activeQaSessionId}` : pmId;
+      if (activeQaSessionId && verifiedQaSessionRef.current.get(qaCacheKey) === activeQaSessionId) {
         return;
       }
-      if (ensuringQaRef.current.has(pmId)) return;
-      ensuringQaRef.current.add(pmId);
+      if (ensuringQaRef.current.has(qaCacheKey)) return;
+      ensuringQaRef.current.add(qaCacheKey);
       void api
-        .ensureQuickQaSession(pmId)
+        .ensureQuickQaSession(pmId, false, activeQaSessionId)
         .then((res) => {
           if (res.sessionId) {
-            verifiedQaSessionRef.current.set(pmId, res.sessionId);
-            setVerifiedQaSessions((cur) => (cur[pmId] === res.sessionId ? cur : { ...cur, [pmId]: res.sessionId }));
+            const resolvedKey = activeQaSessionId ? qaCacheKey : `${pmId}:${res.sessionId}`;
+            verifiedQaSessionRef.current.set(qaCacheKey, res.sessionId);
+            verifiedQaSessionRef.current.set(resolvedKey, res.sessionId);
+            setVerifiedQaSessions((cur) =>
+              cur[qaCacheKey] === res.sessionId && cur[resolvedKey] === res.sessionId
+                ? cur
+                : { ...cur, [qaCacheKey]: res.sessionId, [resolvedKey]: res.sessionId }
+            );
           }
           if (res.snapshot) applySnapshot(res.snapshot);
         })
@@ -516,9 +535,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           setStatusMessage(err instanceof Error ? err.message : String(err));
         })
         .finally(() => {
-          ensuringQaRef.current.delete(pmId);
+          ensuringQaRef.current.delete(qaCacheKey);
         });
-    }, [activeTarget?.type, activeLeader?.id, activeLeader?.quickQaSessionId, applySnapshot]);
+    }, [activeTarget?.type, activeLeader?.id, activeQaSessionId, applySnapshot]);
 
     const runAction = async (
       fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>,
@@ -728,7 +747,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 statusMessage,
                 pendingBranchAction,
                 verifiedPmSessionId: activeLeader ? (verifiedPmSessions[activeLeader.id] ?? null) : null,
-                verifiedQaSessionId: activeLeader ? (verifiedQaSessions[activeLeader.id] ?? null) : null,
+                verifiedQaSessionId: activeLeader
+                  ? (verifiedQaSessions[
+                      activeQaSessionId ? `${activeLeader.id}:${activeQaSessionId}` : activeLeader.id
+                    ] ?? null)
+                  : null,
                 SessionProvider: props.SessionProvider,
                 renderSlot: props.renderSlot,
                 onSelectTarget: setActiveTarget,
@@ -762,15 +785,18 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                       setStatusMessage(err instanceof Error ? err.message : String(err));
                     });
                 },
-                onRecoverQaSession: (pmId) => {
-                  ensuringQaRef.current.delete(pmId);
-                  verifiedQaSessionRef.current.delete(pmId);
+                onRecoverQaSession: (pmId, sessionId) => {
+                  const qaCacheKey = sessionId ? `${pmId}:${sessionId}` : pmId;
+                  ensuringQaRef.current.delete(qaCacheKey);
+                  verifiedQaSessionRef.current.delete(qaCacheKey);
                   void api
-                    .ensureQuickQaSession(pmId, false)
+                    .ensureQuickQaSession(pmId, false, sessionId)
                     .then((res) => {
                       if (res.sessionId) {
-                        verifiedQaSessionRef.current.set(pmId, res.sessionId);
-                        setVerifiedQaSessions((cur) => (cur[pmId] === res.sessionId ? cur : { ...cur, [pmId]: res.sessionId }));
+                        verifiedQaSessionRef.current.set(qaCacheKey, res.sessionId);
+                        setVerifiedQaSessions((cur) =>
+                          cur[qaCacheKey] === res.sessionId ? cur : { ...cur, [qaCacheKey]: res.sessionId }
+                        );
                       }
                       if (res.snapshot) applySnapshot(res.snapshot);
                     })
@@ -778,32 +804,40 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                       setStatusMessage(err instanceof Error ? err.message : String(err));
                     });
                 },
-                onCloseQuickQa: (pmId) => {
-                  ensuringQaRef.current.delete(pmId);
-                  verifiedQaSessionRef.current.delete(pmId);
+                onCloseQuickQa: (pmId, sessionId) => {
+                  const qaCacheKey = sessionId ? `${pmId}:${sessionId}` : pmId;
+                  ensuringQaRef.current.delete(qaCacheKey);
+                  verifiedQaSessionRef.current.delete(qaCacheKey);
                   setVerifiedQaSessions((cur) => {
-                    if (!(pmId in cur)) return cur;
+                    if (!(qaCacheKey in cur)) return cur;
                     const next = { ...cur };
-                    delete next[pmId];
+                    delete next[qaCacheKey];
                     return next;
                   });
                   void runAction(async () => {
-                    const res = await api.closeQuickQa(pmId);
-                    setActiveTarget({ type: 'leader', pmId });
+                    const res = await api.closeQuickQa(pmId, sessionId);
+                    const updatedLeader = res.snapshot?.leaders?.find((l) => l.id === pmId);
+                    const nextStanding = updatedLeader?.quickQas?.[updatedLeader.quickQas.length - 1];
+                    if (nextStanding?.sessionId) {
+                      setActiveTarget({ type: 'qa', pmId, sessionId: nextStanding.sessionId });
+                    } else {
+                      setActiveTarget({ type: 'leader', pmId });
+                    }
                     return res;
                   });
                 },
-                onPromoteQuickQa: (pmId) => {
-                  ensuringQaRef.current.delete(pmId);
-                  verifiedQaSessionRef.current.delete(pmId);
+                onPromoteQuickQa: (pmId, sessionId) => {
+                  const qaCacheKey = sessionId ? `${pmId}:${sessionId}` : pmId;
+                  ensuringQaRef.current.delete(qaCacheKey);
+                  verifiedQaSessionRef.current.delete(qaCacheKey);
                   setVerifiedQaSessions((cur) => {
-                    if (!(pmId in cur)) return cur;
+                    if (!(qaCacheKey in cur)) return cur;
                     const next = { ...cur };
-                    delete next[pmId];
+                    delete next[qaCacheKey];
                     return next;
                   });
                   void runAction(async () => {
-                    const res = await api.promoteQuickQaToDesk(pmId);
+                    const res = await api.promoteQuickQaToDesk(pmId, sessionId);
                     setActiveTarget({ type: 'leader', pmId });
                     return res;
                   });
@@ -834,6 +868,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 },
                 onSetPref: <K extends keyof PmPreferences>(pmId: string, key: K, value: PmPreferences[K]) => {
                   void runAction(() => api.setPmPreferences(pmId, { [key]: value }));
+                },
+                onSetPrefs: (pmId: string, patch: PmPreferenceOverrides) => {
+                  void runAction(() => api.setPmPreferences(pmId, patch));
                 },
                 onSaveGlobalPrefs: (pmId) => {
                   void runAction(() => api.setGlobalPmPreferences(pmId));

@@ -276,6 +276,7 @@ export class PmDispatchWaitGuard {
           sealedSessions: [],
           blockedCount: 0
         } satisfies ActivePmTurnState);
+      const wasSealed = turn.sealedByDispatch;
       turn.active = true;
       if (input.pmSessionId) turn.pmSessionId = input.pmSessionId;
       turn.sealedByDispatch = true;
@@ -284,7 +285,9 @@ export class PmDispatchWaitGuard {
       }
       turn.sealedAction = input.action;
       turn.sealedAt = nowIso;
-      turn.blockedCount = 0;
+      if (!wasSealed) {
+        turn.blockedCount = 0;
+      }
       this.turnByArchive.set(input.archiveId, turn);
     }
 
@@ -462,8 +465,51 @@ export class PmDispatchWaitGuard {
     const awaiting = this.listAwaiting(input.archiveId);
     const awaitingSessionIds = awaiting.map((item) => item.sessionId);
 
-    // 1. Same-turn post-dispatch hard seal: NO subsequent tool calls of any kind allowed in this turn.
+    // 1. Same-turn post-dispatch guard:
+    //    - Allow genuinely DISTINCT parallel dispatch actions (`start_quick_qa`, `dispatch_desk`, `followup_desk`, `promote_quick_qa`)
+    //      within the same turn so PM can fan out multiple independent research/coding tasks in one user turn.
+    //    - Still hard-deny duplicate dispatch fingerprints AND all polling/side-effect calls (`snapshot`, `read_file`, `write_file`, etc.).
     if (turn?.sealedByDispatch && (input.isPmAgentCaller || turn.active)) {
+      const action = input.action ?? '';
+      const isDistinctParallelDispatch =
+        input.toolName === 'pixel_pm_studio' && DISPATCH_ACTIONS.has(action);
+      if (isDistinctParallelDispatch) {
+        const fp = buildDispatchFingerprint(action as PmDispatchAction, input.args);
+        const archiveMap = this.awaitingByArchive.get(input.archiveId);
+        if (fp && archiveMap) {
+          for (const entry of archiveMap.values()) {
+            if (entry.fingerprint && entry.fingerprint === fp) {
+              turn.blockedCount += 1;
+              const shortId = entry.sessionId.replace(/^session-/, '').slice(0, 8);
+              const reason = `相同任务已在本轮派发至会话 ${shortId}（「${entry.title}」）并正在等待系统自动回传，禁止重复派发；若已派完全部任务请直接用 1~2 句告知用户并结束本轮。`;
+              this.pushLog({
+                event: 'tool_denied',
+                archiveId: input.archiveId,
+                ...(input.pmId ? { pmId: input.pmId } : {}),
+                ...(input.pmSessionId ? { pmSessionId: input.pmSessionId } : {}),
+                sessionId: entry.sessionId,
+                awaitingSessionIds,
+                action,
+                code: 'PM_DUPLICATE_AWAITING_DISPATCH',
+                reason,
+                blockedCount: turn.blockedCount
+              });
+              return {
+                allowed: false,
+                code: 'PM_DUPLICATE_AWAITING_DISPATCH',
+                reason,
+                awaitingSessions: awaiting,
+                awaitingSessionIds,
+                blockedCount: turn.blockedCount
+              };
+            }
+          }
+        }
+        return {
+          allowed: true
+        };
+      }
+
       turn.blockedCount += 1;
       const summary = formatAwaitingSummary(awaiting);
       const actionLabel = input.action ? `pixel_pm_studio(action="${input.action}")` : input.toolName;

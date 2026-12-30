@@ -42,6 +42,9 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   deskIdleOffMinutes: 20,
   workRoundGapHours: 5,
   roundSweepGraceMinutes: 30,
+  workDays: [1, 2, 3, 4, 5],
+  workStartHour: 9,
+  workEndHour: 18,
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   pmToolPolicy: 'full_access',
@@ -61,6 +64,17 @@ function sanitizeBoundedInt(raw: unknown, min: number, max: number): number | un
   const int = Math.round(num);
   if (int < min || int > max) return undefined;
   return int;
+}
+
+function sanitizeWorkDays(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const set = new Set<number>();
+  for (const item of raw) {
+    const n = sanitizeBoundedInt(item, 1, 7);
+    if (n !== undefined) set.add(n);
+  }
+  if (set.size === 0) return undefined;
+  return [...set].sort((a, b) => a - b);
 }
 
 function sanitizePmToolPolicy(raw: unknown): PmToolPolicy | undefined {
@@ -96,6 +110,9 @@ function sanitizeTaskModelPreference(raw: unknown): TaskModelPreference | undefi
 
 export function arePrefValuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, idx) => v === b[idx]);
+  }
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   const oa = a as Record<string, unknown>;
   const ob = b as Record<string, unknown>;
@@ -131,7 +148,9 @@ export interface ProjectArchiveBundle {
 export interface QuickQaPromotionSnapshot {
   readonly quickQa: QuickQaSession | null;
   readonly quickQaSessionId: string | null;
+  readonly quickQas: PmMeta['quickQas'];
   readonly dispatchedSessions: PmMeta['dispatchedSessions'];
+  readonly sessionLifecycles: PmMeta['sessionLifecycles'];
   readonly readCompletedSessionIds: PmMeta['readCompletedSessionIds'];
 }
 
@@ -556,6 +575,10 @@ export class PmStore {
       const deskIdleOffMinutes = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240) ?? 20;
       const workRoundGapHours = sanitizeBoundedInt(raw['workRoundGapHours'], 1, 48) ?? 5;
       const roundSweepGraceMinutes = sanitizeBoundedInt(raw['roundSweepGraceMinutes'], 5, 240) ?? 30;
+      const workDays = sanitizeWorkDays(raw['workDays']) ?? [1, 2, 3, 4, 5];
+      const workStartHour = sanitizeBoundedInt(raw['workStartHour'], 0, 23) ?? 9;
+      const rawEnd = sanitizeBoundedInt(raw['workEndHour'], 1, 24) ?? 18;
+      const workEndHour = rawEnd > workStartHour ? rawEnd : Math.min(24, workStartHour + 1);
       const validated = assertValidContract(
         PmPreferencesSchema,
         {
@@ -565,6 +588,9 @@ export class PmStore {
           deskIdleOffMinutes,
           workRoundGapHours,
           roundSweepGraceMinutes,
+          workDays,
+          workStartHour,
+          workEndHour,
           pmToolPolicy: migratedToolPolicy,
           taskModel: migratedTaskModel
         },
@@ -964,6 +990,20 @@ export class PmStore {
       quickQaSessionId = sourceMeta.quickQaSessionId;
     }
 
+    const mergedQuickQasMap = new Map<string, QuickQaSession>();
+    for (const q of this.getStandingQuickQas(targetMeta)) {
+      const key = q.sessionId ?? targetMeta.quickQaSessionId ?? `legacy-target:${q.title}`;
+      mergedQuickQasMap.set(key, q);
+    }
+    for (const q of this.getStandingQuickQas(sourceMeta)) {
+      const key = q.sessionId ?? sourceMeta.quickQaSessionId ?? `legacy-source:${q.title}`;
+      const existing = mergedQuickQasMap.get(key);
+      if (!existing || q.updatedAt > existing.updatedAt) {
+        mergedQuickQasMap.set(key, q);
+      }
+    }
+    const mergedQuickQas = [...mergedQuickQasMap.values()];
+
     const pendingMap = new Map<string, PmPendingNote>();
     for (const note of [...targetMeta.pendingNotes, ...sourceMeta.pendingNotes]) {
       if (!pendingMap.has(note.id)) pendingMap.set(note.id, note);
@@ -1002,7 +1042,7 @@ export class PmStore {
       ...(targetMeta.dispatchedSessionIds ?? []),
       ...(sourceMeta.dispatchedSessionIds ?? []),
       ...Object.entries(dispatchedSessions ?? {})
-        .filter(([, rec]) => rec.kind === 'desk')
+        .filter(([, rec]) => rec.kind === 'desk' || rec.kind === 'qa')
         .map(([sid]) => sid)
     ]);
     const mergedLifecycles: Record<string, WorkspaceSessionLifecycle> = {
@@ -1050,6 +1090,7 @@ export class PmStore {
         ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
         : {}),
       quickQa,
+      ...(mergedQuickQas.length > 0 ? { quickQas: mergedQuickQas } : {}),
       ...(quickQaSessionId !== undefined ? { quickQaSessionId } : {}),
       ...(chosenPm ? { pmSessionId: chosenPm } : {}),
       ...(chosenPmLabel !== undefined ? { pmModelLabel: chosenPmLabel } : {}),
@@ -1411,6 +1452,21 @@ export class PmStore {
         if (v !== undefined) raw['roundSweepGraceMinutes'] = v;
         else delete raw['roundSweepGraceMinutes'];
       }
+      if ('workDays' in raw) {
+        const v = sanitizeWorkDays(raw['workDays']);
+        if (v !== undefined) raw['workDays'] = v;
+        else delete raw['workDays'];
+      }
+      if ('workStartHour' in raw) {
+        const v = sanitizeBoundedInt(raw['workStartHour'], 0, 23);
+        if (v !== undefined) raw['workStartHour'] = v;
+        else delete raw['workStartHour'];
+      }
+      if ('workEndHour' in raw) {
+        const v = sanitizeBoundedInt(raw['workEndHour'], 1, 24);
+        if (v !== undefined) raw['workEndHour'] = v;
+        else delete raw['workEndHour'];
+      }
       const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
       this.prefOverrideCache.set(archiveId, validated);
       return validated;
@@ -1576,14 +1632,155 @@ export class PmStore {
     });
   }
 
+  public getStandingQuickQas(meta: PmMeta): QuickQaSession[] {
+    if (Array.isArray(meta.quickQas)) {
+      return meta.quickQas.map((q) => ({ ...q }));
+    }
+    if (meta.quickQa) {
+      return [
+        {
+          ...meta.quickQa,
+          ...(meta.quickQa.sessionId
+            ? {}
+            : meta.quickQaSessionId
+              ? { sessionId: meta.quickQaSessionId }
+              : {})
+        }
+      ];
+    }
+    return [];
+  }
+
+  public isQuickQaSession(meta: PmMeta, sessionId: string): boolean {
+    if (!sessionId) return false;
+    if (meta.quickQaSessionId === sessionId) return true;
+    if (meta.quickQas?.some((q) => q.sessionId === sessionId)) return true;
+    const rec = meta.dispatchedSessions?.[sessionId];
+    if (rec?.kind === 'qa') return true;
+    const lc = meta.sessionLifecycles?.[sessionId];
+    if (lc?.role === 'qa') return true;
+    return false;
+  }
+
+  public collectQuickQaSessionIds(meta: PmMeta): string[] {
+    const ids = new Set<string>();
+    if (meta.quickQaSessionId) ids.add(meta.quickQaSessionId);
+    for (const q of meta.quickQas ?? []) {
+      if (q.sessionId) ids.add(q.sessionId);
+    }
+    for (const [sid, rec] of Object.entries(meta.dispatchedSessions ?? {})) {
+      if (rec.kind === 'qa') ids.add(sid);
+    }
+    for (const [sid, lc] of Object.entries(meta.sessionLifecycles ?? {})) {
+      if (lc.role === 'qa') ids.add(sid);
+    }
+    return [...ids];
+  }
+
   public setQuickQa(archiveId: string, quickQa: QuickQaSession | null): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    if (quickQa === null) {
+      return this.saveMeta({
+        ...meta,
+        quickQa: null,
+        quickQas: [],
+        updatedAt: new Date().toISOString()
+      });
+    }
+    const sid = quickQa.sessionId ?? meta.quickQaSessionId ?? undefined;
+    if (sid) {
+      return this.upsertQuickQa(archiveId, sid, { ...quickQa, sessionId: sid });
+    }
     return this.saveMeta({
       ...meta,
       quickQa,
       updatedAt: new Date().toISOString()
     });
+  }
+
+  public upsertQuickQa(archiveId: string, sessionId: string, quickQa: QuickQaSession): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const entry: QuickQaSession = { ...quickQa, sessionId };
+    const existingList = this.getStandingQuickQas(meta);
+    const idx = existingList.findIndex((item) => item.sessionId === sessionId);
+    const nextList =
+      idx >= 0
+        ? existingList.map((item, i) => (i === idx ? entry : item))
+        : [...existingList, entry];
+    const latest = nextList[nextList.length - 1] ?? null;
+    return this.saveMeta({
+      ...meta,
+      quickQas: nextList,
+      quickQa: latest,
+      quickQaSessionId: latest?.sessionId ?? sessionId,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public removeQuickQa(
+    archiveId: string,
+    sessionId?: string
+  ): { readonly meta: PmMeta; readonly removedSessionId: string | null } {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const existingList = this.getStandingQuickQas(meta);
+    const targetSid =
+      sessionId?.trim() ||
+      existingList[existingList.length - 1]?.sessionId ||
+      meta.quickQaSessionId ||
+      null;
+    const nextList = targetSid
+      ? existingList.filter((item) => item.sessionId !== targetSid)
+      : existingList.slice(0, -1);
+    const latest = nextList[nextList.length - 1] ?? null;
+    const now = new Date().toISOString();
+
+    let dispatchedSessions = meta.dispatchedSessions;
+    if (targetSid && meta.dispatchedSessions?.[targetSid]) {
+      const prev = meta.dispatchedSessions[targetSid]!;
+      dispatchedSessions = {
+        ...meta.dispatchedSessions,
+        [targetSid]: {
+          ...prev,
+          awaitingReport: false
+        }
+      };
+    }
+
+    let sessionLifecycles = meta.sessionLifecycles;
+    let dispatchedSessionIds = meta.dispatchedSessionIds;
+    if (targetSid) {
+      const prevLc = meta.sessionLifecycles?.[targetSid];
+      const alreadyQaDone = prevLc?.missionEnded === 'qa_done';
+      dispatchedSessionIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), targetSid]);
+      sessionLifecycles = {
+        ...(meta.sessionLifecycles ?? {}),
+        [targetSid]: {
+          ...(prevLc ?? { sessionId: targetSid, dispatchedByPm: true }),
+          sessionId: targetSid,
+          dispatchedByPm: true,
+          role: prevLc?.role === 'desk' ? 'desk' : 'qa',
+          acknowledgedAt: prevLc?.acknowledgedAt ?? now,
+          lastTouchedAt: alreadyQaDone && prevLc?.lastTouchedAt ? prevLc.lastTouchedAt : now,
+          ...(meta.workRound?.roundId ? { lastTouchedRoundId: prevLc?.lastTouchedRoundId ?? meta.workRound.roundId } : {}),
+          missionEnded: prevLc?.role === 'desk' ? (prevLc.missionEnded ?? null) : 'qa_done'
+        }
+      };
+    }
+
+    const saved = this.saveMeta({
+      ...meta,
+      quickQas: nextList,
+      quickQa: latest,
+      quickQaSessionId: latest?.sessionId ?? null,
+      ...(dispatchedSessions ? { dispatchedSessions } : {}),
+      ...(dispatchedSessionIds ? { dispatchedSessionIds } : {}),
+      ...(sessionLifecycles ? { sessionLifecycles } : {}),
+      updatedAt: now
+    });
+    return { meta: saved, removedSessionId: targetSid };
   }
 
   public setPmSessionId(archiveId: string, sessionId: string | null, modelLabel?: string | null): PmMeta {
@@ -1635,7 +1832,7 @@ export class PmStore {
     if (meta.dispatchedSessionIds?.includes(sessionId)) return true;
     if (meta.sessionLifecycles?.[sessionId]?.dispatchedByPm === true) return true;
     const rec = meta.dispatchedSessions?.[sessionId];
-    return rec?.kind === 'desk';
+    return rec?.kind === 'desk' || rec?.kind === 'qa';
   }
 
   public updatePmGovernance(archiveId: string, patch: Partial<PmGovernanceState>): PmMeta {
@@ -1902,7 +2099,7 @@ export class PmStore {
   public findMetaByQuickQaSessionId(sessionId: string): PmMeta | null {
     return (
       this.listAllMetas().find(
-        (m) => m.unboundAt === null && m.quickQaSessionId === sessionId
+        (m) => m.unboundAt === null && !m.mergedIntoArchiveId && this.isQuickQaSession(m, sessionId)
       ) ?? null
     );
   }
@@ -1938,8 +2135,6 @@ export class PmStore {
       .slice(0, 50);
     let deskSeatOrder = meta.deskSeatOrder;
     let nextDeskSeatOrder = meta.nextDeskSeatOrder;
-    let dispatchedSessionIds = meta.dispatchedSessionIds;
-    let sessionLifecycles = meta.sessionLifecycles;
     if (kind === 'desk') {
       const existingOrder = { ...(meta.deskSeatOrder ?? {}) };
       if (!(sessionId in existingOrder)) {
@@ -1949,27 +2144,29 @@ export class PmStore {
         deskSeatOrder = existingOrder;
         nextDeskSeatOrder = assigned + 1;
       }
-      dispatchedSessionIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
-      const prevLc = meta.sessionLifecycles?.[sessionId];
-      sessionLifecycles = {
-        ...(meta.sessionLifecycles ?? {}),
-        [sessionId]: {
-          ...(prevLc ?? { sessionId, dispatchedByPm: true }),
-          sessionId,
-          dispatchedByPm: true,
-          acknowledgedAt: null,
-          lastTouchedAt: now,
-          ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
-          archivedAt: null,
-          archivedBy: null
-        }
-      };
     }
+    const dispatchedSessionIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
+    const prevLc = meta.sessionLifecycles?.[sessionId];
+    const sessionLifecycles: Record<string, WorkspaceSessionLifecycle> = {
+      ...(meta.sessionLifecycles ?? {}),
+      [sessionId]: {
+        ...(prevLc ?? { sessionId, dispatchedByPm: true }),
+        sessionId,
+        dispatchedByPm: true,
+        role: kind,
+        acknowledgedAt: null,
+        lastTouchedAt: now,
+        ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
+        missionEnded: null,
+        archivedAt: null,
+        archivedBy: null
+      }
+    };
     return this.saveMeta({
       ...meta,
       dispatchedSessions: Object.fromEntries(nextEntries),
-      ...(dispatchedSessionIds ? { dispatchedSessionIds } : {}),
-      ...(sessionLifecycles ? { sessionLifecycles } : {}),
+      dispatchedSessionIds,
+      sessionLifecycles,
       ...(deskSeatOrder ? { deskSeatOrder } : {}),
       ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: now
@@ -1984,6 +2181,18 @@ export class PmStore {
       const rec = meta.dispatchedSessions?.[sessionId];
       if (rec) {
         return { meta, record: rec };
+      }
+      const standingQa = this.getStandingQuickQas(meta).find((q) => q.sessionId === sessionId);
+      if (standingQa) {
+        return {
+          meta,
+          record: {
+            kind: 'qa',
+            title: standingQa.title,
+            awaitingReport: standingQa.status !== 'done',
+            dispatchedAt: standingQa.updatedAt
+          }
+        };
       }
       if (meta.quickQaSessionId === sessionId && meta.quickQa) {
         return {
@@ -2049,17 +2258,20 @@ export class PmStore {
   ): QuickQaPromotionTransition {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
-    const activeQuickQa = meta.quickQaSessionId === sessionId;
+    const standingList = this.getStandingQuickQas(meta);
+    const matchedStanding = standingList.find((item) => item.sessionId === sessionId);
+    const activeQuickQa = Boolean(matchedStanding) || meta.quickQaSessionId === sessionId;
     const existingMap = meta.dispatchedSessions ?? {};
     const prev = existingMap[sessionId];
-    if (!activeQuickQa && prev?.kind !== 'qa') {
+    if (!this.isQuickQaSession(meta, sessionId)) {
       throw new Error('目标会话不是当前或历史只读调研会话，无法转正');
     }
 
     const now = new Date().toISOString();
     const title = (
       options?.title?.trim() ||
-      (activeQuickQa ? meta.quickQa?.title?.trim() : '') ||
+      matchedStanding?.title?.trim() ||
+      (meta.quickQaSessionId === sessionId ? meta.quickQa?.title?.trim() : '') ||
       prev?.title?.trim() ||
       '开发任务'
     ).slice(0, 120);
@@ -2084,9 +2296,16 @@ export class PmStore {
     const snapshot: QuickQaPromotionSnapshot = {
       quickQa: meta.quickQa,
       quickQaSessionId: meta.quickQaSessionId ?? null,
+      quickQas: meta.quickQas,
       dispatchedSessions: meta.dispatchedSessions,
+      sessionLifecycles: meta.sessionLifecycles,
       readCompletedSessionIds: meta.readCompletedSessionIds
     };
+    const remainingQuickQas = activeQuickQa
+      ? standingList.filter((item) => item.sessionId !== sessionId)
+      : standingList;
+    const latestRemaining = remainingQuickQas[remainingQuickQas.length - 1] ?? null;
+
     const promotedDispatchedIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
     const prevLc = meta.sessionLifecycles?.[sessionId];
     const promotedLifecycles: Record<string, WorkspaceSessionLifecycle> = {
@@ -2095,16 +2314,24 @@ export class PmStore {
         ...(prevLc ?? { sessionId, dispatchedByPm: true }),
         sessionId,
         dispatchedByPm: true,
+        role: 'desk',
         acknowledgedAt: null,
         lastTouchedAt: now,
         ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
+        missionEnded: null,
         archivedAt: null,
         archivedBy: null
       }
     };
     const saved = this.saveMeta({
       ...meta,
-      ...(activeQuickQa ? { quickQa: null, quickQaSessionId: null } : {}),
+      ...(activeQuickQa
+        ? {
+            quickQas: remainingQuickQas,
+            quickQa: latestRemaining,
+            quickQaSessionId: latestRemaining?.sessionId ?? null
+          }
+        : {}),
       dispatchedSessions: Object.fromEntries(nextEntries),
       dispatchedSessionIds: promotedDispatchedIds,
       sessionLifecycles: promotedLifecycles,
@@ -2130,7 +2357,9 @@ export class PmStore {
       ...meta,
       quickQa: previous.quickQa,
       quickQaSessionId: previous.quickQaSessionId,
+      ...(previous.quickQas !== undefined ? { quickQas: previous.quickQas } : {}),
       dispatchedSessions: previous.dispatchedSessions,
+      ...(previous.sessionLifecycles !== undefined ? { sessionLifecycles: previous.sessionLifecycles } : {}),
       readCompletedSessionIds: [...previous.readCompletedSessionIds],
       updatedAt: new Date().toISOString()
     });

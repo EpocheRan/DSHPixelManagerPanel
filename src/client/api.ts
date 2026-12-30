@@ -72,17 +72,28 @@ export function ensurePmSession(
 
 export function ensureQuickQaSession(
   pmId: string,
-  forceRecreate = false
+  forceRecreate = false,
+  sessionId?: string
 ): Promise<{ ok: boolean; sessionId: string; created: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/quick-qa/ensure-session', { pmId, forceRecreate });
+  return postJson('/quick-qa/ensure-session', {
+    pmId,
+    forceRecreate,
+    ...(sessionId ? { sessionId } : {})
+  });
 }
 
-export function closeQuickQa(pmId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/quick-qa/close', { pmId });
+export function closeQuickQa(
+  pmId: string,
+  sessionId?: string
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/quick-qa/close', { pmId, ...(sessionId ? { sessionId } : {}) });
 }
 
-export function promoteQuickQaToDesk(pmId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/quick-qa/promote', { pmId });
+export function promoteQuickQaToDesk(
+  pmId: string,
+  sessionId?: string
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/quick-qa/promote', { pmId, ...(sessionId ? { sessionId } : {}) });
 }
 
 export async function markTaskRead(pmId: string, taskId: string): Promise<MarkTaskReadResponse> {
