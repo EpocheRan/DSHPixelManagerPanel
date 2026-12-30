@@ -1,4 +1,5 @@
 import type { PmHistorySegment } from '../../contracts/office-panel.schema.js';
+import { renderIcon } from '../icons.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 
 export interface PmTimelineMinimapProps {
@@ -27,6 +28,23 @@ interface MinimapLayout {
 }
 
 const AUTO_FEEDBACK_TEXT_RE = /^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/;
+const INTERNAL_NOISE_RE =
+  /^(?:上下文注入\b|context\s*injection\b|time-context\b|working-directory-context\b|agent-instructions\b|pixel-pm-worker-settled\b|<system-reminder>|\[系统自动回传(?:·[^\]]{1,24})?\])/i;
+const STATUS_WORD_GROUP =
+  '(?:已完成|已取消|已停止|已中断|已失败|思考中|执行中|处理中|运行中|等待中|Completed|Done|Running|Thinking|Failed|Cancelled|Canceled)';
+const DURATION_CLAUSE_GROUP =
+  '(?:用时\\s*\\d+(?:\\.\\d+)?\\s*(?:毫秒|ms|秒|分(?:钟)?|小时|s|m|h)(?:\\s*\\d+\\s*(?:秒|s))?|\\d+(?:\\.\\d+)?\\s*(?:ms|s|m|h))';
+const DUP_STATUS_RE = new RegExp(`(${STATUS_WORD_GROUP})(?:[\\s·,，:：\\-—]*\\1)+`, 'gi');
+const DUP_DURATION_RE = new RegExp(`(${DURATION_CLAUSE_GROUP})(?:[\\s·,，:：\\-—]*\\1)+`, 'gi');
+const PURE_STATUS_DURATION_RE = new RegExp(
+  `^(${STATUS_WORD_GROUP})(?:[\\s,，·:：\\-—]+(${DURATION_CLAUSE_GROUP}))?$`,
+  'i'
+);
+const LEADING_STATUS_DURATION_RE = new RegExp(
+  `^(?:${STATUS_WORD_GROUP})(?:[\\s,，·:：\\-—]+${DURATION_CLAUSE_GROUP})?[\\s,，·:：\\-—]+`,
+  'i'
+);
+const SKIPPED_SUBTEXT_KINDS = new Set(['context', 'turn-trigger', 'system', 'system-prompt']);
 const FLASH_ATTR = 'data-pm-jump-flash';
 const FLASH_DURATION_MS = 1400;
 
@@ -34,6 +52,128 @@ function collapseText(raw: string | null | undefined, maxLen: number): string {
   const clean = (raw ?? '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+const BLOCK_TAGS = new Set([
+  'div',
+  'p',
+  'li',
+  'ul',
+  'ol',
+  'br',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'pre',
+  'blockquote',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'tr',
+  'td',
+  'th'
+]);
+
+function extractCleanElementText(rootEl: Element): string {
+  const parts: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      const t = node.textContent;
+      if (t) parts.push(t);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'svg' || tag === 'style' || tag === 'script' || tag === 'noscript' || tag === 'template') {
+      return;
+    }
+    if (
+      el.getAttribute('aria-hidden') === 'true' ||
+      el.hasAttribute('hidden') ||
+      el.getAttribute('data-pm-auto-feedback') === 'hidden' ||
+      el.hasAttribute('data-turn-trigger') ||
+      el.hasAttribute('data-context-source')
+    ) {
+      return;
+    }
+    const isBlock = BLOCK_TAGS.has(tag);
+    if (isBlock && parts.length > 0) parts.push(' ');
+    const children = el.childNodes;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child) walk(child);
+    }
+    if (isBlock && parts.length > 0) parts.push(' ');
+  };
+  walk(rootEl);
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeDisplaySubtext(raw: string | null | undefined, titleForDedup?: string, maxLen = 72): {
+  readonly text: string;
+  readonly isStatusOnly: boolean;
+} {
+  let clean = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean || INTERNAL_NOISE_RE.test(clean)) {
+    return { text: '', isStatusOnly: false };
+  }
+
+  // Deduplicate repeated status prefixes (e.g. "已完成已完成，用时 15秒" -> "已完成，用时 15秒")
+  clean = clean.replace(DUP_STATUS_RE, '$1').replace(DUP_DURATION_RE, '$1').trim();
+
+  const pureMatch = PURE_STATUS_DURATION_RE.exec(clean);
+  if (pureMatch) {
+    const status = pureMatch[1]?.trim() ?? '';
+    const duration = pureMatch[2]?.trim() ?? '';
+    const formatted = duration ? `${status} · ${duration}` : status;
+    if (titleForDedup && formatted === titleForDedup) {
+      return { text: '', isStatusOnly: true };
+    }
+    return { text: collapseText(formatted, maxLen), isStatusOnly: true };
+  }
+
+  // When a folded status+duration header precedes real reply prose, prefer the substantive prose
+  if (LEADING_STATUS_DURATION_RE.test(clean)) {
+    const stripped = clean.replace(LEADING_STATUS_DURATION_RE, '').trim();
+    if (stripped.length >= 4 && !INTERNAL_NOISE_RE.test(stripped)) {
+      clean = stripped;
+    }
+  }
+
+  if (!clean || INTERNAL_NOISE_RE.test(clean)) {
+    return { text: '', isStatusOnly: false };
+  }
+  const finalText = collapseText(clean, maxLen);
+  if (titleForDedup && finalText === titleForDedup) {
+    return { text: '', isStatusOnly: false };
+  }
+  return { text: finalText, isStatusOnly: false };
+}
+
+function extractRowReplyPreview(row: HTMLElement, titleForDedup: string): {
+  readonly text: string;
+  readonly isStatusOnly: boolean;
+} {
+  const kind = row.getAttribute('data-chat-flow-kind') ?? '';
+  if (SKIPPED_SUBTEXT_KINDS.has(kind)) {
+    return { text: '', isStatusOnly: false };
+  }
+  // Prefer settled assistant prose container when present (avoids process-group status chrome)
+  const proseNodes = row.querySelectorAll('[data-text-interaction-source]');
+  for (let p = 0; p < proseNodes.length; p += 1) {
+    const proseEl = proseNodes[p];
+    if (!proseEl) continue;
+    const candidate = normalizeDisplaySubtext(extractCleanElementText(proseEl), titleForDedup);
+    if (candidate.text && !candidate.isStatusOnly) {
+      return candidate;
+    }
+  }
+  return normalizeDisplaySubtext(extractCleanElementText(row), titleForDedup);
 }
 
 function isHiddenFlowRow(row: Element): boolean {
@@ -134,7 +274,9 @@ function computeLayout(root: HTMLElement): MinimapLayout {
   const visibleBand = Math.max(68, height - topPad - bottomPad);
   const bandTopPx = Math.round(topPad + visibleBand / 2);
   const bandMaxHeightPx = Math.round(Math.min(340, Math.max(56, visibleBand - 16)));
-  const popMaxWidthPx = Math.round(Math.max(150, Math.min(compact ? 216 : 252, width - rightPx - (compact ? 28 : 36))));
+  const popMaxWidthPx = Math.round(
+    Math.max(156, Math.min(compact ? 228 : 272, width - rightPx - (compact ? 42 : 52)))
+  );
   return { compact, bandTopPx, bandMaxHeightPx, popMaxWidthPx, rightPx };
 }
 
@@ -154,13 +296,15 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
     for (let s = 0; s < timeline.length - 1; s += 1) {
       const seg = timeline[s];
       if (!seg) continue;
+      const segTitle = collapseText(seg.title || `${seg.dateLabel} 历史段`, 72);
+      const segSub = normalizeDisplaySubtext(seg.summary ?? seg.messages[0]?.text, segTitle, 64).text;
       nodes.push({
         id: `seg-${seg.id}`,
         kind: 'segment',
         indexLabel: '切段',
         dateLabel: seg.dateLabel,
-        title: collapseText(seg.title || `${seg.dateLabel} 历史段`, 42),
-        subtext: collapseText(seg.summary ?? seg.messages[0]?.text, 54) || undefined,
+        title: segTitle,
+        subtext: segSub || undefined,
         domEl: topAnchor,
         ratioFallback: 0
       });
@@ -174,7 +318,7 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
     const kind = row.getAttribute('data-chat-flow-kind');
 
     if (kind === 'compaction' || kind === 'manual-compaction') {
-      const label = collapseText(row.textContent, 42) || '上下文轻装衔接';
+      const label = collapseText(extractCleanElementText(row), 64) || '上下文轻装衔接';
       nodes.push({
         id: `dom-seg-${i}`,
         kind: 'segment',
@@ -190,10 +334,13 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
     if (kind === 'user' || kind === 'steering') {
       turnSeq += 1;
       const bubble = row.querySelector('[data-message-bubble]');
-      const promptText = collapseText((bubble ?? row).textContent, 46) || `第 ${turnSeq} 轮提问`;
+      const promptText = collapseText(extractCleanElementText(bubble ?? row), 84) || `第 ${turnSeq} 轮提问`;
 
-      // Look ahead for the immediate PM reply snippet before the next user row
+      // Look ahead for the best visible PM reply snippet before the next user/compaction row:
+      // skip internal context/trigger rows, prefer substantive reply prose, and fall back to
+      // deduplicated structured status + duration (e.g. "已完成 · 用时 15秒").
       let replySnippet = '';
+      let fallbackStatusSnippet = '';
       for (let j = i + 1; j < visibleRows.length; j += 1) {
         const nextRow = visibleRows[j];
         if (!nextRow) continue;
@@ -201,10 +348,14 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
         if (nextKind === 'user' || nextKind === 'steering' || nextKind === 'compaction' || nextKind === 'manual-compaction') {
           break;
         }
-        const txt = collapseText(nextRow.textContent, 56);
-        if (txt) {
-          replySnippet = txt;
+        const preview = extractRowReplyPreview(nextRow, promptText);
+        if (!preview.text) continue;
+        if (!preview.isStatusOnly) {
+          replySnippet = preview.text;
           break;
+        }
+        if (!fallbackStatusSnippet) {
+          fallbackStatusSnippet = preview.text;
         }
       }
 
@@ -214,7 +365,7 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
         indexLabel: `#${turnSeq}`,
         dateLabel: extractRowDateLabel(row, fallbackDate),
         title: promptText,
-        subtext: replySnippet || undefined,
+        subtext: replySnippet || fallbackStatusSnippet || undefined,
         domEl: row,
         ratioFallback: visibleRows.length > 1 ? i / (visibleRows.length - 1) : 1
       });
@@ -229,15 +380,15 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
       if (!row) continue;
       const kind = row.getAttribute('data-chat-flow-kind');
       if (kind === 'user' || kind === 'steering' || kind === 'compaction' || kind === 'manual-compaction') continue;
-      const txt = collapseText(row.textContent, 46);
-      if (!txt) continue;
+      const preview = extractRowReplyPreview(row, '');
+      if (!preview.text) continue;
       replySeq += 1;
       nodes.push({
         id: `dom-reply-${replySeq}-${i}`,
         kind: 'reply',
         indexLabel: `PM ${replySeq}`,
         dateLabel: extractRowDateLabel(row, fallbackDate),
-        title: txt,
+        title: collapseText(preview.text, 72),
         domEl: row,
         ratioFallback: visibleRows.length > 1 ? i / (visibleRows.length - 1) : 1
       });
@@ -252,13 +403,15 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
       const previewMsg =
         seg.messages.find((m) => m.role === 'user') ??
         seg.messages[seg.messages.length - 1];
+      const segTitle = collapseText(seg.title || previewMsg?.text || '当前工作流', 72);
+      const segSub = normalizeDisplaySubtext(seg.summary ?? previewMsg?.text, segTitle, 64).text;
       nodes.push({
         id: `timeline-seg-${seg.id}`,
         kind: 'segment',
         indexLabel: timeline.length > 1 ? `S${s + 1}` : '当前',
         dateLabel: seg.dateLabel,
-        title: collapseText(seg.title || previewMsg?.text || '当前工作流', 44),
-        subtext: collapseText(seg.summary ?? previewMsg?.text, 54) || undefined,
+        title: segTitle,
+        subtext: segSub || undefined,
         domEl: null,
         ratioFallback: timeline.length > 1 ? s / (timeline.length - 1) : 0
       });
@@ -856,7 +1009,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
               'aria-label': '历史对话节点列表',
               style: {
                 width: `${layout.popMaxWidthPx}px`,
-                maxHeight: `${Math.max(120, Math.min(280, layout.bandMaxHeightPx))}px`
+                maxHeight: `${Math.max(140, Math.min(340, layout.bandMaxHeightPx))}px`
               },
               onMouseEnter: openPopover,
               onMouseLeave: scheduleClose
@@ -864,7 +1017,12 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
             h(
               'div',
               { className: 'pm-studio-minimap-pop-head' },
-              h('span', { className: 'pm-studio-minimap-pop-title' }, '对话快速跳转'),
+              h(
+                'span',
+                { className: 'pm-studio-minimap-pop-title' },
+                renderIcon(React, 'layers', 12),
+                '对话快速跳转'
+              ),
               h('span', { className: 'pm-studio-minimap-pop-count' }, `${nodes.length} 条`)
             ),
             h(

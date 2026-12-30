@@ -20,6 +20,12 @@
 - **Regression & E2E (`scripts/test-pm-timeline-minimap-scroll.mjs`, `scripts/e2e-browser.mjs`)**:
   - 新增真实无头浏览器全矩阵回归测试，覆盖 3 轮短对话、单轮、30+ 轮长对话、compaction/切段、隐藏自动回传行、流式增高、点击跳转后滚底、窗口缩放、会话切换、keep-alive 显隐恢复、DOM 局部替换、原生 `TurnNavigator` 隔离以及卸载清理无泄漏；补齐 `e2e-browser.mjs` 滚底 `activeAtBottom === lastDashId` 断言。
 
-## Impact
+- **Impact**
 - Affected specs: `pm-session-governance`
 - Affected code: `src/client/components/PmTimelineMinimap.ts`, `src/client/styles.ts`, `scripts/test-pm-timeline-minimap-scroll.mjs`, `scripts/e2e-browser.mjs`
+
+## Follow-up UI & Theme Polish
+在同组件「对话快速跳转」浮层中同步修复以下视觉与内容缺陷：
+1. **文案去重与噪声过滤**：展示层跳过 `context`（如 `上下文注入 time-context`）、`turn-trigger` 及内部自动回传行，优先提取真实回复正文；对折叠执行摘要做结构化去重（消除 `已完成已完成，用时 15秒` 重复拼接，规范化为 `已完成 · 用时 15秒`），空内容或与主标题重复时不渲染子行，不修改真实标题或后端摘要数据。
+2. **暗色与亮色双主题适配**：替换在 DSH 暗色下发灰的 `--dsw-alias-bg-overlay` 与硬编码深色 rgba/色值，统一使用 DSH 语义表面/文字/交互/滚动条变量（`--dsw-alias-bg-layer-1`、`--dsw-specific-sidebar-fill`、`--dsw-alias-label-primary/secondary`、`--dsw-alias-interactive-bg-hover`、`--dsw-alias-state-business-primary`、`--dsw-alias-border-l1/l2`、`--dsw-alias-scrollbar-bg-l2`、`--dsw-shadow-lv3`）配合 `body[data-ds-dark-theme]` / `[data-theme]` / `prefers-color-scheme` 降级变量，保证双主题正文与次要信息对比度达标（>= 4.5:1）。
+3. **信息层级与截断节奏**：重做弹层头部、条目间距、左侧选中强调条、悬停/聚焦态、标题两行省略与子行单行省略及底部留白，窄屏与多条目滚动零溢出。
