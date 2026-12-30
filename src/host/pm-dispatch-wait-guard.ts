@@ -1,7 +1,7 @@
 import type { PmAwaitingDispatch } from '../contracts/office-panel.schema.js';
 import type { PmStore } from '../storage/pm-store.js';
 
-export type PmDispatchAction = 'dispatch_desk' | 'followup_desk' | 'start_quick_qa';
+export type PmDispatchAction = 'dispatch_desk' | 'followup_desk' | 'start_quick_qa' | 'promote_quick_qa';
 type PmTurnTrigger = 'user' | 'auto_return' | 'unknown';
 type PmWaitGuardCode =
   | 'PM_TURN_DISPATCH_SEALED'
@@ -72,7 +72,7 @@ const DEFAULT_MAX_BLOCKED_CALLS_PER_SEALED_TURN = 3;
 const DEFAULT_MAX_LOG_ENTRIES = 120;
 
 const POLLING_ACTIONS = new Set(['snapshot', 'read_file']);
-const DISPATCH_ACTIONS = new Set<string>(['dispatch_desk', 'followup_desk', 'start_quick_qa']);
+const DISPATCH_ACTIONS = new Set<string>(['dispatch_desk', 'followup_desk', 'start_quick_qa', 'promote_quick_qa']);
 
 function normalizeDispatchText(raw: unknown): string {
   return String(raw ?? '')
@@ -86,7 +86,10 @@ function buildDispatchFingerprint(action: PmDispatchAction, args?: Record<string
   if (!args) return undefined;
   const text = normalizeDispatchText(args['text'] ?? args['title']);
   if (!text) return undefined;
-  const targetSessionId = action === 'followup_desk' ? String(args['sessionId'] ?? '').trim() : '';
+  const targetSessionId =
+    action === 'followup_desk' || action === 'promote_quick_qa'
+      ? String(args['sessionId'] ?? '').trim()
+      : '';
   return `${action}::${targetSessionId}::${text}`;
 }
 

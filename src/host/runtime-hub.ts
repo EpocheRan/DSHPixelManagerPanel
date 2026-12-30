@@ -820,13 +820,34 @@ export class RuntimeHub {
             )?.items ??
             (raw as { readonly sessions?: readonly HostSessionSummary[] } | undefined)?.sessions ??
             [];
+        const summaryById = new Map<string, HostSessionSummary>();
         for (const item of list) {
           const sid = item.sessionId ?? item.id;
           if (!sid) continue;
+          summaryById.set(sid, item);
           if (item.title) this.sessionTitles.set(sid, item.title);
           if (item.running) this.runningSessions.add(sid);
           if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
           if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
+        }
+        // Restore unread seated desks from persisted dispatch records so an in-place QA promotion
+        // (or any dispatched desk) survives a host/plugin restart even after runtime state is lost.
+        const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+        if (wsReg) {
+          for (const meta of this.store.listAllMetas()) {
+            if (!meta.workspaceId || !meta.dispatchedSessions) continue;
+            const ws = wsReg.get(meta.workspaceId);
+            if (!ws) continue;
+            const wsSids = new Set(ws.sessionIds);
+            const readSet = new Set(meta.readCompletedSessionIds);
+            for (const [sid, record] of Object.entries(meta.dispatchedSessions)) {
+              if (record.kind !== 'desk' || !wsSids.has(sid) || readSet.has(sid)) continue;
+              if (this.runningSessions.has(sid)) continue;
+              const summary = summaryById.get(sid);
+              if (!summary || summary.blank || summary.archived) continue;
+              this.completedSessions.add(sid);
+            }
+          }
         }
       } catch {
         // Non-fatal during boot
@@ -1319,6 +1340,7 @@ export class RuntimeHub {
     try {
       let outputText = '';
       let latestSeq: number | undefined;
+      let latestHumanUserSeq: number | undefined;
       const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
       const liveSession = sessionsSvc?.get(sessionId);
       if (liveSession) {
@@ -1335,6 +1357,15 @@ export class RuntimeHub {
         const extracted = extractLatestAssistantTurnOutput(events);
         outputText = extracted.text;
         latestSeq = extracted.seq;
+        latestHumanUserSeq = extractRecentHumanPrompts(events)?.userSeq;
+      }
+
+      // A promoted QA session may still be finishing the pre-promotion research turn when the new
+      // coding prompt is queued. Never mistake that older turn's output/error for desk completion.
+      if (record.reportAfterUserSeq !== undefined) {
+        if (latestHumanUserSeq === undefined || latestHumanUserSeq <= record.reportAfterUserSeq) {
+          return;
+        }
       }
 
       // If no error and no assistant text yet, the worker hasn't finished its turn yet (e.g. initial creation idle).
@@ -1597,6 +1628,11 @@ export class RuntimeHub {
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
       const wsEntity = wsReg?.get(ws.workspaceId);
+      const qaHiddenSids = new Set<string>();
+      if (bundle.meta.quickQaSessionId) qaHiddenSids.add(bundle.meta.quickQaSessionId);
+      for (const [sid, record] of Object.entries(bundle.meta.dispatchedSessions ?? {})) {
+        if (record.kind === 'qa') qaHiddenSids.add(sid);
+      }
       const wsSessionIds = new Set(wsEntity?.sessionIds ?? []);
       const readCompletedSessionIds = bundle.meta.readCompletedSessionIds.filter((sid) => {
         if (!wsSessionIds.has(sid)) return false;
@@ -1703,13 +1739,14 @@ export class RuntimeHub {
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
         pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null,
+        quickQaSessionIds: [...qaHiddenSids],
         deskSeatOrder: { ...seatOrderMap },
         awaitingDispatches: this.waitGuard ? this.waitGuard.listAwaiting(bundle.meta.archiveId) : []
       });
 
       const wsTasks: OfficeTask[] = [];
       for (const sid of wsSessionIdsList) {
-        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) {
+        if (sid === bundle.meta.pmSessionId || qaHiddenSids.has(sid)) {
           continue;
         }
         const liveSession = sessionsSvc?.get(sid);
@@ -2069,6 +2106,15 @@ export class RuntimeHub {
       alreadyRead,
       snapshot
     };
+  }
+
+  public markPromotedSessionRunning(sessionId: string): void {
+    // The atomic role transition already cleared the read flag; seed the running state so the
+    // freshly seated desk is visible immediately while DSH emits its next status event.
+    this.errorSessions.delete(sessionId);
+    this.completedSessions.delete(sessionId);
+    this.runningSessions.add(sessionId);
+    this.clearReadFlagForSession(sessionId);
   }
 
   public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {

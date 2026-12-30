@@ -45,6 +45,7 @@ const PmDispatchedSessionRecordSchema = Type.Object({
   title: Type.String({ minLength: 1, maxLength: 120 }),
   awaitingReport: Type.Boolean(),
   lastReportedSeq: Type.Optional(Type.Integer({ minimum: -1 })),
+  reportAfterUserSeq: Type.Optional(Type.Integer({ minimum: 0 })),
   dispatchedAt: Type.String({ minLength: 1 })
 });
 
@@ -56,7 +57,8 @@ export const PmAwaitingDispatchSchema = Type.Object({
   action: Type.Union([
     Type.Literal('dispatch_desk'),
     Type.Literal('followup_desk'),
-    Type.Literal('start_quick_qa')
+    Type.Literal('start_quick_qa'),
+    Type.Literal('promote_quick_qa')
   ]),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   dispatchedAt: Type.String({ minLength: 1 })
@@ -349,6 +351,7 @@ export const PmLeaderSchema = Type.Object({
     ])
   ),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  quickQaSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   deskSeatOrder: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
   ),

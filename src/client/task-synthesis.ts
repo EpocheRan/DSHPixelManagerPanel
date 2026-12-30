@@ -41,6 +41,7 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
   for (const leader of leaders) {
     if (leader.pmSessionId) hiddenSessions.add(leader.pmSessionId);
     if (leader.quickQaSessionId) hiddenSessions.add(leader.quickQaSessionId);
+    for (const qaSid of leader.quickQaSessionIds ?? []) hiddenSessions.add(qaSid);
   }
 
   const subagentsByParent = new Map<string, number>();
@@ -111,5 +112,18 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       });
     }
   }
+
+  // Preserve Host-persisted unread/active desks (including QA→desk promotions) when live DSH
+  // hooks have not rehydrated their completion state yet after a restart.
+  const liveTaskIds = new Set(liveTasks.map((t) => t.id));
+  for (const hostTask of hostTasks) {
+    const sid = hostTask.sessionId ?? hostTask.id;
+    if (liveTaskIds.has(sid)) continue;
+    if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
+    if (hostTask.status === 'done' && readSet.has(sid)) continue;
+    liveTaskIds.add(sid);
+    liveTasks.push({ ...hostTask });
+  }
+
   return liveTasks;
 }

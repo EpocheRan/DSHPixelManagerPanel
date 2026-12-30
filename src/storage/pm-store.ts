@@ -101,6 +101,19 @@ export interface ProjectArchiveBundle {
   suggestedRecovery: UnboundArchiveSummary | null;
 }
 
+export interface QuickQaPromotionSnapshot {
+  readonly quickQa: QuickQaSession | null;
+  readonly quickQaSessionId: string | null;
+  readonly dispatchedSessions: PmMeta['dispatchedSessions'];
+  readonly readCompletedSessionIds: PmMeta['readCompletedSessionIds'];
+}
+
+export interface QuickQaPromotionTransition {
+  readonly meta: PmMeta;
+  readonly previous: QuickQaPromotionSnapshot;
+  readonly activeQuickQa: boolean;
+}
+
 function sanitizeSlug(name: string): string {
   const cleaned = name
     .trim()
@@ -1547,6 +1560,9 @@ export class PmStore {
         title: title.slice(0, 120) || (kind === 'qa' ? '只读调研' : '开发任务'),
         awaitingReport: true,
         ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
+        ...(prev?.reportAfterUserSeq !== undefined
+          ? { reportAfterUserSeq: prev.reportAfterUserSeq }
+          : {}),
         dispatchedAt: now
       }
     })
@@ -1616,6 +1632,7 @@ export class PmStore {
         : cur?.lastReportedSeq !== undefined
           ? { lastReportedSeq: cur.lastReportedSeq }
           : {}),
+      ...(cur?.reportAfterUserSeq !== undefined ? { reportAfterUserSeq: cur.reportAfterUserSeq } : {}),
       dispatchedAt: cur?.dispatchedAt ?? now
     };
     this.saveMeta({
@@ -1625,6 +1642,90 @@ export class PmStore {
         [sessionId]: nextRecord
       },
       updatedAt: now
+    });
+  }
+
+  /**
+   * Atomically switch a read-only research session (active or historical) into a seated desk.
+   * Role pointers, dispatched record and read flag are committed in one meta.json write so the
+   * session can never be mounted simultaneously as both a standing QA figure and a desk, or vanish.
+   */
+  public promoteQuickQaToDesk(
+    archiveId: string,
+    sessionId: string,
+    options?: {
+      readonly title?: string;
+      readonly reportAfterUserSeq?: number;
+    }
+  ): QuickQaPromotionTransition {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const activeQuickQa = meta.quickQaSessionId === sessionId;
+    const existingMap = meta.dispatchedSessions ?? {};
+    const prev = existingMap[sessionId];
+    if (!activeQuickQa && prev?.kind !== 'qa') {
+      throw new Error('目标会话不是当前或历史只读调研会话，无法转正');
+    }
+
+    const now = new Date().toISOString();
+    const title = (
+      options?.title?.trim() ||
+      (activeQuickQa ? meta.quickQa?.title?.trim() : '') ||
+      prev?.title?.trim() ||
+      '开发任务'
+    ).slice(0, 120);
+    const nextRecord: PmDispatchedSessionRecord = {
+      kind: 'desk',
+      title,
+      awaitingReport: true,
+      ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
+      ...(options?.reportAfterUserSeq !== undefined
+        ? { reportAfterUserSeq: Math.max(0, Math.trunc(options.reportAfterUserSeq)) }
+        : {}),
+      dispatchedAt: now
+    };
+    const rest: [string, PmDispatchedSessionRecord][] = Object.entries(existingMap)
+      .filter(([sid]) => sid !== sessionId)
+      .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt));
+    const ordered: [string, PmDispatchedSessionRecord][] = [];
+    ordered.push([sessionId, nextRecord], ...rest);
+    const nextEntries = ordered.slice(0, 50);
+
+    const snapshot: QuickQaPromotionSnapshot = {
+      quickQa: meta.quickQa,
+      quickQaSessionId: meta.quickQaSessionId ?? null,
+      dispatchedSessions: meta.dispatchedSessions,
+      readCompletedSessionIds: meta.readCompletedSessionIds
+    };
+    const saved = this.saveMeta({
+      ...meta,
+      ...(activeQuickQa ? { quickQa: null, quickQaSessionId: null } : {}),
+      dispatchedSessions: Object.fromEntries(nextEntries),
+      readCompletedSessionIds: meta.readCompletedSessionIds.filter((sid) => sid !== sessionId),
+      updatedAt: now
+    });
+    return { meta: saved, previous: snapshot, activeQuickQa };
+  }
+
+  /** Compensating rollback used when post-commit guard lifting or prompt delivery fails. */
+  public rollbackQuickQaPromotion(
+    archiveId: string,
+    sessionId: string,
+    previous: QuickQaPromotionSnapshot
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const current = meta.dispatchedSessions?.[sessionId];
+    if (current && current.kind !== 'desk') {
+      throw new Error('会话已不再是待回滚的工位状态，拒绝覆盖');
+    }
+    return this.saveMeta({
+      ...meta,
+      quickQa: previous.quickQa,
+      quickQaSessionId: previous.quickQaSessionId,
+      dispatchedSessions: previous.dispatchedSessions,
+      readCompletedSessionIds: [...previous.readCompletedSessionIds],
+      updatedAt: new Date().toISOString()
     });
   }
 

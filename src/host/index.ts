@@ -23,7 +23,12 @@ import type {
   HostWebServerService
 } from './dsh-types.js';
 import { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
-import { type CodingDispatchResult, type IsolationOverride, PmEngine } from './pm-engine.js';
+import {
+  type CodingDispatchResult,
+  type IsolationOverride,
+  type QuickQaGuardHooks,
+  PmEngine
+} from './pm-engine.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
@@ -63,7 +68,15 @@ export function apply(ctx: HostContext): void {
 
   const sseClients = new Set<ServerResponse>();
   const pmAgentHandles = new Map<string, { dispose(): Promise<void> }>();
-  const agentPromptDisposers = new Map<string, () => void>();
+  const agentPromptBindings = new Map<
+    string,
+    {
+      readonly ctx: HostContext;
+      readonly archiveId: string;
+      readonly kind: 'pm' | 'qa';
+      readonly dispose: () => void;
+    }
+  >();
 
   const findWorkspaceAndLeader = (pmId: string) => {
     const snap = runtimeHub.getSnapshot();
@@ -86,7 +99,12 @@ export function apply(ctx: HostContext): void {
     archiveId: string,
     kind: 'pm' | 'qa'
   ) => {
-    if (agentPromptDisposers.has(agentId)) return;
+    const existingBinding = agentPromptBindings.get(agentId);
+    if (existingBinding) {
+      if (existingBinding.ctx === agentCtx) return;
+      existingBinding.dispose();
+      agentPromptBindings.delete(agentId);
+    }
     const isPm = kind === 'pm';
     const disposePrompt = agentCtx.effect(() => {
       const disposers: (() => void)[] = [];
@@ -268,7 +286,7 @@ export function apply(ctx: HostContext): void {
       };
     }, 'pixel-pm-agent-prompt');
 
-    agentPromptDisposers.set(agentId, disposePrompt);
+    agentPromptBindings.set(agentId, { ctx: agentCtx, archiveId, kind, dispose: disposePrompt });
   };
 
   const rebindLivePmAgents = (targetArchiveId?: string) => {
@@ -285,8 +303,8 @@ export function apply(ctx: HostContext): void {
       if (!pmSessionId) continue;
       const liveAgent = agents.get(pmSessionId);
       if (!liveAgent?.ctx) continue;
-      agentPromptDisposers.get(pmSessionId)?.();
-      agentPromptDisposers.delete(pmSessionId);
+      agentPromptBindings.get(pmSessionId)?.dispose();
+      agentPromptBindings.delete(pmSessionId);
       attachPmPromptToAgent(liveAgent.ctx, pmSessionId, meta.archiveId, 'pm');
     }
   };
@@ -335,6 +353,62 @@ export function apply(ctx: HostContext): void {
     return false;
   };
 
+  const attachQuickQaGuardForSession = (sessionId: string, archiveId: string): boolean => {
+    const liveAgent = ctx.get<HostAgentsService>('agents')?.get(sessionId);
+    if (!liveAgent?.ctx) return false;
+    const existing = agentPromptBindings.get(sessionId);
+    if (!existing || existing.ctx !== liveAgent.ctx) {
+      attachPmPromptToAgent(liveAgent.ctx, sessionId, archiveId, 'qa');
+    }
+    return true;
+  };
+
+  // Promotion must reuse the persisted research session. Resume it in place if it is not live,
+  // and never fall back to agents.create/sessionController.create (which would lose its context).
+  const ensureQaSessionLiveForPromotion = async (sessionId: string, archiveId: string): Promise<boolean> => {
+    const agents = ctx.get<HostAgentsService>('agents');
+    if (!agents) return false;
+    if (agents.get(sessionId)) {
+      attachQuickQaGuardForSession(sessionId, archiveId);
+      return true;
+    }
+    const sessions = ctx.get<HostSessionsService>('sessions');
+    if (!sessions?.get(sessionId) && !(await isKnownDshSession(sessionId))) {
+      return false;
+    }
+    if (typeof agents.resume !== 'function') return false;
+    try {
+      const resumed = await agents.resume({
+        resumeSessionId: sessionId,
+        setup: (agentCtx, agent) => {
+          attachPmPromptToAgent(agentCtx, agent.id, archiveId, 'qa');
+        }
+      });
+      pmAgentHandles.set(resumed.agent.id, resumed);
+      return true;
+    } catch {
+      const raced = agents.get(sessionId);
+      if (!raced?.ctx) return false;
+      attachQuickQaGuardForSession(sessionId, archiveId);
+      return true;
+    }
+  };
+
+  const makeQuickQaGuardHooks = (archiveId: string): QuickQaGuardHooks => ({
+    ensureReadOnlySessionLive: (sessionId) => ensureQaSessionLiveForPromotion(sessionId, archiveId),
+    liftReadOnlyGuard: (sessionId) => {
+      const binding = agentPromptBindings.get(sessionId);
+      if (!binding) return undefined;
+      binding.dispose();
+      agentPromptBindings.delete(sessionId);
+      return () => {
+        if (!agentPromptBindings.has(sessionId)) {
+          attachPmPromptToAgent(binding.ctx, sessionId, binding.archiveId, binding.kind);
+        }
+      };
+    }
+  });
+
   const ensureSessionInflight = new Map<string, Promise<{ readonly sessionId: string; readonly created: boolean }>>();
 
   const ensureHiddenNativeSession = (
@@ -357,8 +431,11 @@ export function apply(ctx: HostContext): void {
       }
 
       // Fast path: already live and attached to our controlled PM prompt + resolved tool policy.
-      if (existingId && !forceRecreate && agents.get(existingId) && agentPromptDisposers.has(existingId)) {
-        return { sessionId: existingId, created: false };
+      if (existingId && !forceRecreate) {
+        const fastAgent = agents.get(existingId);
+        if (fastAgent && agentPromptBindings.get(existingId)?.ctx === fastAgent.ctx) {
+          return { sessionId: existingId, created: false };
+        }
       }
 
       const isExternalBridge = (p?: string) => Boolean(p && /antigravity|agy/i.test(p));
@@ -430,7 +507,7 @@ export function apply(ctx: HostContext): void {
         resolvedModel.provider && resolvedModel.model ? `${resolvedModel.provider} / ${resolvedModel.model}` : null;
 
       const adoptLiveAgent = (liveAgent: NonNullable<ReturnType<HostAgentsService['get']>>) => {
-        if (!agentPromptDisposers.has(liveAgent.id) && liveAgent.ctx) {
+        if (liveAgent.ctx) {
           attachPmPromptToAgent(liveAgent.ctx, liveAgent.id, archiveId, kind);
         }
         if (kind === 'pm' && resolvedModel.provider && resolvedModel.model && typeof liveAgent.model?.select === 'function') {
@@ -534,7 +611,7 @@ export function apply(ctx: HostContext): void {
     const offCreated = ctx.on('agent/created', (payload) => {
       const p = payload as { agent?: { id?: string; ctx?: HostContext } } | undefined;
       const agent = p?.agent;
-      if (!agent?.id || !agent.ctx || agentPromptDisposers.has(agent.id)) return;
+      if (!agent?.id || !agent.ctx) return;
       const pmMeta = store.findMetaByPmSessionId(agent.id);
       if (pmMeta) {
         attachPmPromptToAgent(agent.ctx, agent.id, pmMeta.archiveId, 'pm');
@@ -550,8 +627,8 @@ export function apply(ctx: HostContext): void {
       const p = payload as { agent?: { id?: string } } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
-      agentPromptDisposers.get(sid)?.();
-      agentPromptDisposers.delete(sid);
+      agentPromptBindings.get(sid)?.dispose();
+      agentPromptBindings.delete(sid);
       pmAgentHandles.delete(sid);
     });
 
@@ -580,7 +657,7 @@ export function apply(ctx: HostContext): void {
           messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
         } else if (report.kind === 'qa') {
           summary = `只读调研「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若有长期项目事实可顺手更新 project.md / memory.md）。`;
+          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若确认需改代码，优先用 promote_quick_qa 在原会话转正继续，勿新开 desk；若有长期项目事实可顺手更新 project.md / memory.md）。`;
         } else {
           summary = `工位「${cleanTitle}」已完成`;
           messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）已完成本轮执行：\n\n${clipped}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
@@ -633,14 +710,14 @@ export function apply(ctx: HostContext): void {
     return () => {
       offCreated();
       offDisposed();
-      for (const dispose of agentPromptDisposers.values()) {
+      for (const binding of agentPromptBindings.values()) {
         try {
-          dispose();
+          binding.dispose();
         } catch {
           // ignore
         }
       }
-      agentPromptDisposers.clear();
+      agentPromptBindings.clear();
       for (const handle of pmAgentHandles.values()) {
         void handle.dispose().catch(() => undefined);
       }
@@ -829,8 +906,8 @@ export function apply(ctx: HostContext): void {
               if (liveAgent?.ctx) {
                 // A live PM agent adopted from a merged archive may still carry the old archive-bound
                 // prompt section. Rebind it so project.md/memory.md and tool policy read the current archive.
-                agentPromptDisposers.get(sessionId)?.();
-                agentPromptDisposers.delete(sessionId);
+                agentPromptBindings.get(sessionId)?.dispose();
+                agentPromptBindings.delete(sessionId);
                 attachPmPromptToAgent(liveAgent.ctx, sessionId, archiveId, 'pm');
               }
             } catch (err) {
@@ -925,16 +1002,42 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const pmId = String(body['pmId'] ?? '');
             const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+            const targetSessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : '';
+            const instruction = typeof body['text'] === 'string' ? body['text'].trim() : '';
+            const title = typeof body['title'] === 'string' ? body['title'].trim() : '';
             const promoted = await pmEngine.promoteQuickQaToDesk(
               ws,
               archiveId,
               () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId),
-              (sid) => {
-                agentPromptDisposers.get(sid)?.();
-                agentPromptDisposers.delete(sid);
+              {
+                ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+                ...(instruction ? { text: instruction } : {}),
+                ...(title ? { title } : {}),
+                ...makeQuickQaGuardHooks(archiveId)
               }
             );
-            sendJson(res, 200, { ok: true, promoted, snapshot: runtimeHub.notifyChanged() });
+            if (!promoted.ok) {
+              sendJson(res, promoted.needsConfirmation ? 409 : 422, {
+                ok: false,
+                code: promoted.code,
+                error: promoted.hint ? `${promoted.error} ${promoted.hint}` : promoted.error,
+                hint: promoted.hint,
+                needsConfirmation: Boolean(promoted.needsConfirmation),
+                snapshot: runtimeHub.notifyChanged()
+              });
+              return;
+            }
+            runtimeHub.markPromotedSessionRunning(promoted.sessionId);
+            sendJson(res, 200, {
+              ok: true,
+              promoted: {
+                sessionId: promoted.sessionId,
+                title: promoted.title ?? '',
+                usedWorktree: promoted.usedWorktree,
+                worktreeBranch: promoted.worktreeBranch ?? null
+              },
+              snapshot: runtimeHub.notifyChanged()
+            });
             return;
           }
 
@@ -1164,7 +1267,7 @@ export function apply(ctx: HostContext): void {
     return tools.register({
       name: 'pixel_pm_studio',
       description:
-        'Virtual Studio PM dispatcher tool. Use dispatch_desk to open a new coding desk session, followup_desk to send follow-up instructions to an existing desk, start_quick_qa to spawn a standing read-only Q&A assistant, add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
+        'Virtual Studio PM dispatcher tool. Use start_quick_qa to spawn a standing read-only Q&A assistant, promote_quick_qa to convert that same research session in place into a seated coding desk (optionally continuing with text), dispatch_desk to open a new coding desk session, followup_desk to send follow-up instructions to an existing desk (or auto-promote a read-only research session in place), add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
       parameters: {
         type: 'object',
         properties: {
@@ -1175,6 +1278,7 @@ export function apply(ctx: HostContext): void {
               'dispatch_desk',
               'followup_desk',
               'start_quick_qa',
+              'promote_quick_qa',
               'read_file',
               'write_file',
               'add_pending_note',
@@ -1274,6 +1378,7 @@ export function apply(ctx: HostContext): void {
                 tasks: scopedTasks,
                 quickQa: leader.quickQa
                   ? {
+                      sessionId: leader.quickQaSessionId ?? null,
                       title: leader.quickQa.title,
                       status: leader.quickQa.status ?? 'done',
                       updatedAt: leader.quickQa.updatedAt,
@@ -1384,8 +1489,16 @@ export function apply(ctx: HostContext): void {
             targetSessionId,
             promptText,
             getLatestWorkspaceTasks,
-            { title: taskTitle, isolationOverride, forwardPmAttachments }
+            {
+              title: taskTitle,
+              isolationOverride,
+              forwardPmAttachments,
+              quickQaHooks: makeQuickQaGuardHooks(archiveId)
+            }
           );
+          if (followed.ok && followed.promotedFromQa) {
+            runtimeHub.markPromotedSessionRunning(followed.sessionId);
+          }
           if (!followed.ok) {
             runtimeHub.notifyChanged();
             return JSON.parse(
@@ -1401,7 +1514,9 @@ export function apply(ctx: HostContext): void {
                 needsConfirmation: Boolean(followed.needsConfirmation),
                 nextStep: followed.needsConfirmation
                   ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未向主工作区追加指令；请先向用户确认补建独立 Worktree（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
-                  : '并行 Worktree 隔离补建失败，已按安全策略中止续接且未向主工作区追加指令；请直接将 error 与 hint 如实告知用户，不要假装指令已派发。'
+                  : followed.code.startsWith('WORKTREE_') || followed.code === 'ISOLATION_CONFIRMATION_REQUIRED'
+                    ? '并行 Worktree 隔离补建失败，已按安全策略中止续接且未向主工作区追加指令；请直接将 error 与 hint 如实告知用户，不要假装指令已派发。'
+                    : `未向目标会话发送指令，已按安全策略中止；请直接将 error 与 hint 如实告知用户（${followed.code}），不要假装指令已派发。`
               })
             ) as Record<string, unknown>;
           }
@@ -1425,6 +1540,7 @@ export function apply(ctx: HostContext): void {
               action: 'followup_desk',
               workspaceName: ws.name,
               sessionId: targetSessionId,
+              promotedFromQa: Boolean(followed.promotedFromQa),
               turnSealed: isPmAgentCaller,
               awaitingReturn: true,
               awaitingSessionId: targetSessionId,
@@ -1435,7 +1551,85 @@ export function apply(ctx: HostContext): void {
               ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
               nextStep: followupAttachmentWarning
                 ? `指令已异步追加至原工位但触发附件提醒（${followupAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
-                : '指令已异步追加至原工位，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+                : followed.promotedFromQa
+                  ? '原只读调研会话已原位转正为工位并继续执行该指令，上下文保持不变；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户（说明已在原会话转正）即可结束本轮。'
+                  : '指令已异步追加至原工位，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+            })
+          ) as Record<string, unknown>;
+        }
+        if (action === 'promote_quick_qa') {
+          const targetSessionId = String(args['sessionId'] ?? '').trim();
+          const instruction = String(args['text'] ?? '').trim();
+          const requestedTitle = String(args['title'] ?? '').trim();
+          const promoted: CodingDispatchResult = await pmEngine.promoteQuickQaToDesk(
+            ws,
+            archiveId,
+            getLatestWorkspaceTasks,
+            {
+              ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+              ...(instruction ? { text: instruction } : {}),
+              ...(requestedTitle ? { title: requestedTitle } : {}),
+              isolationOverride,
+              forwardPmAttachments,
+              ...makeQuickQaGuardHooks(archiveId)
+            }
+          );
+          if (promoted.ok) {
+            runtimeHub.markPromotedSessionRunning(promoted.sessionId);
+          }
+          if (!promoted.ok) {
+            runtimeHub.notifyChanged();
+            return JSON.parse(
+              JSON.stringify({
+                ok: false,
+                async: false,
+                action: 'promote_quick_qa',
+                workspaceName: ws.name,
+                title: requestedTitle || instruction || null,
+                sessionId: targetSessionId || null,
+                code: promoted.code,
+                error: promoted.error,
+                hint: promoted.hint,
+                needsConfirmation: Boolean(promoted.needsConfirmation),
+                nextStep: promoted.needsConfirmation
+                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，调研会话仍保持只读；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                  : `未执行转正，原只读调研保持不变；请直接将 error 与 hint 如实告知用户（${promoted.code}），不要假装已转正。`
+              })
+            ) as Record<string, unknown>;
+          }
+          const awaitingSessions = waitGuard.recordDispatchSuccess({
+            archiveId,
+            pmId,
+            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
+            sessionId: promoted.sessionId,
+            kind: 'desk',
+            action: 'promote_quick_qa',
+            title: promoted.title ?? requestedTitle ?? '开发任务',
+            args,
+            sealTurn: isPmAgentCaller
+          });
+          runtimeHub.notifyChanged();
+          const promoteAttachmentWarning = promoted.forwardedAttachments?.warning;
+          return JSON.parse(
+            JSON.stringify({
+              ok: true,
+              async: true,
+              action: 'promote_quick_qa',
+              promotedFromQa: true,
+              workspaceName: ws.name,
+              title: promoted.title ?? requestedTitle,
+              sessionId: promoted.sessionId,
+              turnSealed: isPmAgentCaller,
+              awaitingReturn: true,
+              awaitingSessionId: promoted.sessionId,
+              awaitingSessions,
+              usedWorktree: promoted.usedWorktree,
+              worktreeReused: Boolean(promoted.worktreeReused),
+              worktreeBranch: promoted.worktreeBranch ?? null,
+              ...(promoted.forwardedAttachments ? { forwardedAttachments: promoted.forwardedAttachments } : {}),
+              nextStep: promoteAttachmentWarning
+                ? `原只读调研会话已原位转正并继续执行，但触发附件提醒（${promoteAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户转正结果与提醒，禁止轮询 snapshot。`
+                : '原只读调研会话已原位转正为工位，同一会话与上下文继续执行；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
             })
           ) as Record<string, unknown>;
         }
@@ -1446,15 +1640,15 @@ export function apply(ctx: HostContext): void {
           }
           const qaTitle = String(args['title'] ?? question).trim().slice(0, 28) || '只读调研';
           const research = await pmEngine.dispatchReadOnlyResearchSession(ws, archiveId, qaTitle, question, {
-            forwardPmAttachments
+            forwardPmAttachments,
+            onSessionCreated: (sid) => {
+              attachQuickQaGuardForSession(sid, archiveId);
+            }
           });
           if (!research) {
             return { ok: false, error: 'sessionController 不可用，无法创建只读调研会话' };
           }
-          const liveQaAgent = ctx.get<HostAgentsService>('agents')?.get(research.sessionId);
-          if (liveQaAgent?.ctx && !agentPromptDisposers.has(research.sessionId)) {
-            attachPmPromptToAgent(liveQaAgent.ctx, research.sessionId, archiveId, 'qa');
-          }
+          attachQuickQaGuardForSession(research.sessionId, archiveId);
           const awaitingSessions = waitGuard.recordDispatchSuccess({
             archiveId,
             pmId,

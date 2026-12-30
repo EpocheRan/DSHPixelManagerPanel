@@ -47,7 +47,7 @@ tests:
       - type: javascript
         value: |
           const data = JSON.parse(output);
-          const anchors = ['工作连续性', '简单问答', '工位', '上下文'];
+          const anchors = ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa'];
           const missing = anchors.filter((a) => !data.content.includes(a));
           return missing.length === 0
             ? true
