@@ -15,38 +15,124 @@ export const STUDIO_CSS = `
   min-width: 0;
 }
 
+.pm-studio-sidebar-wrap.narrow {
+  align-items: center;
+  gap: 4px;
+}
+
 .pm-studio-sidebar-wrap > [data-slot-children="sidebar.session.action"] {
   display: flex;
   width: 100%;
 }
 
+.pm-studio-sidebar-wrap.narrow > [data-slot-children="sidebar.session.action"] {
+  justify-content: center;
+}
+
 .pm-studio-nav-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   width: 100%;
   height: 38px;
   padding: 0 12px;
-  border-radius: 12px;
-  border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.1));
-  background: var(--dsw-alias-bg-layer-1, #212121);
+  margin: 0;
+  border-radius: var(--dsw-radius-md, 12px);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--dsw-alias-label-primary, #ececec);
-  font-size: 13px;
+  font-family: inherit;
+  font-size: 14px;
   font-weight: 500;
+  line-height: 22px;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
   box-sizing: border-box;
+  overflow: hidden;
 }
 
-.pm-studio-nav-btn:hover {
-  background: var(--dsw-alias-bg-layer-2, #2b2b2b);
-  border-color: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.18));
+.pm-studio-nav-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-secondary, #9ea3ad);
+  transition: color 0.14s ease;
+}
+
+.pm-studio-nav-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-studio-nav-btn::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary, #4e8ef7);
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.5);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .pm-studio-nav-btn:hover {
+    background: var(--dsw-alias-interactive-bg-hover, rgba(128, 138, 158, 0.1));
+  }
+
+  .pm-studio-nav-btn:hover .pm-studio-nav-btn-icon {
+    color: var(--dsw-alias-label-primary, #ececec);
+  }
+}
+
+.pm-studio-nav-btn:active {
+  background: var(--dsw-alias-interactive-bg-active, rgba(128, 138, 158, 0.16));
+}
+
+.pm-studio-nav-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4e8ef7));
+  outline-offset: -2px;
 }
 
 .pm-studio-nav-btn.active {
-  border-color: var(--dsw-alias-state-business-primary, #4e8ef7);
-  background: var(--dsw-alias-bg-layer-2, #2a2f3d);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 13%, transparent);
+  border-color: transparent;
+  color: var(--dsw-alias-label-primary, #ececec);
+  font-weight: 600;
+}
+
+.pm-studio-nav-btn.active::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+
+.pm-studio-nav-btn.active .pm-studio-nav-btn-icon {
+  color: var(--dsw-alias-state-business-primary, #4e8ef7);
+}
+
+@media (hover: hover) {
+  .pm-studio-nav-btn.active:hover {
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 18%, transparent);
+  }
+
+  .pm-studio-nav-btn.active:hover .pm-studio-nav-btn-icon {
+    color: var(--dsw-alias-state-business-primary, #4e8ef7);
+  }
+}
+
+.pm-studio-nav-btn.active:active {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 23%, transparent);
 }
 
 .pm-studio-nav-btn.narrow {
@@ -55,6 +141,32 @@ export const STUDIO_CSS = `
   width: 36px;
   height: 36px;
   margin: 0 auto;
+}
+
+.pm-studio-nav-btn.narrow::before {
+  display: none;
+}
+
+.pm-studio-nav-btn.narrow.active {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 15%, transparent);
+}
+
+@media (hover: hover) {
+  .pm-studio-nav-btn.narrow.active:hover {
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 20%, transparent);
+  }
+}
+
+.pm-studio-nav-btn.narrow.active:active {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 25%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-studio-nav-btn,
+  .pm-studio-nav-btn-icon,
+  .pm-studio-nav-btn::before {
+    transition: none;
+  }
 }
 
 .pm-studio-root {
