@@ -192,9 +192,11 @@ async function runTests() {
       const res = await orchestrator.mergeApprovedBranch(archiveId, 'TestRepo', repoDir, 'pm/empty-shell');
       assert(res.ok === false, `Empty never-committed branch MUST still be rejected, got ${JSON.stringify(res)}`);
       assert(res.message.includes('没有可合并的提交变更'), `Unexpected rejection message: ${res.message}`);
+      assert(!res.message.includes('请先提交工位改动'), `Must not mislead with commit prompt on clean empty branch: ${res.message}`);
+      assert(res.cardRemoved === true, `Expected stale empty-shell pending card to be removed, got ${JSON.stringify(res)}`);
       const persisted = store.getMetaByArchiveId(archiveId)?.readyWorktrees.find((c) => c.branch === 'pm/empty-shell');
-      assert(persisted?.status === 'pending', 'Empty branch must NOT be falsely marked merged');
-      console.log('[PASS] Case 3: Anti-fake-merge guard preserved for empty never-committed branches.');
+      assert(!persisted, `Empty branch stale pending card must be removed and NEVER marked merged, got ${JSON.stringify(persisted)}`);
+      console.log('[PASS] Case 3: Anti-fake-merge guard preserved & stale empty-shell card cleared without misleading prompt.');
     }
 
     console.log('[DONE] All external-merge sync & moved-session GC regression tests passed.');

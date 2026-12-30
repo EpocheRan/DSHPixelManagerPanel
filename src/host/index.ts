@@ -866,6 +866,10 @@ export function apply(ctx: HostContext): void {
           runtimeHub.notifyChanged();
           return;
         }
+        if (mergeRes.cardRemoved) {
+          runtimeHub.notifyChanged();
+          return;
+        }
         if (mergeRes.dirtyMain) {
           store.appendPmMessage(
             ev.archiveId,
@@ -1071,6 +1075,8 @@ export function apply(ctx: HostContext): void {
     const warmupTimer = setTimeout(() => {
       try {
         runtimeHub.getSnapshot();
+        // Reconcile pending acceptance cards & clean externally merged worktrees on startup/reload.
+        runtimeHub.scheduleReconcileCommittedWorktrees(true);
         if (!legacyMigrationBooted) {
           legacyMigrationBooted = true;
           void runBackgroundGovernanceSweep();
@@ -1677,7 +1683,10 @@ export function apply(ctx: HostContext): void {
             const pmId = String(body['pmId'] ?? '');
             const { ws, archiveId } = findWorkspaceAndLeader(pmId);
             const branch = String(body['branch'] ?? '');
-            if (runtimeHub.isBranchInProgress(ws.workspaceId, branch)) {
+            const existingCard = store
+              .getMetaByArchiveId(archiveId)
+              ?.readyWorktrees.find((w) => w.branch === branch);
+            if (existingCard?.status !== 'merged' && runtimeHub.isBranchDirectlyOccupied(ws.workspaceId, branch)) {
               sendJson(res, 409, {
                 ok: false,
                 message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`,
@@ -1685,7 +1694,9 @@ export function apply(ctx: HostContext): void {
               });
               return;
             }
-            const result = await worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
+            const result = await worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch, {
+              isOwnerSessionRunning: () => runtimeHub.isBranchInProgress(ws.workspaceId, branch)
+            });
             if (result.ok) {
               // Exception 2: a merged branch ends the source session's mission (30m untouched -> archive).
               if (result.card?.sourceSessionId) {
@@ -1735,9 +1746,9 @@ export function apply(ctx: HostContext): void {
               }
             }
 
-            // A failed preflight changed no state: skip the broadcast so an
-            // error toast cannot be overwritten by a redundant SSE frame.
-            const snapshot = result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
+            // Broadcast if the card was updated (e.g. conflict refresh) or removed (stale missing/zero-diff card).
+            const snapshot =
+              result.card || result.cardRemoved ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, 409, { ...result, snapshot });
             return;
           }

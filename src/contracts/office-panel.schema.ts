@@ -362,6 +362,10 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   conflictFiles: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   /** Exact main-workspace paths blocking merge (tracked dirty or intersecting untracked). */
   dirtyBlockers: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  /** Branch tip commit SHA observed when the card was registered or refreshed. */
+  headCommit: Type.Optional(Type.String({ minLength: 1 })),
+  /** Merge-base commit SHA relative to baseBranch when registered or refreshed. */
+  baseCommit: Type.Optional(Type.String({ minLength: 1 })),
   testsPassed: Type.Boolean(),
   /** Session that produced/owned this branch when registered from a turn settle. */
   sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),

@@ -1377,10 +1377,12 @@ async function testMergePreflightRejectsZeroDiff(imports, tmpRoot) {
     'pm/zero'
   );
   assert(zeroMerge.ok === false, 'mergeApprovedBranch accepted a zero-diff branch');
+  assert(zeroMerge.cardRemoved === true, 'stale zero-diff pending card was not removed');
+  assert(!/请先提交工位改动/.test(zeroMerge.message), `misleading commit prompt on zero-diff branch: ${zeroMerge.message}`);
   const afterZero = harness.store.getMetaByArchiveId(archiveId);
   assert(
-    afterZero.readyWorktrees.find((item) => item.branch === 'pm/zero')?.status === 'pending',
-    'zero-diff merge marked readyWorktrees as merged'
+    !afterZero.readyWorktrees.some((item) => item.branch === 'pm/zero'),
+    'zero-diff merge must clear stale card and never mark readyWorktrees as merged'
   );
   assert(
     !harness.store.readTimeline(archiveId, workspaceDef.title)
