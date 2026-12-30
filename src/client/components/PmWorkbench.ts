@@ -192,10 +192,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               {
                 type: 'button',
                 className: 'pm-studio-btn sm',
-                style: { flexShrink: 0 },
+                title: '返回 PM',
+                'aria-label': '返回 PM',
+                style: { flexShrink: 0, gap: '3px' },
                 onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
               },
-              '返回 PM'
+              renderIcon(React, 'chevLeft', 12),
+              '返回'
             ),
             h(
               'div',
@@ -340,10 +343,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               {
                 type: 'button',
                 className: 'pm-studio-btn sm',
-                style: { flexShrink: 0 },
+                title: '返回 PM',
+                'aria-label': '返回 PM',
+                style: { flexShrink: 0, gap: '3px' },
                 onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
               },
-              '返回 PM'
+              renderIcon(React, 'chevLeft', 12),
+              '返回'
             ),
             h(
               'div',
@@ -399,10 +405,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 {
                   type: 'button',
                   className: 'pm-studio-btn sm primary',
+                  title: '跳转至原生会话',
                   onClick: () => props.onOpenNativeSession(taskSessionId)
                 },
                 renderIcon(React, 'external', 12, '#ffffff'),
-                '全屏打开'
+                '跳转至会话'
               )
             )
           )
