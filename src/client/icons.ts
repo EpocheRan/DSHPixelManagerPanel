@@ -17,6 +17,7 @@ export type IconName =
   | 'external'
   | 'chevUp'
   | 'chevDown'
+  | 'chevLeft'
   | 'chevRight'
   | 'plus'
   | 'close'
@@ -150,6 +151,8 @@ export function renderIcon(
       return h('svg', svgProps, h('polyline', { points: '18 15 12 9 6 15' }));
     case 'chevDown':
       return h('svg', svgProps, h('polyline', { points: '6 9 12 15 18 9' }));
+    case 'chevLeft':
+      return h('svg', svgProps, h('polyline', { points: '15 18 9 12 15 6' }));
     case 'chevRight':
       return h('svg', svgProps, h('polyline', { points: '9 18 15 12 9 6' }));
     case 'plus':

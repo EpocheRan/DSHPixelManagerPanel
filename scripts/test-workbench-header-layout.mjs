@@ -190,7 +190,7 @@ function runVirtualDomTests() {
   const React = createMockReact();
   const PmWorkbench = createPmWorkbench(React, {});
 
-  // 1. Running desk task: 返回 PM | 标题 | 全屏打开
+  // 1. Running desk task: < 返回 | 标题 | 跳转至会话
   {
     const { props, calls, leader, taskRunning } = makeBaseProps();
     const tree = PmWorkbench(props);
@@ -199,11 +199,17 @@ function runVirtualDomTests() {
     assert(wbTop.children.length === 3, `Expected 3 children in task .pm-studio-wb-top, got ${wbTop.children.length}`);
 
     const [backBtn, titleDiv, rightGroup] = wbTop.children;
-    assert(backBtn.type === 'button', 'First child must be the 返回 PM button');
-    assert(collectText(backBtn) === '返回 PM', `First child text must be "返回 PM", got "${collectText(backBtn)}"`);
-    assert(backBtn.props.type === 'button', '返回 PM must have type="button"');
-    assert(backBtn.props.className === 'pm-studio-btn sm', `Unexpected 返回 PM className: ${backBtn.props.className}`);
-    assert(backBtn.props.style?.flexShrink === 0, '返回 PM must set flexShrink: 0');
+    assert(backBtn.type === 'button', 'First child must be the back button');
+    assert(collectText(backBtn) === '返回', `First child text must be "返回", got "${collectText(backBtn)}"`);
+    assert(backBtn.props.type === 'button', 'Back button must have type="button"');
+    assert(backBtn.props.className === 'pm-studio-btn sm', `Unexpected back button className: ${backBtn.props.className}`);
+    assert(backBtn.props.title === '返回 PM', `Back button title must stay "返回 PM", got "${backBtn.props.title}"`);
+    assert(backBtn.props['aria-label'] === '返回 PM', `Back button aria-label must be "返回 PM", got "${backBtn.props['aria-label']}"`);
+    assert(backBtn.props.style?.flexShrink === 0, 'Back button must set flexShrink: 0');
+    const backSvg = findFirst(backBtn, (n) => n.type === 'svg');
+    assert(backSvg, 'Back button must render a crisp chevLeft SVG icon');
+    const backPolyline = findFirst(backSvg, (n) => n.type === 'polyline');
+    assert(backPolyline?.props?.points === '15 18 9 12 15 6', `Back icon must be chevLeft, got ${JSON.stringify(backPolyline?.props)}`);
 
     assert(titleDiv.type === 'div', 'Second child must be the title container');
     assert(collectText(titleDiv) === taskRunning.title, 'Middle container must render task.title');
@@ -219,14 +225,14 @@ function runVirtualDomTests() {
 
     const rightButtons = findAll(rightGroup, (n) => n.type === 'button');
     assert(rightButtons.length === 1, `Running task right group should have 1 button, got ${rightButtons.length}`);
-    assert(collectText(rightButtons[0]) === '全屏打开', `Right button must be "全屏打开", got "${collectText(rightButtons[0])}"`);
-    assert(rightButtons[0].props.className === 'pm-studio-btn sm primary', '全屏打开 className must stay unchanged');
-    assert(findFirst(rightButtons[0], (n) => n.type === 'svg'), '全屏打开 must keep its SVG icon');
+    assert(collectText(rightButtons[0]) === '跳转至会话', `Right button must be "跳转至会话", got "${collectText(rightButtons[0])}"`);
+    assert(rightButtons[0].props.className === 'pm-studio-btn sm primary', '跳转至会话 className must stay unchanged');
+    assert(findFirst(rightButtons[0], (n) => n.type === 'svg'), '跳转至会话 must keep its SVG icon');
 
     const allButtonsInDomOrder = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
     assert(
-      JSON.stringify(allButtonsInDomOrder) === JSON.stringify(['返回 PM', '全屏打开']),
-      `DOM button focus order must be ["返回 PM", "全屏打开"], got ${JSON.stringify(allButtonsInDomOrder)}`
+      JSON.stringify(allButtonsInDomOrder) === JSON.stringify(['返回', '跳转至会话']),
+      `DOM button focus order must be ["返回", "跳转至会话"], got ${JSON.stringify(allButtonsInDomOrder)}`
     );
 
     // Click callbacks preserved
@@ -236,15 +242,15 @@ function runVirtualDomTests() {
       calls.selectTarget.length === 1 &&
         calls.selectTarget[0].type === 'leader' &&
         calls.selectTarget[0].pmId === leader.id,
-      'Clicking 返回 PM must select leader target'
+      'Clicking 返回 must select leader target'
     );
     assert(
       calls.openNativeSession.length === 1 && calls.openNativeSession[0] === taskRunning.sessionId,
-      'Clicking 全屏打开 must call onOpenNativeSession with taskSessionId'
+      'Clicking 跳转至会话 must call onOpenNativeSession with taskSessionId'
     );
   }
 
-  // 2. Done & Error desk tasks preserve 已读 / 重试 on the right while keeping 返回 PM on the left
+  // 2. Done & Error desk tasks preserve 已读 / 重试 on the right while keeping < 返回 on the left
   {
     const { props, taskDone } = makeBaseProps({
       activeTarget: { type: 'task', pmId: 'pm-dsh', taskId: 'task-2' }
@@ -252,8 +258,8 @@ function runVirtualDomTests() {
     const wbTop = findFirst(PmWorkbench(props), (n) => n.props?.className === 'pm-studio-wb-top');
     const order = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
     assert(
-      JSON.stringify(order) === JSON.stringify(['返回 PM', '已读', '全屏打开']),
-      `Done task button order must be ["返回 PM", "已读", "全屏打开"], got ${JSON.stringify(order)}`
+      JSON.stringify(order) === JSON.stringify(['返回', '已读', '跳转至会话']),
+      `Done task button order must be ["返回", "已读", "跳转至会话"], got ${JSON.stringify(order)}`
     );
     assert(collectText(wbTop.children[1]) === taskDone.title, 'Done task title must remain in middle slot');
   }
@@ -264,12 +270,12 @@ function runVirtualDomTests() {
     const wbTop = findFirst(PmWorkbench(props), (n) => n.props?.className === 'pm-studio-wb-top');
     const order = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
     assert(
-      JSON.stringify(order) === JSON.stringify(['返回 PM', '重试', '全屏打开']),
-      `Error task button order must be ["返回 PM", "重试", "全屏打开"], got ${JSON.stringify(order)}`
+      JSON.stringify(order) === JSON.stringify(['返回', '重试', '跳转至会话']),
+      `Error task button order must be ["返回", "重试", "跳转至会话"], got ${JSON.stringify(order)}`
     );
   }
 
-  // 3. Quick Q&A view: 返回 PM | [icon] 标题 | 转入工位 结束问答
+  // 3. Quick Q&A view: < 返回 | [icon] 标题 | 转入工位 结束问答
   {
     const { props, calls, leader } = makeBaseProps({
       activeTarget: { type: 'qa', pmId: 'pm-dsh' }
@@ -277,7 +283,9 @@ function runVirtualDomTests() {
     const wbTop = findFirst(PmWorkbench(props), (n) => n.props?.className === 'pm-studio-wb-top');
     assert(wbTop && wbTop.children.length === 3, 'QA header must have 3 flex slots when active session exists');
     const [backBtn, titleDiv, rightGroup] = wbTop.children;
-    assert(backBtn.type === 'button' && collectText(backBtn) === '返回 PM', 'QA first slot must be 返回 PM');
+    assert(backBtn.type === 'button' && collectText(backBtn) === '返回', 'QA first slot must be 返回');
+    assert(backBtn.props.title === '返回 PM' && backBtn.props['aria-label'] === '返回 PM', 'QA back button must keep 返回 PM tooltip & aria-label');
+    assert(findFirst(backBtn, (n) => n.type === 'svg'), 'QA back button must render chevLeft SVG icon');
     assert(titleDiv.props.style?.flex === 1 && titleDiv.props.style?.minWidth === 0, 'QA title slot must be flex:1 minWidth:0');
     assert(findFirst(titleDiv, (n) => n.type === 'svg'), 'QA title must preserve its message SVG icon');
     const rightBtns = findAll(rightGroup, (n) => n.type === 'button').map((b) => collectText(b));
@@ -288,7 +296,7 @@ function runVirtualDomTests() {
     backBtn.props.onClick();
     assert(
       calls.selectTarget.length === 1 && calls.selectTarget[0].type === 'leader' && calls.selectTarget[0].pmId === leader.id,
-      'Clicking QA 返回 PM must return to PM leader'
+      'Clicking QA 返回 must return to PM leader'
     );
   }
 
@@ -449,7 +457,7 @@ async function runBrowserLayoutTests(screenshotDir) {
     <div id="case-dark-narrow" class="theme-dark" style="width:340px">${taskRunningHeadHtml}</div>
   </div>
   <div>
-    <div class="case-label">3. Dark Narrow (340px) - Done Desk Task (With 已读 + 全屏打开)</div>
+    <div class="case-label">3. Dark Narrow (340px) - Done Desk Task (With 已读 + 跳转至会话)</div>
     <div id="case-dark-done-narrow" class="theme-dark" style="width:340px">${taskDoneHeadHtml}</div>
   </div>
   <div>
@@ -546,7 +554,7 @@ async function runBrowserLayoutTests(screenshotDir) {
           const top = root.querySelector('.pm-studio-wb-top');
           const [backBtn, titleEl, rightGroup] = [...top.children];
           const buttons = [...top.querySelectorAll('button')];
-          const fullBtn = buttons.find((b) => b.textContent.trim() === '全屏打开');
+          const fullBtn = buttons.find((b) => b.textContent.trim() === '跳转至会话');
           const topRect = top.getBoundingClientRect();
           const backRect = backBtn.getBoundingClientRect();
           const titleRect = titleEl.getBoundingClientRect();
@@ -559,12 +567,17 @@ async function runBrowserLayoutTests(screenshotDir) {
           return {
             id,
             buttonOrder: buttons.map((b) => b.textContent.trim()),
+            backAriaLabel: backBtn.getAttribute('aria-label'),
+            backTitle: backBtn.getAttribute('title'),
+            backHasSvg: Boolean(backBtn.querySelector('svg')),
+            fullHasSvg: Boolean(fullBtn.querySelector('svg')),
             topOverflow: top.scrollWidth - top.clientWidth,
             backLeftOfTitle: backRect.right <= titleRect.left + 0.5,
             titleLeftOfFull: titleRect.right <= fullRect.left + 0.5,
             sameRow: Math.abs(backRect.top - fullRect.top) <= 2,
-            backNotClipped: backBtn.scrollWidth <= backBtn.clientWidth + 1 && backRect.width >= 50,
-            fullNotClipped: fullBtn.scrollWidth <= fullBtn.clientWidth + 1 && fullRect.width >= 60,
+            noWrap: backRect.height <= 26 && fullRect.height <= 26,
+            backNotClipped: backBtn.scrollWidth <= backBtn.clientWidth + 1 && backRect.width >= 48,
+            fullNotClipped: fullBtn.scrollWidth <= fullBtn.clientWidth + 1 && fullRect.width >= 72,
             backInsideTop: backRect.left >= topRect.left && backRect.right <= topRect.right,
             fullInsideTop: fullRect.left >= topRect.left && fullRect.right <= topRect.right,
             titleTruncated: titleEl.scrollWidth > titleEl.clientWidth,
@@ -572,9 +585,9 @@ async function runBrowserLayoutTests(screenshotDir) {
             backFocusable,
             fullFocusable,
             rects: {
-              back: { l: Math.round(backRect.left), r: Math.round(backRect.right), w: Math.round(backRect.width) },
+              back: { l: Math.round(backRect.left), r: Math.round(backRect.right), w: Math.round(backRect.width), h: Math.round(backRect.height) },
               title: { l: Math.round(titleRect.left), r: Math.round(titleRect.right), w: Math.round(titleRect.width) },
-              full: { l: Math.round(fullRect.left), r: Math.round(fullRect.right), w: Math.round(fullRect.width) }
+              full: { l: Math.round(fullRect.left), r: Math.round(fullRect.right), w: Math.round(fullRect.width), h: Math.round(fullRect.height) }
             }
           };
         }
@@ -590,6 +603,9 @@ async function runBrowserLayoutTests(screenshotDir) {
           return {
             id,
             buttonOrder: buttons.map((b) => b.textContent.trim()),
+            backAriaLabel: backBtn.getAttribute('aria-label'),
+            backTitle: backBtn.getAttribute('title'),
+            backHasSvg: Boolean(backBtn.querySelector('svg')),
             topOverflow: top.scrollWidth - top.clientWidth,
             backLeftOfTitle: backRect.right <= titleRect.left + 0.5,
             titleLeftOfRight: titleRect.right <= rightRect.left + 0.5,
@@ -611,22 +627,25 @@ async function runBrowserLayoutTests(screenshotDir) {
     for (const key of ['darkWide', 'darkNarrow', 'darkDoneNarrow', 'lightWide']) {
       const m = metrics[key];
       assert(m.topOverflow <= 1, `${key}: header overflowed (${m.topOverflow}px)`);
-      assert(m.backLeftOfTitle, `${key}: 返回 PM must be left of title (${JSON.stringify(m.rects)})`);
-      assert(m.titleLeftOfFull, `${key}: title must be left of 全屏打开 (${JSON.stringify(m.rects)})`);
-      assert(m.sameRow, `${key}: buttons must align on a single row`);
-      assert(m.backNotClipped, `${key}: 返回 PM button clipped or squished`);
-      assert(m.fullNotClipped, `${key}: 全屏打开 button clipped or squished`);
+      assert(m.backAriaLabel === '返回 PM' && m.backTitle === '返回 PM', `${key}: back button must retain 返回 PM aria-label/title`);
+      assert(m.backHasSvg && m.fullHasSvg, `${key}: both header buttons must render crisp SVG icons`);
+      assert(m.backLeftOfTitle, `${key}: < 返回 must be left of title (${JSON.stringify(m.rects)})`);
+      assert(m.titleLeftOfFull, `${key}: title must be left of 跳转至会话 (${JSON.stringify(m.rects)})`);
+      assert(m.sameRow && m.noWrap, `${key}: buttons must align on a single row without wrapping`);
+      assert(m.backNotClipped, `${key}: < 返回 button clipped or squished`);
+      assert(m.fullNotClipped, `${key}: 跳转至会话 button clipped or squished`);
       assert(m.backInsideTop && m.fullInsideTop, `${key}: buttons exceeded header bounds`);
       assert(m.backFocusable && m.fullFocusable, `${key}: buttons must be keyboard focusable`);
       if (m.expectTruncated) {
         assert(m.titleTruncated, `${key}: long title must truncate cleanly on narrow width`);
       }
-      assert(m.buttonOrder[0] === '返回 PM' && m.buttonOrder[m.buttonOrder.length - 1] === '全屏打开', `${key}: unexpected button order ${JSON.stringify(m.buttonOrder)}`);
+      assert(m.buttonOrder[0] === '返回' && m.buttonOrder[m.buttonOrder.length - 1] === '跳转至会话', `${key}: unexpected button order ${JSON.stringify(m.buttonOrder)}`);
     }
 
     assert(metrics.darkQa.topOverflow <= 1, 'darkQa: header overflowed');
+    assert(metrics.darkQa.backAriaLabel === '返回 PM' && metrics.darkQa.backTitle === '返回 PM' && metrics.darkQa.backHasSvg, 'darkQa: back button must render chevLeft SVG + 返回 PM metadata');
     assert(metrics.darkQa.backLeftOfTitle && metrics.darkQa.titleLeftOfRight && metrics.darkQa.sameRow, `darkQa geometry failed: ${JSON.stringify(metrics.darkQa)}`);
-    assert(JSON.stringify(metrics.darkQa.buttonOrder) === JSON.stringify(['返回 PM', '转入工位', '结束问答']), `darkQa button order failed: ${JSON.stringify(metrics.darkQa.buttonOrder)}`);
+    assert(JSON.stringify(metrics.darkQa.buttonOrder) === JSON.stringify(['返回', '转入工位', '结束问答']), `darkQa button order failed: ${JSON.stringify(metrics.darkQa.buttonOrder)}`);
 
     if (screenshotDir) {
       fs.mkdirSync(screenshotDir, { recursive: true });
