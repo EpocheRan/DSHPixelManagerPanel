@@ -67,6 +67,7 @@
     "test:merge-truth": "node scripts/build-bundle.mjs && node scripts/test-merge-card-git-truth.mjs",
     "test:git-hook": "node scripts/build-bundle.mjs && node scripts/test-git-hook-node-path-and-rollback.mjs",
     "test:task-drawer-toolbar": "node scripts/build-bundle.mjs && node scripts/test-task-drawer-toolbar-layout.mjs",
+    "test:task-title": "node scripts/build-bundle.mjs && node scripts/test-task-title-fallback.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

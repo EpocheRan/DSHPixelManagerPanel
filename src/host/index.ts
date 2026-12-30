@@ -8,6 +8,11 @@ import {
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
+import {
+  cleanRealSessionTitle,
+  formatFallbackSessionTitle,
+  summarizePromptAsTempTitle
+} from '../contracts/session-title.js';
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
 import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
@@ -1372,6 +1377,9 @@ export function apply(ctx: HostContext): void {
               });
               return;
             }
+            if (promoted.title) {
+              runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
+            }
             runtimeHub.markPromotedSessionRunning(promoted.sessionId);
             sendJson(res, 200, {
               ok: true,
@@ -1641,9 +1649,10 @@ export function apply(ctx: HostContext): void {
             }
             const matched = tasks.find((t) => (t.sessionId ?? t.id) === sessionId);
             const title =
-              (typeof body['title'] === 'string' && body['title'].trim()) ||
-              matched?.title ||
-              `会话 ${sessionId.slice(0, 8)}`;
+              cleanRealSessionTitle(typeof body['title'] === 'string' ? body['title'] : undefined) ??
+              cleanRealSessionTitle(runtimeHub.resolveSessionTitle(sessionId, { archiveId, includeFallback: false })) ??
+              cleanRealSessionTitle(matched?.title) ??
+              formatFallbackSessionTitle(sessionId);
             const followupPrompt =
               typeof body['text'] === 'string' && body['text'].trim() ? body['text'].trim() : undefined;
             const handoff = await contextGovernor.executeWorkerHandoff({
@@ -1654,6 +1663,9 @@ export function apply(ctx: HostContext): void {
               followupPrompt,
               worktreeOrchestrator
             });
+            if (handoff.ok && handoff.newSessionId && handoff.title) {
+              runtimeHub.rememberSessionTitle(handoff.newSessionId, handoff.title);
+            }
             sendJson(res, handoff.ok ? 200 : 422, {
               ok: handoff.ok,
               ...(handoff.newSessionId ? { sessionId: handoff.newSessionId } : {}),
@@ -1974,8 +1986,12 @@ export function apply(ctx: HostContext): void {
         const forwardPmAttachments = args['forwardAttachments'] !== false;
         const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
         if (action === 'dispatch_desk') {
-          const title = String(args['title'] ?? args['text'] ?? '开发任务').slice(0, 60);
-          const promptText = String(args['text'] ?? title);
+          const promptText = String(args['text'] ?? args['title'] ?? '开发任务');
+          const title = (
+            cleanRealSessionTitle(typeof args['title'] === 'string' ? args['title'] : undefined) ??
+            summarizePromptAsTempTitle(promptText, 48) ??
+            '开发任务'
+          ).slice(0, 60);
           const dispatched: CodingDispatchResult = await pmEngine.dispatchCodingSession(
             ws,
             archiveId,
@@ -2004,6 +2020,7 @@ export function apply(ctx: HostContext): void {
               })
             ) as Record<string, unknown>;
           }
+          runtimeHub.rememberSessionTitle(dispatched.sessionId, title);
           const awaitingSessions = waitGuard.recordDispatchSuccess({
             archiveId,
             pmId,
@@ -2053,7 +2070,16 @@ export function apply(ctx: HostContext): void {
             return { ok: false, async: false, error: 'sessionId 和 text 不能为空' };
           }
           const matchedTask = tasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
-          const taskTitle = matchedTask?.title ?? String(args['title'] ?? promptText.slice(0, 28));
+          const explicitTitle = cleanRealSessionTitle(typeof args['title'] === 'string' ? args['title'] : undefined);
+          const existingTitle = cleanRealSessionTitle(
+            runtimeHub.resolveSessionTitle(targetSessionId, { archiveId, includeFallback: false })
+          );
+          const taskTitle =
+            explicitTitle ??
+            existingTitle ??
+            cleanRealSessionTitle(matchedTask?.title) ??
+            summarizePromptAsTempTitle(promptText, 28) ??
+            '开发任务';
           const followed: CodingDispatchResult = await pmEngine.followupCodingSession(
             ws,
             archiveId,
@@ -2061,7 +2087,7 @@ export function apply(ctx: HostContext): void {
             promptText,
             getLatestWorkspaceTasks,
             {
-              title: taskTitle,
+              title: explicitTitle ?? existingTitle ?? cleanRealSessionTitle(matchedTask?.title),
               isolationOverride,
               mutationClass,
               forwardPmAttachments,
@@ -2069,7 +2095,10 @@ export function apply(ctx: HostContext): void {
             }
           );
           if (followed.ok && followed.promotedFromQa) {
+            if (followed.title) runtimeHub.rememberSessionTitle(followed.sessionId, followed.title);
             runtimeHub.markPromotedSessionRunning(followed.sessionId);
+          } else if (followed.ok && followed.handedOffToContinuation && followed.title) {
+            runtimeHub.rememberSessionTitle(followed.sessionId, followed.title);
           }
           if (!followed.ok) {
             runtimeHub.notifyChanged();
@@ -2180,6 +2209,9 @@ export function apply(ctx: HostContext): void {
                   : `未执行转正，原只读调研保持不变；请直接将 error 与 hint 如实告知用户（${promoted.code}），不要假装已转正。`
               })
             ) as Record<string, unknown>;
+          }
+          if (promoted.ok && promoted.title) {
+            runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
           }
           const awaitingSessions = waitGuard.recordDispatchSuccess({
             archiveId,
