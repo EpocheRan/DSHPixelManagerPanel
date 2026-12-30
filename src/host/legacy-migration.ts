@@ -141,8 +141,11 @@ export class LegacySessionMigrator {
         }
         pmDeskIds.push(view.sessionId);
       } else {
-        // User-opened manual sessions: NEVER auto-archived, only listed as suggestions.
-        manualSuggestedIds.push(view.sessionId);
+        // User-opened manual sessions: NEVER auto-archived, only listed as suggestions
+        // unless the user has already durably dismissed suggestions for this session.
+        if (!this.store.isArchiveSuggestionDismissed(meta, view.sessionId)) {
+          manualSuggestedIds.push(view.sessionId);
+        }
       }
     }
 

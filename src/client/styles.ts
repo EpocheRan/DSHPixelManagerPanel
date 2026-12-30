@@ -1456,8 +1456,9 @@ export const STUDIO_CSS = `
   margin: 8px 10px 4px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(167, 139, 250, 0.34);
-  background: rgba(167, 139, 250, 0.08);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #7c6cf6) 34%, var(--dsw-alias-border-l2, rgba(167, 139, 250, 0.34)));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #7c6cf6) 8%, var(--dsw-alias-bg-layer-1, rgba(167, 139, 250, 0.08)));
+  color: var(--dsw-alias-label-primary, #ececec);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1471,6 +1472,26 @@ export const STUDIO_CSS = `
   gap: 8px;
   font-weight: 600;
   color: var(--dsw-alias-label-primary, #ececec);
+}
+
+.pm-studio-digest-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-studio-digest-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #f87171) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #f87171) 12%, var(--dsw-alias-bg-layer-1, transparent));
+  color: var(--dsw-alias-state-error-primary, #f87171);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .pm-studio-digest-list {
@@ -1488,7 +1509,8 @@ export const STUDIO_CSS = `
   justify-content: space-between;
   gap: 8px;
   padding: 3px 0;
-  border-bottom: 1px dashed var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
+  color: var(--dsw-alias-label-primary, #ececec);
+  border-bottom: 1px dashed var(--dsw-alias-border-l1, rgba(128, 128, 148, 0.2));
 }
 
 .pm-studio-digest-item:last-child {
@@ -1501,7 +1523,12 @@ export const STUDIO_CSS = `
   gap: 6px;
   flex-shrink: 0;
   font-size: 10.5px;
-  color: var(--dsw-alias-label-secondary, #9a9aa8);
+  color: var(--dsw-alias-label-secondary, #8f8f9e);
+}
+
+.pm-studio-digest-more {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary, #8f8f9e);
 }
 
 .pm-studio-digest-debt {

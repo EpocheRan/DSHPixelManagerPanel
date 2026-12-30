@@ -652,11 +652,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         readonly branch: string;
         readonly kind: 'merge' | 'keep' | 'resolve_conflict';
       } | null
-    ) => {
+    ): Promise<{ readonly ok: boolean; readonly error?: string }> => {
       // A React state update is async; a ref blocks double-clicks in the same
       // tick before the disabled button paints.
       const lockKey = pending ? `${pending.kind}:${pending.pmId}:${pending.branch}` : 'other';
-      if (actionLocksRef.current.has(lockKey)) return;
+      if (actionLocksRef.current.has(lockKey)) return { ok: false };
       actionLocksRef.current.add(lockKey);
       setBusy(true);
       setStatusMessage(null);
@@ -666,12 +666,15 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         const res = await fn();
         if (res.snapshot) applySnapshot(res.snapshot);
         if (res.message) setStatusMessage(res.message);
+        return { ok: true };
       } catch (err) {
         if (err && typeof err === 'object' && 'snapshot' in err) {
           const snap = (err as { snapshot?: StudioSnapshot }).snapshot;
           if (snap) applySnapshot(snap);
         }
-        setStatusMessage(err instanceof Error ? err.message : String(err));
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setStatusMessage(errMsg);
+        return { ok: false, error: errMsg };
       } finally {
         actionLocksRef.current.delete(lockKey);
         setBusy(false);
@@ -1097,12 +1100,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 onRestoreArchivedSession: (pmId, sessionId) => {
                   void runAction(() => api.restoreArchivedSession(pmId, sessionId));
                 },
-                onArchiveSuggestedSession: (pmId, sessionId) => {
-                  void runAction(() => api.archiveSuggestedSession(pmId, sessionId));
-                },
-                onDismissArchiveDigest: (pmId) => {
-                  void runAction(() => api.dismissArchiveDigest(pmId));
-                },
+                onArchiveSuggestedSession: (pmId, sessionId) =>
+                  runAction(() => api.archiveSuggestedSession(pmId, sessionId)),
+                onDismissArchiveDigest: (pmId) =>
+                  runAction(() => api.dismissArchiveDigest(pmId)),
                 onRollbackLegacyMigration: (pmId, backupId) => {
                   void runAction(() => api.rollbackLegacyMigration(pmId, backupId));
                 },

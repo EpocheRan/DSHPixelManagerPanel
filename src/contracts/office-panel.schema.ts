@@ -516,7 +516,9 @@ export const WorkspaceSessionLifecycleSchema = Type.Object({
       Type.Literal('migration'),
       Type.Null()
     ])
-  )
+  ),
+  /** Timestamp when the user explicitly dismissed archive suggestions for this session. */
+  suggestionDismissedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
 });
 
 export type WorkspaceSessionLifecycle = Static<typeof WorkspaceSessionLifecycleSchema>;
@@ -682,6 +684,8 @@ export const PmMetaSchema = Type.Object({
   ),
   /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),
+  /** Canonical session IDs whose archive suggestions were explicitly dismissed by the user. */
+  dismissedArchiveSuggestionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   /** Timestamp when one-time legacy session migration completed. */
   legacyMigrationCompletedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   /** Backup identifier for one-click rollback of the latest legacy migration. */

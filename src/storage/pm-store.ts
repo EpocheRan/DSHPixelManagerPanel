@@ -1374,6 +1374,31 @@ export class PmStore {
       ...(targetMeta.sessionLifecycles ?? {})
     };
     for (const [sid, srcLc] of Object.entries(sourceMeta.sessionLifecycles ?? {})) {
+      const tgtLc = targetMeta.sessionLifecycles?.[sid];
+      if (tgtLc && srcLc.suggestionDismissedAt && !tgtLc.suggestionDismissedAt) {
+        mergedLifecycles[sid] = {
+          ...tgtLc,
+          suggestionDismissedAt: srcLc.suggestionDismissedAt
+        };
+      }
+    }
+    const mergedDismissedArchiveSuggestionIds = uniqueStrings([
+      ...(targetMeta.dismissedArchiveSuggestionIds ?? []),
+      ...(sourceMeta.dismissedArchiveSuggestionIds ?? []),
+      ...(targetMeta.archiveDigest?.dismissedAt
+        ? [
+            ...targetMeta.archiveDigest.suggestedSessionIds,
+            ...(targetMeta.archiveDigest.suggestedItems ?? []).map((item) => item.sessionId)
+          ]
+        : []),
+      ...(sourceMeta.archiveDigest?.dismissedAt
+        ? [
+            ...sourceMeta.archiveDigest.suggestedSessionIds,
+            ...(sourceMeta.archiveDigest.suggestedItems ?? []).map((item) => item.sessionId)
+          ]
+        : [])
+    ]);
+    for (const [sid, srcLc] of Object.entries(sourceMeta.sessionLifecycles ?? {})) {
       const dstLc = targetMeta.sessionLifecycles?.[sid];
       if (!dstLc) {
         mergedLifecycles[sid] = srcLc;
@@ -1461,6 +1486,9 @@ export class PmStore {
         : {}),
       ...(targetMeta.archiveDigest ?? sourceMeta.archiveDigest
         ? { archiveDigest: targetMeta.archiveDigest ?? sourceMeta.archiveDigest }
+        : {}),
+      ...(mergedDismissedArchiveSuggestionIds.length > 0
+        ? { dismissedArchiveSuggestionIds: mergedDismissedArchiveSuggestionIds }
         : {}),
       ...(targetMeta.legacyMigrationCompletedAt ?? sourceMeta.legacyMigrationCompletedAt
         ? {
@@ -2482,30 +2510,119 @@ export class PmStore {
     return options?.deferFlush ? this.saveMetaDeferred(nextMeta) : this.saveMeta(nextMeta);
   }
 
+  public isArchiveSuggestionDismissed(
+    meta: PmMeta | null | undefined,
+    sessionId: string
+  ): boolean {
+    if (!meta || !sessionId) return false;
+    if (meta.dismissedArchiveSuggestionIds?.includes(sessionId)) return true;
+    if (meta.sessionLifecycles?.[sessionId]?.suggestionDismissedAt) return true;
+    if (meta.archiveDigest?.dismissedAt) {
+      if (meta.archiveDigest.suggestedSessionIds.includes(sessionId)) return true;
+      if (meta.archiveDigest.suggestedItems?.some((item) => item.sessionId === sessionId)) return true;
+    }
+    return false;
+  }
+
   public setArchiveDigest(archiveId: string, digest: ArchiveDigest | null): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
     const validated = digest
       ? assertValidContract(ArchiveDigestSchema, digest, `ArchiveDigest(${archiveId})`)
       : null;
+    // Backward-compatible preservation: if an existing dismissed digest is being replaced,
+    // carry its dismissed suggested session IDs into durable `dismissedArchiveSuggestionIds`.
+    const priorDismissedIds = meta.archiveDigest?.dismissedAt
+      ? uniqueStrings([
+          ...meta.archiveDigest.suggestedSessionIds,
+          ...(meta.archiveDigest.suggestedItems ?? []).map((item) => item.sessionId)
+        ])
+      : [];
+    const nextDismissedIds =
+      priorDismissedIds.length > 0
+        ? uniqueStrings([...(meta.dismissedArchiveSuggestionIds ?? []), ...priorDismissedIds])
+        : meta.dismissedArchiveSuggestionIds;
     return this.saveMeta({
       ...meta,
       archiveDigest: validated,
+      ...(nextDismissedIds && nextDismissedIds.length > 0
+        ? { dismissedArchiveSuggestionIds: nextDismissedIds }
+        : {}),
       updatedAt: new Date().toISOString()
     });
   }
 
-  public dismissArchiveDigest(archiveId: string): PmMeta {
+  public dismissArchiveDigest(archiveId: string, nowIso = new Date().toISOString()): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
     if (!meta.archiveDigest) return meta;
+    const digestSuggestedIds = uniqueStrings([
+      ...meta.archiveDigest.suggestedSessionIds,
+      ...(meta.archiveDigest.suggestedItems ?? []).map((item) => item.sessionId)
+    ]);
+    const nextDismissedIds = uniqueStrings([
+      ...(meta.dismissedArchiveSuggestionIds ?? []),
+      ...digestSuggestedIds
+    ]);
+    let nextLifecycles = meta.sessionLifecycles;
+    if (nextLifecycles && digestSuggestedIds.length > 0) {
+      let mutated = false;
+      const cloned: Record<string, WorkspaceSessionLifecycle> = { ...nextLifecycles };
+      for (const sid of digestSuggestedIds) {
+        const existing = cloned[sid];
+        if (existing && !existing.suggestionDismissedAt) {
+          cloned[sid] = {
+            ...existing,
+            suggestionDismissedAt: nowIso
+          };
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        nextLifecycles = cloned;
+      }
+    }
+    return this.saveMeta({
+      ...meta,
+      ...(nextLifecycles ? { sessionLifecycles: nextLifecycles } : {}),
+      ...(nextDismissedIds.length > 0 ? { dismissedArchiveSuggestionIds: nextDismissedIds } : {}),
+      archiveDigest: {
+        ...meta.archiveDigest,
+        dismissedAt: nowIso
+      },
+      updatedAt: nowIso
+    });
+  }
+
+  public pruneSuggestedSessionFromDigest(
+    archiveId: string,
+    sessionId: string,
+    nowIso = new Date().toISOString()
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    if (!meta.archiveDigest) return meta;
+    const hadId =
+      meta.archiveDigest.suggestedSessionIds.includes(sessionId) ||
+      Boolean(meta.archiveDigest.suggestedItems?.some((item) => item.sessionId === sessionId));
+    if (!hadId) return meta;
+    const nextSuggestedIds = meta.archiveDigest.suggestedSessionIds.filter((id) => id !== sessionId);
+    const nextSuggestedItems = (meta.archiveDigest.suggestedItems ?? []).filter(
+      (item) => item.sessionId !== sessionId
+    );
+    const hasRemainingVisible =
+      (meta.archiveDigest.archivedItems ?? []).length > 0 ||
+      nextSuggestedItems.length > 0 ||
+      (meta.archiveDigest.debtItems ?? []).length > 0;
     return this.saveMeta({
       ...meta,
       archiveDigest: {
         ...meta.archiveDigest,
-        dismissedAt: new Date().toISOString()
+        suggestedSessionIds: nextSuggestedIds,
+        suggestedItems: nextSuggestedItems,
+        dismissedAt: hasRemainingVisible ? (meta.archiveDigest.dismissedAt ?? null) : (meta.archiveDigest.dismissedAt ?? nowIso)
       },
-      updatedAt: new Date().toISOString()
+      updatedAt: nowIso
     });
   }
 
