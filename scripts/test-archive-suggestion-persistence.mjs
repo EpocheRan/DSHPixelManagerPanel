@@ -1595,6 +1595,7 @@ async function runStaleArchivedDigestReconciliationSuite() {
     const allSessionIds = () =>
       [...workspacesById.values()].flatMap((w) => w.sessionIds);
 
+    let pushWorkspaceFollowFrame = null;
     const ctx = {
       get(name) {
         if (name === 'workspaceRegistry') {
@@ -1613,12 +1614,56 @@ async function runStaleArchivedDigestReconciliationSuite() {
             }
           };
         }
+        if (name === 'workspaceController') {
+          return {
+            follow(signal) {
+              const queue = [
+                {
+                  type: 'baseline',
+                  value: {
+                    archivedSessionIds: [...dshArchivedSet],
+                    pinnedSessionIds: []
+                  }
+                }
+              ];
+              let waiter = null;
+              pushWorkspaceFollowFrame = (frame) => {
+                if (waiter) {
+                  const w = waiter;
+                  waiter = null;
+                  w(frame);
+                } else {
+                  queue.push(frame);
+                }
+              };
+              return {
+                [Symbol.asyncIterator]() {
+                  return {
+                    next() {
+                      if (signal?.aborted) return Promise.resolve({ done: true, value: undefined });
+                      if (queue.length > 0) return Promise.resolve({ done: false, value: queue.shift() });
+                      return new Promise((resolve) => {
+                        const onAbort = () => resolve({ done: true, value: undefined });
+                        signal?.addEventListener('abort', onAbort, { once: true });
+                        waiter = (frame) => {
+                          signal?.removeEventListener('abort', onAbort);
+                          resolve({ done: false, value: frame });
+                        };
+                      });
+                    }
+                  };
+                }
+              };
+            }
+          };
+        }
         if (name === 'sessionController') {
           return {
+            // Mirrors real DSH v0.4.0-rc.2 SessionSummary: NO `archived` field on list items!
+            // Authoritative archivedSessionIds come from workspaceController.follow(signal).
             list: async () => ({
               items: allSessionIds().map((sid) => ({
                 sessionId: sid,
-                archived: dshArchivedSet.has(sid),
                 running: false,
                 blank: false
               }))
@@ -1739,9 +1784,10 @@ async function runStaleArchivedDigestReconciliationSuite() {
     );
     assert(notifyCount === 3, `ExternalSync partial self-heal must notify listener, got ${notifyCount}`);
 
-    // Now archive the last remaining live debt externally via DSH summary update (no archivedAt in lifecycle!)
+    // Now archive the last remaining live debt externally via DSH workspaceController.follow('archived') (no archivedAt in lifecycle!)
     dshArchivedSet.add(extDebtLiveSid);
-    emitEvent('api-session/added', { sessionId: extDebtLiveSid, archived: true });
+    pushWorkspaceFollowFrame?.({ type: 'archived', archivedSessionIds: [...dshArchivedSet] });
+    await new Promise((r) => setTimeout(r, 20));
     const snapExtCollapsed = hub.getSnapshot();
     const extLeaderCollapsed = snapExtCollapsed.leaders.find((l) => l.workspaceId === wsExternal.workspaceId);
     assert(

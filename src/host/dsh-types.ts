@@ -189,6 +189,23 @@ export interface HostSessionStatusService {
   follow?(signal: AbortSignal): AsyncIterable<HostSessionReadFrame>;
 }
 
+interface HostWorkspaceBaseline {
+  readonly archivedSessionIds?: readonly string[];
+  readonly pinnedSessionIds?: readonly string[];
+}
+
+type HostWorkspaceFollowFrame =
+  | { readonly type: 'baseline'; readonly value?: HostWorkspaceBaseline }
+  | { readonly type: 'replace'; readonly value?: HostWorkspaceBaseline }
+  | { readonly type: 'archived'; readonly archivedSessionIds?: readonly string[] }
+  | { readonly type: 'pinned'; readonly pinnedSessionIds?: readonly string[] }
+  | { readonly type: string };
+
+export interface HostWorkspaceControllerService {
+  /** Follow durable workspace state including authoritative archivedSessionIds & pinnedSessionIds. */
+  follow?(signal: AbortSignal): AsyncIterable<HostWorkspaceFollowFrame>;
+}
+
 interface HostAgentFollowupMessage {
   readonly id: string;
   readonly role: 'user';

@@ -57,6 +57,7 @@ import type {
   HostSubagentRunEndInfo,
   HostSubagentRunInfo,
   HostWorkingDirectoryService,
+  HostWorkspaceControllerService,
   HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
@@ -472,6 +473,7 @@ export class RuntimeHub {
   private readonly dshReadStates = new Map<string, HostSessionReadState>();
   private dshReadBaselineReceived = false;
   private dshReadBaselineReady: Promise<void> = Promise.resolve();
+  private dshWorkspaceBaselineReady: Promise<void> = Promise.resolve();
   private liveHydrationReady: Promise<void> = Promise.resolve();
   private resolveLiveHydration: (() => void) | null = null;
   /** Dedup map so best-effort DSH read-sync repair never loops on rejection. */
@@ -1637,12 +1639,16 @@ export class RuntimeHub {
       void this.refreshAvailableModels();
     });
 
-    // Subscribe to DSH Host `sessionStatus.follow(signal)` BEFORE initial hydration so
-    // already-read sessions (read natively or in workbench) are reconciled immediately
-    // and never resurrected as unread green checkmarks on restart or hot reload.
+    // Subscribe to DSH Host `sessionStatus.follow(signal)` & `workspaceController.follow(signal)`
+    // BEFORE initial hydration so already-read desks and DSH authoritative `archivedSessionIds` /
+    // `pinnedSessionIds` are reconciled immediately on restart or hot reload.
     const dshReadAbort = new AbortController();
     disposers.push(() => dshReadAbort.abort());
     this.startDshSessionStatusFollow(dshReadAbort.signal);
+
+    const dshWorkspaceAbort = new AbortController();
+    disposers.push(() => dshWorkspaceAbort.abort());
+    this.startDshWorkspaceFollow(dshWorkspaceAbort.signal);
 
     // Initial hydration from live sessions & live DSH model catalog
     this.liveHydrationReady = new Promise<void>((resolve) => {
@@ -2058,6 +2064,85 @@ export class RuntimeHub {
     })();
   }
 
+  private replaceStringSet(target: Set<string>, nextIds: readonly string[] | undefined): boolean {
+    if (!Array.isArray(nextIds)) return false;
+    let changed = nextIds.length !== target.size;
+    if (!changed) {
+      for (const id of nextIds) {
+        if (!target.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return false;
+    target.clear();
+    for (const id of nextIds) {
+      if (typeof id === 'string' && id) target.add(id);
+    }
+    return true;
+  }
+
+  private startDshWorkspaceFollow(signal: AbortSignal): void {
+    const workspaceController = this.ctx.get<HostWorkspaceControllerService>('workspaceController');
+    if (!workspaceController || typeof workspaceController.follow !== 'function') {
+      this.dshWorkspaceBaselineReady = Promise.resolve();
+      return;
+    }
+    let resolveBaseline!: () => void;
+    let resolved = false;
+    const finishBaseline = (): void => {
+      if (resolved) return;
+      resolved = true;
+      resolveBaseline();
+    };
+    this.dshWorkspaceBaselineReady = new Promise<void>((resolve) => {
+      resolveBaseline = resolve;
+    });
+    const baselineTimeout = setTimeout(finishBaseline, 1_500);
+    baselineTimeout.unref?.();
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(baselineTimeout);
+        finishBaseline();
+      },
+      { once: true }
+    );
+
+    void (async () => {
+      try {
+        for await (const frame of workspaceController.follow!(signal)) {
+          if (this.disposed || signal.aborted) break;
+          if (!frame || typeof frame !== 'object') continue;
+          if (frame.type === 'baseline' || frame.type === 'replace') {
+            const val = 'value' in frame ? frame.value : undefined;
+            const arcChanged = this.replaceStringSet(this.archivedSessions, val?.archivedSessionIds);
+            const pinChanged = this.replaceStringSet(this.pinnedSessions, val?.pinnedSessionIds);
+            clearTimeout(baselineTimeout);
+            finishBaseline();
+            if (arcChanged || pinChanged || frame.type === 'baseline') {
+              this.scheduleBroadcast();
+            }
+          } else if (frame.type === 'archived' && 'archivedSessionIds' in frame) {
+            if (this.replaceStringSet(this.archivedSessions, frame.archivedSessionIds)) {
+              this.scheduleBroadcast();
+            }
+          } else if (frame.type === 'pinned' && 'pinnedSessionIds' in frame) {
+            if (this.replaceStringSet(this.pinnedSessions, frame.pinnedSessionIds)) {
+              this.scheduleBroadcast();
+            }
+          }
+        }
+      } catch {
+        // Stream ended or aborted during plugin reload / shutdown.
+      } finally {
+        clearTimeout(baselineTimeout);
+        finishBaseline();
+      }
+    })();
+  }
+
   private markLiveHydrationComplete(): void {
     const resolve = this.resolveLiveHydration;
     this.resolveLiveHydration = null;
@@ -2081,10 +2166,10 @@ export class RuntimeHub {
   }
 
   private async hydrateLiveSessions(): Promise<void> {
-    // Wait briefly for DSH's authoritative reading baseline so already-read desks
-    // are reconciled before dispatchedSessions recovery runs.
+    // Wait briefly for DSH's authoritative reading & workspace baselines so already-read desks
+    // and DSH's authoritative `archivedSessionIds` / `pinnedSessionIds` are reconciled first.
     try {
-      await this.dshReadBaselineReady;
+      await Promise.all([this.dshReadBaselineReady, this.dshWorkspaceBaselineReady]);
       if (this.disposed) return;
 
       // Rebuild worktree ownership & titles from live (in-memory) session logs before any
