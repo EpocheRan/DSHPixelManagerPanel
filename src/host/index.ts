@@ -23,6 +23,7 @@ import type {
   HostToolsService,
   HostWebServerService
 } from './dsh-types.js';
+import { LegacySessionMigrator } from './legacy-migration.js';
 import { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import {
   type CodingDispatchResult,
@@ -30,8 +31,10 @@ import {
   type QuickQaGuardHooks,
   PmEngine
 } from './pm-engine.js';
+import { PmSessionGovernor } from './pm-session-governor.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
+import { WorkspaceArchiveGovernor } from './workspace-archive-governor.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
 
 export const name = 'dsh-pixel-manager-panel';
@@ -64,8 +67,19 @@ export function apply(ctx: HostContext): void {
   const waitGuard = new PmDispatchWaitGuard(store);
   const worktreeOrchestrator = new WorktreeOrchestrator(ctx, store);
   const contextGovernor = new ContextGovernor(ctx, store);
-  const runtimeHub = new RuntimeHub(ctx, store, worktreeOrchestrator, contextGovernor, waitGuard);
-  const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator);
+  const pmSessionGovernor = new PmSessionGovernor(ctx, store);
+  const archiveGovernor = new WorkspaceArchiveGovernor(ctx, store, contextGovernor);
+  const legacyMigrator = new LegacySessionMigrator(ctx, store, archiveGovernor);
+  const runtimeHub = new RuntimeHub(
+    ctx,
+    store,
+    worktreeOrchestrator,
+    contextGovernor,
+    waitGuard,
+    archiveGovernor,
+    pmSessionGovernor
+  );
+  const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor);
 
   const sseClients = new Set<ServerResponse>();
   const pmAgentHandles = new Map<string, { dispose(): Promise<void> }>();
@@ -259,13 +273,15 @@ export function apply(ctx: HostContext): void {
                       )
                       .join('\n')}`
                   : '';
+              const handoffBrief = store.getMetaByArchiveId(archiveId)?.pmGovernance?.handoffBrief?.trim() ?? '';
               const ctxBlock = isPm
                 ? [
                     `当前工作区：${wsName}`,
                     `pmId：${pmId}`,
                     toolPolicyLine,
                     `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`,
-                    ...(awaitingBlock ? [awaitingBlock] : [])
+                    ...(awaitingBlock ? [awaitingBlock] : []),
+                    ...(handoffBrief ? [handoffBrief] : [])
                   ].join('\n')
                 : `当前工作区：${wsName}（只读调研模式：可查阅源码与文档并给出清晰结论，严禁修改或写入任何文件）`;
               return isPm
@@ -613,6 +629,8 @@ export function apply(ctx: HostContext): void {
       const p = payload as { agent?: { id?: string; ctx?: HostContext } } | undefined;
       const agent = p?.agent;
       if (!agent?.id || !agent.ctx) return;
+      // Shield 1 (防重启复活): never attach or resurrect an archived PM session.
+      if (store.isArchivedPmSession(agent.id)) return;
       const pmMeta = store.findMetaByPmSessionId(agent.id);
       if (pmMeta) {
         attachPmPromptToAgent(agent.ctx, agent.id, pmMeta.archiveId, 'pm');
@@ -635,6 +653,77 @@ export function apply(ctx: HostContext): void {
 
     const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
 
+    const createHiddenPmSessionForRotation = async (params: {
+      readonly ws: { readonly workspaceId: string; readonly name: string; readonly path: string };
+      readonly archiveId: string;
+    }): Promise<{
+      readonly sessionId: string;
+      readonly modelLabel?: string | null;
+      readonly dispose: () => Promise<void>;
+    }> => {
+      const agents = ctx.get<HostAgentsService>('agents');
+      if (!agents) {
+        throw new Error('agents 服务不可用，无法创建新 PM 分段');
+      }
+      const handle = await agents.create({
+        meta: {
+          cwd: params.ws.path,
+          origin: 'side'
+        },
+        setup: (agentCtx, agent) => {
+          attachPmPromptToAgent(agentCtx, agent.id, params.archiveId, 'pm');
+        }
+      });
+      pmAgentHandles.set(handle.agent.id, handle);
+      const curModel = handle.agent.model?.current?.();
+      const modelLabel =
+        curModel?.provider && curModel?.model ? `${curModel.provider} / ${curModel.model}` : undefined;
+      return {
+        sessionId: handle.agent.id,
+        ...(modelLabel ? { modelLabel } : {}),
+        dispose: async () => {
+          pmAgentHandles.delete(handle.agent.id);
+          agentPromptBindings.get(handle.agent.id)?.dispose();
+          agentPromptBindings.delete(handle.agent.id);
+          await handle.dispose().catch(() => undefined);
+        }
+      };
+    };
+
+    const disposeOldPmHandle = async (sessionId: string): Promise<void> => {
+      agentPromptBindings.get(sessionId)?.dispose();
+      agentPromptBindings.delete(sessionId);
+      const handle = pmAgentHandles.get(sessionId);
+      if (handle) {
+        pmAgentHandles.delete(sessionId);
+        await handle.dispose().catch(() => undefined);
+      }
+    };
+
+    const runPmRotationCheckForArchive = async (archiveId: string): Promise<void> => {
+      const meta = store.getMetaByArchiveId(archiveId);
+      if (!meta?.workspaceId || !meta.lastPath || !meta.pmSessionId) return;
+      const ws = {
+        workspaceId: meta.workspaceId,
+        name: meta.workspaceName,
+        path: meta.lastPath
+      };
+      await pmSessionGovernor.evaluateAndRotateIfNeeded({
+        ws,
+        archiveId,
+        hooks: {
+          isPmBusy: (sid) => runtimeHub.isSessionLiveRunning(sid) || pmSessionGovernor.isAgentLiveRunning(sid),
+          createHiddenPmSession: createHiddenPmSessionForRotation,
+          disposeOldPmHandle,
+          onRotated: () => {
+            runtimeHub.notifyChanged();
+          }
+        }
+      });
+    };
+
+    runtimeHub.setPmRotationCheckHandler((archiveId) => runPmRotationCheckForArchive(archiveId));
+
     runtimeHub.setWorkerSettledHandler(async (report) => {
       const controller = ctx.get<HostSessionControllerService>('sessionController');
       const agents = ctx.get<HostAgentsService>('agents');
@@ -642,7 +731,10 @@ export function apply(ctx: HostContext): void {
       if (!controller && !agents) return;
       const pmId = `pm-${report.workspaceId}`;
       try {
-        const ensured = await ensureHiddenNativeSession(pmId, 'pm', false);
+        // Wait for any in-flight PM segment rotation so worker auto-feedback always delivers to the newest PM segment.
+        const ensured = await pmSessionGovernor.withArchiveRotationLock(report.archiveId, () =>
+          ensureHiddenNativeSession(pmId, 'pm', false)
+        );
         const shortId = report.sessionId.replace(/^session-/, '').slice(0, 8);
         const cleanTitle = report.title.replace(/\s+/g, ' ').trim().slice(0, 40) || (report.kind === 'qa' ? '只读调研' : '工位任务');
         const clipped = report.outputText.length > 2600 ? `${report.outputText.slice(0, 2600)}\n...(已截断)` : report.outputText;
@@ -740,13 +832,90 @@ export function apply(ctx: HostContext): void {
       }
     });
 
+    let legacyMigrationBooted = false;
+    const runBackgroundGovernanceSweep = async (): Promise<void> => {
+      const provider = runtimeHub.createWorkspaceStateProvider();
+      const workspaces = runtimeHub.listWorkspaces();
+      for (const ws of workspaces) {
+        const meta = store.findMetaByWorkspaceId(ws.workspaceId);
+        if (!meta) continue;
+        if (!meta.legacyMigrationCompletedAt) {
+          await legacyMigrator
+            .runMigration({
+              archiveId: meta.archiveId,
+              workspaceName: ws.name,
+              provider,
+              disposeOldPmHandle: async (sid) => {
+                agentPromptBindings.get(sid)?.dispose();
+                agentPromptBindings.delete(sid);
+                const h = pmAgentHandles.get(sid);
+                if (h) {
+                  pmAgentHandles.delete(sid);
+                  await h.dispose().catch(() => undefined);
+                }
+              }
+            })
+            .catch(() => undefined);
+        }
+        await archiveGovernor.sweepArchive(meta.archiveId, provider).catch(() => undefined);
+        if (meta.pmSessionId) {
+          await pmSessionGovernor
+            .evaluateAndRotateIfNeeded({
+              ws,
+              archiveId: meta.archiveId,
+              hooks: {
+                isPmBusy: (sid) =>
+                  runtimeHub.isSessionLiveRunning(sid) || pmSessionGovernor.isAgentLiveRunning(sid),
+                createHiddenPmSession: async ({ ws: targetWs, archiveId: targetArchiveId }) => {
+                  const agents = ctx.get<HostAgentsService>('agents');
+                  if (!agents) throw new Error('agents 服务不可用');
+                  const handle = await agents.create({
+                    meta: { cwd: targetWs.path, origin: 'side' },
+                    setup: (agentCtx, agent) => {
+                      attachPmPromptToAgent(agentCtx, agent.id, targetArchiveId, 'pm');
+                    }
+                  });
+                  pmAgentHandles.set(handle.agent.id, handle);
+                  return {
+                    sessionId: handle.agent.id,
+                    dispose: async () => {
+                      pmAgentHandles.delete(handle.agent.id);
+                      agentPromptBindings.get(handle.agent.id)?.dispose();
+                      agentPromptBindings.delete(handle.agent.id);
+                      await handle.dispose().catch(() => undefined);
+                    }
+                  };
+                },
+                disposeOldPmHandle: async (sid) => {
+                  agentPromptBindings.get(sid)?.dispose();
+                  agentPromptBindings.delete(sid);
+                  const h = pmAgentHandles.get(sid);
+                  if (h) {
+                    pmAgentHandles.delete(sid);
+                    await h.dispose().catch(() => undefined);
+                  }
+                },
+                onRotated: () => {
+                  runtimeHub.notifyChanged();
+                }
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+    };
+
     const warmupTimer = setTimeout(() => {
       try {
         runtimeHub.getSnapshot();
+        if (!legacyMigrationBooted) {
+          legacyMigrationBooted = true;
+          void runBackgroundGovernanceSweep();
+        }
       } catch {
         // non-fatal warmup
       }
-    }, 20);
+    }, 800);
     warmupTimer.unref?.();
 
     const keepAliveTimer = setInterval(() => {
@@ -756,6 +925,7 @@ export function apply(ctx: HostContext): void {
         if (expiredAwaiting.length > 0) {
           runtimeHub.notifyChanged();
         }
+        void runBackgroundGovernanceSweep();
       } catch {
         // non-fatal idle cleanup
       }
@@ -772,6 +942,7 @@ export function apply(ctx: HostContext): void {
     return () => {
       clearTimeout(warmupTimer);
       clearInterval(keepAliveTimer);
+      pmSessionGovernor.dispose();
       for (const client of sseClients) {
         try {
           client.end();
@@ -1207,6 +1378,113 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'POST' && subPath === '/archive/restore') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const sessionId = String(body['sessionId'] ?? '').trim();
+            if (!sessionId) {
+              sendJson(res, 400, { error: 'sessionId 不能为空' });
+              return;
+            }
+            const restored = await archiveGovernor.restoreArchivedSession(archiveId, sessionId);
+            sendJson(res, 200, {
+              ok: true,
+              handoffSuggested: restored.handoffSuggested,
+              ...(restored.handoffSuggested
+                ? { message: '会话已恢复；该会话之前已压过且水位较高，建议点「开（续）」衔接。' }
+                : { message: '会话已从归档区无损恢复到侧栏。' }),
+              snapshot: runtimeHub.notifyChanged()
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/archive/apply-suggested') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const sessionId = String(body['sessionId'] ?? '').trim();
+            if (!sessionId) {
+              sendJson(res, 400, { error: 'sessionId 不能为空' });
+              return;
+            }
+            const ok = await archiveGovernor.archiveSuggestedSession(archiveId, sessionId);
+            sendJson(res, ok ? 200 : 409, {
+              ok,
+              message: ok ? '已将所选会话软归档，随时可在归档区恢复。' : '无法归档该会话，请检查是否仍有未完成操作。',
+              snapshot: runtimeHub.notifyChanged()
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/archive/dismiss-digest') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            store.dismissArchiveDigest(archiveId);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/archive/rollback-migration') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const backupId = typeof body['backupId'] === 'string' ? body['backupId'].trim() : undefined;
+            const rolled = await legacyMigrator.rollbackMigration(archiveId, backupId);
+            sendJson(res, 200, {
+              ok: true,
+              backupId: rolled.backupId,
+              unarchivedCount: rolled.unarchivedSessionIds.length,
+              message: `已一键回滚迁移（恢复 ${rolled.unarchivedSessionIds.length} 个会话与原档案状态）。`,
+              snapshot: runtimeHub.notifyChanged()
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/task/handoff') {
+            const body = await readJsonBody(req);
+            const { ws, archiveId, tasks } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const sessionId = String(body['sessionId'] ?? '').trim();
+            if (!sessionId) {
+              sendJson(res, 400, { error: 'sessionId 不能为空' });
+              return;
+            }
+            const matched = tasks.find((t) => (t.sessionId ?? t.id) === sessionId);
+            const title =
+              (typeof body['title'] === 'string' && body['title'].trim()) ||
+              matched?.title ||
+              `会话 ${sessionId.slice(0, 8)}`;
+            const followupPrompt =
+              typeof body['text'] === 'string' && body['text'].trim() ? body['text'].trim() : undefined;
+            const handoff = await contextGovernor.executeWorkerHandoff({
+              ws,
+              archiveId,
+              sourceSessionId: sessionId,
+              title,
+              followupPrompt,
+              worktreeOrchestrator
+            });
+            sendJson(res, handoff.ok ? 200 : 422, {
+              ok: handoff.ok,
+              ...(handoff.newSessionId ? { sessionId: handoff.newSessionId } : {}),
+              ...(handoff.title ? { title: handoff.title } : {}),
+              ...(handoff.worktreeBranch ? { worktreeBranch: handoff.worktreeBranch } : {}),
+              ...(handoff.error ? { error: handoff.error } : { message: `已创建「${handoff.title}」接棒续跑。` }),
+              snapshot: runtimeHub.notifyChanged()
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/task/touch') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const sessionId = String(body['sessionId'] ?? '').trim();
+            if (!sessionId) {
+              sendJson(res, 400, { error: 'sessionId 不能为空' });
+              return;
+            }
+            archiveGovernor.recordSessionAcknowledged(archiveId, sessionId);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
           if (method === 'POST' && subPath === '/worktree/merge') {
             const body = await readJsonBody(req);
             const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
@@ -1224,14 +1502,18 @@ export function apply(ctx: HostContext): void {
             // error toast cannot be overwritten by a redundant SSE frame.
             // A conflict can refresh the card's `conflicts` count even though
             // the merge is rejected; broadcast only when state actually changed.
-            const snapshot = result.ok || result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             if (result.ok) {
+              // Exception 2: a merged branch ends the source session's mission (30m untouched -> archive).
+              if (result.card?.sourceSessionId) {
+                archiveGovernor.markMissionEnded(archiveId, result.card.sourceSessionId, 'merged');
+              }
               // A merge advances the base branch; re-check every other pending
               // card so a previously zero-conflict snapshot cannot stay stale,
               // and kick WorktreeGC to drain any deferred cleanup entries.
               runtimeHub.scheduleReconcileCommittedWorktrees(true);
               runtimeHub.scheduleWorktreeGc(true);
             }
+            const snapshot = result.ok || result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
             return;
           }

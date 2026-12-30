@@ -1,0 +1,665 @@
+import type {
+  ArchiveDigest,
+  ArchiveDigestItem,
+  PmMeta,
+  WorkRoundState,
+  WorkspaceSessionLifecycle
+} from '../contracts/office-panel.schema.js';
+import type { PmStore } from '../storage/pm-store.js';
+import {
+  type ContextGovernor,
+  SESSION_GOVERNANCE_DEFAULTS
+} from './context-governor.js';
+import type {
+  HostContext,
+  HostSessionActivity,
+  HostSessionActivityRequest,
+  WorkspaceRegistryService
+} from './dsh-types.js';
+
+export type SessionDebtReason =
+  | 'running'
+  | 'confirm'
+  | 'error'
+  | 'unmerged_worktree'
+  | 'pinned'
+  | 'unacknowledged';
+
+export interface WorkspaceSessionRuntimeView {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly blank: boolean;
+  readonly createdAtMs?: number;
+  readonly archived: boolean;
+  readonly pinned: boolean;
+  readonly running: boolean;
+  readonly confirm: boolean;
+  readonly error: boolean;
+  readonly completed: boolean;
+  readonly hasUnmergedOrDirtyWorktree: boolean;
+}
+
+export interface WorkspaceRuntimeStateProvider {
+  readonly resolveSessionArchiveId: (sessionId: string) => string | null;
+  readonly getSessionRuntimeView: (archiveId: string, sessionId: string) => WorkspaceSessionRuntimeView | null;
+  readonly listWorkspaceSessions: (archiveId: string) => readonly WorkspaceSessionRuntimeView[];
+  readonly onDigestOrArchiveChanged?: () => void;
+}
+
+export interface SweepArchiveResult {
+  readonly archivedSessionIds: readonly string[];
+  readonly suggestedSessionIds: readonly string[];
+  readonly debtSessionIds: readonly string[];
+  readonly digestCreated: boolean;
+}
+
+const DEBT_LABEL_MAP: Record<SessionDebtReason, string> = {
+  running: '任务仍在运行中',
+  confirm: '任务正在等待你的审批确认',
+  error: '任务执行报错，尚未处理',
+  unmerged_worktree: '还有未合并分支或未提交改动（Worktree）',
+  pinned: '已置顶会话',
+  unacknowledged: '任务已完成，结果尚未收悉'
+};
+
+export function describeDebtReason(reason: SessionDebtReason): string {
+  return DEBT_LABEL_MAP[reason];
+}
+
+export function computeSessionDebts(
+  meta: PmMeta,
+  view: WorkspaceSessionRuntimeView,
+  dispatchedByPm: boolean
+): SessionDebtReason[] {
+  const debts: SessionDebtReason[] = [];
+  if (view.running) debts.push('running');
+  if (view.confirm) debts.push('confirm');
+  if (view.error) debts.push('error');
+
+  const hasPendingReadyCard = meta.readyWorktrees.some(
+    (card) => card.status === 'pending' && card.sourceSessionId === view.sessionId
+  );
+  if (view.hasUnmergedOrDirtyWorktree || hasPendingReadyCard) {
+    debts.push('unmerged_worktree');
+  }
+  if (view.pinned) debts.push('pinned');
+
+  const lifecycle = meta.sessionLifecycles?.[view.sessionId];
+  const isAcked = Boolean(lifecycle?.acknowledgedAt) || meta.readCompletedSessionIds.includes(view.sessionId);
+  if (dispatchedByPm && view.completed && !isAcked && !view.running && !view.error && !view.confirm) {
+    debts.push('unacknowledged');
+  }
+  return debts;
+}
+
+/**
+ * Rule 2 · Desk Exit (20 minutes):
+ * An acknowledged completed desk stays seated quietly (green check removed) for
+ * 20 minutes after ack/touch so the user can follow up in place, then leaves the
+ * canvas while remaining in the native sidebar.
+ */
+export function isAcknowledgedDeskStillSeated(
+  lifecycle: WorkspaceSessionLifecycle | undefined,
+  nowMs = Date.now(),
+  deskIdleOffMs = SESSION_GOVERNANCE_DEFAULTS.deskIdleOffMs
+): boolean {
+  if (!lifecycle?.acknowledgedAt) return false;
+  if (lifecycle.archivedAt) return false;
+  const ackMs = Date.parse(lifecycle.acknowledgedAt);
+  const touchMs = lifecycle.lastTouchedAt ? Date.parse(lifecycle.lastTouchedAt) : NaN;
+  const refMs = Number.isFinite(touchMs) && Number.isFinite(ackMs)
+    ? Math.max(ackMs, touchMs)
+    : Number.isFinite(touchMs)
+      ? touchMs
+      : ackMs;
+  if (!Number.isFinite(refMs)) return false;
+  return nowMs - refMs < deskIdleOffMs;
+}
+
+export class WorkspaceArchiveGovernor {
+  private readonly internalArchivingSessions = new Set<string>();
+  private readonly archiveLocks = new Map<string, Promise<void>>();
+
+  constructor(
+    private readonly ctx: HostContext,
+    private readonly store: PmStore,
+    private readonly contextGovernor?: ContextGovernor
+  ) {}
+
+  public async withArchiveLock<T>(archiveId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.archiveLocks.get(archiveId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => next);
+    this.archiveLocks.set(archiveId, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.archiveLocks.get(archiveId) === chained) {
+        this.archiveLocks.delete(archiveId);
+      }
+    }
+  }
+
+  /**
+   * Advance the work-round clock on any real user message in the workspace (PM or desk).
+   * - Gap < 5 hours (lunch, meeting, short break): stays in the same round.
+   * - Gap >= 5 hours (overnight, weekend, leave): next user message starts a NEW round
+   *   with a 30-minute grace window before untouched previous-round sessions are archived.
+   */
+  public recordUserMessage(
+    archiveId: string,
+    nowMs = Date.now(),
+    gapMs = SESSION_GOVERNANCE_DEFAULTS.workRoundGapMs
+  ): { readonly round: WorkRoundState; readonly startedNewRound: boolean } {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const nowIso = new Date(nowMs).toISOString();
+    if (!meta) {
+      const fresh: WorkRoundState = {
+        roundId: `round-${nowMs}`,
+        roundStartedAt: nowIso,
+        lastUserMessageAt: nowIso,
+        sweptAt: null
+      };
+      return { round: fresh, startedNewRound: true };
+    }
+
+    const prev = meta.workRound;
+    const prevLastMsgMs = prev?.lastUserMessageAt ? Date.parse(prev.lastUserMessageAt) : NaN;
+    if (!prev || !Number.isFinite(prevLastMsgMs) || nowMs - prevLastMsgMs >= gapMs) {
+      const nextRound: WorkRoundState = {
+        roundId: `round-${nowMs}`,
+        roundStartedAt: nowIso,
+        lastUserMessageAt: nowIso,
+        sweptAt: null
+      };
+      this.store.updateWorkRound(archiveId, nextRound);
+      return { round: nextRound, startedNewRound: true };
+    }
+
+    const updated: WorkRoundState = {
+      ...prev,
+      lastUserMessageAt: nowIso
+    };
+    this.store.updateWorkRound(archiveId, updated);
+    return { round: updated, startedNewRound: false };
+  }
+
+  public recordSessionTouch(
+    archiveId: string,
+    sessionId: string,
+    nowMs = Date.now(),
+    options?: { readonly dispatchedByPm?: boolean; readonly acknowledge?: boolean }
+  ): void {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (!meta) return;
+    const nowIso = new Date(nowMs).toISOString();
+    const existing = meta.sessionLifecycles?.[sessionId];
+    const roundId = meta.workRound?.roundId;
+    this.store.upsertSessionLifecycle(archiveId, sessionId, {
+      ...(options?.dispatchedByPm !== undefined ? { dispatchedByPm: options.dispatchedByPm } : {}),
+      ...(options?.acknowledge ? { acknowledgedAt: existing?.acknowledgedAt ?? nowIso } : {}),
+      lastTouchedAt: nowIso,
+      ...(roundId ? { lastTouchedRoundId: roundId } : {})
+    });
+  }
+
+  public recordSessionAcknowledged(archiveId: string, sessionId: string, nowMs = Date.now()): void {
+    this.recordSessionTouch(archiveId, sessionId, nowMs, { acknowledge: true });
+  }
+
+  public markMissionEnded(
+    archiveId: string,
+    sessionId: string,
+    missionEnded: 'merged' | 'handed_off',
+    nowMs = Date.now(),
+    handoffChildSessionId?: string
+  ): void {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (!meta) return;
+    const nowIso = new Date(nowMs).toISOString();
+    const existing = meta.sessionLifecycles?.[sessionId];
+    this.store.upsertSessionLifecycle(archiveId, sessionId, {
+      acknowledgedAt: existing?.acknowledgedAt ?? nowIso,
+      lastTouchedAt: nowIso,
+      ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
+      missionEnded,
+      ...(handoffChildSessionId ? { handoffChildSessionId } : {})
+    });
+  }
+
+  /**
+   * Sweep one workspace archive according to v4 work-round + mission-ended rules.
+   * - Never touches sessions while user is away (requires active round + 30m elapsed).
+   * - Never auto-archives any session with any of the 6 debts.
+   * - Never auto-archives user-opened (manual) sessions (lists them as suggested).
+   * - `archivePolicy === 'manual'` never auto-archives (lists candidates as suggested).
+   */
+  public async sweepArchive(
+    archiveId: string,
+    provider: WorkspaceRuntimeStateProvider,
+    nowMs = Date.now()
+  ): Promise<SweepArchiveResult> {
+    return this.withArchiveLock(archiveId, async () => {
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (!meta) {
+        return { archivedSessionIds: [], suggestedSessionIds: [], debtSessionIds: [], digestCreated: false };
+      }
+
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+      const sessions = provider.listWorkspaceSessions(archiveId);
+      const nowIso = new Date(nowMs).toISOString();
+      const round = meta.workRound;
+      const roundStartedMs = round?.roundStartedAt ? Date.parse(round.roundStartedAt) : NaN;
+      const roundSweepDue = Boolean(
+        round &&
+          !round.sweptAt &&
+          Number.isFinite(roundStartedMs) &&
+          nowMs - roundStartedMs >= SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs
+      );
+
+      const archivedItems: ArchiveDigestItem[] = [];
+      const suggestedItems: ArchiveDigestItem[] = [];
+      const debtItems: ArchiveDigestItem[] = [];
+      const archivedIds: string[] = [];
+      const suggestedIds: string[] = [];
+      const debtIds: string[] = [];
+
+      const hiddenPmSet = new Set<string>(
+        [
+          meta.pmSessionId,
+          meta.quickQaSessionId,
+          ...(meta.previousPmSessionIds ?? []),
+          ...(meta.archivedPmSessions ?? [])
+        ].filter((id): id is string => Boolean(id))
+      );
+
+      for (const view of sessions) {
+        if (view.archived || hiddenPmSet.has(view.sessionId)) continue;
+        const lifecycle = meta.sessionLifecycles?.[view.sessionId];
+        if (lifecycle?.archivedAt) continue;
+
+        const dispatchedByPm = this.store.isSessionDispatchedByPm(meta, view.sessionId);
+        const debts = computeSessionDebts(meta, view, dispatchedByPm);
+
+        if (debts.length > 0) {
+          if (roundSweepDue && (debts.includes('error') || debts.includes('unmerged_worktree'))) {
+            debtIds.push(view.sessionId);
+            debtItems.push({
+              sessionId: view.sessionId,
+              title: view.title,
+              reason: debts.includes('error') ? '报错待处理' : '未合并分支',
+              kind: dispatchedByPm ? 'desk' : 'manual'
+            });
+          }
+          continue;
+        }
+
+        // Empty shell (0-turn blank session created > 10m ago)
+        const isOldEmptyShell =
+          view.blank &&
+          typeof view.createdAtMs === 'number' &&
+          nowMs - view.createdAtMs >= SESSION_GOVERNANCE_DEFAULTS.emptyShellMinAgeMs;
+
+        if (isOldEmptyShell) {
+          if (prefs.archivePolicy === 'rounds' && wsReg) {
+            const ok = await this.softArchiveOne(archiveId, view.sessionId, 'rounds', nowIso, wsReg);
+            if (ok) {
+              archivedIds.push(view.sessionId);
+              archivedItems.push({
+                sessionId: view.sessionId,
+                title: view.title || '空白会话 · 0 轮',
+                reason: '空壳',
+                kind: 'empty'
+              });
+            }
+          }
+          continue;
+        }
+
+        const lastTouchMs = lifecycle?.lastTouchedAt ? Date.parse(lifecycle.lastTouchedAt) : NaN;
+
+        // Exception 2: Mission-ended PM-dispatched sessions (merged or handed_off) -> 30m untouched in same round
+        if (dispatchedByPm && (lifecycle?.missionEnded === 'merged' || lifecycle?.missionEnded === 'handed_off')) {
+          const untouchedMs = Number.isFinite(lastTouchMs) ? nowMs - lastTouchMs : SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs;
+          if (untouchedMs >= SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs) {
+            const missionLabel = lifecycle.missionEnded === 'merged' ? '已合并' : '已被（续）接棒';
+            if (prefs.archivePolicy === 'rounds' && wsReg) {
+              const ok = await this.softArchiveOne(archiveId, view.sessionId, 'mission', nowIso, wsReg);
+              if (ok) {
+                archivedIds.push(view.sessionId);
+                archivedItems.push({
+                  sessionId: view.sessionId,
+                  title: `${view.title}（${missionLabel}）`,
+                  reason: '使命结束',
+                  kind: 'desk'
+                });
+              }
+            } else if (roundSweepDue) {
+              suggestedIds.push(view.sessionId);
+              suggestedItems.push({
+                sessionId: view.sessionId,
+                title: `${view.title}（${missionLabel}）`,
+                reason: '使命结束 · 建议收',
+                kind: 'desk'
+              });
+            }
+          }
+          continue;
+        }
+
+        // Rule 3: New work round sweep (30m grace elapsed, untouched in current round)
+        if (!roundSweepDue || !round) continue;
+        const touchedThisRound = lifecycle?.lastTouchedRoundId === round.roundId;
+        if (touchedThisRound) continue;
+
+        if (!dispatchedByPm) {
+          // Exception 3: User-opened manual sessions are NEVER auto-archived, only suggested
+          suggestedIds.push(view.sessionId);
+          suggestedItems.push({
+            sessionId: view.sessionId,
+            title: view.title,
+            reason: '你手开的旧会话 · 建议收',
+            kind: 'manual'
+          });
+          continue;
+        }
+
+        if (prefs.archivePolicy === 'manual') {
+          suggestedIds.push(view.sessionId);
+          suggestedItems.push({
+            sessionId: view.sessionId,
+            title: view.title,
+            reason: '上一轮没碰 · 建议收',
+            kind: 'desk'
+          });
+          continue;
+        }
+
+        if (wsReg) {
+          const ok = await this.softArchiveOne(archiveId, view.sessionId, 'rounds', nowIso, wsReg);
+          if (ok) {
+            archivedIds.push(view.sessionId);
+            archivedItems.push({
+              sessionId: view.sessionId,
+              title: view.title,
+              reason: '上一轮没碰',
+              kind: 'desk'
+            });
+          }
+        }
+      }
+
+      if (roundSweepDue && round) {
+        this.store.updateWorkRound(archiveId, {
+          ...round,
+          sweptAt: nowIso
+        });
+      }
+
+      let digestCreated = false;
+      if (archivedIds.length > 0 || suggestedIds.length > 0 || debtIds.length > 0) {
+        const latestMeta = this.store.getMetaByArchiveId(archiveId);
+        const existingDigest = latestMeta?.archiveDigest;
+        const sameRoundActiveDigest =
+          existingDigest &&
+          !existingDigest.dismissedAt &&
+          existingDigest.roundId === (round?.roundId ?? existingDigest.roundId) &&
+          !roundSweepDue;
+
+        const mergedArchivedIds = sameRoundActiveDigest
+          ? [...new Set([...existingDigest.archivedSessionIds, ...archivedIds])]
+          : archivedIds;
+        const mergedSuggestedIds = sameRoundActiveDigest
+          ? [...new Set([...existingDigest.suggestedSessionIds, ...suggestedIds])]
+          : suggestedIds;
+        const mergedDebtIds = sameRoundActiveDigest
+          ? [...new Set([...existingDigest.debtSessionIds, ...debtIds])]
+          : debtIds;
+        const mergedArchivedItems = sameRoundActiveDigest
+          ? [
+              ...(existingDigest.archivedItems ?? []),
+              ...archivedItems.filter(
+                (item) => !(existingDigest.archivedItems ?? []).some((e) => e.sessionId === item.sessionId)
+              )
+            ]
+          : archivedItems;
+        const mergedSuggestedItems = sameRoundActiveDigest
+          ? [
+              ...(existingDigest.suggestedItems ?? []),
+              ...suggestedItems.filter(
+                (item) => !(existingDigest.suggestedItems ?? []).some((e) => e.sessionId === item.sessionId)
+              )
+            ]
+          : suggestedItems;
+        const mergedDebtItems = sameRoundActiveDigest
+          ? [
+              ...(existingDigest.debtItems ?? []),
+              ...debtItems.filter(
+                (item) => !(existingDigest.debtItems ?? []).some((e) => e.sessionId === item.sessionId)
+              )
+            ]
+          : debtItems;
+
+        const digest: ArchiveDigest = {
+          roundId: round?.roundId ?? `round-${nowMs}`,
+          archivedSessionIds: mergedArchivedIds,
+          suggestedSessionIds: mergedSuggestedIds,
+          debtSessionIds: mergedDebtIds,
+          archivedItems: mergedArchivedItems,
+          suggestedItems: mergedSuggestedItems,
+          debtItems: mergedDebtItems,
+          createdAt: nowIso,
+          dismissedAt: null
+        };
+        this.store.setArchiveDigest(archiveId, digest);
+        digestCreated = true;
+        provider.onDigestOrArchiveChanged?.();
+      }
+
+      return {
+        archivedSessionIds: archivedIds,
+        suggestedSessionIds: suggestedIds,
+        debtSessionIds: debtIds,
+        digestCreated
+      };
+    });
+  }
+
+  public async softArchiveOne(
+    archiveId: string,
+    sessionId: string,
+    archivedBy: 'rounds' | 'mission' | 'user' | 'migration',
+    nowIso: string,
+    wsReg: WorkspaceRegistryService
+  ): Promise<boolean> {
+    this.internalArchivingSessions.add(sessionId);
+    try {
+      await wsReg.archiveSession(sessionId, { stopActivity: false });
+      this.store.markDispatchedSessionReported(archiveId, sessionId);
+      this.store.upsertSessionLifecycle(archiveId, sessionId, {
+        archivedAt: nowIso,
+        archivedBy
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.internalArchivingSessions.delete(sessionId);
+    }
+  }
+
+  /**
+   * Restore a previously archived session from the ArchiveDigest or UI.
+   * Calls DSH `unarchiveSession`, resets its lifecycle activity so it isn't immediately re-archived,
+   * and evaluates whether it is already compacted & >= 80% to surface `handoffSuggested`.
+   */
+  public async restoreArchivedSession(
+    archiveId: string,
+    sessionId: string,
+    nowMs = Date.now()
+  ): Promise<{ readonly ok: boolean; readonly handoffSuggested: boolean }> {
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    if (wsReg) {
+      await wsReg.unarchiveSession(sessionId);
+    }
+    const handoffSuggested = await this.onSessionUnarchived(archiveId, sessionId, nowMs);
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (meta?.archiveDigest) {
+      const nextArchivedIds = meta.archiveDigest.archivedSessionIds.filter((id) => id !== sessionId);
+      const nextArchivedItems = (meta.archiveDigest.archivedItems ?? []).filter(
+        (item) => item.sessionId !== sessionId
+      );
+      this.store.setArchiveDigest(archiveId, {
+        ...meta.archiveDigest,
+        archivedSessionIds: nextArchivedIds,
+        archivedItems: nextArchivedItems
+      });
+    }
+    return { ok: true, handoffSuggested };
+  }
+
+  public async archiveSuggestedSession(
+    archiveId: string,
+    sessionId: string,
+    nowMs = Date.now()
+  ): Promise<boolean> {
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    if (!wsReg) return false;
+    const nowIso = new Date(nowMs).toISOString();
+    const ok = await this.softArchiveOne(archiveId, sessionId, 'user', nowIso, wsReg);
+    if (ok) {
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (meta?.archiveDigest) {
+        const nextSuggestedIds = meta.archiveDigest.suggestedSessionIds.filter((id) => id !== sessionId);
+        const nextSuggestedItems = (meta.archiveDigest.suggestedItems ?? []).filter(
+          (item) => item.sessionId !== sessionId
+        );
+        const nextArchivedIds = meta.archiveDigest.archivedSessionIds.includes(sessionId)
+          ? meta.archiveDigest.archivedSessionIds
+          : [...meta.archiveDigest.archivedSessionIds, sessionId];
+        const moved = (meta.archiveDigest.suggestedItems ?? []).find((item) => item.sessionId === sessionId);
+        const nextArchivedItems = [
+          ...(meta.archiveDigest.archivedItems ?? []),
+          ...(moved ? [{ ...moved, reason: '手动采纳建议' }] : [])
+        ];
+        this.store.setArchiveDigest(archiveId, {
+          ...meta.archiveDigest,
+          suggestedSessionIds: nextSuggestedIds,
+          suggestedItems: nextSuggestedItems,
+          archivedSessionIds: nextArchivedIds,
+          archivedItems: nextArchivedItems
+        });
+      }
+    }
+    return ok;
+  }
+
+  public async onSessionUnarchived(
+    archiveId: string,
+    sessionId: string,
+    nowMs = Date.now()
+  ): Promise<boolean> {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (!meta) return false;
+    const nowIso = new Date(nowMs).toISOString();
+    this.store.upsertSessionLifecycle(archiveId, sessionId, {
+      archivedAt: null,
+      archivedBy: null,
+      lastTouchedAt: nowIso,
+      ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {})
+    });
+    if (this.contextGovernor) {
+      const check = await this.contextGovernor.evaluateWorkerFollowupHandoff(sessionId);
+      return check.shouldHandoff;
+    }
+    return false;
+  }
+
+  /**
+   * Register DSH native lifecycle hooks (G-08):
+   * - `workspace/session-activity`: surfaces plugin debts when user clicks native Archive.
+   * - `workspace/session-unarchiving`: clears archived state, resets round activity, checks handoff.
+   * - `workspace/session-archived`: syncs external manual archival & clears awaitingReport.
+   */
+  public registerNativeHooks(provider: WorkspaceRuntimeStateProvider): () => void {
+    const disposers: (() => void)[] = [];
+    const register = (event: string, listener: (...args: unknown[]) => unknown) => {
+      try {
+        disposers.push(this.ctx.on(event, listener));
+      } catch {
+        // Event unsupported in test/minimal harness
+      }
+    };
+
+    register('workspace/session-activity', async (rawReq: unknown, rawNext: unknown) => {
+      const req = rawReq as HostSessionActivityRequest | undefined;
+      const next = rawNext as (() => Promise<readonly HostSessionActivity[]>) | undefined;
+      const rest = typeof next === 'function' ? await next() : [];
+      const sid = req?.sessionId;
+      if (!sid) return rest;
+
+      const archiveId = provider.resolveSessionArchiveId(sid);
+      if (!archiveId) return rest;
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (!meta) return rest;
+      const view = provider.getSessionRuntimeView(archiveId, sid);
+      if (!view) return rest;
+
+      const dispatchedByPm = this.store.isSessionDispatchedByPm(meta, sid);
+      const debts = computeSessionDebts(meta, view, dispatchedByPm).filter(
+        (reason) => reason !== 'pinned'
+      );
+      if (debts.length === 0) return rest;
+
+      const activity: HostSessionActivity = {
+        kind: 'pixel-pm-debt',
+        items: debts.map((reason) => ({
+          id: `${sid}:${reason}`,
+          label: describeDebtReason(reason)
+        }))
+      };
+      return [activity, ...rest];
+    });
+
+    register('workspace/session-unarchiving', async (rawReq: unknown) => {
+      const req = rawReq as HostSessionActivityRequest | undefined;
+      const sid = req?.sessionId;
+      if (!sid) return;
+      const archiveId = provider.resolveSessionArchiveId(sid);
+      if (!archiveId) return;
+      await this.onSessionUnarchived(archiveId, sid);
+      provider.onDigestOrArchiveChanged?.();
+    });
+
+    register('workspace/session-archived', (rawReq: unknown) => {
+      const req = rawReq as HostSessionActivityRequest | undefined;
+      const sid = req?.sessionId;
+      if (!sid || this.internalArchivingSessions.has(sid)) return;
+      const archiveId = provider.resolveSessionArchiveId(sid);
+      if (!archiveId) return;
+      const nowIso = new Date().toISOString();
+      this.store.markDispatchedSessionReported(archiveId, sid);
+      this.store.upsertSessionLifecycle(archiveId, sid, {
+        archivedAt: nowIso,
+        archivedBy: 'user'
+      });
+      provider.onDigestOrArchiveChanged?.();
+    });
+
+    return () => {
+      for (const dispose of disposers) {
+        try {
+          dispose();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }
+}

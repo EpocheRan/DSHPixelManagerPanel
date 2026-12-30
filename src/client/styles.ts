@@ -979,6 +979,110 @@ export const STUDIO_CSS = `
   cursor: default;
 }
 
+.pm-studio-digest-card {
+  flex: 0 0 auto;
+  margin: 8px 10px 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(167, 139, 250, 0.34);
+  background: rgba(167, 139, 250, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.pm-studio-digest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #ececec);
+}
+
+.pm-studio-digest-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pm-studio-digest-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
+}
+
+.pm-studio-digest-item:last-child {
+  border-bottom: none;
+}
+
+.pm-studio-digest-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary, #9a9aa8);
+}
+
+.pm-studio-digest-debt {
+  font-size: 11px;
+  color: var(--dsw-alias-state-error-primary, #f87171);
+}
+
+.pm-studio-digest-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pm-studio-seg-divider {
+  flex: 0 0 auto;
+  margin: 6px 10px 2px;
+}
+
+.pm-studio-seg-divider-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(96, 165, 250, 0.35);
+  background: rgba(96, 165, 250, 0.07);
+  color: var(--dsw-alias-state-business-primary, #93c5fd);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pm-studio-seg-drawer {
+  margin-top: 5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
+  background: var(--dsw-alias-bg-l2, rgba(255, 255, 255, 0.025));
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #b8b8c4);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pm-studio-handoff-btn {
+  border-color: rgba(167, 139, 250, 0.45) !important;
+  color: #c4b5fd !important;
+  background: rgba(167, 139, 250, 0.12) !important;
+}
+
 .pm-studio-pm-history-chip:disabled {
   opacity: 0.55;
   cursor: default;

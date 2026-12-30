@@ -7,7 +7,6 @@ import type {
 import * as api from '../api.js';
 import {
   compareTasksByStableSeatOrder,
-  READ_EXIT_CADENCE,
   shouldAcceptSnapshotRevision,
   type DismissingReadTaskEntry
 } from '../desk-lifecycle.js';
@@ -602,41 +601,16 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       setStatusMessage(null);
       const sessionStatus = ctx.get<ClientSessionStatusService>('uiSession:sessionStatus');
 
-      // Persist read state in both Host meta and DSH shared reading records;
-      // on success start the 2-phase exit cadence (immediate green-check removal -> hold -> fade).
+      // Persist read/acknowledgment in both Host meta and DSH shared reading records.
+      // v4 Rule 1 & 2: marking read clears the green check ONLY — the desk stays quietly
+      // seated for 20 minutes (no immediate kick-off or auto-archive).
       void markTaskReadEverywhere({
         sessionId: taskId,
         sessionStatus,
         persist: () => api.markTaskRead(pmId, taskId)
       })
         .then((res) => {
-          const startedAt = Date.now();
-          if (targetTask) {
-            const existingTimer = dismissingTimersRef.current.get(taskId);
-            if (existingTimer) clearTimeout(existingTimer);
-            const entry: DismissingReadTaskEntry = {
-              task: { ...targetTask },
-              startedAt,
-              expiresAt: startedAt + READ_EXIT_CADENCE.totalMs
-            };
-            setDismissingReadTasks((cur) => ({ ...cur, [taskId]: entry }));
-            const timer = setTimeout(() => {
-              dismissingTimersRef.current.delete(taskId);
-              setDismissingReadTasks((cur) => {
-                if (!(taskId in cur)) return cur;
-                const next = { ...cur };
-                delete next[taskId];
-                return next;
-              });
-            }, READ_EXIT_CADENCE.totalMs);
-            dismissingTimersRef.current.set(taskId, timer);
-          }
           setLocallyReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
-          setActiveTarget((cur) =>
-            cur && cur.type === 'task' && cur.taskId === taskId
-              ? { type: 'leader', pmId: cur.pmId }
-              : cur
-          );
           if (res.snapshot) {
             applySnapshot(res.snapshot);
           }
@@ -684,6 +658,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           onSelectTarget: (target) => {
             setActiveTarget(target);
             setShowWorkbench(true);
+            if (target.type === 'task') {
+              void api
+                .touchTask(target.pmId, target.taskId)
+                .then((res) => {
+                  if (res.snapshot) applySnapshot(res.snapshot);
+                })
+                .catch(() => undefined);
+            }
           },
           onOpenNativeSession: handleOpenNativeSession
         }),
@@ -699,6 +681,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           onSelectTask: (task) => {
             setActiveTarget({ type: 'task', taskId: task.id, pmId: task.pmId });
             setShowWorkbench(true);
+            void api
+              .touchTask(task.pmId, task.id)
+              .then((res) => {
+                if (res.snapshot) applySnapshot(res.snapshot);
+              })
+              .catch(() => undefined);
           },
           onOpenNativeSession: handleOpenNativeSession,
           onMarkRead: handleMarkTaskRead,
@@ -887,6 +875,27 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 onMarkTaskRead: handleMarkTaskRead,
                 onRetryTask: (taskId) => {
                   void runAction(() => api.retryErrorTask(taskId));
+                },
+                onRestoreArchivedSession: (pmId, sessionId) => {
+                  void runAction(() => api.restoreArchivedSession(pmId, sessionId));
+                },
+                onArchiveSuggestedSession: (pmId, sessionId) => {
+                  void runAction(() => api.archiveSuggestedSession(pmId, sessionId));
+                },
+                onDismissArchiveDigest: (pmId) => {
+                  void runAction(() => api.dismissArchiveDigest(pmId));
+                },
+                onRollbackLegacyMigration: (pmId, backupId) => {
+                  void runAction(() => api.rollbackLegacyMigration(pmId, backupId));
+                },
+                onHandoffTask: (pmId, sessionId, title) => {
+                  void runAction(async () => {
+                    const res = await api.handoffTask(pmId, sessionId, title);
+                    if (res.ok && res.sessionId) {
+                      setActiveTarget({ type: 'task', pmId, taskId: res.sessionId });
+                    }
+                    return res;
+                  });
                 }
               })
             )

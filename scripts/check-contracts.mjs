@@ -56,27 +56,33 @@ if (promptChars <= 0 || promptChars > mod.GLOBAL_PROMPT_MAX_CHARS) {
   throw new Error(`Invalid prompt total chars: ${promptChars}`);
 }
 
-// 4. Verify Context Governor 3-tier + 4-dimension + 2-compaction hard handoff rule
-const dWarn = mod.evaluateContextGovernance({
-  pressureTokens: 76000,
+// 4. Verify v4 Context Governor (DSH owns compaction; plugin handoffs only when compactionCount >= 1 && ratio >= 80%)
+const dNoCompact = mod.evaluateContextGovernance({
+  pressureTokens: 82000,
   contextWindow: 100000,
-  consecutiveCompactions: 0,
-  noiseRatio: 0.1,
-  milestoneConverged: false,
-  recentUserInteraction: true
+  compactionCount: 0
 });
-if (dWarn.action !== 'warn') throw new Error(`Expected warn at 76%, got ${dWarn.action}`);
+if (dNoCompact.action !== 'none') {
+  throw new Error(`Expected none when DSH has not compacted yet, got ${dNoCompact.action}`);
+}
+
+const dLoopWarn = mod.evaluateContextGovernance({
+  pressureTokens: 50000,
+  contextWindow: 100000,
+  compactionCount: 0,
+  toolErrorLoop: true
+});
+if (dLoopWarn.action !== 'warn') {
+  throw new Error(`Expected warn on tool error loop, got ${dLoopWarn.action}`);
+}
 
 const dForcedHandoff = mod.evaluateContextGovernance({
   pressureTokens: 82000,
   contextWindow: 100000,
-  consecutiveCompactions: 2,
-  noiseRatio: 0.05,
-  milestoneConverged: false,
-  recentUserInteraction: true
+  compactionCount: 1
 });
 if (dForcedHandoff.action !== 'handoff') {
-  throw new Error(`Expected forced handoff after 2 compactions, got ${dForcedHandoff.action}`);
+  throw new Error(`Expected handoff when compacted >= 1 and ratio >= 80%, got ${dForcedHandoff.action}`);
 }
 
 const packetText = mod.formatHandoffPacketMarkdown({

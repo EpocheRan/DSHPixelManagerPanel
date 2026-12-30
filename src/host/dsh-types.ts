@@ -31,9 +31,24 @@ export interface HostSessionSummary {
   readonly updatedAt?: number;
   readonly createdAt?: number;
   readonly archived?: boolean;
+  readonly pinned?: boolean;
   readonly blank?: boolean;
   readonly parentSession?: string;
   readonly origin?: string;
+}
+
+interface HostSessionActivityItem {
+  readonly id: string;
+  readonly label?: string;
+}
+
+export interface HostSessionActivity {
+  readonly kind: string;
+  readonly items?: readonly HostSessionActivityItem[];
+}
+
+export interface HostSessionActivityRequest {
+  readonly sessionId: string;
 }
 
 export type HostPromptContentPart =
@@ -307,10 +322,6 @@ export interface HostTokenMeterService {
     readonly pressureTokens?: number;
     readonly contextWindow?: number;
   };
-}
-
-export interface HostCompactionService {
-  compactNow(agent: unknown, signal: AbortSignal): Promise<unknown>;
 }
 
 interface HostModelSelection {

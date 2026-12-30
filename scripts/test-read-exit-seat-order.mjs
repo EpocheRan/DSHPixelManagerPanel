@@ -200,13 +200,17 @@ async function runHostAndLifecycleUnitTests() {
     const rEmpty = await boot1.hub.markTaskRead('', '');
     assert(!rEmpty.ok && rEmpty.statusCode === 400, `Empty params must be rejected with 400`);
 
-    // Mark s-a and s-c read
+    // Mark s-a and s-c read (and simulate 20m standby elapsed before restart)
     const rA = await boot1.hub.markTaskRead('pm-ws-1', 's-a');
     assert(rA.ok && rA.statusCode === 200 && rA.snapshot.leaders[0].readCompletedSessionIds.includes('s-a'), 's-a must be persisted and emitted in snapshot');
     const rA2 = await boot1.hub.markTaskRead('pm-ws-1', 's-a');
     assert(rA2.ok && rA2.alreadyRead === true, 'Repeat markTaskRead must be idempotent with alreadyRead=true');
     const rC = await boot1.hub.markTaskRead('pm-ws-1', 's-c');
     assert(rC.ok && rC.snapshot.leaders[0].readCompletedSessionIds.includes('s-c'), 's-c must be emitted in snapshot');
+    const archive1 = boot1.store.findMetaByWorkspaceId('ws-1');
+    const expiredStandbyIso = new Date(Date.now() - 25 * 60_000).toISOString();
+    boot1.store.upsertSessionLifecycle(archive1.archiveId, 's-a', { acknowledgedAt: expiredStandbyIso, lastTouchedAt: expiredStandbyIso });
+    boot1.store.upsertSessionLifecycle(archive1.archiveId, 's-c', { acknowledgedAt: expiredStandbyIso, lastTouchedAt: expiredStandbyIso });
 
     // Simulate Host restart + shuffled ws.sessionIds order!
     boot1.detach();

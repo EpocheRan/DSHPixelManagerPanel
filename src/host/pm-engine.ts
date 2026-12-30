@@ -15,6 +15,7 @@ import {
   sendPromptWithPmAttachments,
   type ForwardedAttachmentsSummary
 } from './attachment-forwarder.js';
+import type { ContextGovernor } from './context-governor.js';
 import type {
   HostAgentsService,
   HostAgentDefaultModelService,
@@ -259,7 +260,8 @@ export class PmEngine {
   constructor(
     private readonly ctx: HostContext,
     private readonly store: PmStore,
-    private readonly worktreeOrchestrator: WorktreeOrchestrator
+    private readonly worktreeOrchestrator: WorktreeOrchestrator,
+    private readonly contextGovernor?: ContextGovernor
   ) {}
 
   private async withWorkspaceLock<T>(archiveId: string, fn: () => Promise<T>): Promise<T> {
@@ -582,6 +584,39 @@ export class PmEngine {
       let worktreeReused = Boolean(existingWt);
 
       const controller = new AbortController();
+
+      // v4 Worker Handoff (Section 2): check BEFORE PM dispatches follow-up.
+      // If DSH already compacted >= 1 time AND context pressure is still >= 80%,
+      // open a fresh「标题（续）」session, inherit the source Worktree via worktrees.enter,
+      // and send a real git-diff handoff packet instead of piling onto the saturated session.
+      if (this.contextGovernor && prefs.contextPolicy !== 'notify') {
+        const handoffCheck = await this.contextGovernor.evaluateWorkerFollowupHandoff(targetSessionId);
+        if (handoffCheck.shouldHandoff) {
+          const handoff = await this.contextGovernor.executeWorkerHandoff({
+            ws,
+            archiveId,
+            sourceSessionId: targetSessionId,
+            title: resolvedTitle,
+            followupPrompt: promptText,
+            mutationClass,
+            worktreeOrchestrator: this.worktreeOrchestrator,
+            signal: controller.signal
+          });
+          if (handoff.ok && handoff.newSessionId) {
+            return {
+              ok: true,
+              sessionId: handoff.newSessionId,
+              title: handoff.title ?? resolvedTitle,
+              usedWorktree: Boolean(handoff.usedWorktree),
+              gitCapability,
+              mutationClass,
+              ...(handoff.worktreeBranch ? { worktreeBranch: handoff.worktreeBranch } : {}),
+              worktreeReused: Boolean(handoff.usedWorktree)
+            };
+          }
+        }
+      }
+
       const decision = decideWorktreeScheduling({
         gitCapability,
         mutationClass,

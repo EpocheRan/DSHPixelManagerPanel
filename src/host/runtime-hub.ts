@@ -16,6 +16,13 @@ import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
+import type { PmSessionGovernor } from './pm-session-governor.js';
+import {
+  isAcknowledgedDeskStillSeated,
+  WorkspaceArchiveGovernor,
+  type WorkspaceRuntimeStateProvider,
+  type WorkspaceSessionRuntimeView
+} from './workspace-archive-governor.js';
 import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
 import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import type {
@@ -303,7 +310,12 @@ export class RuntimeHub {
   private readonly completedTurns = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
   private readonly sessionCreatedAt = new Map<string, number>();
+  private readonly archivedSessions = new Set<string>();
+  private readonly pinnedSessions = new Set<string>();
+  private readonly blankSessions = new Set<string>();
   private readonly reportingSessions = new Set<string>();
+  private readonly archiveGovernor: WorkspaceArchiveGovernor;
+  private pmRotationCheckHandler: ((archiveId: string) => Promise<void> | void) | null = null;
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
   private availableModels: AvailableModelOption[] = [];
   private refreshModelsInflight: Promise<AvailableModelOption[]> | null = null;
@@ -322,8 +334,20 @@ export class RuntimeHub {
     private readonly store: PmStore,
     private readonly worktreeOrchestrator: WorktreeOrchestrator,
     private readonly contextGovernor: ContextGovernor,
-    private readonly waitGuard?: PmDispatchWaitGuard
-  ) {}
+    private readonly waitGuard?: PmDispatchWaitGuard,
+    archiveGovernor?: WorkspaceArchiveGovernor,
+    private readonly pmSessionGovernor?: PmSessionGovernor
+  ) {
+    this.archiveGovernor = archiveGovernor ?? new WorkspaceArchiveGovernor(ctx, store, contextGovernor);
+  }
+
+  public getArchiveGovernor(): WorkspaceArchiveGovernor {
+    return this.archiveGovernor;
+  }
+
+  public setPmRotationCheckHandler(handler: (archiveId: string) => Promise<void> | void): void {
+    this.pmRotationCheckHandler = handler;
+  }
 
   public isSessionLiveRunning(sessionId: string): boolean {
     if (this.runningSessions.has(sessionId) || this.pausedSessions.has(sessionId)) {
@@ -394,20 +418,42 @@ export class RuntimeHub {
       const ev = rawEvent as HostSessionEvent | undefined;
       if (!sess?.id || !ev) return;
 
-      // Track PM Agent turn boundaries BEFORE skipping origin === 'side'
-      if (this.waitGuard && (ev.type === 'turn/start' || ev.type === 'turn/end' || ev.type === 'user/message')) {
+      // Track PM Agent turn boundaries, user work-rounds & compaction events BEFORE skipping origin === 'side'
+      if (
+        ev.type === 'turn/start' ||
+        ev.type === 'turn/end' ||
+        ev.type === 'user/message' ||
+        ev.type === 'compaction/end'
+      ) {
         const pmMeta = this.store.findMetaByPmSessionId(sess.id);
         if (pmMeta) {
           if (ev.type === 'turn/start') {
             const turnId = typeof ev.data?.['turn'] === 'number' ? ev.data['turn'] : undefined;
-            this.waitGuard.onPmTurnStart(pmMeta.archiveId, sess.id, { turnId });
+            this.waitGuard?.onPmTurnStart(pmMeta.archiveId, sess.id, { turnId });
           } else if (ev.type === 'turn/end') {
-            this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sess.id, 'session_turn_end');
+            this.waitGuard?.onPmTurnEnd(pmMeta.archiveId, sess.id, 'session_turn_end');
+            if (this.pmRotationCheckHandler) {
+              void Promise.resolve(this.pmRotationCheckHandler(pmMeta.archiveId)).catch(() => undefined);
+            }
           } else if (ev.type === 'user/message') {
             const trigger = classifyPmMessageTrigger(ev.data);
             if (trigger !== 'unknown') {
-              this.waitGuard.updateActiveTurnTrigger(pmMeta.archiveId, sess.id, trigger);
+              this.waitGuard?.updateActiveTurnTrigger(pmMeta.archiveId, sess.id, trigger);
             }
+            if (trigger === 'user') {
+              const nowMs = Date.now();
+              this.pmSessionGovernor?.recordUserMessage(pmMeta.archiveId, nowMs);
+              this.archiveGovernor.recordUserMessage(pmMeta.archiveId, nowMs);
+            }
+          } else if (ev.type === 'compaction/end') {
+            const data = ev.data ?? {};
+            const failed =
+              data['ok'] === false ||
+              data['error'] !== undefined ||
+              data['status'] === 'failed' ||
+              data['outcome'] === 'failed';
+            const pressure = this.contextGovernor.readContextPressure(sess);
+            this.pmSessionGovernor?.observeCompactionEnd(sess.id, failed, pressure.ratio);
           }
           return;
         }
@@ -531,6 +577,12 @@ export class RuntimeHub {
       if (summary?.running) this.runningSessions.add(sid);
       if (summary?.updatedAt) this.sessionUpdatedAt.set(sid, summary.updatedAt);
       if (summary?.createdAt) this.sessionCreatedAt.set(sid, summary.createdAt);
+      if (summary?.archived) this.archivedSessions.add(sid);
+      else if (summary?.archived === false) this.archivedSessions.delete(sid);
+      if (summary?.pinned) this.pinnedSessions.add(sid);
+      else if (summary?.pinned === false) this.pinnedSessions.delete(sid);
+      if (summary?.blank) this.blankSessions.add(sid);
+      else if (summary?.blank === false) this.blankSessions.delete(sid);
       this.scheduleBroadcast();
     });
 
@@ -582,10 +634,54 @@ export class RuntimeHub {
 
     on('api-session/activity', (sid, updatedAt) => {
       if (typeof sid !== 'string') return;
-      if (typeof updatedAt === 'number') this.sessionUpdatedAt.set(sid, updatedAt);
-      this.contextGovernor.recordUserTouch(sid);
+      const nowMs = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now();
+      this.sessionUpdatedAt.set(sid, nowMs);
+      this.blankSessions.delete(sid);
+      this.contextGovernor.recordUserTouch(sid, nowMs);
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (pmMeta) {
+        this.pmSessionGovernor?.recordUserMessage(pmMeta.archiveId, nowMs);
+        this.archiveGovernor.recordUserMessage(pmMeta.archiveId, nowMs);
+      } else {
+        const archiveId = this.resolveArchiveIdForSession(sid);
+        if (archiveId) {
+          this.archiveGovernor.recordUserMessage(archiveId, nowMs);
+          this.archiveGovernor.recordSessionTouch(archiveId, sid, nowMs);
+        }
+      }
       this.scheduleActivityBroadcast();
     });
+
+    // Observe DSH compaction summary errors (waterfall: always delegate to next())
+    try {
+      disposers.push(
+        this.ctx.on('compaction/summary-error', (rawPayload: unknown, rawNext: unknown) => {
+          const p = rawPayload as { readonly session?: { readonly id?: string } } | undefined;
+          const sid = p?.session?.id;
+          if (sid) {
+            this.contextGovernor.recordCompactionFailure(sid);
+            this.pmSessionGovernor?.recordCompactionFailure(sid);
+          }
+          return typeof rawNext === 'function' ? (rawNext as () => boolean)() : false;
+        })
+      );
+    } catch {
+      // Optional event
+    }
+
+    // Track workspace archive / unarchive transitions in local sets & register native DSH hooks (G-08)
+    on('workspace/session-archived', (rawReq) => {
+      const sid = (rawReq as { readonly sessionId?: string } | undefined)?.sessionId;
+      if (sid) {
+        this.archivedSessions.add(sid);
+        this.pinnedSessions.delete(sid);
+      }
+    });
+    on('workspace/session-unarchiving', (rawReq) => {
+      const sid = (rawReq as { readonly sessionId?: string } | undefined)?.sessionId;
+      if (sid) this.archivedSessions.delete(sid);
+    });
+    disposers.push(this.archiveGovernor.registerNativeHooks(this.createWorkspaceStateProvider()));
 
     on('api-session/error', (sid, message) => {
       if (typeof sid !== 'string') return;
@@ -850,6 +946,9 @@ export class RuntimeHub {
           if (item.running) this.runningSessions.add(sid);
           if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
           if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
+          if (item.archived) this.archivedSessions.add(sid);
+          if (item.pinned) this.pinnedSessions.add(sid);
+          if (item.blank) this.blankSessions.add(sid);
         }
         // Restore unread seated desks from persisted dispatch records so an in-place QA promotion
         // (or any dispatched desk) survives a host/plugin restart even after runtime state is lost.
@@ -1450,6 +1549,12 @@ export class RuntimeHub {
           ...(errorMsg ? { errorMsg } : {}),
           ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {})
         });
+        // Rule 1 · Acknowledgment: once PM receives the completion report (and no error),
+        // the result counts as delivered/acknowledged so the desk enters the 20m standby window.
+        if (!errorMsg && record.kind === 'desk') {
+          this.archiveGovernor.recordSessionAcknowledged(meta.archiveId, sessionId);
+          this.scheduleBroadcast();
+        }
       }
     } finally {
       this.reportingSessions.delete(sessionId);
@@ -1636,10 +1741,110 @@ export class RuntimeHub {
       .catch(() => undefined);
   }
 
+  public resolveArchiveIdForSession(sessionId: string): string | null {
+    const wsReg = this.getWorkspaceRegistry();
+    const ws = wsReg?.resolveBySession(sessionId);
+    if (ws) {
+      const meta = this.store.findMetaByWorkspaceId(ws.id);
+      if (meta) return meta.archiveId;
+    }
+    const dispatched = this.store.findDispatchedSession(sessionId);
+    if (dispatched) return dispatched.meta.archiveId;
+    for (const meta of this.store.listAllMetas()) {
+      if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
+      if (meta.sessionLifecycles?.[sessionId] || meta.dispatchedSessionIds?.includes(sessionId)) {
+        return meta.archiveId;
+      }
+    }
+    return null;
+  }
+
+  public createWorkspaceStateProvider(): WorkspaceRuntimeStateProvider {
+    const buildView = (archiveId: string, sid: string): WorkspaceSessionRuntimeView | null => {
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (!meta) return null;
+      const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+      const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+      const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
+      const liveSession = sessionsSvc?.get(sid);
+      if (
+        liveSession?.header?.parentSession ||
+        liveSession?.header?.origin === 'subagent' ||
+        liveSession?.header?.origin === 'side'
+      ) {
+        return null;
+      }
+      const liveAgent = agentsSvc?.get(sid);
+      const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
+      const wtFailure = Boolean(wtState?.failure);
+      const isWtCreating = Boolean(!wtFailure && (wtState?.creation || wtState?.waiting === 'creation'));
+      const error = this.errorSessions.has(sid) || wtFailure;
+      const confirm = this.pausedSessions.has(sid);
+      const running =
+        this.runningSessions.has(sid) ||
+        (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
+        isWtCreating;
+      const completed =
+        this.completedSessions.has(sid) ||
+        Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt) ||
+        meta.readCompletedSessionIds.includes(sid);
+
+      const wt = meta.lastPath
+        ? this.worktreeOrchestrator.getCachedSessionWorktree(liveSession, meta.lastPath, archiveId)
+        : undefined;
+      const hasUnmergedOrDirtyWorktree = Boolean(
+        (wt && ((wt.committedFiles ?? 0) > 0 || (wt.dirtyFiles ?? 0) > 0)) ||
+          meta.readyWorktrees.some((card) => card.status === 'pending' && card.sourceSessionId === sid)
+      );
+      const shortId = sid.replace(/^session-/, '').slice(0, 8);
+      const title = this.currentTaskTitles.get(sid)?.title ?? this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
+      const createdAtMs = this.sessionCreatedAt.get(sid);
+
+      return {
+        sessionId: sid,
+        title,
+        blank: this.blankSessions.has(sid),
+        ...(createdAtMs !== undefined ? { createdAtMs } : {}),
+        archived: this.archivedSessions.has(sid) || Boolean(meta.sessionLifecycles?.[sid]?.archivedAt),
+        pinned: this.pinnedSessions.has(sid),
+        running,
+        confirm,
+        error,
+        completed,
+        hasUnmergedOrDirtyWorktree
+      };
+    };
+
+    return {
+      resolveSessionArchiveId: (sid) => this.resolveArchiveIdForSession(sid),
+      getSessionRuntimeView: (archiveId, sid) => buildView(archiveId, sid),
+      listWorkspaceSessions: (archiveId) => {
+        const meta = this.store.getMetaByArchiveId(archiveId);
+        if (!meta?.workspaceId) return [];
+        const wsReg = this.getWorkspaceRegistry();
+        const wsEntity = wsReg?.get(meta.workspaceId);
+        if (!wsEntity) return [];
+        const out: WorkspaceSessionRuntimeView[] = [];
+        for (const sid of wsEntity.sessionIds) {
+          const view = buildView(archiveId, sid);
+          if (view) out.push(view);
+        }
+        return out;
+      },
+      onDigestOrArchiveChanged: () => {
+        this.scheduleBroadcast();
+      }
+    };
+  }
+
   private buildPmSessionHistory(meta: PmMeta): PmSessionHistoryOption[] {
     const sessionIds: string[] = [];
     const seen = new Set<string>();
-    for (const sessionId of [meta.pmSessionId, ...(meta.previousPmSessionIds ?? [])]) {
+    for (const sessionId of [
+      meta.pmSessionId,
+      ...(meta.previousPmSessionIds ?? []),
+      ...(meta.archivedPmSessions ?? [])
+    ]) {
       if (!sessionId || seen.has(sessionId)) continue;
       seen.add(sessionId);
       sessionIds.push(sessionId);
@@ -1805,12 +2010,30 @@ export class RuntimeHub {
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null,
         quickQaSessionIds: [...qaHiddenSids],
         deskSeatOrder: { ...seatOrderMap },
-        awaitingDispatches: this.waitGuard ? this.waitGuard.listAwaiting(bundle.meta.archiveId) : []
+        awaitingDispatches: this.waitGuard ? this.waitGuard.listAwaiting(bundle.meta.archiveId) : [],
+        ...(bundle.meta.archivedPmSessions && bundle.meta.archivedPmSessions.length > 0
+          ? { archivedPmSessions: [...bundle.meta.archivedPmSessions] }
+          : {}),
+        ...(bundle.meta.archiveDigest !== undefined ? { archiveDigest: bundle.meta.archiveDigest } : {}),
+        ...(bundle.meta.workRound !== undefined ? { workRound: bundle.meta.workRound } : {}),
+        ...(bundle.meta.pmGovernance !== undefined ? { pmGovernance: bundle.meta.pmGovernance } : {}),
+        ...(bundle.meta.sessionLifecycles ? { sessionLifecycles: bundle.meta.sessionLifecycles } : {}),
+        ...(bundle.meta.legacyMigrationBackupId !== undefined
+          ? { legacyMigrationBackupId: bundle.meta.legacyMigrationBackupId }
+          : {})
       });
 
+      const hiddenPmSids = new Set<string>(
+        [
+          bundle.meta.pmSessionId,
+          ...(bundle.meta.previousPmSessionIds ?? []),
+          ...(bundle.meta.archivedPmSessions ?? [])
+        ].filter((id): id is string => Boolean(id))
+      );
+      const nowMs = Date.now();
       const wsTasks: OfficeTask[] = [];
       for (const sid of wsSessionIdsList) {
-        if (sid === bundle.meta.pmSessionId || qaHiddenSids.has(sid)) {
+        if (hiddenPmSids.has(sid) || qaHiddenSids.has(sid) || this.archivedSessions.has(sid)) {
           continue;
         }
         const liveSession = sessionsSvc?.get(sid);
@@ -1835,9 +2058,16 @@ export class RuntimeHub {
           this.runningSessions.has(sid) ||
           (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
           isWtCreating;
+        const lifecycle = bundle.meta.sessionLifecycles?.[sid];
         const isDoneUnread = this.completedSessions.has(sid) && !readSet.has(sid);
+        const isAckStandby =
+          !isError &&
+          !isConfirm &&
+          !isRunning &&
+          !isDoneUnread &&
+          isAcknowledgedDeskStillSeated(lifecycle, nowMs);
 
-        if (!isError && !isConfirm && !isRunning && !isDoneUnread) {
+        if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isAckStandby) {
           continue;
         }
 
@@ -1853,6 +2083,9 @@ export class RuntimeHub {
         } else if (isDoneUnread) {
           status = 'done';
           progress = '已完成，待你查阅';
+        } else if (isAckStandby) {
+          status = 'done';
+          progress = '已读，在工位安静待命';
         } else if (isWtCreating && !this.runningSessions.has(sid) && liveAgent?.status !== 'running') {
           progress = '正在创建独立 Worktree';
         }
@@ -1877,12 +2110,17 @@ export class RuntimeHub {
         const title = generatedTaskTitle ?? sessionTitle;
         const updatedTs = this.sessionUpdatedAt.get(sid);
         const seatOrder = seatOrderMap[sid];
+        const ctxObs = this.contextGovernor.getSessionObservation(sid);
 
         wsTasks.push({
           id: sid,
           pmId,
           sessionId: sid,
           status,
+          ...(isAckStandby ? { read: true } : {}),
+          ...(lifecycle?.acknowledgedAt ? { acknowledgedAt: lifecycle.acknowledgedAt } : {}),
+          ...(ctxObs?.handoffSuggested ? { handoffSuggested: true } : {}),
+          ...(ctxObs ? { contextRatio: Math.min(2, Math.max(0, ctxObs.ratio)), compactionCount: ctxObs.compactionCount } : {}),
           subagents: this.subagentCounts.get(sid) ?? 0,
           title: title.slice(0, 120),
           ...(generatedTaskTitle ? { taskTitle: generatedTaskTitle } : {}),
@@ -2162,6 +2400,9 @@ export class RuntimeHub {
       meta.readCompletedSessionIds.includes(sessionId) && !this.completedSessions.has(sessionId);
     await this.markSessionReadInternal(meta.archiveId, sessionId);
     this.completedSessions.delete(sessionId);
+    // Rule 1 · Acknowledgment: marking read clears the green check ONLY and records
+    // `acknowledgedAt` so the desk stays quietly seated for 20 minutes before leaving the canvas.
+    this.archiveGovernor.recordSessionAcknowledged(meta.archiveId, sessionId);
     const snapshot = this.notifyChanged();
     return {
       ok: true,

@@ -42,6 +42,8 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     if (leader.pmSessionId) hiddenSessions.add(leader.pmSessionId);
     if (leader.quickQaSessionId) hiddenSessions.add(leader.quickQaSessionId);
     for (const qaSid of leader.quickQaSessionIds ?? []) hiddenSessions.add(qaSid);
+    for (const oldPmSid of leader.archivedPmSessions ?? []) hiddenSessions.add(oldPmSid);
+    for (const opt of leader.pmSessionHistory ?? []) hiddenSessions.add(opt.sessionId);
   }
 
   const subagentsByParent = new Map<string, number>();
@@ -63,12 +65,28 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       if (summary.origin === 'subagent' || summary.origin === 'side') continue;
 
       const st = statuses?.byId[sid];
+      const hostMatch = hostTaskById.get(sid);
       const isError = Boolean(st?.failed);
       const isConfirm = Boolean(st?.pending);
       const isRunning = Boolean(st?.running ?? summary.running);
       const isDoneUnread = Boolean(st?.unread) && !readSet.has(sid);
       const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
-      const isReadDone = isSelectedDesk && !isError && !isConfirm && !isRunning && !isDoneUnread;
+      const lifecycle = leader.sessionLifecycles?.[sid];
+      const isHostAckStandby = Boolean(hostMatch?.read && hostMatch.acknowledgedAt);
+      const isLifecycleAckStandby = (() => {
+        if (!lifecycle?.acknowledgedAt || lifecycle.archivedAt) return false;
+        const refMs = Math.max(
+          Date.parse(lifecycle.acknowledgedAt) || 0,
+          Date.parse(lifecycle.lastTouchedAt ?? lifecycle.acknowledgedAt) || 0
+        );
+        return refMs > 0 && Date.now() - refMs < 20 * 60_000;
+      })();
+      const isReadDone =
+        (isSelectedDesk || isHostAckStandby || isLifecycleAckStandby) &&
+        !isError &&
+        !isConfirm &&
+        !isRunning &&
+        !isDoneUnread;
 
       if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isReadDone) {
         continue;
@@ -84,7 +102,6 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
 
       const cleanTitle = (summary.displayTitle || summary.title || '').trim();
       const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
-      const hostMatch = hostTaskById.get(sid);
       const taskTitle = hostMatch?.taskTitle?.trim();
       const seatOrder = leader.deskSeatOrder?.[sid] ?? hostMatch?.seatOrder;
 
@@ -102,12 +119,18 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
             : isRunning
               ? '正在执行任务...'
               : isReadDone
-                ? '已读，可继续查看会话'
+                ? '已读，在工位安静待命'
                 : '任务已完成，等待查看',
         subagents: subagentsByParent.get(sid) ?? 0,
         logs: hostMatch?.logs ?? [],
         sessionId: sid,
         ...(isReadDone ? { read: true } : {}),
+        ...(hostMatch?.acknowledgedAt ?? lifecycle?.acknowledgedAt
+          ? { acknowledgedAt: hostMatch?.acknowledgedAt ?? lifecycle?.acknowledgedAt ?? undefined }
+          : {}),
+        ...(hostMatch?.handoffSuggested ? { handoffSuggested: true } : {}),
+        ...(hostMatch?.contextRatio !== undefined ? { contextRatio: hostMatch.contextRatio } : {}),
+        ...(hostMatch?.compactionCount !== undefined ? { compactionCount: hostMatch.compactionCount } : {}),
         worktree: hostMatch?.worktree
       });
     }

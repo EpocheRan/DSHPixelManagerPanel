@@ -64,6 +64,11 @@ export interface PmWorkbenchProps {
   readonly onResolveConflictBranch: (pmId: string, branch: string) => void;
   readonly onMarkTaskRead: (pmId: string, taskId: string) => void;
   readonly onRetryTask: (taskId: string) => void;
+  readonly onRestoreArchivedSession?: (pmId: string, sessionId: string) => void;
+  readonly onArchiveSuggestedSession?: (pmId: string, sessionId: string) => void;
+  readonly onDismissArchiveDigest?: (pmId: string) => void;
+  readonly onRollbackLegacyMigration?: (pmId: string, backupId?: string) => void;
+  readonly onHandoffTask?: (pmId: string, sessionId: string, title?: string) => void;
 }
 
 type ScalarPrefKey = Exclude<keyof PmPreferences, 'taskModel'>;
@@ -104,12 +109,11 @@ const PREF_CONTROLS: readonly {
   },
   {
     key: 'archivePolicy',
-    label: '完结自动归档',
-    control: 'select',
+    label: '归档策略',
+    control: 'segmented',
     options: [
-      { value: 'on_read', label: '已读即归档' },
-      { value: '3d', label: '静默 3 天' },
-      { value: 'manual', label: '手动归档' }
+      { value: 'rounds', label: '开工轮次' },
+      { value: 'manual', label: '纯手动' }
     ]
   },
   {
@@ -126,8 +130,8 @@ const PREF_CONTROLS: readonly {
     label: 'PM 历史切段',
     control: 'segmented',
     options: [
-      { value: 'day_and_ctx', label: '跨天+超长' },
-      { value: 'ctx_only', label: '仅超长' }
+      { value: 'day_and_ctx', label: '收工+水位' },
+      { value: 'ctx_only', label: '仅水位' }
     ]
   },
   {
@@ -175,13 +179,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       }
     }, [tab]);
 
-    // Collapsible sections in 项目状态 (记忆与规范 default collapsed per Spec)
+    // Collapsible sections in 项目状态 (记忆与规范 & 历史分段 default collapsed per Spec)
     const [sections, setSections] = React.useState<{
       progress: boolean;
       inbox: boolean;
       files: boolean;
+      history: boolean;
       prefs: boolean;
-    }>({ progress: true, inbox: true, files: false, prefs: true });
+    }>({ progress: true, inbox: true, files: false, history: false, prefs: true });
+    const [segDividerOpen, setSegDividerOpen] = React.useState<boolean>(false);
 
     const [openFile, setOpenFile] = React.useState<'project.md' | 'memory.md' | null>(null);
     const [fileDraft, setFileDraft] = React.useState<string>('');
@@ -371,6 +377,19 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             h(
               'div',
               { style: { display: 'inline-flex', gap: '6px', flexShrink: 0 } },
+              task.handoffSuggested
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm pm-studio-handoff-btn',
+                      disabled: props.busy,
+                      title: 'DSH 已压过且上下文水位仍在 80% 以上，点击开「（续）」带真实 git 变更接棒',
+                      onClick: () => props.onHandoffTask?.(leader.id, taskSessionId, task.title)
+                    },
+                    '建议开（续）'
+                  )
+                : null,
               task.status === 'error'
                 ? h(
                     'button',
@@ -612,54 +631,166 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               props.statusMessage
             )
           : null,
-        (leader.pmSessionHistory?.length ?? 0) > 1
-          ? h(
+        (() => {
+          const digest = leader.archiveDigest;
+          if (!digest || digest.dismissedAt) return null;
+          const archivedItems = digest.archivedItems ?? [];
+          const suggestedItems = digest.suggestedItems ?? [];
+          const debtItems = digest.debtItems ?? [];
+          if (archivedItems.length === 0 && suggestedItems.length === 0 && debtItems.length === 0) {
+            return null;
+          }
+          return h(
+            'div',
+            { className: 'pm-studio-digest-card', 'data-pm-archive-digest': 'true' },
+            h(
               'div',
-              { className: 'pm-studio-pm-history' },
+              { className: 'pm-studio-digest-head' },
               h(
-                'div',
-                { className: 'pm-studio-pm-history-label' },
-                renderIcon(React, 'restore', 12, '#93c5fd'),
-                h('span', null, 'PM 会话历史')
+                'span',
+                null,
+                archivedItems.length > 0
+                  ? `已自动收纳 ${archivedItems.length} 个旧会话进归档`
+                  : suggestedItems.length > 0
+                    ? `有 ${suggestedItems.length} 个旧会话建议归档`
+                    : `还有 ${debtItems.length} 个欠账待你处理`
               ),
               h(
-                'div',
-                { className: 'pm-studio-pm-history-chips' },
-                ...(leader.pmSessionHistory ?? []).map((option) => {
-                  const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
-                  const label = option.current
-                    ? '当前会话'
-                    : `历史会话 · ${option.title?.trim() || shortId}`;
-                  const time = option.updatedAt
-                    ? new Date(option.updatedAt).toLocaleTimeString('zh-CN', {
-                        hour12: false,
-                        hour: '2-digit',
-                        minute: '2-digit'
-                      })
-                    : '';
-                  return h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-btn sm',
+                  disabled: props.busy,
+                  onClick: () => props.onDismissArchiveDigest?.(leader.id)
+                },
+                '知道了'
+              )
+            ),
+            archivedItems.length > 0
+              ? h(
+                  'ul',
+                  { className: 'pm-studio-digest-list' },
+                  ...archivedItems.slice(0, 6).map((item) =>
+                    h(
+                      'li',
+                      { key: `arc-${item.sessionId}`, className: 'pm-studio-digest-item' },
+                      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title),
+                      h(
+                        'span',
+                        { className: 'pm-studio-digest-item-meta' },
+                        h('span', null, item.reason),
+                        item.kind !== 'pm'
+                          ? h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm',
+                                disabled: props.busy,
+                                onClick: () => props.onRestoreArchivedSession?.(leader.id, item.sessionId)
+                              },
+                              '恢复'
+                            )
+                          : null
+                      )
+                    )
+                  )
+                )
+              : null,
+            suggestedItems.length > 0
+              ? h(
+                  'ul',
+                  { className: 'pm-studio-digest-list' },
+                  ...suggestedItems.slice(0, 4).map((item) =>
+                    h(
+                      'li',
+                      { key: `sug-${item.sessionId}`, className: 'pm-studio-digest-item' },
+                      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title),
+                      h(
+                        'span',
+                        { className: 'pm-studio-digest-item-meta' },
+                        h('span', null, item.reason),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm',
+                            disabled: props.busy,
+                            onClick: () => props.onArchiveSuggestedSession?.(leader.id, item.sessionId)
+                          },
+                          '建议收'
+                        )
+                      )
+                    )
+                  )
+                )
+              : null,
+            debtItems.length > 0
+              ? h(
+                  'div',
+                  { className: 'pm-studio-digest-debt' },
+                  `还有 ${debtItems.length} 个欠账在等你：${debtItems
+                    .slice(0, 3)
+                    .map((d) => `${d.title}（${d.reason}）`)
+                    .join('、')}`
+                )
+              : null,
+            digest.backupId
+              ? h(
+                  'div',
+                  { className: 'pm-studio-digest-actions' },
+                  h(
                     'button',
                     {
                       type: 'button',
-                      key: option.sessionId,
-                      className: `pm-studio-pm-history-chip${option.current ? ' active' : ''}`,
+                      className: 'pm-studio-btn sm',
                       disabled: props.busy,
-                      title: option.current
-                        ? '当前正在使用的 PM 原生会话'
-                        : `切换到该历史会话查看完整对话${time ? `（最后活动 ${time}）` : ''}；不会改变档案、任务或验收分支`,
-                      onClick: () => {
-                        if (!option.current) props.onSwitchPmSession?.(leader.id, option.sessionId);
-                      }
+                      onClick: () => props.onRollbackLegacyMigration?.(leader.id, digest.backupId ?? undefined)
                     },
-                    h('span', { className: 'pm-studio-pm-history-chip-text' }, label),
-                    !option.current && time
-                      ? h('span', { className: 'pm-studio-pm-history-chip-time' }, time)
-                      : null
-                  );
-                })
-              )
-            )
-          : null,
+                    '一键回滚本次存量迁移'
+                  )
+                )
+              : null
+          );
+        })(),
+        (() => {
+          const priorSegments = (leader.timeline ?? []).slice(0, -1);
+          if (priorSegments.length === 0) return null;
+          const latestPrior = priorSegments[priorSegments.length - 1]!;
+          return h(
+            'div',
+            { className: 'pm-studio-seg-divider', 'data-pm-segment-divider': 'true' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'pm-studio-seg-divider-btn',
+                'aria-expanded': segDividerOpen ? 'true' : 'false',
+                onClick: () => setSegDividerOpen((v) => !v)
+              },
+              h(
+                'span',
+                null,
+                `上一段 · ${latestPrior.dateLabel} ${latestPrior.title}（共 ${priorSegments.length} 段历史已自动衔接）`
+              ),
+              h('span', null, segDividerOpen ? '收起摘要' : '展开摘要')
+            ),
+            segDividerOpen
+              ? h(
+                  'div',
+                  { className: 'pm-studio-seg-drawer' },
+                  ...priorSegments.slice(-3).map((seg) =>
+                    h(
+                      'div',
+                      { key: seg.id },
+                      h('strong', null, `${seg.dateLabel} · ${seg.title}`),
+                      seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null,
+                      h('div', { style: { marginTop: '2px' } }, seg.summary || '前文已自动衔接并只读留存。')
+                    )
+                  )
+                )
+              : null
+          );
+        })(),
         h(NativeSessionPane, {
           sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
@@ -1439,6 +1570,58 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         props.onSetPref(leader.id, 'taskModel', next);
                         flashPrefSaved('已保存');
                       }
+                    })
+                  )
+                : null
+            );
+          })(),
+
+          // Collapsible historical PM segments (replaces old top chip bar per ADR-0005 / G-03)
+          (() => {
+            const historyOptions = (leader.pmSessionHistory ?? []).filter((opt) => !opt.current);
+            if (historyOptions.length === 0) return null;
+            return h(
+              'section',
+              { className: 'pm-studio-sec', 'data-pm-history-fold': 'true' },
+              h(
+                'div',
+                {
+                  className: 'pm-studio-sec-hd',
+                  onClick: () => setSections((s) => ({ ...s, history: !s.history }))
+                },
+                h(
+                  'div',
+                  { className: 'pm-studio-sec-title' },
+                  renderIcon(React, sections.history ? 'chevDown' : 'chevRight', 12),
+                  h('span', null, '历史 PM 分段')
+                ),
+                h('span', { className: 'pm-studio-sec-badge' }, `${historyOptions.length} 段只读留存`)
+              ),
+              sections.history
+                ? h(
+                    'div',
+                    { className: 'pm-studio-sec-body' },
+                    ...historyOptions.map((option) => {
+                      const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
+                      return h(
+                        'div',
+                        { key: option.sessionId, className: 'pm-studio-digest-item' },
+                        h(
+                          'span',
+                          { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                          option.title?.trim() || `历史分段 · ${shortId}`
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm',
+                            disabled: props.busy,
+                            onClick: () => props.onSwitchPmSession?.(leader.id, option.sessionId)
+                          },
+                          '回看此段'
+                        )
+                      );
                     })
                   )
                 : null

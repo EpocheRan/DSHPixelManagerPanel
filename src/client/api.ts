@@ -203,3 +203,45 @@ export function resolveWorktreeConflict(
 ): Promise<{ ok: boolean; message?: string; sessionId?: string; snapshot: StudioSnapshot }> {
   return postJson('/worktree/resolve-conflict', { pmId, branch });
 }
+
+export function restoreArchivedSession(
+  pmId: string,
+  sessionId: string
+): Promise<{ ok: boolean; handoffSuggested?: boolean; message?: string; snapshot: StudioSnapshot }> {
+  return postJson('/archive/restore', { pmId, sessionId });
+}
+
+export function archiveSuggestedSession(
+  pmId: string,
+  sessionId: string
+): Promise<{ ok: boolean; message?: string; snapshot: StudioSnapshot }> {
+  return postJson('/archive/apply-suggested', { pmId, sessionId });
+}
+
+export function dismissArchiveDigest(
+  pmId: string
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/archive/dismiss-digest', { pmId });
+}
+
+export function rollbackLegacyMigration(
+  pmId: string,
+  backupId?: string
+): Promise<{ ok: boolean; backupId?: string; unarchivedCount?: number; message?: string; snapshot: StudioSnapshot }> {
+  return postJson('/archive/rollback-migration', backupId ? { pmId, backupId } : { pmId });
+}
+
+export function handoffTask(
+  pmId: string,
+  sessionId: string,
+  title?: string
+): Promise<{ ok: boolean; sessionId?: string; title?: string; message?: string; snapshot: StudioSnapshot }> {
+  return postJson('/task/handoff', title ? { pmId, sessionId, title } : { pmId, sessionId });
+}
+
+export function touchTask(
+  pmId: string,
+  sessionId: string
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/task/touch', { pmId, sessionId });
+}

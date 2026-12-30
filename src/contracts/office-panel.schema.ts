@@ -120,6 +120,14 @@ export const OfficeTaskSchema = Type.Object({
   seatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
   progress: Type.String({ minLength: 1 }),
   updatedAt: Type.Optional(Type.String({ minLength: 1 })),
+  /** Timestamp when completed result was acknowledged (stays seated for 20m after ack/touch). */
+  acknowledgedAt: Type.Optional(Type.String({ minLength: 1 })),
+  /** True when DSH already compacted >= 1 time and context pressure is still >= 80%. */
+  handoffSuggested: Type.Optional(Type.Boolean()),
+  /** Current context pressure ratio (0..2) when known. */
+  contextRatio: Type.Optional(Type.Number({ minimum: 0, maximum: 2 })),
+  /** Number of DSH compactions counted from the session log. */
+  compactionCount: Type.Optional(Type.Integer({ minimum: 0 })),
   question: Type.Optional(Type.String({ minLength: 1 })),
   choices: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   errorMsg: Type.Optional(Type.String({ minLength: 1 })),
@@ -181,8 +189,7 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('notify')
   ]),
   archivePolicy: Type.Union([
-    Type.Literal('on_read'),
-    Type.Literal('3d'),
+    Type.Literal('rounds'),
     Type.Literal('manual')
   ]),
   reportStyle: Type.Union([
@@ -237,11 +244,93 @@ export const PmHistorySegmentSchema = Type.Object({
   title: Type.String({ minLength: 1 }),
   summary: Type.Optional(Type.String()),
   rolloverReason: Type.Optional(Type.String()),
+  pmSessionId: Type.Optional(Type.String({ minLength: 1 })),
   createdAt: Type.String({ minLength: 1 }),
   messages: Type.Array(ChatMessageSchema)
 });
 
 export type PmHistorySegment = Static<typeof PmHistorySegmentSchema>;
+
+export const PmGovernanceStateSchema = Type.Object({
+  lastRotationAt: Type.Optional(Type.String({ minLength: 1 })),
+  rotationReason: Type.Optional(
+    Type.Union([
+      Type.Literal('offwork'),
+      Type.Literal('compacted_high'),
+      Type.Literal('stuck')
+    ])
+  ),
+  consecutiveFailures: Type.Optional(Type.Integer({ minimum: 0 })),
+  nextRetryAt: Type.Optional(Type.String({ minLength: 1 })),
+  inflightTargetSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  handoffBrief: Type.Optional(Type.String())
+});
+
+export type PmGovernanceState = Static<typeof PmGovernanceStateSchema>;
+
+export const WorkRoundStateSchema = Type.Object({
+  roundId: Type.String({ minLength: 1 }),
+  roundStartedAt: Type.String({ minLength: 1 }),
+  lastUserMessageAt: Type.String({ minLength: 1 }),
+  sweptAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+});
+
+export type WorkRoundState = Static<typeof WorkRoundStateSchema>;
+
+export const WorkspaceSessionLifecycleSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  dispatchedByPm: Type.Boolean(),
+  acknowledgedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  lastTouchedAt: Type.Optional(Type.String({ minLength: 1 })),
+  lastTouchedRoundId: Type.Optional(Type.String({ minLength: 1 })),
+  missionEnded: Type.Optional(
+    Type.Union([Type.Literal('merged'), Type.Literal('handed_off'), Type.Null()])
+  ),
+  handoffChildSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  archivedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  archivedBy: Type.Optional(
+    Type.Union([
+      Type.Literal('rounds'),
+      Type.Literal('mission'),
+      Type.Literal('user'),
+      Type.Literal('migration'),
+      Type.Null()
+    ])
+  )
+});
+
+export type WorkspaceSessionLifecycle = Static<typeof WorkspaceSessionLifecycleSchema>;
+
+export const ArchiveDigestItemSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  title: Type.String({ minLength: 1 }),
+  reason: Type.String({ minLength: 1 }),
+  kind: Type.Optional(
+    Type.Union([
+      Type.Literal('desk'),
+      Type.Literal('empty'),
+      Type.Literal('pm'),
+      Type.Literal('manual')
+    ])
+  )
+});
+
+export type ArchiveDigestItem = Static<typeof ArchiveDigestItemSchema>;
+
+export const ArchiveDigestSchema = Type.Object({
+  roundId: Type.String({ minLength: 1 }),
+  archivedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  suggestedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  debtSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  archivedItems: Type.Optional(Type.Array(ArchiveDigestItemSchema)),
+  suggestedItems: Type.Optional(Type.Array(ArchiveDigestItemSchema)),
+  debtItems: Type.Optional(Type.Array(ArchiveDigestItemSchema)),
+  backupId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  createdAt: Type.String({ minLength: 1 }),
+  dismissedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+});
+
+export type ArchiveDigest = Static<typeof ArchiveDigestSchema>;
 
 export const WorktreeAcceptanceCardSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
@@ -299,6 +388,24 @@ export const PmMetaSchema = Type.Object({
   dispatchedSessions: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), PmDispatchedSessionRecordSchema)
   ),
+  /** Explicit registry of top-level workspace sessions dispatched by PM (scope boundary for auto-archival). */
+  dispatchedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  /** Archived historical PM hidden session IDs (never resurrected on restart or archive merge). */
+  archivedPmSessions: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  /** PM segment rotation governance state (CAS + backoff). */
+  pmGovernance: Type.Optional(PmGovernanceStateSchema),
+  /** Work-round clock state (5h gap starts new round, 30m grace sweeps previous round). */
+  workRound: Type.Optional(WorkRoundStateSchema),
+  /** Per-session lifecycle state (acknowledgment, last touch, mission end, archival source). */
+  sessionLifecycles: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), WorkspaceSessionLifecycleSchema)
+  ),
+  /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
+  archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),
+  /** Timestamp when one-time legacy session migration completed. */
+  legacyMigrationCompletedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** Backup identifier for one-click rollback of the latest legacy migration. */
+  legacyMigrationBackupId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   mergedFromArchiveIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   previousPmSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   mergedIntoArchiveId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
@@ -385,7 +492,15 @@ export const PmLeaderSchema = Type.Object({
   deskSeatOrder: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
   ),
-  awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema))
+  awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema)),
+  archivedPmSessions: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),
+  workRound: Type.Optional(Type.Union([WorkRoundStateSchema, Type.Null()])),
+  pmGovernance: Type.Optional(Type.Union([PmGovernanceStateSchema, Type.Null()])),
+  sessionLifecycles: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), WorkspaceSessionLifecycleSchema)
+  ),
+  legacyMigrationBackupId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
 });
 
 export type PmLeader = Static<typeof PmLeaderSchema>;

@@ -60,6 +60,7 @@
     "test:provider-icons": "node scripts/test-provider-icons.mjs",
     "hooks:install": "lefthook install",
     "test:pm-archive": "node scripts/build-bundle.mjs && node scripts/test-pm-archive-durability.mjs",
+    "test:session-archive-v4": "node scripts/build-bundle.mjs && node scripts/test-session-archive-v4.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

@@ -4,13 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  ArchiveDigestSchema,
+  PmGovernanceStateSchema,
   PmHistorySegmentSchema,
   PmMetaSchema,
   PmPreferenceOverridesSchema,
   PmPreferencesSchema,
+  WorkRoundStateSchema,
+  WorkspaceSessionLifecycleSchema,
+  type ArchiveDigest,
   type ChatMessage,
   type PendingNoteTarget,
   type PmDispatchedSessionRecord,
+  type PmGovernanceState,
   type PmHistorySegment,
   type PmMeta,
   type PmPendingNote,
@@ -22,6 +28,8 @@ import {
   type TaskModelPreference,
   type TaskMutationClass,
   type UnboundArchiveSummary,
+  type WorkRoundState,
+  type WorkspaceSessionLifecycle,
   type WorktreeAcceptanceCard
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
@@ -30,12 +38,19 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   isolation: 'worktree',
   mergePolicy: 'confirm',
   contextPolicy: 'auto',
-  archivePolicy: 'on_read',
+  archivePolicy: 'rounds',
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   pmToolPolicy: 'full_access',
   taskModel: { mode: 'follow_pm' }
 };
+
+export function sanitizeArchivePolicy(raw: unknown): PmPreferences['archivePolicy'] | undefined {
+  if (raw === 'rounds' || raw === 'manual') return raw;
+  // Migrate legacy v1-v3 values ('on_read', '3d') transparently to 'rounds'.
+  if (raw === 'on_read' || raw === '3d') return 'rounds';
+  return undefined;
+}
 
 function sanitizePmToolPolicy(raw: unknown): PmToolPolicy | undefined {
   return raw === 'full_access' || raw === 'dispatcher_only' ? raw : undefined;
@@ -526,9 +541,16 @@ export class PmStore {
         : {};
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
       const migratedToolPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']) ?? 'full_access';
+      const migratedArchivePolicy = sanitizeArchivePolicy(raw['archivePolicy']) ?? 'rounds';
       const validated = assertValidContract(
         PmPreferencesSchema,
-        { ...DEFAULT_GLOBAL_PREFERENCES, ...raw, pmToolPolicy: migratedToolPolicy, taskModel: migratedTaskModel },
+        {
+          ...DEFAULT_GLOBAL_PREFERENCES,
+          ...raw,
+          archivePolicy: migratedArchivePolicy,
+          pmToolPolicy: migratedToolPolicy,
+          taskModel: migratedTaskModel
+        },
         'GlobalPreferences'
       );
       this.globalPrefsCache = validated;
@@ -895,12 +917,17 @@ export class PmStore {
       : sourcePm
         ? sourceMeta.pmModelLabel
         : targetMeta.pmModelLabel ?? sourceMeta.pmModelLabel;
+    const archivedPmSessions = uniqueStrings([
+      ...(targetMeta.archivedPmSessions ?? []),
+      ...(sourceMeta.archivedPmSessions ?? [])
+    ]).filter((id) => id !== chosenPm);
+    const archivedPmSet = new Set(archivedPmSessions);
     const previousPm = uniqueStrings([
       ...(targetMeta.previousPmSessionIds ?? []),
       ...(sourceMeta.previousPmSessionIds ?? []),
       ...(targetPm && targetPm !== chosenPm ? [targetPm] : []),
       ...(sourcePm && sourcePm !== chosenPm ? [sourcePm] : [])
-    ]);
+    ]).filter((id) => id !== chosenPm && !archivedPmSet.has(id));
 
     let quickQa = targetMeta.quickQa;
     let quickQaSessionId = targetMeta.quickQaSessionId;
@@ -954,6 +981,30 @@ export class PmStore {
       sourceMeta.nextDeskSeatOrder
     );
 
+    const mergedDispatchedSessionIds = uniqueStrings([
+      ...(targetMeta.dispatchedSessionIds ?? []),
+      ...(sourceMeta.dispatchedSessionIds ?? []),
+      ...Object.entries(dispatchedSessions ?? {})
+        .filter(([, rec]) => rec.kind === 'desk')
+        .map(([sid]) => sid)
+    ]);
+    const mergedLifecycles: Record<string, WorkspaceSessionLifecycle> = {
+      ...(sourceMeta.sessionLifecycles ?? {}),
+      ...(targetMeta.sessionLifecycles ?? {})
+    };
+    for (const [sid, srcLc] of Object.entries(sourceMeta.sessionLifecycles ?? {})) {
+      const dstLc = targetMeta.sessionLifecycles?.[sid];
+      if (!dstLc) {
+        mergedLifecycles[sid] = srcLc;
+      } else {
+        const srcTs = srcLc.lastTouchedAt ?? srcLc.archivedAt ?? '';
+        const dstTs = dstLc.lastTouchedAt ?? dstLc.archivedAt ?? '';
+        mergedLifecycles[sid] = srcTs > dstTs
+          ? { ...dstLc, ...srcLc, dispatchedByPm: dstLc.dispatchedByPm || srcLc.dispatchedByPm }
+          : { ...srcLc, ...dstLc, dispatchedByPm: dstLc.dispatchedByPm || srcLc.dispatchedByPm };
+      }
+    }
+
     const mergedTarget: PmMeta = {
       ...targetMeta,
       archiveId: targetMeta.archiveId,
@@ -976,7 +1027,7 @@ export class PmStore {
       readCompletedSessionIds: uniqueStrings([
         ...targetMeta.readCompletedSessionIds,
         ...sourceMeta.readCompletedSessionIds
-      ]),
+      ]).slice(-500),
       ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
       ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
         ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
@@ -986,6 +1037,27 @@ export class PmStore {
       ...(chosenPm ? { pmSessionId: chosenPm } : {}),
       ...(chosenPmLabel !== undefined ? { pmModelLabel: chosenPmLabel } : {}),
       ...(dispatchedSessions ? { dispatchedSessions } : {}),
+      ...(mergedDispatchedSessionIds.length > 0 ? { dispatchedSessionIds: mergedDispatchedSessionIds } : {}),
+      ...(archivedPmSessions.length > 0 ? { archivedPmSessions } : {}),
+      ...(Object.keys(mergedLifecycles).length > 0 ? { sessionLifecycles: mergedLifecycles } : {}),
+      ...(targetMeta.pmGovernance ?? sourceMeta.pmGovernance
+        ? { pmGovernance: targetMeta.pmGovernance ?? sourceMeta.pmGovernance }
+        : {}),
+      ...(targetMeta.workRound ?? sourceMeta.workRound
+        ? { workRound: targetMeta.workRound ?? sourceMeta.workRound }
+        : {}),
+      ...(targetMeta.archiveDigest ?? sourceMeta.archiveDigest
+        ? { archiveDigest: targetMeta.archiveDigest ?? sourceMeta.archiveDigest }
+        : {}),
+      ...(targetMeta.legacyMigrationCompletedAt ?? sourceMeta.legacyMigrationCompletedAt
+        ? {
+            legacyMigrationCompletedAt:
+              targetMeta.legacyMigrationCompletedAt ?? sourceMeta.legacyMigrationCompletedAt
+          }
+        : {}),
+      ...(targetMeta.legacyMigrationBackupId ?? sourceMeta.legacyMigrationBackupId
+        ? { legacyMigrationBackupId: targetMeta.legacyMigrationBackupId ?? sourceMeta.legacyMigrationBackupId }
+        : {}),
       mergedFromArchiveIds: uniqueStrings([
         ...(targetMeta.mergedFromArchiveIds ?? []),
         ...(sourceMeta.mergedFromArchiveIds ?? []),
@@ -1302,6 +1374,11 @@ export class PmStore {
         if (sanitizedPolicy) raw['pmToolPolicy'] = sanitizedPolicy;
         else delete raw['pmToolPolicy'];
       }
+      if ('archivePolicy' in raw) {
+        const sanitizedArchive = sanitizeArchivePolicy(raw['archivePolicy']);
+        if (sanitizedArchive) raw['archivePolicy'] = sanitizedArchive;
+        else delete raw['archivePolicy'];
+      }
       const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
       this.prefOverrideCache.set(archiveId, validated);
       return validated;
@@ -1494,20 +1571,275 @@ export class PmStore {
     if (meta.pmSessionId === sessionId) return meta;
     const knownSessionIds = uniqueStrings([
       meta.pmSessionId,
-      ...(meta.previousPmSessionIds ?? [])
+      ...(meta.previousPmSessionIds ?? []),
+      ...(meta.archivedPmSessions ?? [])
     ]);
     if (!knownSessionIds.includes(sessionId)) {
       throw new Error(`PM session ${sessionId} is not part of archive ${archiveId}`);
     }
+    const archivedSet = new Set(meta.archivedPmSessions ?? []);
+    const wasArchived = archivedSet.has(sessionId);
+    const archivedPmSessions = wasArchived
+      ? uniqueStrings([meta.pmSessionId, ...(meta.archivedPmSessions ?? []).filter((id) => id !== sessionId)])
+      : (meta.archivedPmSessions ?? []);
     const previousPmSessionIds = uniqueStrings([
-      meta.pmSessionId,
-      ...(meta.previousPmSessionIds ?? []).filter((id) => id !== sessionId)
+      ...(wasArchived ? [] : [meta.pmSessionId]),
+      ...(meta.previousPmSessionIds ?? []).filter((id) => id !== sessionId && !archivedPmSessions.includes(id))
     ]);
     return this.saveMeta({
       ...meta,
       pmSessionId: sessionId,
       previousPmSessionIds,
+      ...(archivedPmSessions.length > 0 ? { archivedPmSessions } : {}),
       updatedAt: new Date().toISOString()
+    });
+  }
+
+  public isArchivedPmSession(sessionId: string): boolean {
+    return this.listAllMetas().some((m) => (m.archivedPmSessions ?? []).includes(sessionId));
+  }
+
+  public isSessionDispatchedByPm(meta: PmMeta, sessionId: string): boolean {
+    if (meta.dispatchedSessionIds?.includes(sessionId)) return true;
+    if (meta.sessionLifecycles?.[sessionId]?.dispatchedByPm === true) return true;
+    const rec = meta.dispatchedSessions?.[sessionId];
+    return rec?.kind === 'desk';
+  }
+
+  public updatePmGovernance(archiveId: string, patch: Partial<PmGovernanceState>): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const nextGov = assertValidContract(
+      PmGovernanceStateSchema,
+      { ...(meta.pmGovernance ?? {}), ...patch },
+      `PmGovernance(${archiveId})`
+    );
+    return this.saveMeta({
+      ...meta,
+      pmGovernance: nextGov,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public commitPmRotation(
+    archiveId: string,
+    input: {
+      readonly workspaceName: string;
+      readonly oldSessionId: string | null;
+      readonly newSessionId: string;
+      readonly modelLabel?: string | null;
+      readonly reason: 'offwork' | 'compacted_high' | 'stuck';
+      readonly handoffBrief: string;
+      readonly segmentSummary: string;
+      readonly rolloverReasonText: string;
+      readonly nowIso?: string;
+    }
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const nowDate = new Date(nowIso);
+    const archivedPmSessions = uniqueStrings([
+      ...(meta.archivedPmSessions ?? []),
+      ...(input.oldSessionId && input.oldSessionId !== input.newSessionId ? [input.oldSessionId] : [])
+    ]).filter((id) => id !== input.newSessionId);
+    const previousPmSessionIds = (meta.previousPmSessionIds ?? []).filter(
+      (id) => id !== input.newSessionId && !archivedPmSessions.includes(id)
+    );
+    const nextGov: PmGovernanceState = assertValidContract(
+      PmGovernanceStateSchema,
+      {
+        ...(meta.pmGovernance ?? {}),
+        lastRotationAt: nowIso,
+        rotationReason: input.reason,
+        consecutiveFailures: 0,
+        inflightTargetSessionId: null,
+        handoffBrief: input.handoffBrief
+      },
+      `PmGovernance(${archiveId})`
+    );
+
+    const saved = this.saveMeta({
+      ...meta,
+      pmSessionId: input.newSessionId,
+      ...(input.modelLabel !== undefined ? { pmModelLabel: input.modelLabel } : {}),
+      previousPmSessionIds,
+      archivedPmSessions,
+      pmGovernance: nextGov,
+      updatedAt: nowIso
+    });
+
+    // Seal old segment and open a new continuous timeline segment bound to the new PM session.
+    const segments = this.readTimeline(archiveId, input.workspaceName);
+    const current = segments[segments.length - 1];
+    if (current) {
+      if (!current.summary) current.summary = input.segmentSummary;
+      if (input.oldSessionId && !current.pmSessionId) current.pmSessionId = input.oldSessionId;
+    }
+    const todayLabel = formatDateLabel(nowDate);
+    const titlePrefix =
+      input.reason === 'offwork'
+        ? `${todayLabel} 新时段`
+        : input.reason === 'stuck'
+          ? '高水位紧急衔接'
+          : '后台衔接新段';
+    const nextSeg: PmHistorySegment = {
+      id: `seg-${nowDate.getTime()}-${shortHash(input.newSessionId).slice(0, 4)}`,
+      dateLabel: todayLabel,
+      title: titlePrefix,
+      summary: input.segmentSummary,
+      rolloverReason: input.rolloverReasonText,
+      pmSessionId: input.newSessionId,
+      createdAt: nowIso,
+      messages: []
+    };
+    segments.push(nextSeg);
+    this.writeTimeline(archiveId, segments);
+    return saved;
+  }
+
+  public updateWorkRound(archiveId: string, round: WorkRoundState): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const validated = assertValidContract(WorkRoundStateSchema, round, `WorkRound(${archiveId})`);
+    return this.saveMeta({
+      ...meta,
+      workRound: validated,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public upsertSessionLifecycle(
+    archiveId: string,
+    sessionId: string,
+    patch: Partial<Omit<WorkspaceSessionLifecycle, 'sessionId'>>
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const existing = meta.sessionLifecycles?.[sessionId];
+    const nextRecord: WorkspaceSessionLifecycle = assertValidContract(
+      WorkspaceSessionLifecycleSchema,
+      {
+        sessionId,
+        dispatchedByPm: existing?.dispatchedByPm ?? this.isSessionDispatchedByPm(meta, sessionId),
+        ...(existing ?? {}),
+        ...patch
+      },
+      `WorkspaceSessionLifecycle(${sessionId})`
+    );
+    const nextDispatchedIds =
+      nextRecord.dispatchedByPm && !meta.dispatchedSessionIds?.includes(sessionId)
+        ? uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId])
+        : meta.dispatchedSessionIds;
+    return this.saveMeta({
+      ...meta,
+      ...(nextDispatchedIds ? { dispatchedSessionIds: nextDispatchedIds } : {}),
+      sessionLifecycles: {
+        ...(meta.sessionLifecycles ?? {}),
+        [sessionId]: nextRecord
+      },
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public setArchiveDigest(archiveId: string, digest: ArchiveDigest | null): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const validated = digest
+      ? assertValidContract(ArchiveDigestSchema, digest, `ArchiveDigest(${archiveId})`)
+      : null;
+    return this.saveMeta({
+      ...meta,
+      archiveDigest: validated,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public dismissArchiveDigest(archiveId: string): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    if (!meta.archiveDigest) return meta;
+    return this.saveMeta({
+      ...meta,
+      archiveDigest: {
+        ...meta.archiveDigest,
+        dismissedAt: new Date().toISOString()
+      },
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public archiveOldPmSessions(
+    archiveId: string,
+    workspaceName: string,
+    oldPmSessionIds: readonly string[],
+    nowIso = new Date().toISOString()
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const filtered = uniqueStrings(oldPmSessionIds).filter((id) => id !== meta.pmSessionId);
+    if (filtered.length === 0) return meta;
+    const archivedPmSessions = uniqueStrings([...(meta.archivedPmSessions ?? []), ...filtered]).filter(
+      (id) => id !== meta.pmSessionId
+    );
+    const archivedSet = new Set(archivedPmSessions);
+    const previousPmSessionIds = (meta.previousPmSessionIds ?? []).filter((id) => !archivedSet.has(id));
+    const saved = this.saveMeta({
+      ...meta,
+      archivedPmSessions,
+      previousPmSessionIds,
+      updatedAt: nowIso
+    });
+    const segments = this.readTimeline(archiveId, workspaceName);
+    let timelineDirty = false;
+    for (const oldId of filtered) {
+      if (!segments.some((seg) => seg.pmSessionId === oldId)) {
+        const dt = new Date(nowIso);
+        segments.unshift({
+          id: `seg-legacy-${shortHash(oldId)}`,
+          dateLabel: formatDateLabel(dt),
+          title: `历史 PM 分段 (${oldId.replace(/^session-/, '').slice(0, 8)})`,
+          summary: '存量旧 PM 隐藏会话已软归档留痕，可随时只读回看或恢复。',
+          rolloverReason: '存量迁移归档',
+          pmSessionId: oldId,
+          createdAt: nowIso,
+          messages: []
+        });
+        timelineDirty = true;
+      }
+    }
+    if (timelineDirty) {
+      this.writeTimeline(archiveId, segments);
+    }
+    return saved;
+  }
+
+  public restoreArchiveFilesFromBackup(archiveId: string, backupDir: string): PmMeta {
+    const dir = this.findArchiveDir(archiveId);
+    const backupMetaPath = path.join(backupDir, 'meta.json');
+    if (!fs.existsSync(backupMetaPath)) {
+      throw new Error(`Backup meta.json not found in ${backupDir}`);
+    }
+    const parsedMeta = assertValidContract(
+      PmMetaSchema,
+      JSON.parse(fs.readFileSync(backupMetaPath, 'utf8')) as unknown,
+      `BackupPmMeta(${archiveId})`
+    );
+    const backupHistoryDir = path.join(backupDir, 'history');
+    const targetHistoryDir = path.join(dir, 'history');
+    if (fs.existsSync(backupHistoryDir)) {
+      fs.mkdirSync(targetHistoryDir, { recursive: true });
+      for (const entry of fs.readdirSync(backupHistoryDir)) {
+        const src = path.join(backupHistoryDir, entry);
+        const dst = path.join(targetHistoryDir, entry);
+        if (fs.statSync(src).isFile()) {
+          this.writeFileAtomic(dst, fs.readFileSync(src, 'utf8'));
+        }
+      }
+    }
+    return this.saveMeta(parsedMeta, {
+      allowBindingChange: true,
+      allowCreatedAtChange: true
     });
   }
 
@@ -1574,6 +1906,8 @@ export class PmStore {
       .slice(0, 50);
     let deskSeatOrder = meta.deskSeatOrder;
     let nextDeskSeatOrder = meta.nextDeskSeatOrder;
+    let dispatchedSessionIds = meta.dispatchedSessionIds;
+    let sessionLifecycles = meta.sessionLifecycles;
     if (kind === 'desk') {
       const existingOrder = { ...(meta.deskSeatOrder ?? {}) };
       if (!(sessionId in existingOrder)) {
@@ -1583,10 +1917,27 @@ export class PmStore {
         deskSeatOrder = existingOrder;
         nextDeskSeatOrder = assigned + 1;
       }
+      dispatchedSessionIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
+      const prevLc = meta.sessionLifecycles?.[sessionId];
+      sessionLifecycles = {
+        ...(meta.sessionLifecycles ?? {}),
+        [sessionId]: {
+          ...(prevLc ?? { sessionId, dispatchedByPm: true }),
+          sessionId,
+          dispatchedByPm: true,
+          acknowledgedAt: null,
+          lastTouchedAt: now,
+          ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
+          archivedAt: null,
+          archivedBy: null
+        }
+      };
     }
     return this.saveMeta({
       ...meta,
       dispatchedSessions: Object.fromEntries(nextEntries),
+      ...(dispatchedSessionIds ? { dispatchedSessionIds } : {}),
+      ...(sessionLifecycles ? { sessionLifecycles } : {}),
       ...(deskSeatOrder ? { deskSeatOrder } : {}),
       ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: now
@@ -1704,10 +2055,27 @@ export class PmStore {
       dispatchedSessions: meta.dispatchedSessions,
       readCompletedSessionIds: meta.readCompletedSessionIds
     };
+    const promotedDispatchedIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
+    const prevLc = meta.sessionLifecycles?.[sessionId];
+    const promotedLifecycles: Record<string, WorkspaceSessionLifecycle> = {
+      ...(meta.sessionLifecycles ?? {}),
+      [sessionId]: {
+        ...(prevLc ?? { sessionId, dispatchedByPm: true }),
+        sessionId,
+        dispatchedByPm: true,
+        acknowledgedAt: null,
+        lastTouchedAt: now,
+        ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
+        archivedAt: null,
+        archivedBy: null
+      }
+    };
     const saved = this.saveMeta({
       ...meta,
       ...(activeQuickQa ? { quickQa: null, quickQaSessionId: null } : {}),
       dispatchedSessions: Object.fromEntries(nextEntries),
+      dispatchedSessionIds: promotedDispatchedIds,
+      sessionLifecycles: promotedLifecycles,
       readCompletedSessionIds: meta.readCompletedSessionIds.filter((sid) => sid !== sessionId),
       updatedAt: now
     });

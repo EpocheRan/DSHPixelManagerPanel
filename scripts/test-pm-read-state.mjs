@@ -104,13 +104,15 @@ async function testHostReadPersistence() {
     let task = snapshot.tasks.find((entry) => entry.sessionId === sid);
     assert(task && task.status === 'done', `completed turn must surface as done, got ${JSON.stringify(snapshot.tasks)}`);
 
-    // 2. Mark read: removes the card, persists the flag, exposes it to clients.
+    // 2. Mark read (v4 Rule 1 & 2): clears green check (`read: true`, `acknowledgedAt`),
+    // stays quietly seated for 20m, persists read flag, exposes it to clients.
     const markRes1 = await hub.markTaskRead(pmId, sid);
     assert(markRes1.ok === true && markRes1.statusCode === 200, `markTaskRead must succeed, got ${JSON.stringify(markRes1)}`);
     snapshot = markRes1.snapshot;
+    const readSeatedTask = snapshot.tasks.find((entry) => entry.sessionId === sid);
     assert(
-      !snapshot.tasks.some((entry) => entry.sessionId === sid),
-      'marking read must immediately remove the done task from the Host snapshot'
+      readSeatedTask && readSeatedTask.read === true && Boolean(readSeatedTask.acknowledgedAt),
+      `marking read must clear green check (read=true) while staying quietly seated for 20m, got ${JSON.stringify(readSeatedTask)}`
     );
     assert(
       dshReadMarks.length === 1 &&
@@ -130,7 +132,7 @@ async function testHostReadPersistence() {
       'snapshot leader must expose persisted read ids to survive client remounts'
     );
 
-    // 3. Idempotent: repeated read clicks do not duplicate or resurrect anything.
+    // 3. Idempotent: repeated read clicks do not duplicate or resurrect unread green check.
     const markRes2 = await hub.markTaskRead(pmId, sid);
     assert(markRes2.ok === true && markRes2.alreadyRead === true, `repeated markTaskRead must be idempotent, got ${JSON.stringify(markRes2)}`);
     snapshot = markRes2.snapshot;
@@ -139,10 +141,13 @@ async function testHostReadPersistence() {
       meta?.readCompletedSessionIds.filter((id) => id === sid).length === 1,
       `read ids must stay unique, got ${JSON.stringify(meta?.readCompletedSessionIds)}`
     );
-    assert(!snapshot.tasks.some((entry) => entry.sessionId === sid), 'repeated mark read must keep the task hidden');
+    const repeatTask = snapshot.tasks.find((entry) => entry.sessionId === sid);
+    assert(!repeatTask || repeatTask.read === true, 'repeated mark read must never resurrect an unread green check');
 
-    // 4. Host restart: read state stays persisted and the done card does not return.
+    // 4. Host restart: read state stays persisted (never resurrects as unread), and once 20m standby expires it leaves canvas.
     detach();
+    const expiredIso = new Date(Date.now() - 25 * 60_000).toISOString();
+    store.upsertSessionLifecycle(archiveId, sid, { acknowledgedAt: expiredIso, lastTouchedAt: expiredIso });
     const store2 = new PmStore(process.env['DSH_HOME']);
     const orchestrator2 = new WorktreeOrchestrator(ctx, store2);
     const governor2 = new ContextGovernor(ctx, store2);
@@ -152,7 +157,7 @@ async function testHostReadPersistence() {
     snapshot = hub.buildSnapshot();
     assert(
       !snapshot.tasks.some((entry) => entry.sessionId === sid),
-      'a restart must not turn a persisted read result back into an unread done desk'
+      'after 20m standby expires and host restarts, read task must leave canvas and never resurrect as unread'
     );
     leader = snapshot.leaders.find((entry) => entry.workspaceId === wsId);
     assert(
@@ -582,17 +587,9 @@ async function testConcurrentReadClicksAndRollback() {
     await wait(10);
     tree = render();
     workbench = findNode(tree, (el) => el.props && typeof el.props.onMarkTaskRead === 'function')[0];
-    const dismissingNow = workbench.props.dismissingReadIds ?? [];
     assert(
-      dismissingNow.includes(ids[0]) && dismissingNow.includes(ids[1]),
-      `both acknowledged reads must immediately enter 2-phase exit cadence, got dismissing=${JSON.stringify(dismissingNow)}`
-    );
-    await wait(2050);
-    tree = render();
-    workbench = findNode(tree, (el) => el.props && typeof el.props.onMarkTaskRead === 'function')[0];
-    assert(
-      workbench.props.tasks.length === 1 && workbench.props.tasks[0].id === ids[2],
-      `both acknowledged reads must disappear after exit cadence, got ${JSON.stringify(workbench.props.tasks.map((t) => t.id))}`
+      workbench.props.tasks.filter((t) => t.status === 'done' && !t.read).map((t) => t.id).join(',') === ids[2],
+      `both acknowledged reads must clear unread green check immediately (v4 no 2s kick-off), got ${JSON.stringify(workbench.props.tasks.map((t) => ({ id: t.id, read: t.read })))}`
     );
 
     // A failed persistence must roll back the optimistic local read.

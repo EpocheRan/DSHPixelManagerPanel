@@ -1,4 +1,6 @@
 export {
+  ArchiveDigestItemSchema,
+  ArchiveDigestSchema,
   BentoPodLayoutSchema,
   ChatMessageSchema,
   ContextGovernanceDecisionSchema,
@@ -7,6 +9,7 @@ export {
   OfficeTaskSchema,
   PendingNoteTargetSchema,
   PmAwaitingDispatchSchema,
+  PmGovernanceStateSchema,
   PmHistorySegmentSchema,
   PmLeaderSchema,
   PmMetaSchema,
@@ -21,8 +24,12 @@ export {
   StudioSnapshotSchema,
   TaskStatusSchema,
   UnboundArchiveSummarySchema,
+  WorkRoundStateSchema,
+  WorkspaceSessionLifecycleSchema,
   WorktreeAcceptanceCardSchema,
   WorktreeInfoSchema,
+  type ArchiveDigest,
+  type ArchiveDigestItem,
   type BentoPodLayout,
   type ChatMessage,
   type ContextGovernanceDecision,
@@ -31,6 +38,7 @@ export {
   type OfficeTask,
   type PendingNoteTarget,
   type PmAwaitingDispatch,
+  type PmGovernanceState,
   type PmHistorySegment,
   type PmLeader,
   type PmMeta,
@@ -45,6 +53,8 @@ export {
   type StudioSnapshot,
   type TaskStatus,
   type UnboundArchiveSummary,
+  type WorkRoundState,
+  type WorkspaceSessionLifecycle,
   type WorktreeAcceptanceCard,
   type WorktreeInfo
 } from './contracts/office-panel.schema.js';
@@ -56,13 +66,53 @@ export {
 } from './layout/bento-grid.js';
 export { loadManagedPrompt, verifyAllManagedPrompts, type ManagedPromptId } from './prompts/loader.js';
 export { GLOBAL_PROMPT_MAX_CHARS, PROMPT_REGISTRY } from './prompts/registry.js';
-export { DEFAULT_GLOBAL_PREFERENCES, PmStore, type ProjectArchiveBundle, type WorkspaceDescriptor } from './storage/pm-store.js';
 export {
+  DEFAULT_GLOBAL_PREFERENCES,
+  PmStore,
+  sanitizeArchivePolicy,
+  type ProjectArchiveBundle,
+  type WorkspaceDescriptor
+} from './storage/pm-store.js';
+export {
+  analyzeSessionEvents,
   ContextGovernor,
   evaluateContextGovernance,
+  formatContinuationTitle,
   formatHandoffPacketMarkdown,
-  type ContextSignalInput
+  inspectSessionLogMetrics,
+  readRealGitHandoffSnapshot,
+  SESSION_GOVERNANCE_DEFAULTS,
+  type ContextSignalInput,
+  type SessionContextObservation,
+  type SessionLogMetrics,
+  type WorkerHandoffResult
 } from './host/context-governor.js';
+export {
+  evaluatePmRotation,
+  PmSessionGovernor,
+  type PmRotationDecision,
+  type PmRotationExecutionResult,
+  type PmRotationReason,
+  type PmRotationRuntimeHooks,
+  type PmRotationSignalInput
+} from './host/pm-session-governor.js';
+export {
+  computeSessionDebts,
+  describeDebtReason,
+  isAcknowledgedDeskStillSeated,
+  WorkspaceArchiveGovernor,
+  type SessionDebtReason,
+  type SweepArchiveResult,
+  type WorkspaceRuntimeStateProvider,
+  type WorkspaceSessionRuntimeView
+} from './host/workspace-archive-governor.js';
+export {
+  LegacySessionMigrator,
+  type LegacyMigrationPlan,
+  type LegacyMigrationReceipt,
+  type LegacyMigrationRunResult,
+  type LegacyRollbackResult
+} from './host/legacy-migration.js';
 export { WorktreeOrchestrator, type MergePreflightResult } from './host/worktree-orchestrator.js';
 export {
   PmDispatchWaitGuard,
@@ -80,3 +130,4 @@ export {
   type PmAgentToolPolicyResolution,
   type QuickQaToolPolicyResolution
 } from './host/tool-policy.js';
+export { READ_EXIT_CADENCE } from './client/desk-lifecycle.js';
