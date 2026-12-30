@@ -343,6 +343,53 @@ export const STUDIO_CSS = `
   color: #6ee7b7;
 }
 
+.pm-studio-timer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--dsw-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  color: #6ee7b7;
+}
+
+.pm-studio-timer-chip.qa {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: #7dd3fc;
+}
+
+.pm-studio-timer-chip.paused {
+  background: rgba(250, 204, 21, 0.14);
+  border-color: rgba(250, 204, 21, 0.38);
+  color: #fde68a;
+}
+
+.pm-studio-timer-chip.muted {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+}
+
+.pm-studio-timer-chip.warm {
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+}
+
+.pm-studio-timer-chip.hot {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.44);
+  color: #fecaca;
+}
+
 .pm-studio-ph-sub {
   display: inline-flex;
   align-items: center;

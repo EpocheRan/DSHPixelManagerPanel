@@ -23,6 +23,7 @@ export {
   RepoSourceRefSchema,
   StudioSnapshotSchema,
   TaskStatusSchema,
+  TaskTimerStateSchema,
   UnboundArchiveSummarySchema,
   WorkRoundStateSchema,
   WorkspaceSessionLifecycleSchema,
@@ -52,6 +53,7 @@ export {
   type RepoSourceRef,
   type StudioSnapshot,
   type TaskStatus,
+  type TaskTimerState,
   type UnboundArchiveSummary,
   type WorkRoundState,
   type WorkspaceSessionLifecycle,
@@ -127,6 +129,17 @@ export {
 } from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
+export { SessionTimerTracker, type RehydrateTimerOptions } from './host/session-timer-tracker.js';
+export {
+  computeTaskElapsedMs,
+  createClockAnchor,
+  estimateServerNowMs,
+  formatWorkerTimerText,
+  resolveWorkerTimerTier,
+  type ClockAnchor,
+  type WorkerTimerDisplayMode,
+  type WorkerTimerTier
+} from './client/task-timer.js';
 export {
   DEFAULT_PM_TOOL_POLICY,
   QA_DENY_WRITE_TOOLS,

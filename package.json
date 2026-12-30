@@ -66,6 +66,7 @@
     "test:merge-policy": "node scripts/build-bundle.mjs && node scripts/test-merge-policy-and-isolation.mjs",
     "test:merge-truth": "node scripts/build-bundle.mjs && node scripts/test-merge-card-git-truth.mjs",
     "test:task-drawer-toolbar": "node scripts/build-bundle.mjs && node scripts/test-task-drawer-toolbar-layout.mjs",
+    "test:worker-timer": "node scripts/build-bundle.mjs && node scripts/test-worker-task-timer.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

@@ -25,6 +25,7 @@ import {
 } from './workspace-archive-governor.js';
 import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
 import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
+import { SessionTimerTracker } from './session-timer-tracker.js';
 import type {
   HostAgentDefaultModelService,
   HostAgentsService,
@@ -280,6 +281,7 @@ export class RuntimeHub {
   private readonly pausedSessions = new Set<string>();
   private readonly errorSessions = new Map<string, string>();
   private readonly completedSessions = new Set<string>();
+  private readonly sessionTimers = new SessionTimerTracker();
   private readonly subagentCounts = new Map<string, number>();
   private readonly sessionTitles = new Map<string, string>();
   private readonly currentTaskTitles = new Map<string, { readonly title: string; readonly userSeq: number }>();
@@ -502,6 +504,8 @@ export class RuntimeHub {
                     ? '任务被阻断终止'
                     : '任务执行异常结束';
             this.runningSessions.delete(sess.id);
+            this.pausedSessions.delete(sess.id);
+            this.sessionTimers.onError(sess.id, ev.time);
             this.errorSessions.set(sess.id, errMsg);
             void this.notifyDispatchedWorkerSettled(sess.id, errMsg);
             this.scheduleBroadcast();
@@ -515,6 +519,8 @@ export class RuntimeHub {
         // suppress the next genuinely new result.
         this.cancelPendingSettle(sess.id);
         this.completedSessions.delete(sess.id);
+        this.pausedSessions.delete(sess.id);
+        this.sessionTimers.onTurnStart(sess.id, ev.time);
         this.clearReadFlagForSession(sess.id);
         this.scheduleBroadcast();
         return;
@@ -524,6 +530,8 @@ export class RuntimeHub {
         if (Number.isFinite(turn) && turn >= 0) {
           this.completedTurns.set(sess.id, Math.max(this.completedTurns.get(sess.id) ?? 0, Math.floor(turn)));
         }
+        this.pausedSessions.delete(sess.id);
+        this.sessionTimers.onTurnEnd(sess.id, ev.time);
         // Do not clear the read flag here: turn/end may be delivered just
         // after the user acknowledged this very turn. The snapshot compares
         // completedTurn against the persisted read turn instead, so only a
@@ -599,7 +607,10 @@ export class RuntimeHub {
       if (!sid) return;
       this.captureSessionHistoryById(sid);
       if (summary?.title) this.sessionTitles.set(sid, summary.title);
-      if (summary?.running) this.runningSessions.add(sid);
+      if (summary?.running) {
+        this.runningSessions.add(sid);
+        this.rehydrateSessionTimer(sid, true);
+      }
       if (summary?.updatedAt) this.sessionUpdatedAt.set(sid, summary.updatedAt);
       if (summary?.createdAt) this.sessionCreatedAt.set(sid, summary.createdAt);
       if (summary?.archived) this.archivedSessions.add(sid);
@@ -618,6 +629,7 @@ export class RuntimeHub {
       this.pausedSessions.delete(sid);
       this.errorSessions.delete(sid);
       this.completedSessions.delete(sid);
+      this.sessionTimers.delete(sid);
       this.subagentCounts.delete(sid);
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
@@ -638,14 +650,19 @@ export class RuntimeHub {
       const wasRunning = this.runningSessions.has(sid);
       if (running) {
         this.cancelPendingSettle(sid);
-        this.captureSessionHistoryById(sid);
         this.runningSessions.add(sid);
+        this.captureSessionHistoryById(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
+        if (!this.pausedSessions.has(sid)) {
+          this.sessionTimers.onRunningObserved(sid);
+        }
         this.clearReadFlagForSession(sid);
         void this.refreshCurrentTaskTitle(sid);
       } else {
         this.runningSessions.delete(sid);
+        this.pausedSessions.delete(sid);
+        this.sessionTimers.onTurnEnd(sid);
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
           this.scheduleTurnSettled(sid);
@@ -700,6 +717,7 @@ export class RuntimeHub {
       if (sid) {
         this.archivedSessions.add(sid);
         this.pinnedSessions.delete(sid);
+        this.sessionTimers.delete(sid);
       }
     });
     on('workspace/session-unarchiving', (rawReq) => {
@@ -712,6 +730,8 @@ export class RuntimeHub {
       if (typeof sid !== 'string') return;
       this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
+      this.pausedSessions.delete(sid);
+      this.sessionTimers.onError(sid);
       const errText = typeof message === 'string' && message ? message : '执行出错';
       this.errorSessions.set(sid, errText);
       void this.notifyDispatchedWorkerSettled(sid, errText);
@@ -723,6 +743,7 @@ export class RuntimeHub {
       const sid = p?.agent?.id;
       if (!sid) return;
       this.pausedSessions.add(sid);
+      this.sessionTimers.onPaused(sid);
       this.scheduleBroadcast();
     });
 
@@ -731,6 +752,7 @@ export class RuntimeHub {
       const sid = p?.agent?.id;
       if (!sid) return;
       this.pausedSessions.delete(sid);
+      this.sessionTimers.onResumed(sid);
       this.scheduleBroadcast();
     });
 
@@ -740,11 +762,17 @@ export class RuntimeHub {
       if (!sid) return;
       if (p?.status === 'running') {
         this.cancelPendingSettle(sid);
-        this.captureSessionHistoryById(sid);
         const wasRunning = this.runningSessions.has(sid);
+        const wasPaused = this.pausedSessions.delete(sid);
         this.runningSessions.add(sid);
+        this.captureSessionHistoryById(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
+        if (wasPaused) {
+          this.sessionTimers.onResumed(sid);
+        } else {
+          this.sessionTimers.onRunningObserved(sid);
+        }
         this.clearReadFlagForSession(sid);
         if (!wasRunning) {
           void this.refreshCurrentTaskTitle(sid);
@@ -753,6 +781,8 @@ export class RuntimeHub {
       } else if (p?.status === 'idle') {
         const wasRunning = this.runningSessions.has(sid);
         this.runningSessions.delete(sid);
+        this.pausedSessions.delete(sid);
+        this.sessionTimers.onTurnEnd(sid);
         if (this.waitGuard) {
           const pmMeta = this.store.findMetaByPmSessionId(sid);
           if (pmMeta) {
@@ -778,6 +808,8 @@ export class RuntimeHub {
       if (!sid) return;
       this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
+      this.pausedSessions.delete(sid);
+      this.sessionTimers.onError(sid);
       if (this.waitGuard) {
         const pmMeta = this.store.findMetaByPmSessionId(sid);
         if (pmMeta) {
@@ -905,6 +937,7 @@ export class RuntimeHub {
         clearTimeout(timer);
       }
       this.pendingSettleTimers.clear();
+      this.sessionTimers.clear();
       for (const dispose of disposers) {
         try {
           dispose();
@@ -968,7 +1001,10 @@ export class RuntimeHub {
           if (!sid) continue;
           summaryById.set(sid, item);
           if (item.title) this.sessionTitles.set(sid, item.title);
-          if (item.running) this.runningSessions.add(sid);
+          if (item.running) {
+            this.runningSessions.add(sid);
+            this.rehydrateSessionTimer(sid, true);
+          }
           if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
           if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
           if (item.archived) this.archivedSessions.add(sid);
@@ -1056,6 +1092,26 @@ export class RuntimeHub {
     if (worktreePath) entry.paths.add(normalizeFsPath(worktreePath));
   }
 
+  private rehydrateSessionTimer(sessionId: string, isActive: boolean, nowMs = Date.now()): void {
+    const live = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+    let events: readonly HostSessionEvent[] = [];
+    if (live && typeof live.snapshotEvents === 'function') {
+      try {
+        events = live.snapshotEvents();
+      } catch {
+        events = [];
+      }
+    }
+    const dispatchedAtIso = this.store.findDispatchedSession(sessionId)?.record.dispatchedAt;
+    const liveAgentStatus = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status;
+    const isPaused = this.pausedSessions.has(sessionId) || liveAgentStatus === 'paused';
+    this.sessionTimers.rehydrateFromEvents(sessionId, events, isActive, {
+      ...(dispatchedAtIso ? { dispatchedAtIso } : {}),
+      isPaused,
+      nowMs
+    });
+  }
+
   private captureSessionHistoryById(sessionId: string): void {
     const live = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
     if (live) this.captureSessionWorktreeHistory(live);
@@ -1068,6 +1124,12 @@ export class RuntimeHub {
     } catch {
       return;
     }
+    const isActive = this.runningSessions.has(session.id) || this.pausedSessions.has(session.id);
+    const dispatchedAtIso = this.store.findDispatchedSession(session.id)?.record.dispatchedAt;
+    this.sessionTimers.rehydrateFromEvents(session.id, events, isActive, {
+      ...(dispatchedAtIso ? { dispatchedAtIso } : {}),
+      isPaused: this.pausedSessions.has(session.id)
+    });
     for (const ev of events) {
       if (!ev.type) continue;
       if (ev.type === 'turn/end') {
@@ -1779,6 +1841,7 @@ export class RuntimeHub {
           if (qaSid) {
             void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
             this.completedSessions.delete(qaSid);
+            this.sessionTimers.delete(qaSid);
             this.waitGuard?.unlockSession(qaSid, 'manual_close', {
               archiveId: meta.archiveId,
               clearPersisted: true
@@ -1798,6 +1861,7 @@ export class RuntimeHub {
       if (qaSid) {
         void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
         this.completedSessions.delete(qaSid);
+        this.sessionTimers.delete(qaSid);
         this.waitGuard?.unlockSession(qaSid, 'manual_close', {
           archiveId: meta.archiveId,
           clearPersisted: true
@@ -2134,15 +2198,24 @@ export class RuntimeHub {
       const gitCapability = this.worktreeOrchestrator.getCachedWorkspaceGitCapability(ws.path, () => {
         this.scheduleBroadcast();
       });
-      const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => ({
-        ...qa,
-        status:
+      const snapshotNowMs = Date.now();
+      const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => {
+        const qaStatus =
           qa.sessionId && this.runningSessions.has(qa.sessionId)
             ? ('running' as const)
             : qa.sessionId && this.errorSessions.has(qa.sessionId)
               ? ('error' as const)
-              : (qa.status ?? ('done' as const))
-      }));
+              : (qa.status ?? ('done' as const));
+        if (qa.sessionId && qaStatus === 'running' && !this.sessionTimers.get(qa.sessionId)) {
+          this.rehydrateSessionTimer(qa.sessionId, true, snapshotNowMs);
+        }
+        const qaTimer = qa.sessionId ? this.sessionTimers.get(qa.sessionId) : undefined;
+        return {
+          ...qa,
+          status: qaStatus,
+          ...(qaTimer ? { timer: qaTimer } : {})
+        };
+      });
       const latestStandingQuickQa = liveStandingQuickQas[liveStandingQuickQas.length - 1] ?? null;
       leaders.push({
         id: pmId,
@@ -2273,6 +2346,14 @@ export class RuntimeHub {
         const updatedTs = this.sessionUpdatedAt.get(sid);
         const seatOrder = seatOrderMap[sid];
         const ctxObs = this.contextGovernor.getSessionObservation(sid);
+        if (status === 'running' && !this.sessionTimers.get(sid)) {
+          if (isWtCreating && !this.runningSessions.has(sid) && liveAgent?.status !== 'running') {
+            this.sessionTimers.markDispatched(sid, nowMs);
+          } else {
+            this.rehydrateSessionTimer(sid, true, nowMs);
+          }
+        }
+        const taskTimer = this.sessionTimers.get(sid);
 
         wsTasks.push({
           id: sid,
@@ -2292,6 +2373,7 @@ export class RuntimeHub {
           errorMsg: isError ? resolvedErrorMsg : undefined,
           question: isConfirm ? '该工位正在等待你的审批或回复，点击进入会话处理。' : undefined,
           worktree: enrichedWt,
+          ...(taskTimer ? { timer: taskTimer } : {}),
           logs: []
         });
       }
@@ -2309,6 +2391,7 @@ export class RuntimeHub {
       {
         revision: this.revision,
         hostInstanceId: this.hostInstanceId,
+        serverTimeMs: Date.now(),
         dshVersion: profileCtx?.runtimeVersion ?? '0.4.0-rc.1',
         globalPreferences: this.store.getGlobalPreferences(),
         availableModels: this.availableModels,
@@ -2580,13 +2663,27 @@ export class RuntimeHub {
     // freshly seated desk is visible immediately while DSH emits its next status event.
     this.errorSessions.delete(sessionId);
     this.completedSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
     this.runningSessions.add(sessionId);
+    this.sessionTimers.markDispatched(sessionId);
     this.clearReadFlagForSession(sessionId);
+  }
+
+  public markDispatchedSessionStarting(sessionId: string): void {
+    if (!sessionId) return;
+    this.sessionTimers.markDispatched(sessionId);
+  }
+
+  public clearSessionTimer(sessionId: string): void {
+    if (!sessionId) return;
+    this.sessionTimers.delete(sessionId);
   }
 
   public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
     this.errorSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
+    this.sessionTimers.markDispatched(sessionId);
     if (controller) {
       const ac = new AbortController();
       await controller
