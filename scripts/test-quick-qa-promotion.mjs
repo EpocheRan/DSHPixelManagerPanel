@@ -121,7 +121,7 @@ function assertQaRole(meta, sessionId, label, expectedTitle) {
   );
 }
 
-function assertDeskRole(meta, sessionId, label, expectedTitle, expectAwaiting = true) {
+function assertDeskRole(meta, sessionId, label, expectedTitle, expectAwaiting = true, expectRead = false) {
   assert(meta.quickQa === null, `${label}: meta.quickQa must be null, got ${fmt(meta.quickQa)}`);
   assert(
     meta.quickQaSessionId === null,
@@ -138,8 +138,8 @@ function assertDeskRole(meta, sessionId, label, expectedTitle, expectAwaiting = 
     `${label}: dispatchedSessions[${sessionId}].awaitingReport expected ${expectAwaiting}, got ${fmt(rec.awaitingReport)}`
   );
   assert(
-    !meta.readCompletedSessionIds.includes(sessionId),
-    `${label}: readCompletedSessionIds must not contain ${sessionId}, got ${fmt(meta.readCompletedSessionIds)}`
+    meta.readCompletedSessionIds.includes(sessionId) === expectRead,
+    `${label}: readCompletedSessionIds.includes(${sessionId}) expected ${expectRead}, got ${fmt(meta.readCompletedSessionIds)}`
   );
   if (expectedTitle !== undefined) {
     assert(
@@ -1155,7 +1155,8 @@ async function run() {
   }
 
   // =========================================================================
-  // 2. HTTP POST /quick-qa/promote (UI button): generic continuation prompt
+  // 2. HTTP POST /quick-qa/promote (UI button): pure conversion, ZERO prompt,
+  //    preserved title, quiet standby desk, idempotent repeat, reload & manual follow-up
   // =========================================================================
   {
     const h = await createHarness({
@@ -1181,8 +1182,17 @@ async function run() {
         'Scenario 2 QA start'
       );
       h.appendAssistantMessage(sid, '调研结论：HTTP 转正链路复用同一会话。');
+      h.emitEvent('api-session/status', sid, false);
+      await sleep(60);
 
-      const res = await h.callApi('POST', '/quick-qa/promote', { pmId });
+      const titleBeforePromote = h.getSession(sid).title;
+      assert(
+        titleBeforePromote === '[调研] HTTP转正调研',
+        `Scenario 2: expected QA session title before promote, got ${fmt(titleBeforePromote)}`
+      );
+      const agentCreateCountBeforePromote = h.agentCreateCalls.length;
+
+      const res = await h.callApi('POST', '/quick-qa/promote', { pmId, sessionId: sid });
       assert(res.statusCode === 200, `Scenario 2: HTTP promote expected 200, got ${res.statusCode}: ${fmt(res.json)}`);
       assert(res.json?.ok === true, `Scenario 2: HTTP promote must return ok:true, got ${fmt(res.json)}`);
       assert(
@@ -1190,30 +1200,36 @@ async function run() {
         `Scenario 2: HTTP promoted.sessionId expected ${sid}, got ${fmt(res.json.promoted)}`
       );
       assert(
-        res.json.promoted?.title === 'HTTP转正调研',
-        `Scenario 2: HTTP promoted.title expected "HTTP转正调研", got ${fmt(res.json.promoted)}`
+        res.json.promoted?.promptSent === false,
+        `Scenario 2: pure UI promote must report promptSent=false, got ${fmt(res.json.promoted)}`
       );
       assert(res.json.promoted?.usedWorktree === true, `Scenario 2: Clean Main HTTP promote should isolate in git repo, got ${fmt(res.json.promoted)}`);
-      assert(typeof res.json.promoted?.worktreeBranch === 'string' && res.json.promoted.worktreeBranch.startsWith('pm/'), `Scenario 2: HTTP promote worktreeBranch expected pm/*, got ${fmt(res.json.promoted)}`);
+      const worktreeBranch = res.json.promoted?.worktreeBranch;
+      assert(typeof worktreeBranch === 'string' && worktreeBranch.startsWith('pm/'), `Scenario 2: HTTP promote worktreeBranch expected pm/*, got ${fmt(res.json.promoted)}`);
 
-      assert(h.promptCalls.length === 2, `Scenario 2: expected 2 prompts, got ${h.promptCalls.length}`);
-      assertPromptCall(
-        h,
-        1,
-        {
-          sessionId: sid,
-          qaGuardActive: false,
-          includes: ['【转入正式工位】', '请基于本会话既有调研结论继续推进落地实施。'],
-          excludes: ['【只读调研任务】']
-        },
-        'Scenario 2 HTTP promote'
+      // ZERO auto-prompt: only the original start_quick_qa prompt exists!
+      assert(h.promptCalls.length === 1, `Scenario 2: pure promote MUST NOT send any prompt, got ${h.promptCalls.length}: ${fmt(h.promptCalls)}`);
+      assert(
+        h.getSession(sid).events.length === 2,
+        `Scenario 2: pure promote MUST add zero events (keep only original QA prompt + answer), got ${fmt(h.getSession(sid).events)}`
+      );
+      assert(
+        h.getSession(sid).title === titleBeforePromote,
+        `Scenario 2: pure promote MUST NOT rewrite session title; expected ${fmt(titleBeforePromote)}, got ${fmt(h.getSession(sid).title)}`
+      );
+      assert(
+        h.getSession(sid).running === false,
+        `Scenario 2: pure promote MUST NOT start a new turn / set running=true`
       );
 
       assert(
         h.createSessionCalls.length === 1 && h.createSessionCalls[0].sessionId === sid,
         `Scenario 2: HTTP promote must not create a new session, got ${fmt(h.createSessionCalls)}`
       );
-      assert(h.agentCreateCalls.length === 0, `Scenario 2: HTTP promote must not create a new agent, got ${fmt(h.agentCreateCalls)}`);
+      assert(
+        h.agentCreateCalls.length === agentCreateCountBeforePromote,
+        `Scenario 2: HTTP promote must not create a new agent, got ${fmt(h.agentCreateCalls.slice(agentCreateCountBeforePromote))}`
+      );
       assertQaGuardLifted(h, sid, 'Scenario 2 after HTTP promote');
 
       const responseLeader = leaderOf(res.json.snapshot, pmId);
@@ -1221,20 +1237,171 @@ async function run() {
       assert(responseLeader.quickQaSessionId === null, `Scenario 2: HTTP response snapshot quickQaSessionId must be null, got ${fmt(responseLeader.quickQaSessionId)}`);
       const responseTasks = tasksOf(res.json.snapshot, pmId);
       assert(responseTasks.length === 1 && responseTasks[0].sessionId === sid, `Scenario 2: HTTP response snapshot must show exactly one desk for ${sid}, got ${fmt(responseTasks)}`);
+      assert(
+        responseTasks[0].status === 'done' && responseTasks[0].read === true && Boolean(responseTasks[0].acknowledgedAt),
+        `Scenario 2: pure promoted desk must be quietly seated standby (done+read+acknowledgedAt), got ${fmt(responseTasks[0])}`
+      );
 
       const snap = (await h.callApi('GET', '/snapshot')).json;
       const leader = leaderOf(snap, pmId);
       assert(leader.quickQa === null && leader.quickQaSessionId === null, `Scenario 2: snapshot must clear QA pointers, got quickQa=${fmt(leader.quickQa)} quickQaSessionId=${fmt(leader.quickQaSessionId)}`);
       const tasks = tasksOf(snap, pmId);
       assert(tasks.length === 1 && tasks[0].sessionId === sid && tasks[0].id === sid, `Scenario 2: snapshot must contain exactly the same session as a single desk, got ${fmt(tasks.map((t) => ({ id: t.id, sessionId: t.sessionId, status: t.status })))}`);
-      assert(tasks[0].status === 'running', `Scenario 2: promoted desk should be running, got ${tasks[0].status}`);
+      assert(tasks[0].status === 'done' && tasks[0].read === true, `Scenario 2: promoted desk should be standby (done+read), not running, got ${fmt(tasks[0])}`);
 
       const meta = h.readMeta(archiveId);
-      assertDeskRole(meta, sid, 'Scenario 2 after HTTP promote', 'HTTP转正调研');
+      assertDeskRole(meta, sid, 'Scenario 2 after HTTP promote', 'HTTP转正调研', false, true);
+      assert(Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt), `Scenario 2: silent standby lifecycle must record acknowledgedAt, got ${fmt(meta.sessionLifecycles?.[sid])}`);
       assert(Object.keys(meta.dispatchedSessions ?? {}).length === 1, `Scenario 2: expected one dispatched desk record, got ${fmt(meta.dispatchedSessions)}`);
-      assert(h.getSession(sid).events.length === 3, `Scenario 2: QA prompt + QA answer + generic promotion prompt must all remain in history, got ${fmt(h.getSession(sid).events)}`);
 
-      console.log('[PASS] Scenario 2: HTTP /quick-qa/promote reuses session, lifts guard and emits generic continuation prompt');
+      // Idempotent duplicate click on already-promoted sessionId: no duplicate desk/worktree/session/prompt!
+      const dupRes = await h.callApi('POST', '/quick-qa/promote', { pmId, sessionId: sid });
+      assert(dupRes.statusCode === 200 && dupRes.json?.ok === true, `Scenario 2: duplicate pure promote must be idempotent 200, got ${dupRes.statusCode}: ${fmt(dupRes.json)}`);
+      assert(
+        dupRes.json.promoted?.sessionId === sid &&
+          dupRes.json.promoted?.alreadyDesk === true &&
+          dupRes.json.promoted?.promptSent === false &&
+          dupRes.json.promoted?.worktreeBranch === worktreeBranch,
+        `Scenario 2: duplicate pure promote must reuse existing desk & worktree without sending prompt, got ${fmt(dupRes.json.promoted)}`
+      );
+      assert(h.promptCalls.length === 1, `Scenario 2: duplicate pure promote must not send prompt, got ${h.promptCalls.length}`);
+      assert(h.createSessionCalls.length === 1, `Scenario 2: duplicate pure promote must not create session, got ${h.createSessionCalls.length}`);
+      assert(h.getSession(sid).events.length === 2, `Scenario 2: duplicate pure promote must not append events, got ${h.getSession(sid).events.length}`);
+
+      // Reload / Host restart preserves pure-promoted desk with zero forged prompt records.
+      await h.reloadHost();
+      const snapReloaded = (await h.callApi('GET', '/snapshot')).json;
+      const leaderReloaded = leaderOf(snapReloaded, pmId);
+      assert(leaderReloaded.quickQa === null && leaderReloaded.quickQaSessionId === null, `Scenario 2 reload: QA pointers must stay cleared`);
+      const tasksReloaded = tasksOf(snapReloaded, pmId);
+      assert(
+        tasksReloaded.length === 1 && tasksReloaded[0].sessionId === sid && tasksReloaded[0].status === 'done' && tasksReloaded[0].read === true,
+        `Scenario 2 reload: pure promoted desk must remain quietly seated after reload, got ${fmt(tasksReloaded)}`
+      );
+      assert(h.getSession(sid).events.length === 2, `Scenario 2 reload: no forged prompt events after reload, got ${fmt(h.getSession(sid).events)}`);
+
+      // Manual user follow-up after pure promotion runs normally in the desk with read-only lifted!
+      h.appendUserMessage(sid, '请按刚才的调研直接修复这个问题');
+      h.emitEvent('session/event', { session: h.getSession(sid), event: { type: 'turn/start', seq: 3, time: Date.now() } });
+      h.emitEvent('api-session/status', sid, true);
+      await sleep(60);
+      const snapManualRun = (await h.callApi('GET', '/snapshot')).json;
+      const runningTask = taskFor(snapManualRun, sid);
+      assert(runningTask && runningTask.status === 'running' && runningTask.read !== true, `Scenario 2 manual follow-up: desk must become running, got ${fmt(runningTask)}`);
+      h.appendAssistantMessage(sid, '已按你的手动指令完成修复。');
+      h.emitEvent('session/event', { session: h.getSession(sid), event: { type: 'turn/end', seq: 4, time: Date.now(), data: { turn: 2, reason: { kind: 'completed' } } } });
+      h.emitEvent('api-session/status', sid, false);
+      await sleep(80);
+      const snapManualDone = (await h.callApi('GET', '/snapshot')).json;
+      const doneTask = taskFor(snapManualDone, sid);
+      assert(doneTask && doneTask.status === 'done' && doneTask.read !== true, `Scenario 2 manual follow-up: desk must settle as unread done after manual turn, got ${fmt(doneTask)}`);
+
+      console.log('[PASS] Scenario 2: HTTP /quick-qa/promote converts purely (0 prompts, 0 title rewrite, standby desk, idempotent, reload-safe, manual follow-up works)');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // =========================================================================
+  // 2b. Tool promote_quick_qa with omitted or whitespace-only text: pure conversion,
+  //     ZERO prompt, ZERO title overwrite, PM waitGuard NOT sealed/deadlocked
+  // =========================================================================
+  {
+    const h = await createHarness({
+      workspacesSpec: [{ id: 'ws-blank-tool', title: 'BlankToolPromoteRepo', git: 'committed' }]
+    });
+    try {
+      const snap0 = (await h.callApi('GET', '/snapshot')).json;
+      const pmId = snap0.leaders[0].id;
+      const archiveId = snap0.leaders[0].archiveId;
+
+      const qa = await h.tool.execute({
+        action: 'start_quick_qa',
+        pmId,
+        title: '空白文本转正调研',
+        text: '查一下空白文本转正'
+      });
+      assert(qa.ok === true && qa.sessionId, `Scenario 2b: start_quick_qa failed: ${fmt(qa)}`);
+      const sid = qa.sessionId;
+      h.appendAssistantMessage(sid, '调研结论：待确认。');
+      h.emitEvent('api-session/status', sid, false);
+      await sleep(60);
+
+      const originalTitle = h.getSession(sid).title;
+      const promoted = await h.tool.execute({
+        action: 'promote_quick_qa',
+        pmId,
+        sessionId: sid,
+        text: '   \n\t  '
+      });
+      assert(
+        promoted.ok === true &&
+          promoted.promotedFromQa === true &&
+          promoted.promptSent === false &&
+          promoted.async === false &&
+          promoted.turnSealed === false &&
+          promoted.awaitingReturn === false &&
+          promoted.sessionId === sid,
+        `Scenario 2b: whitespace text promote_quick_qa must run pure standby promotion, got ${fmt(promoted)}`
+      );
+      assert(h.promptCalls.length === 1, `Scenario 2b: whitespace text promote_quick_qa MUST NOT send prompt, got ${h.promptCalls.length}`);
+      assert(h.getSession(sid).events.length === 2, `Scenario 2b: zero events added on whitespace pure promotion`);
+      assert(h.getSession(sid).title === originalTitle, `Scenario 2b: title must not be overwritten, got ${fmt(h.getSession(sid).title)}`);
+      assertQaGuardLifted(h, sid, 'Scenario 2b after pure tool promote');
+      const meta = h.readMeta(archiveId);
+      assertDeskRole(meta, sid, 'Scenario 2b after pure tool promote', '空白文本转正调研', false, true);
+
+      // PM waitGuard must NOT be locked — calling snapshot immediately succeeds!
+      const snapTool = await h.tool.execute({ action: 'snapshot', pmId });
+      assert(
+        snapTool.ok !== false &&
+          Array.isArray(snapTool.tasks) &&
+          snapTool.tasks.length === 1 &&
+          snapTool.tasks[0].sessionId === sid &&
+          snapTool.quickQa === null,
+        `Scenario 2b: PM snapshot must not be blocked after pure promote, got ${fmt(snapTool)}`
+      );
+
+      console.log('[PASS] Scenario 2b: tool promote_quick_qa with blank/omitted text converts purely without prompt or PM waitGuard deadlock');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // =========================================================================
+  // 2c. Pure promotion failure (unborn Git repo) keeps original QA standing, read-only & context intact
+  // =========================================================================
+  {
+    const h = await createHarness({
+      workspacesSpec: [{ id: 'ws-pure-fail', title: 'PureFailRepo', git: 'unborn' }]
+    });
+    try {
+      const snap0 = (await h.callApi('GET', '/snapshot')).json;
+      const pmId = snap0.leaders[0].id;
+      const archiveId = snap0.leaders[0].archiveId;
+
+      const qa = await h.tool.execute({
+        action: 'start_quick_qa',
+        pmId,
+        title: '失败保留调研',
+        text: '查一下失败回退'
+      });
+      assert(qa.ok === true && qa.sessionId, `Scenario 2c: start_quick_qa failed: ${fmt(qa)}`);
+      const sid = qa.sessionId;
+      h.appendAssistantMessage(sid, '调研结论：失败时必须保留上下文。');
+
+      const res = await h.callApi('POST', '/quick-qa/promote', { pmId, sessionId: sid });
+      assert(res.statusCode === 422 && res.json?.ok === false, `Scenario 2c: expected 422 failure, got ${res.statusCode}: ${fmt(res.json)}`);
+      assert(typeof res.json?.error === 'string' && res.json.error.length > 0, `Scenario 2c: error must explain failure, got ${fmt(res.json)}`);
+      assert(h.promptCalls.length === 1, `Scenario 2c: failed promote must not send prompt, got ${h.promptCalls.length}`);
+      assert(h.getSession(sid).events.length === 2, `Scenario 2c: QA history must remain intact after failure`);
+      assertQaGuardAttached(h, sid, 'Scenario 2c after failed pure promote');
+      const meta = h.readMeta(archiveId);
+      assertQaRole(meta, sid, 'Scenario 2c after failed pure promote', '失败保留调研');
+      const snap = (await h.callApi('GET', '/snapshot')).json;
+      assert(leaderOf(snap, pmId).quickQaSessionId === sid && tasksOf(snap, pmId).length === 0, `Scenario 2c: standing QA must remain and no desk created`);
+
+      console.log('[PASS] Scenario 2c: failed pure promotion reports clear error and preserves standing QA, guard and context');
     } finally {
       h.cleanup();
     }

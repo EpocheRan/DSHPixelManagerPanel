@@ -133,11 +133,11 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     for (const sid of ws.sessionIds) {
       if (archivedSet.has(sid) || hiddenSessions.has(sid)) continue;
       const summary = sessions.byId[sid];
-      if (!summary || summary.blank) continue;
+      const hostMatch = hostTaskById.get(sid);
+      if (!summary || (summary.blank && !hostMatch)) continue;
       if (summary.origin === 'subagent' || summary.origin === 'side') continue;
 
       const st = statuses?.byId[sid];
-      const hostMatch = hostTaskById.get(sid);
       const hostChildActivity = hostMatch?.childActivity;
       const activeSubagents = Math.min(
         32,
@@ -295,7 +295,13 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     const sid = hostTask.sessionId ?? hostTask.id;
     if (liveTaskIds.has(sid)) continue;
     if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
-    if (hostTask.status === 'done' && readSet.has(sid)) continue;
+    if (
+      hostTask.status === 'done' &&
+      readSet.has(sid) &&
+      !(hostTask.read === true && hostTask.acknowledgedAt)
+    ) {
+      continue;
+    }
     const summary = sessions.byId[sid];
     const st = statuses?.byId[sid];
     // Never resurrect a stale Host `done` task back into an unread green checkmark when

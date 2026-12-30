@@ -4199,6 +4199,17 @@ export class RuntimeHub {
     this.clearReadFlagForSession(sessionId);
   }
 
+  public markPromotedSessionStandby(sessionId: string): void {
+    if (!sessionId) return;
+    // Pure promotion sends no prompt and starts no new turn: keep genuinely running pre-existing
+    // turns untouched, otherwise clear stale QA completion/error/timer markers without seeding running.
+    if (this.runningSessions.has(sessionId)) return;
+    this.errorSessions.delete(sessionId);
+    this.completedSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
+    this.sessionTimers.delete(sessionId);
+  }
+
   public markDispatchedSessionStarting(sessionId: string): void {
     if (!sessionId) return;
     this.sessionTimers.markDispatched(sessionId);

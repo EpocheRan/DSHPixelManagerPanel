@@ -56,6 +56,8 @@ export type CodingDispatchResult =
       readonly unarchived?: true;
       readonly title?: string;
       readonly promotedFromQa?: true;
+      readonly promptSent?: boolean;
+      readonly alreadyDesk?: true;
       readonly usedWorktree: boolean;
       readonly worktreeBranch?: string;
       readonly worktreeReused?: boolean;
@@ -174,13 +176,10 @@ const QUICK_QA_RE =
 const EXPLICIT_RULE_RE = /(以后|一律|禁止|必须|约定|不要改|默认|保持|统一用)/;
 const UNCERTAIN_SPEC_RE = /(需求|规格|字段|列顺序|接口|协议|规范|spec|adr)/i;
 
-function buildPromotionPrompt(instruction: string | undefined): string {
-  const clean = instruction?.trim();
+function buildPromotionPrompt(instruction: string): string {
+  const clean = instruction.trim();
   const transition =
     '【转入正式工位】只读调研已结束，本会话现转为正式开发工位，先前的只读限制已解除。';
-  if (!clean) {
-    return `${transition}请基于本会话既有调研结论继续推进落地实施。`;
-  }
   return [
     transition,
     '请在保留并利用本会话既有调研上下文的前提下，直接继续执行以下改造任务：',
@@ -1031,6 +1030,8 @@ export class PmEngine {
         return fail('ARCHIVE_NOT_FOUND', 'PM 项目档案不存在，无法转正调研会话', '请重新绑定项目档案后重试。');
       }
       const requestedSid = options?.sessionId?.trim() ?? '';
+      const cleanInstruction = options?.text?.trim() ?? '';
+      const hasInstruction = cleanInstruction.length > 0;
       const standingList = this.store.getStandingQuickQas(meta);
       const targetSid =
         requestedSid ||
@@ -1048,6 +1049,30 @@ export class PmEngine {
       const tracked = meta.dispatchedSessions?.[targetSid];
       if (!isQa) {
         if (tracked?.kind === 'desk' || meta.sessionLifecycles?.[targetSid]?.role === 'desk') {
+          // Pure promotion without a new instruction is idempotent when called repeatedly for the
+          // same already-promoted desk session (e.g. UI double-click or retry): never duplicate
+          // desks, worktrees, or sessions, and never send a prompt.
+          if (!hasInstruction && requestedSid) {
+            const existingLive =
+              this.ctx.get<HostSessionsService>('sessions')?.get(targetSid) ??
+              this.ctx.get<HostAgentsService>('agents')?.get(targetSid)?.session;
+            const existingWt = existingLive
+              ? await this.worktreeOrchestrator
+                  .inspectSessionWorktreeAsync(existingLive, ws.path, archiveId)
+                  .catch(() => null)
+              : null;
+            return {
+              ok: true,
+              sessionId: targetSid,
+              title: tracked?.title ?? cleanRealSessionTitle(options?.title),
+              promotedFromQa: true,
+              alreadyDesk: true,
+              promptSent: false,
+              usedWorktree: Boolean(existingWt),
+              ...(existingWt?.branch ? { worktreeBranch: existingWt.branch } : {}),
+              ...(existingWt ? { worktreeReused: true } : {})
+            };
+          }
           return fail(
             'TARGET_ALREADY_DESK',
             '目标会话已经是正式工位，无需重复转正',
@@ -1114,11 +1139,11 @@ export class PmEngine {
           ? matchedStandingQa.title?.trim() || configuredTitle || tracked?.title?.trim()
           : configuredTitle || tracked?.title?.trim()) || '开发任务'
       ).slice(0, 60);
-      const promptText = buildPromotionPrompt(options?.text);
+      const promptText = hasInstruction ? buildPromotionPrompt(cleanInstruction) : null;
       const baselineUserSeq = await this.readLatestHumanUserSeq(targetSid);
 
       const prefs = this.store.resolveEffectivePreferences(archiveId);
-      const mutationClass = resolveTaskMutationClass(options?.mutationClass, options?.text ?? '');
+      const mutationClass = resolveTaskMutationClass(options?.mutationClass, cleanInstruction);
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
       void activeTasks;
       const existingWt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
@@ -1173,6 +1198,7 @@ export class PmEngine {
         transition = this.store.promoteQuickQaToDesk(archiveId, targetSid, {
           title,
           mutationClass,
+          silentStandby: !hasInstruction,
           ...(baselineUserSeq !== undefined ? { reportAfterUserSeq: baselineUserSeq } : {})
         });
       } catch (err) {
@@ -1199,52 +1225,57 @@ export class PmEngine {
         );
       }
 
-      await sessionController
-        .rename({ sessionId: targetSid, title: title.slice(0, 60) })
-        .catch(() => undefined);
+      // Pure promotion (no text and no explicit title) MUST NOT rewrite or overwrite the session title.
+      if (hasInstruction || Boolean(configuredTitle)) {
+        await sessionController
+          .rename({ sessionId: targetSid, title: title.slice(0, 60) })
+          .catch(() => undefined);
+      }
 
       let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
-      try {
-        forwardedAttachments = await sendPromptWithPmAttachments(
-          this.ctx,
-          sessionController,
-          targetSid,
-          promptText,
-          controller.signal,
-          {
-            pmSessionId: meta.pmSessionId ?? null,
-            archiveId,
-            store: this.store,
-            forwardAttachments: Boolean(options?.forwardPmAttachments)
-          }
-        );
-      } catch (err) {
-        let rolledBack = true;
+      if (promptText !== null) {
         try {
-          this.store.rollbackQuickQaPromotion(archiveId, targetSid, transition.previous);
-        } catch {
-          rolledBack = false;
-        }
-        let guardRestored = true;
-        if (rolledBack) {
+          forwardedAttachments = await sendPromptWithPmAttachments(
+            this.ctx,
+            sessionController,
+            targetSid,
+            promptText,
+            controller.signal,
+            {
+              pmSessionId: meta.pmSessionId ?? null,
+              archiveId,
+              store: this.store,
+              forwardAttachments: Boolean(options?.forwardPmAttachments)
+            }
+          );
+        } catch (err) {
+          let rolledBack = true;
           try {
-            restoreReadOnlyGuard?.();
+            this.store.rollbackQuickQaPromotion(archiveId, targetSid, transition.previous);
           } catch {
-            guardRestored = false;
+            rolledBack = false;
           }
-          await sessionController
-            .rename({ sessionId: targetSid, title: `[调研] ${title}`.slice(0, 60) })
-            .catch(() => undefined);
+          let guardRestored = true;
+          if (rolledBack) {
+            try {
+              restoreReadOnlyGuard?.();
+            } catch {
+              guardRestored = false;
+            }
+            await sessionController
+              .rename({ sessionId: targetSid, title: `[调研] ${title}`.slice(0, 60) })
+              .catch(() => undefined);
+          }
+          return fail(
+            'SESSION_PROMPT_FAILED',
+            `转正后发送改造指令失败：${err instanceof Error ? err.message : String(err)}`,
+            !rolledBack
+              ? '元数据回滚失败，系统保留工位记录；请检查归档状态后重试，避免重复转正。'
+              : !guardRestored
+                ? '已回滚为只读调研元数据，但只读限制恢复失败；请重新加载插件后继续查看该调研。'
+                : '已回滚为只读调研会话，原上下文未丢失；请检查目标会话状态后重试。'
+          );
         }
-        return fail(
-          'SESSION_PROMPT_FAILED',
-          `转正后发送改造指令失败：${err instanceof Error ? err.message : String(err)}`,
-          !rolledBack
-            ? '元数据回滚失败，系统保留工位记录；请检查归档状态后重试，避免重复转正。'
-            : !guardRestored
-              ? '已回滚为只读调研元数据，但只读限制恢复失败；请重新加载插件后继续查看该调研。'
-              : '已回滚为只读调研会话，原上下文未丢失；请检查目标会话状态后重试。'
-        );
       }
 
       const rolloverPrefs = this.store.resolveEffectivePreferences(archiveId);
@@ -1253,7 +1284,7 @@ export class PmEngine {
         ws.name,
         {
           role: 'sys',
-          text: `只读调研「${title}」已原位转入正式开发工位 \`${targetSid.slice(0, 8)}\`${usedWorktree ? '（独立 Worktree）' : ''}。`
+          text: `只读调研「${title}」已原位转入正式开发工位 \`${targetSid.slice(0, 8)}\`${usedWorktree ? '（独立 Worktree）' : ''}${hasInstruction ? '' : '（安静待命，未自动发送提示词）'}。`
         },
         rolloverPrefs.pmRollover
       );
@@ -1262,6 +1293,7 @@ export class PmEngine {
         sessionId: targetSid,
         title,
         promotedFromQa: true,
+        promptSent: hasInstruction,
         usedWorktree,
         gitCapability,
         mutationClass,
