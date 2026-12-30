@@ -19,6 +19,7 @@ const AUTO_FEEDBACK_TEXT_RE = /^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/;
 const TARGET_FLOW_KINDS = new Set(['turn-trigger', 'context', 'user', 'steering']);
 const TARGET_FLOW_SELECTOR =
   '[data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"],[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]';
+const NATIVE_TURN_NAV_ATTR = 'data-pm-native-turn-nav';
 const MAX_INCREMENTAL_PENDING_NODES = 48;
 
 function setHiddenAttr(el: Element, attr: string, hidden: boolean): void {
@@ -65,23 +66,85 @@ function sanitizeQueueListItem(li: Element): void {
   setHiddenAttr(li, 'data-pm-auto-feedback-queue', isQueuedAuto);
 }
 
-function sanitizePmAutoFeedbackDom(root: Element): void {
-  const rows = root.querySelectorAll(TARGET_FLOW_SELECTOR);
+function isNativeTurnNavigatorNav(nav: Element, root: Element): boolean {
+  if (!nav.isConnected || !root.contains(nav)) return false;
+  if (nav.getAttribute('data-pm-minimap') === 'true' || nav.closest('[data-pm-minimap="true"]')) {
+    return false;
+  }
+  if (nav.closest('[data-chat-flow]') || nav.closest('[data-composer-seat]')) {
+    return false;
+  }
+  if (nav.querySelector('button[data-index]') !== null) {
+    return true;
+  }
+  // DSH TurnNavigator mounts <div.slot><nav> inside [data-conversation-scroll] before
+  // @tanstack/react-virtual populates button[data-index] via ResizeObserver.
+  if (nav.closest('[data-conversation-scroll]') !== null) {
+    const slotHost = nav.parentElement;
+    if (
+      slotHost &&
+      slotHost !== root &&
+      !slotHost.hasAttribute('data-conversation-scroll') &&
+      !slotHost.hasAttribute('data-conversation-content') &&
+      slotHost.querySelector('[data-chat-flow]') === null &&
+      slotHost.querySelector('[data-composer-seat]') === null &&
+      slotHost.parentElement?.querySelector('[data-chat-flow]') !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveNativeTurnNavHost(nav: Element, root: Element): Element | null {
+  const slotHost = nav.parentElement;
+  if (
+    slotHost &&
+    slotHost !== root &&
+    !slotHost.hasAttribute('data-conversation-scroll') &&
+    !slotHost.hasAttribute('data-conversation-content') &&
+    slotHost.querySelector('[data-chat-flow]') === null &&
+    slotHost.querySelector('[data-composer-seat]') === null
+  ) {
+    return slotHost;
+  }
+  return null;
+}
+
+function sanitizeNativeTurnNav(nav: Element, root: Element): void {
+  if (!isNativeTurnNavigatorNav(nav, root)) return;
+  const slotHost = resolveNativeTurnNavHost(nav, root);
+  if (slotHost) {
+    setHiddenAttr(slotHost, NATIVE_TURN_NAV_ATTR, true);
+  }
+  setHiddenAttr(nav, NATIVE_TURN_NAV_ATTR, true);
+}
+
+function restoreNativeTurnNavs(root: Element): void {
+  const hiddenNodes = root.querySelectorAll(`[${NATIVE_TURN_NAV_ATTR}="hidden"]`);
+  for (let i = 0; i < hiddenNodes.length; i += 1) {
+    const node = hiddenNodes[i];
+    if (node) setHiddenAttr(node, NATIVE_TURN_NAV_ATTR, false);
+  }
+}
+
+function sanitizePmAutoFeedbackDom(scope: Element, root: Element = scope): void {
+  const rows = scope.querySelectorAll(TARGET_FLOW_SELECTOR);
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
     if (row) sanitizeChatFlowRow(row);
   }
 
   // Hide raw historical `[系统自动回传...]` prompt previews inside TurnNavigator tooltips while keeping PM response previews
-  const tooltips = root.querySelectorAll('[role="tooltip"]');
+  const tooltips = scope.querySelectorAll('[role="tooltip"]');
   for (let i = 0; i < tooltips.length; i += 1) {
     const tip = tooltips[i];
     if (tip) sanitizeTooltip(tip);
   }
 
   // Hide transient queued auto-feedback items in composer QueueDock if a worker settles mid-turn
-  if (!root.closest('[data-chat-flow-kind]')) {
-    const listItems = root.querySelectorAll('li');
+  if (!scope.closest('[data-chat-flow-kind]')) {
+    const listItems = scope.querySelectorAll('li');
     for (let i = 0; i < listItems.length; i += 1) {
       const li = listItems[i];
       if (li) sanitizeQueueListItem(li);
@@ -90,18 +153,17 @@ function sanitizePmAutoFeedbackDom(root: Element): void {
 
   // Suppress DSH's native left-side TurnNavigator inside PM embedded view so ultra-wide screens
   // never render a duplicate rail alongside our right-side PmTimelineMinimap.
-  const navs = root.querySelectorAll('nav');
+  if (scope.matches('nav')) {
+    sanitizeNativeTurnNav(scope, root);
+  }
+  const navs = scope.querySelectorAll('nav');
   for (let i = 0; i < navs.length; i += 1) {
     const nav = navs[i];
-    if (!nav || nav.getAttribute('data-pm-minimap') === 'true') continue;
-    if (nav.querySelector('button[data-index]')) {
-      const slotHost = nav.parentElement;
-      setHiddenAttr(slotHost && slotHost !== root ? slotHost : nav, 'data-pm-native-turn-nav', true);
-    }
+    if (nav) sanitizeNativeTurnNav(nav, root);
   }
 }
 
-function sanitizeElementScope(el: Element): void {
+function sanitizeElementScope(el: Element, root: Element): void {
   if (!el.isConnected || el.closest('[data-pm-minimap="true"]')) return;
 
   const flowRow = el.matches('[data-chat-flow-kind]') ? el : el.closest('[data-chat-flow-kind]');
@@ -110,6 +172,14 @@ function sanitizeElementScope(el: Element): void {
     if (kind && TARGET_FLOW_KINDS.has(kind)) {
       sanitizeChatFlowRow(flowRow);
     }
+    return;
+  }
+
+  const ancestorNav = el.matches('nav') ? el : el.closest('nav');
+  if (ancestorNav && root.contains(ancestorNav)) {
+    sanitizeNativeTurnNav(ancestorNav, root);
+    const tip = el.matches('[role="tooltip"]') ? el : el.closest('[role="tooltip"]');
+    if (tip) sanitizeTooltip(tip);
     return;
   }
 
@@ -125,7 +195,7 @@ function sanitizeElementScope(el: Element): void {
     return;
   }
 
-  sanitizePmAutoFeedbackDom(el);
+  sanitizePmAutoFeedbackDom(el, root);
 }
 
 export function createEmbeddedConversationComponent(React: ReactRuntime) {
@@ -160,9 +230,14 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         observedElRef.current = root;
         // Full sweep only on first bind / session switch. Subsequent renders
         // are handled incrementally by the observer below.
-        sanitizePmAutoFeedbackDom(root);
+        sanitizePmAutoFeedbackDom(root, root);
 
-        if (typeof MutationObserver === 'undefined') return;
+        if (typeof MutationObserver === 'undefined') {
+          cleanupRef.current = () => {
+            restoreNativeTurnNavs(root);
+          };
+          return;
+        }
 
         let fullSweepPending = false;
         const pendingNodes = new Set<Element>();
@@ -180,7 +255,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
           if (fullSweepPending) {
             fullSweepPending = false;
             pendingNodes.clear();
-            sanitizePmAutoFeedbackDom(root);
+            sanitizePmAutoFeedbackDom(root, root);
             return;
           }
           if (pendingNodes.size === 0) return;
@@ -188,7 +263,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
           pendingNodes.clear();
           for (let i = 0; i < batch.length; i += 1) {
             const el = batch[i];
-            if (el) sanitizeElementScope(el);
+            if (el) sanitizeElementScope(el, root);
           }
         };
 
@@ -247,6 +322,12 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
                   }
                   continue;
                 }
+                const targetNav = targetEl.closest('nav');
+                if (targetNav && targetNav.getAttribute('data-pm-minimap') !== 'true') {
+                  pendingNodes.add(targetNav);
+                  queued = true;
+                  continue;
+                }
                 const targetTip = targetEl.closest('[role="tooltip"]');
                 if (targetTip) {
                   pendingNodes.add(targetTip);
@@ -292,6 +373,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             clearTimeout(flushTimerId);
           }
           pendingNodes.clear();
+          restoreNativeTurnNavs(root);
         };
       },
       [role]

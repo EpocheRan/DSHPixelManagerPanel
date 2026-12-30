@@ -1686,6 +1686,7 @@ async function runCdpTest(baseUrl) {
         const composer = conv && conv.querySelector('[data-conversation-composer]');
         const minimap = conv && conv.querySelector('[data-pm-minimap="true"]');
         const nativeNavSlot = conv && conv.querySelector('[data-e2e-native-turn-nav-slot]');
+        const nativeNav = conv && conv.querySelector('[data-e2e-native-turn-nav]');
         const dashes = minimap ? [...minimap.querySelectorAll('[data-pm-minimap-dash]')] : [];
         if (!root || !rightWrap || !conv || !composer || !minimap) {
           return { ok: false, reason: 'missing elements', hasMinimap: Boolean(minimap) };
@@ -1697,6 +1698,8 @@ async function runCdpTest(baseUrl) {
         const mapRect = minimap.getBoundingClientRect();
         const mapStyle = getComputedStyle(minimap);
         const nativeSlotDisplay = nativeNavSlot ? getComputedStyle(nativeNavSlot).display : null;
+        const nativeNavDisplay = nativeNav ? getComputedStyle(nativeNav).display : null;
+        const nativeSlotRect = nativeNavSlot ? nativeNavSlot.getBoundingClientRect() : null;
         return {
           ok: true,
           viewportWidth: window.innerWidth,
@@ -1722,7 +1725,10 @@ async function runCdpTest(baseUrl) {
             bottom: Math.round(convRect.bottom)
           },
           composerTop: Math.round(composerRect.top),
-          nativeSlotDisplay
+          nativeSlotDisplay,
+          nativeNavDisplay,
+          nativeSlotWidth: nativeSlotRect ? Math.round(nativeSlotRect.width) : 0,
+          nativeSlotHeight: nativeSlotRect ? Math.round(nativeSlotRect.height) : 0
         };
       })()`);
     };
@@ -1747,7 +1753,10 @@ async function runCdpTest(baseUrl) {
           m.mapRect.left >= m.convRect.left &&
           m.mapRect.top >= m.convRect.top - 1 &&
           m.mapRect.bottom <= m.composerTop + 2 &&
-          m.nativeSlotDisplay === 'none',
+          m.nativeSlotDisplay === 'none' &&
+          m.nativeNavDisplay === 'none' &&
+          m.nativeSlotWidth === 0 &&
+          m.nativeSlotHeight === 0,
         `PM minimap visibility/layout check failed for ${tc.label}: ${JSON.stringify(m)}`
       );
       if (m.convWidth < 460) {

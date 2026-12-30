@@ -1025,9 +1025,22 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-auto-feedback-preview="hidden"],
-.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-auto-feedback-queue="hidden"],
-.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-native-turn-nav="hidden"] {
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-auto-feedback-queue="hidden"] {
   display: none !important;
+}
+
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-pm-native-turn-nav="hidden"],
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-conversation-scroll] div:has(> nav:not([data-pm-minimap="true"])):has(~ [data-chat-flow], ~ * [data-chat-flow]),
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-conversation-scroll] div:has(> nav:not([data-pm-minimap="true"]) button[data-index]):not(:has([data-chat-flow])):not(:has([data-composer-seat])),
+.pm-studio-native-conv[data-pixel-studio-role="pm"] [data-conversation-scroll] nav:not([data-pm-minimap="true"]):has(button[data-index]) {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 .pm-studio-native-conv[data-pixel-studio-role="pm"] [data-chat-flow] {
