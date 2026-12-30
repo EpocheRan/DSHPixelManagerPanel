@@ -56,6 +56,8 @@ export interface SynthesizeDeskTasksInput {
   readonly globalPreferences?: PmPreferences;
   /** Optional local start epoch ms (server-calibrated) for desks that flipped to running before Host SSE arrived. */
   readonly optimisticRunningStarts?: ReadonlyMap<string, number>;
+  /** Session IDs whose manual retry request is currently in flight or awaiting DSH running confirmation. */
+  readonly retryingTaskIds?: readonly string[];
 }
 
 /**
@@ -75,11 +77,13 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     locallyReadIds,
     activeTarget,
     globalPreferences,
-    optimisticRunningStarts
+    optimisticRunningStarts,
+    retryingTaskIds
   } = input;
   const leaderByWsId = new Map(leaders.map((leader) => [leader.workspaceId, leader]));
   const hostTaskById = new Map(hostTasks.map((task) => [task.sessionId ?? task.id, task]));
   const archivedSet = new Set(workspaces.archivedSessionIds ?? []);
+  const retryingSet = new Set(retryingTaskIds ?? []);
   const readSet = new Set(locallyReadIds);
   for (const leader of leaders) {
     for (const sid of leader.readCompletedSessionIds ?? []) readSet.add(sid);
@@ -156,15 +160,19 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
           (hostMatch.truncation.phase === 'exhausted' || hostMatch.truncation.phase === 'paused')
       );
       const isParentRunning = Boolean(st?.running ?? summary.running);
+      const isOptimisticRetrying = retryingSet.has(sid);
+      const isActivelyRunning =
+        isParentRunning || hasBlockingChildWork || isHostTruncContinuing || isOptimisticRetrying;
+      const isConfirm = Boolean(st?.pending);
+      // DSH SessionStatusService only updates `failed` on `turn/end`, never on `turn/start`.
+      // When the user manually continues or clicks retry, a new turn is already running or
+      // awaiting confirmation — never let stale prior-turn `st.failed` or stale truncation
+      // keep the task in `'error'` with an expired retry button.
       const isError =
-        Boolean(st?.failed) ||
-        isHostTruncBlocked ||
-        (!isParentRunning && !hasBlockingChildWork && hostMatch?.status === 'error');
-      const isConfirm = !isError && Boolean(st?.pending);
-      const isRunning =
-        !isError &&
         !isConfirm &&
-        (isParentRunning || hasBlockingChildWork || isHostTruncContinuing);
+        !isActivelyRunning &&
+        (Boolean(st?.failed) || isHostTruncBlocked || hostMatch?.status === 'error');
+      const isRunning = !isError && !isConfirm && isActivelyRunning;
       const isDoneUnread = !isError && !isConfirm && !isRunning && Boolean(st?.unread) && !readSet.has(sid);
       const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
       const lifecycle = leader.sessionLifecycles?.[sid];
@@ -314,8 +322,20 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     const hostTitle = cleanRealSessionTitle(hostTask.title);
     const resolvedTitle = taskTitle ?? clientTitle ?? hostTitle ?? formatFallbackSessionTitle(sid);
     liveTaskIds.add(sid);
+    const fallbackRunning = Boolean(st?.running ?? summary?.running) || retryingSet.has(sid);
+    const fallbackConfirm = Boolean(st?.pending);
+    const resolvedStatus: TaskStatus =
+      hostTask.status === 'error' && (fallbackConfirm || fallbackRunning)
+        ? fallbackConfirm
+          ? 'confirm'
+          : 'running'
+        : hostTask.status;
     liveTasks.push({
       ...hostTask,
+      status: resolvedStatus,
+      ...(resolvedStatus !== 'error' && hostTask.errorMsg ? { errorMsg: undefined } : {}),
+      ...(resolvedStatus === 'running' && hostTask.status === 'error' ? { progress: '正在执行任务...' } : {}),
+      ...(resolvedStatus === 'confirm' && hostTask.status === 'error' ? { progress: '等待用户确认或审批' } : {}),
       title: resolvedTitle,
       ...(taskTitle ? { taskTitle } : {})
     });

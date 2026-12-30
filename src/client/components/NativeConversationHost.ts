@@ -20,6 +20,21 @@ const TARGET_FLOW_KINDS = new Set(['turn-trigger', 'context', 'user', 'steering'
 const TARGET_FLOW_SELECTOR =
   '[data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"],[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]';
 const NATIVE_TURN_NAV_ATTR = 'data-pm-native-turn-nav';
+const STALE_RETRY_ATTR = 'data-pm-stale-retry';
+const STALE_RETRY_PREV_TABINDEX_ATTR = 'data-pm-stale-retry-prev-tabindex';
+const STALE_RETRY_PREV_DISABLED_ATTR = 'data-pm-stale-retry-prev-disabled';
+const RETRY_CONSUMED_ATTR = 'data-pm-retry-consumed';
+const CONTINUATION_FLOW_KINDS = new Set([
+  'user',
+  'steering',
+  'command-input',
+  'assistant-step',
+  'turn-process',
+  'turn-error',
+  'turn-max-tokens',
+  'question-reply'
+]);
+const EXPLICIT_RETRY_LABEL_RE = /^(?:重试|重新生成|再次尝试|继续重试|重新发送|retry|try\s*again|regenerate)$/i;
 const MAX_INCREMENTAL_PENDING_NODES = 48;
 
 function setHiddenAttr(el: Element, attr: string, hidden: boolean): void {
@@ -128,6 +143,208 @@ function restoreNativeTurnNavs(root: Element): void {
   }
 }
 
+function parseChatTurnNumber(el: Element): number | null {
+  const raw = el.getAttribute('data-chat-turn');
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isHiddenFlowRow(el: Element): boolean {
+  return (
+    el.hasAttribute('hidden') ||
+    el.hasAttribute('data-chat-empty') ||
+    el.hasAttribute('data-turn-process-hidden') ||
+    el.getAttribute('data-pm-auto-feedback') === 'hidden'
+  );
+}
+
+function isExplicitRetryActionControl(el: Element, insideTurnError: boolean): boolean {
+  if (!el.matches('button, [role="button"]')) return false;
+  if (el.closest('[data-pm-minimap="true"]')) return false;
+  if (el.hasAttribute('data-disclosure-row') || el.closest('[data-disclosure-row]')) return false;
+  if (el.hasAttribute('data-turn-process') || el.closest('[data-turn-process]')) return false;
+  if (el.closest('[data-chat-flow-kind="model-retry"]')) return false;
+  if (el.hasAttribute('data-pm-native-retry') || el.hasAttribute('data-pm-task-retry-btn')) return false;
+
+  if (
+    el.hasAttribute('data-retry-action') ||
+    el.hasAttribute('data-turn-retry') ||
+    el.hasAttribute('data-retry-button')
+  ) {
+    return true;
+  }
+  const action = (el.getAttribute('data-action') ?? '').trim().toLowerCase();
+  if (action === 'retry' || action === 'retry-turn' || action === 'continue-turn') {
+    return true;
+  }
+  if (!insideTurnError) return false;
+  const aria = (el.getAttribute('aria-label') ?? '').trim();
+  const title = (el.getAttribute('title') ?? '').trim();
+  const text = (el.textContent ?? '').trim();
+  return (
+    EXPLICIT_RETRY_LABEL_RE.test(aria) ||
+    EXPLICIT_RETRY_LABEL_RE.test(title) ||
+    EXPLICIT_RETRY_LABEL_RE.test(text)
+  );
+}
+
+function setStaleRetryControlHidden(control: Element, hidden: boolean): void {
+  const isButton = typeof HTMLButtonElement !== 'undefined' && control instanceof HTMLButtonElement;
+  const isHtmlEl = typeof HTMLElement !== 'undefined' && control instanceof HTMLElement;
+  if (hidden) {
+    if (control.getAttribute(STALE_RETRY_ATTR) !== 'hidden') {
+      const prevTabIndex = control.getAttribute('tabindex');
+      control.setAttribute(STALE_RETRY_PREV_TABINDEX_ATTR, prevTabIndex === null ? '__none__' : prevTabIndex);
+      if (isButton) {
+        control.setAttribute(STALE_RETRY_PREV_DISABLED_ATTR, control.disabled ? '1' : '0');
+      }
+      control.setAttribute(STALE_RETRY_ATTR, 'hidden');
+    }
+    if (control.getAttribute('aria-hidden') !== 'true') control.setAttribute('aria-hidden', 'true');
+    if (control.getAttribute('aria-disabled') !== 'true') control.setAttribute('aria-disabled', 'true');
+    if (control.getAttribute('tabindex') !== '-1') control.setAttribute('tabindex', '-1');
+    if (isButton && !control.disabled) control.disabled = true;
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      (document.activeElement === control || control.contains(document.activeElement))
+    ) {
+      document.activeElement.blur();
+    } else if (isHtmlEl && typeof document !== 'undefined' && document.activeElement === control) {
+      control.blur();
+    }
+    return;
+  }
+
+  if (control.getAttribute(STALE_RETRY_ATTR) !== 'hidden') return;
+  control.removeAttribute(STALE_RETRY_ATTR);
+  if (control.getAttribute('aria-hidden') === 'true') control.removeAttribute('aria-hidden');
+  if (control.getAttribute('aria-disabled') === 'true') control.removeAttribute('aria-disabled');
+  const prevTabIndex = control.getAttribute(STALE_RETRY_PREV_TABINDEX_ATTR);
+  control.removeAttribute(STALE_RETRY_PREV_TABINDEX_ATTR);
+  if (prevTabIndex === '__none__' || prevTabIndex === null) {
+    control.removeAttribute('tabindex');
+  } else {
+    control.setAttribute('tabindex', prevTabIndex);
+  }
+  const prevDisabled = control.getAttribute(STALE_RETRY_PREV_DISABLED_ATTR);
+  control.removeAttribute(STALE_RETRY_PREV_DISABLED_ATTR);
+  if (isButton && prevDisabled !== null) {
+    control.disabled = prevDisabled === '1';
+  }
+}
+
+function isTurnErrorRowSuperseded(
+  errorRow: Element,
+  flowChildren: readonly Element[],
+  errorIndex: number,
+  sessionActive: boolean
+): boolean {
+  if (sessionActive || errorRow.getAttribute(RETRY_CONSUMED_ATTR) === 'true') {
+    return true;
+  }
+  const errorTurn = parseChatTurnNumber(errorRow);
+  for (let i = errorIndex + 1; i < flowChildren.length; i += 1) {
+    const sibling = flowChildren[i];
+    if (!sibling || isHiddenFlowRow(sibling)) continue;
+    const siblingTurn = parseChatTurnNumber(sibling);
+    if (errorTurn !== null && siblingTurn !== null && siblingTurn > errorTurn) {
+      return true;
+    }
+    const kind = sibling.getAttribute('data-chat-flow-kind');
+    if (kind && CONTINUATION_FLOW_KINDS.has(kind)) {
+      // Another turn-tail / same-turn element does not supersede unless a newer turn/user/error follows.
+      if (errorTurn === null || siblingTurn === null || siblingTurn !== errorTurn || kind === 'user' || kind === 'steering' || kind === 'command-input') {
+        return true;
+      }
+    }
+    // Pending local user/steering submission echoes or live running status rows appended after durable rows
+    if (!kind) {
+      if (
+        sibling.matches('[data-message-bubble]') ||
+        sibling.querySelector('[data-message-bubble]') !== null ||
+        sibling.hasAttribute('data-running-status') ||
+        sibling.querySelector('[data-running-status]') !== null ||
+        (sibling.getAttribute('role') === 'status' && !sibling.hasAttribute('data-text-interaction-surface'))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function sanitizeStaleTurnRetryControls(root: Element, sessionActive: boolean): void {
+  const flows = root.querySelectorAll('[data-chat-flow]');
+  if (flows.length === 0) return;
+
+  for (let f = 0; f < flows.length; f += 1) {
+    const flow = flows[f];
+    if (!flow) continue;
+    const errorRows = flow.querySelectorAll('[data-chat-flow-kind="turn-error"]');
+    if (errorRows.length === 0) {
+      const leftover = flow.querySelectorAll(`[${STALE_RETRY_ATTR}="hidden"]`);
+      for (let k = 0; k < leftover.length; k += 1) {
+        const ctrl = leftover[k];
+        if (ctrl) setStaleRetryControlHidden(ctrl, false);
+      }
+      continue;
+    }
+
+    const children = Array.from(flow.children);
+    const supersededTurns = new Set<number>();
+    const activeErrorTurns = new Set<number>();
+
+    for (let i = 0; i < children.length; i += 1) {
+      const row = children[i];
+      if (!row || row.getAttribute('data-chat-flow-kind') !== 'turn-error') continue;
+      const superseded = isTurnErrorRowSuperseded(row, children, i, sessionActive);
+      const rowTurn = parseChatTurnNumber(row);
+      if (rowTurn !== null) {
+        if (superseded) supersededTurns.add(rowTurn);
+        else activeErrorTurns.add(rowTurn);
+      }
+      const candidates = row.querySelectorAll('button, [role="button"]');
+      for (let j = 0; j < candidates.length; j += 1) {
+        const ctrl = candidates[j];
+        if (ctrl && isExplicitRetryActionControl(ctrl, true)) {
+          setStaleRetryControlHidden(ctrl, superseded);
+        }
+      }
+    }
+
+    // Also reconcile any explicit retry action buttons placed on sibling rows of the same turn
+    // (e.g. a turn-tail action strip carrying a `data-turn-retry` / `data-retry-action` button).
+    const explicitRetryControls = flow.querySelectorAll(
+      '[data-retry-action], [data-turn-retry], [data-retry-button], [data-action="retry"], [data-action="retry-turn"], [data-action="continue-turn"]'
+    );
+    for (let i = 0; i < explicitRetryControls.length; i += 1) {
+      const ctrl = explicitRetryControls[i];
+      if (!ctrl || ctrl.closest('[data-chat-flow-kind="turn-error"]')) continue;
+      if (!isExplicitRetryActionControl(ctrl, false)) continue;
+      const hostRow = ctrl.closest('[data-chat-turn]');
+      const hostTurn = hostRow ? parseChatTurnNumber(hostRow) : null;
+      const isSuperseded =
+        sessionActive ||
+        (hostTurn !== null && supersededTurns.has(hostTurn) && !activeErrorTurns.has(hostTurn));
+      setStaleRetryControlHidden(ctrl, isSuperseded);
+    }
+  }
+}
+
+function restoreStaleTurnRetryControls(root: Element): void {
+  const hiddenControls = root.querySelectorAll(`[${STALE_RETRY_ATTR}="hidden"]`);
+  for (let i = 0; i < hiddenControls.length; i += 1) {
+    const ctrl = hiddenControls[i];
+    if (ctrl) setStaleRetryControlHidden(ctrl, false);
+  }
+  const consumedRows = root.querySelectorAll(`[${RETRY_CONSUMED_ATTR}]`);
+  for (let i = 0; i < consumedRows.length; i += 1) {
+    consumedRows[i]?.removeAttribute(RETRY_CONSUMED_ATTR);
+  }
+}
+
 function sanitizePmAutoFeedbackDom(scope: Element, root: Element = scope): void {
   const rows = scope.querySelectorAll(TARGET_FLOW_SELECTOR);
   for (let i = 0; i < rows.length; i += 1) {
@@ -210,15 +427,20 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
     const settling = props.useSession(
       (s) => !s.promptAttempted && s.openState === 'loading' && !s.blank
     );
+    const sessionActive = props.useSession(
+      (s) => Boolean(s.running) || (Array.isArray(s.pendingSubmissions) && s.pendingSubmissions.length > 0)
+    );
     const phase = settling ? 'settling' : 'active';
     const role: EmbeddedConversationRole = props.role ?? 'desk';
     const containerRef = React.useRef<HTMLDivElement | null>(null);
     const cleanupRef = React.useRef<(() => void) | null>(null);
     const observedElRef = React.useRef<HTMLDivElement | null>(null);
+    const sessionActiveRef = React.useRef<boolean>(sessionActive);
+    sessionActiveRef.current = sessionActive;
 
-    const bindPmSanitizer = React.useCallback(
+    const bindSanitizer = React.useCallback(
       (root: HTMLDivElement | null) => {
-        if (role !== 'pm' || !root) {
+        if (!root) {
           cleanupRef.current?.();
           cleanupRef.current = null;
           observedElRef.current = null;
@@ -228,18 +450,74 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         cleanupRef.current?.();
         cleanupRef.current = null;
         observedElRef.current = root;
+        const isPm = role === 'pm';
         // Full sweep only on first bind / session switch. Subsequent renders
         // are handled incrementally by the observer below.
-        sanitizePmAutoFeedbackDom(root, root);
+        if (isPm) {
+          sanitizePmAutoFeedbackDom(root, root);
+        }
+        sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+
+        const consumedResetTimers = new Set<ReturnType<typeof setTimeout>>();
+
+        const handleCaptureInteraction = (event: Event): void => {
+          const target = event.target;
+          if (!(target instanceof Element)) return;
+          if (event.type === 'keydown') {
+            const key = (event as KeyboardEvent).key;
+            if (key !== 'Enter' && key !== ' ') return;
+          }
+          const staleCtrl = target.closest(`[${STALE_RETRY_ATTR}="hidden"]`);
+          if (staleCtrl) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+          }
+          const retryBtn = target.closest('button, [role="button"]');
+          if (!retryBtn) return;
+          const errorRow = retryBtn.closest('[data-chat-flow-kind="turn-error"]');
+          if (!errorRow || !isExplicitRetryActionControl(retryBtn, true)) return;
+          if (errorRow.getAttribute(RETRY_CONSUMED_ATTR) === 'true' || sessionActiveRef.current) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            sanitizeStaleTurnRetryControls(root, true);
+            return;
+          }
+          // Let the legitimate first retry click propagate, then immediately consume/hide
+          // the button so rapid double-clicks cannot enqueue duplicate retry turns.
+          queueMicrotask(() => {
+            if (!errorRow.isConnected) return;
+            errorRow.setAttribute(RETRY_CONSUMED_ATTR, 'true');
+            sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+            const resetTimer = setTimeout(() => {
+              consumedResetTimers.delete(resetTimer);
+              if (!errorRow.isConnected) return;
+              if (!sessionActiveRef.current) {
+                errorRow.removeAttribute(RETRY_CONSUMED_ATTR);
+                sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+              }
+            }, 2500);
+            consumedResetTimers.add(resetTimer);
+          });
+        };
+
+        root.addEventListener('click', handleCaptureInteraction, true);
+        root.addEventListener('keydown', handleCaptureInteraction, true);
 
         if (typeof MutationObserver === 'undefined') {
           cleanupRef.current = () => {
-            restoreNativeTurnNavs(root);
+            root.removeEventListener('click', handleCaptureInteraction, true);
+            root.removeEventListener('keydown', handleCaptureInteraction, true);
+            for (const t of consumedResetTimers) clearTimeout(t);
+            consumedResetTimers.clear();
+            if (isPm) restoreNativeTurnNavs(root);
+            restoreStaleTurnRetryControls(root);
           };
           return;
         }
 
         let fullSweepPending = false;
+        let retrySweepPending = false;
         const pendingNodes = new Set<Element>();
         let flushRafId = 0;
         let flushTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -249,21 +527,31 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
           flushTimerId = null;
           if (!root.isConnected) {
             fullSweepPending = false;
+            retrySweepPending = false;
             pendingNodes.clear();
             return;
           }
           if (fullSweepPending) {
             fullSweepPending = false;
+            retrySweepPending = false;
             pendingNodes.clear();
-            sanitizePmAutoFeedbackDom(root, root);
+            if (isPm) sanitizePmAutoFeedbackDom(root, root);
+            sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
             return;
           }
-          if (pendingNodes.size === 0) return;
-          const batch = Array.from(pendingNodes);
-          pendingNodes.clear();
-          for (let i = 0; i < batch.length; i += 1) {
-            const el = batch[i];
-            if (el) sanitizeElementScope(el, root);
+          if (isPm && pendingNodes.size > 0) {
+            const batch = Array.from(pendingNodes);
+            pendingNodes.clear();
+            for (let i = 0; i < batch.length; i += 1) {
+              const el = batch[i];
+              if (el) sanitizeElementScope(el, root);
+            }
+          } else {
+            pendingNodes.clear();
+          }
+          if (retrySweepPending) {
+            retrySweepPending = false;
+            sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
           }
         };
 
@@ -284,6 +572,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             if (!rec) continue;
 
             if (rec.type === 'characterData') {
+              if (!isPm) continue;
               const parent = rec.target.parentElement;
               if (!parent || parent.closest('[data-pm-minimap="true"]')) continue;
               const flow = parent.closest('[data-chat-flow-kind]');
@@ -309,9 +598,24 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
               continue;
             }
 
-            if (rec.type === 'childList' && rec.addedNodes.length > 0) {
+            if (rec.type === 'childList') {
               const targetEl = rec.target.nodeType === 1 ? (rec.target as Element) : null;
               if (targetEl?.closest('[data-pm-minimap="true"]')) continue;
+
+              // Any chat-flow mutation (new turn row, pending echo, virtualized remount, or error row)
+              // schedules a coalesced O(turn-errors) stale-retry reconciliation.
+              if (
+                targetEl &&
+                (targetEl.matches('[data-chat-flow]') ||
+                  targetEl.closest('[data-chat-flow]') !== null ||
+                  (rec.addedNodes.length > 0 && root.querySelector('[data-chat-flow-kind="turn-error"]') !== null))
+              ) {
+                retrySweepPending = true;
+                queued = true;
+              }
+
+              if (!isPm || rec.addedNodes.length === 0) continue;
+
               if (targetEl) {
                 const targetFlow = targetEl.closest('[data-chat-flow-kind]');
                 if (targetFlow) {
@@ -358,14 +662,18 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             }
           }
 
-          if (queued || fullSweepPending) {
+          if (queued || fullSweepPending || retrySweepPending) {
             scheduleFlush();
           }
         });
 
-        observer.observe(root, { childList: true, subtree: true, characterData: true });
+        observer.observe(root, { childList: true, subtree: true, characterData: isPm });
         cleanupRef.current = () => {
           observer.disconnect();
+          root.removeEventListener('click', handleCaptureInteraction, true);
+          root.removeEventListener('keydown', handleCaptureInteraction, true);
+          for (const t of consumedResetTimers) clearTimeout(t);
+          consumedResetTimers.clear();
           if (flushRafId !== 0 && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(flushRafId);
           }
@@ -373,33 +681,40 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             clearTimeout(flushTimerId);
           }
           pendingNodes.clear();
-          restoreNativeTurnNavs(root);
+          if (isPm) restoreNativeTurnNavs(root);
+          restoreStaleTurnRetryControls(root);
         };
       },
       [role]
     );
 
     React.useEffect(() => {
-      bindPmSanitizer(containerRef.current);
+      bindSanitizer(containerRef.current);
       return () => {
         cleanupRef.current?.();
         cleanupRef.current = null;
         observedElRef.current = null;
       };
-    }, [bindPmSanitizer, props.sessionId]);
+    }, [bindSanitizer, props.sessionId]);
+
+    React.useEffect(() => {
+      const root = containerRef.current;
+      if (!root) return;
+      sanitizeStaleTurnRetryControls(root, sessionActive);
+    }, [sessionActive, props.sessionId]);
 
     const handleContainerRef = React.useCallback(
       (el: HTMLDivElement | null) => {
         containerRef.current = el;
-        if (el && role === 'pm') {
+        if (el) {
           queueMicrotask(() => {
             if (containerRef.current === el) {
-              bindPmSanitizer(el);
+              bindSanitizer(el);
             }
           });
         }
       },
-      [bindPmSanitizer, role]
+      [bindSanitizer]
     );
 
     return h(

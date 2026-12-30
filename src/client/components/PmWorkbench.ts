@@ -37,6 +37,9 @@ export interface PmWorkbenchProps {
   readonly busy: boolean;
   readonly markingReadIds?: readonly string[];
   readonly dismissingReadIds?: readonly string[];
+  readonly retryingTaskIds?: readonly string[];
+  readonly isPmSessionRunning?: boolean;
+  readonly isQaSessionRunning?: boolean;
   readonly statusMessage: string | null;
   readonly pendingBranchAction?: {
     readonly pmId: string;
@@ -378,12 +381,16 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     : `调研输出达到 token 上限被截断（已自动续写 ${qa.truncation.continuationCount}/${qa.truncation.maxContinuations} 次），已有内容已保留。`
                 )
               ),
-              qa.truncation.phase !== 'continuing' && targetQaSid && props.onContinueSession
+              qa.truncation.phase !== 'continuing' &&
+              !props.isQaSessionRunning &&
+              targetQaSid &&
+              props.onContinueSession
                 ? h(
                     'button',
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm',
+                      'data-pm-task-retry-btn': 'true',
                       disabled: props.busy,
                       onClick: () => props.onContinueSession?.(targetQaSid, 'qa')
                     },
@@ -477,12 +484,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     '建议开（续）'
                   )
                 : null,
-              task.status === 'error'
+              task.status === 'error' && !props.retryingTaskIds?.includes(task.id)
                 ? h(
                     'button',
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm',
+                      'data-pm-task-retry-btn': 'true',
+                      disabled: props.busy || Boolean(props.retryingTaskIds?.includes(task.id)),
                       onClick: () => props.onRetryTask(task.id)
                     },
                     task.truncation?.truncated ? '继续输出' : '重试'
@@ -555,13 +564,16 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     : `输出达到 token 上限被截断（已自动续写 ${task.truncation.continuationCount}/${task.truncation.maxContinuations} 次），已有内容已保留。`
                 )
               ),
-              task.truncation.phase !== 'continuing'
+              task.truncation.phase !== 'continuing' &&
+              task.status === 'error' &&
+              !props.retryingTaskIds?.includes(task.id)
                 ? h(
                     'button',
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm',
-                      disabled: props.busy,
+                      'data-pm-task-retry-btn': 'true',
+                      disabled: props.busy || Boolean(props.retryingTaskIds?.includes(task.id)),
                       onClick: () => props.onRetryTask(task.id)
                     },
                     '继续输出'
@@ -985,12 +997,16 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     : `PM 输出达到 token 上限被截断（已自动续写 ${leader.pmTruncation.continuationCount}/${leader.pmTruncation.maxContinuations} 次），已有内容已保留。`
                 )
               ),
-              leader.pmTruncation.phase !== 'continuing' && leader.pmSessionId && props.onContinueSession
+              leader.pmTruncation.phase !== 'continuing' &&
+              !props.isPmSessionRunning &&
+              leader.pmSessionId &&
+              props.onContinueSession
                 ? h(
                     'button',
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm',
+                      'data-pm-task-retry-btn': 'true',
                       disabled: props.busy,
                       onClick: () => props.onContinueSession?.(leader.pmSessionId!, 'pm')
                     },

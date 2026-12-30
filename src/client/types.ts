@@ -202,6 +202,7 @@ export interface EmbeddedConversationSlotProps {
       readonly running: boolean;
       readonly promptAttempted: boolean;
       readonly openState: string;
+      readonly pendingSubmissions?: readonly unknown[];
     }) => T
   ) => T;
   readonly useConversation: <T>(selector: (snap: { readonly activeTargets: ReadonlySet<unknown> }) => T) => T;

@@ -80,6 +80,7 @@ export interface TaskDrawerProps {
   }) => void;
   readonly markingReadIds?: readonly string[];
   readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
+  readonly retryingTaskIds?: readonly string[];
   readonly actionError?: string | null;
   readonly onDismissActionError?: () => void;
   readonly onSelectTask: (task: OfficeTask) => void;
@@ -958,12 +959,14 @@ export function createTaskDrawer(React: ReactRuntime) {
                               )
                             )
                           : null,
-                        task.status === 'error'
+                        task.status === 'error' && !props.retryingTaskIds?.includes(task.id)
                           ? h(
                               'button',
                               {
                                 type: 'button',
                                 className: 'pm-studio-row-btn danger',
+                                'data-pm-task-retry-btn': 'true',
+                                disabled: Boolean(props.retryingTaskIds?.includes(task.id)),
                                 onClick: (ev: MouseEvent) => {
                                   ev.stopPropagation();
                                   props.onRetryTask(task.id);
