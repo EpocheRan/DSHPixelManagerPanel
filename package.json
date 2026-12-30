@@ -69,6 +69,7 @@
     "test:task-drawer-toolbar": "node scripts/build-bundle.mjs && node scripts/test-task-drawer-toolbar-layout.mjs",
     "test:task-title": "node scripts/build-bundle.mjs && node scripts/test-task-title-fallback.mjs",
     "test:studio-ui-persistence": "node scripts/build-bundle.mjs && node scripts/test-studio-ui-persistence.mjs",
+    "test:history-segment-banner": "node scripts/build-bundle.mjs && node scripts/test-pm-history-segment-banner.mjs",
     "test:worker-timer": "node scripts/build-bundle.mjs && node scripts/test-worker-task-timer.mjs",
     "test:sidebar-entry": "node scripts/build-bundle.mjs && node scripts/test-sidebar-entry-style.mjs",
     "test:30-session": "node scripts/build-bundle.mjs && node scripts/test-30-session-perf-and-health.mjs",

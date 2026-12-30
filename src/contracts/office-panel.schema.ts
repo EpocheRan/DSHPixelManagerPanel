@@ -779,7 +779,8 @@ export const StudioUiStateSchema = Type.Object({
   version: Type.Literal(1),
   pixelScale: StudioScalePresetSchema,
   drawerExpanded: Type.Boolean(),
-  drawerExpandedHeight: Type.Integer({ minimum: 120, maximum: 900 })
+  drawerExpandedHeight: Type.Integer({ minimum: 120, maximum: 900 }),
+  pmHistorySegmentBannerDismissed: Type.Optional(Type.Boolean())
 });
 
 export type StudioUiState = Static<typeof StudioUiStateSchema>;

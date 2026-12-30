@@ -24,10 +24,22 @@ export const DEFAULT_STUDIO_UI_STATE: StudioUiState = {
   version: 1,
   pixelScale: STUDIO_DEFAULT_SCALE,
   drawerExpanded: false,
-  drawerExpandedHeight: DRAWER_DEFAULT_EXPANDED_HEIGHT
+  drawerExpandedHeight: DRAWER_DEFAULT_EXPANDED_HEIGHT,
+  pmHistorySegmentBannerDismissed: false
 };
 
 let memoryFallbackState: StudioUiState | null = null;
+const studioUiStateListeners = new Set<(state: StudioUiState) => void>();
+
+function notifyStudioUiStateListeners(state: StudioUiState): void {
+  for (const listener of studioUiStateListeners) {
+    try {
+      listener(state);
+    } catch {
+      // ignore subscriber failure
+    }
+  }
+}
 
 function getBrowserStorage(): StorageLike | null {
   try {
@@ -144,11 +156,16 @@ export function loadStudioUiState(storage?: StorageLike | null): StudioUiState {
           sanitizePersistedDrawerHeight(record['drawerExpandedHeight']) ??
           legacyHeight ??
           DRAWER_DEFAULT_EXPANDED_HEIGHT;
+        const pmHistorySegmentBannerDismissed =
+          typeof record['pmHistorySegmentBannerDismissed'] === 'boolean'
+            ? record['pmHistorySegmentBannerDismissed']
+            : false;
         return {
           version: 1,
           pixelScale,
           drawerExpanded,
-          drawerExpandedHeight
+          drawerExpandedHeight,
+          pmHistorySegmentBannerDismissed
         };
       }
     } catch {
@@ -160,7 +177,8 @@ export function loadStudioUiState(storage?: StorageLike | null): StudioUiState {
     version: 1,
     pixelScale: STUDIO_DEFAULT_SCALE,
     drawerExpanded: false,
-    drawerExpandedHeight: legacyHeight ?? DRAWER_DEFAULT_EXPANDED_HEIGHT
+    drawerExpandedHeight: legacyHeight ?? DRAWER_DEFAULT_EXPANDED_HEIGHT,
+    pmHistorySegmentBannerDismissed: false
   };
 }
 
@@ -173,24 +191,69 @@ export function saveStudioUiState(
     pixelScale: normalizeStudioScale(next.pixelScale) ?? STUDIO_DEFAULT_SCALE,
     drawerExpanded: Boolean(next.drawerExpanded),
     drawerExpandedHeight:
-      sanitizePersistedDrawerHeight(next.drawerExpandedHeight) ?? DRAWER_DEFAULT_EXPANDED_HEIGHT
+      sanitizePersistedDrawerHeight(next.drawerExpandedHeight) ?? DRAWER_DEFAULT_EXPANDED_HEIGHT,
+    pmHistorySegmentBannerDismissed: Boolean(next.pmHistorySegmentBannerDismissed)
   };
   memoryFallbackState = normalized;
 
-  const target = options?.storage !== undefined ? options.storage : getBrowserStorage();
-  if (!target) return normalized;
-
-  try {
-    target.setItem(STUDIO_UI_STATE_STORAGE_KEY, JSON.stringify(normalized));
-  } catch {
-    // ignore storage write restriction
-  }
-  if (options?.syncLegacyDrawerHeight !== false) {
+  const useBrowserStorage = options?.storage === undefined;
+  const target = useBrowserStorage ? getBrowserStorage() : options.storage;
+  if (target) {
     try {
-      target.setItem(LEGACY_DRAWER_HEIGHT_STORAGE_KEY, String(normalized.drawerExpandedHeight));
+      target.setItem(STUDIO_UI_STATE_STORAGE_KEY, JSON.stringify(normalized));
     } catch {
       // ignore storage write restriction
     }
+    if (options?.syncLegacyDrawerHeight !== false) {
+      try {
+        target.setItem(LEGACY_DRAWER_HEIGHT_STORAGE_KEY, String(normalized.drawerExpandedHeight));
+      } catch {
+        // ignore storage write restriction
+      }
+    }
+  }
+  if (useBrowserStorage) {
+    notifyStudioUiStateListeners(normalized);
   }
   return normalized;
+}
+
+export function setPmHistorySegmentBannerDismissed(
+  dismissed: boolean,
+  options?: { readonly storage?: StorageLike | null }
+): StudioUiState {
+  const current = loadStudioUiState(options?.storage);
+  return saveStudioUiState(
+    {
+      ...current,
+      pmHistorySegmentBannerDismissed: Boolean(dismissed)
+    },
+    {
+      ...(options?.storage !== undefined ? { storage: options.storage } : {}),
+      syncLegacyDrawerHeight: false
+    }
+  );
+}
+
+export function subscribeStudioUiState(listener: (state: StudioUiState) => void): () => void {
+  studioUiStateListeners.add(listener);
+  const handleStorage = (ev: StorageEvent) => {
+    if (ev.key !== null && ev.key !== STUDIO_UI_STATE_STORAGE_KEY) return;
+    try {
+      listener(loadStudioUiState());
+    } catch {
+      // ignore subscriber failure
+    }
+  };
+  const hasWindowStorage =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowStorage) {
+    window.addEventListener('storage', handleStorage);
+  }
+  return () => {
+    studioUiStateListeners.delete(listener);
+    if (hasWindowStorage) {
+      window.removeEventListener('storage', handleStorage);
+    }
+  };
 }

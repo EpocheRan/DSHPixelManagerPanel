@@ -9,7 +9,9 @@ import {
   loadStudioUiState,
   normalizeStudioScale,
   sanitizePersistedDrawerHeight,
-  saveStudioUiState
+  saveStudioUiState,
+  setPmHistorySegmentBannerDismissed,
+  subscribeStudioUiState
 } from '../studio-ui-state.js';
 import {
   compareTasksByStableSeatOrder,
@@ -114,6 +116,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [studioUiState, setStudioUiState] = React.useState<StudioUiState>(() => loadStudioUiState());
     const studioUiStateRef = React.useRef<StudioUiState>(studioUiState);
     studioUiStateRef.current = studioUiState;
+    React.useEffect(
+      () =>
+        subscribeStudioUiState((nextState) => {
+          studioUiStateRef.current = nextState;
+          setStudioUiState(nextState);
+        }),
+      []
+    );
     const [timerDisplayMode, setTimerDisplayMode] = React.useState<WorkerTimerDisplayMode>(() =>
       readInitialTimerDisplayMode()
     );
@@ -766,6 +776,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       []
     );
 
+    const handleSetHistorySegmentBannerDismissed = React.useCallback((dismissed: boolean) => {
+      const saved = setPmHistorySegmentBannerDismissed(dismissed);
+      studioUiStateRef.current = saved;
+      setStudioUiState(saved);
+    }, []);
+
     const dismissingReadIds = React.useMemo(
       () => Object.keys(dismissingReadTasks),
       [dismissingReadTasks]
@@ -892,6 +908,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 dismissingReadIds,
                 statusMessage,
                 pendingBranchAction,
+                historySegmentBannerDismissed: Boolean(studioUiState.pmHistorySegmentBannerDismissed),
+                onSetHistorySegmentBannerDismissed: handleSetHistorySegmentBannerDismissed,
                 verifiedPmSessionId: activeLeader ? (verifiedPmSessions[activeLeader.id] ?? null) : null,
                 verifiedQaSessionId: activeLeader
                   ? (verifiedQaSessions[

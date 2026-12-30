@@ -6,6 +6,11 @@ import type {
 } from '../../contracts/office-panel.schema.js';
 import * as api from '../api.js';
 import { renderIcon } from '../icons.js';
+import {
+  loadStudioUiState,
+  setPmHistorySegmentBannerDismissed,
+  subscribeStudioUiState
+} from '../studio-ui-state.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 import { createTaskModelPicker } from './TaskModelPicker.js';
 
@@ -248,6 +253,9 @@ export function createPixelSettingsSection(React: ReactRuntime) {
 
   return function PixelSettingsSection(): ReactElementLike {
     const [globalPrefs, setGlobalPrefs] = React.useState<PmPreferences>(DEFAULT_CLIENT_GLOBAL_PREFS);
+    const [historyBannerDismissed, setHistoryBannerDismissed] = React.useState<boolean>(() =>
+      Boolean(loadStudioUiState().pmHistorySegmentBannerDismissed)
+    );
     const [availableModels, setAvailableModels] = React.useState<readonly AvailableModelOption[]>([]);
     const [loading, setLoading] = React.useState<boolean>(true);
     const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
@@ -264,7 +272,11 @@ export function createPixelSettingsSection(React: ReactRuntime) {
     }, []);
 
     React.useEffect(() => {
+      const unsubscribeUi = subscribeStudioUiState((nextState) => {
+        setHistoryBannerDismissed(Boolean(nextState.pmHistorySegmentBannerDismissed));
+      });
       return () => {
+        unsubscribeUi();
         if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
       };
     }, []);
@@ -622,7 +634,67 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
                 h('span', { className: 'pm-settings-sec-sub' }, '管 PM 怎么接棒、换段、汇报与工具权限')
               ),
-              h('div', { className: 'pm-settings-card' }, ...pmControls.map(renderPrefRow))
+              h(
+                'div',
+                { className: 'pm-settings-card' },
+                ...pmControls.map(renderPrefRow),
+                h(
+                  'div',
+                  {
+                    key: 'pmHistorySegmentBanner',
+                    className: 'pm-studio-pref-row pm-settings-row',
+                    'data-pref-key': 'pmHistorySegmentBanner'
+                  },
+                  h(
+                    'div',
+                    { className: 'pm-studio-pref-label-col' },
+                    h('span', { className: 'pm-studio-pref-name' }, 'PM 历史分段提示条'),
+                    h(
+                      'span',
+                      { className: 'pm-studio-pref-desc' },
+                      '对话过长自动分段时在顶部显示上一段摘要提示；隐藏后不删除历史，仍可在「项目状态 → 历史 PM 分段」与右侧时间轴查看'
+                    )
+                  ),
+                  h(
+                    'div',
+                    {
+                      className: 'pm-studio-pb-seg',
+                      role: 'group',
+                      'aria-label': 'PM 历史分段提示条'
+                    },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${!historyBannerDismissed ? ' active' : ''}`,
+                        'aria-pressed': !historyBannerDismissed ? 'true' : 'false',
+                        'data-pm-segment-pref': 'show',
+                        onClick: () => {
+                          const saved = setPmHistorySegmentBannerDismissed(false);
+                          setHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
+                          flashNotice('已保存');
+                        }
+                      },
+                      '显示'
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${historyBannerDismissed ? ' active' : ''}`,
+                        'aria-pressed': historyBannerDismissed ? 'true' : 'false',
+                        'data-pm-segment-pref': 'hide',
+                        onClick: () => {
+                          const saved = setPmHistorySegmentBannerDismissed(true);
+                          setHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
+                          flashNotice('已保存');
+                        }
+                      },
+                      '隐藏'
+                    )
+                  )
+                )
+              )
             )
           )
     );
