@@ -783,10 +783,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const canvasRef = React.useRef<HTMLCanvasElement>(null);
     const hitboxesRef = React.useRef<readonly Hitbox[]>([]);
     const hoveredRef = React.useRef<Hitbox | null>(null);
-    const hoverCardRef = React.useRef<HTMLDivElement>(null);
-    const hoverTimerRef = React.useRef<HTMLSpanElement>(null);
     const mapSizeRef = React.useRef<{ w: number; h: number }>({ w: 480, h: 320 });
     const requestRedrawRef = React.useRef<(() => void) | null>(null);
+    const hoverCardRef = React.useRef<HTMLDivElement>(null);
+    const hoverTimerRef = React.useRef<HTMLSpanElement>(null);
 
     const [hoverState, setHoverState] = React.useState<HoverState | null>(null);
     const worktreePalettes = React.useMemo(

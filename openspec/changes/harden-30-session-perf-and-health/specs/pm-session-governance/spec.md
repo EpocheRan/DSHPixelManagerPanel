@@ -30,3 +30,14 @@
 #### Scenario: 完工结算复用单次有界尾部事件读取并清理移除会话状态
 - **WHEN** 长日志工位完成回合触发结算，以及会话被移除触发 `api-session/removed`
 - **THEN** 结算链路至多触发一次有界尾部事件读取即可同时完成交付提取与自动回传，会话移除时彻底清理 RuntimeHub 与 ContextGovernor 中的 per-session Map/Set 条目
+
+### Requirement: SSE 增量轻帧协议与去重快照负载及自愈降级
+`GET /api/pixel-office-pm/events` MUST 保持默认向后兼容（未携带 `?delta=1` 时继续推送全量 `event: snapshot` 帧）；当客户端携带 `?delta=1` 协商开启增量协议时，宿主首帧推送全量快照，后续广播 SHALL 通过 `StudioSnapshotDeltaSchema` 定义的 `event: snapshot_delta` 仅发送相对上一帧发生变化的顶层字段与 `leaderPatches`，省略未变化的 `availableModels`、`globalPreferences`、`projectFile`、`memoryFile`、`repoSources`、`timeline` 等大字段，并确保快照中不会同时重复携带 `leader.chat` 与 `leader.timeline`。客户端接收 `snapshot_delta` 时 MUST 校验 `baseRevision` 与 `hostInstanceId` 连续性，一旦发生版本断层或宿主重启 MUST 自动回退拉取全量快照完成自愈。
+
+#### Scenario: SSE 增量帧仅携带变化切片并可无损还原完整快照
+- **WHEN** 仅单个工位状态或进度发生变化并触发 SSE 广播
+- **THEN** 协商 `?delta=1` 的客户端收到体积显著缩小的 `event: snapshot_delta`（省略未变化的 `availableModels` 与静态文档/历史字段），客户端应用补丁后还原出的 `StudioSnapshot` 与全量快照语义完全等价
+
+#### Scenario: 版本断层或宿主重启时客户端自动回退全量快照自愈
+- **WHEN** 客户端收到的 `snapshot_delta` 存在 `baseRevision` 不连续或 `hostInstanceId` 变更
+- **THEN** 客户端丢弃该增量帧并立即通过 `/api/pixel-office-pm/snapshot` 拉取全量快照恢复一致状态

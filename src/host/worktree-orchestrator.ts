@@ -226,30 +226,6 @@ const WORKTREE_GC_TTL_MS = 30_000;
 const MAX_CONCURRENT_GIT_PROCESSES = 6;
 let activeGitProcesses = 0;
 const gitProcessWaiters: Array<() => void> = [];
-const gitReadInflight = new Map<string, Promise<GitExecResult>>();
-
-const GIT_READ_ONLY_SUBCOMMANDS = new Set([
-  'status',
-  'diff',
-  'rev-parse',
-  'rev-list',
-  'merge-tree',
-  'merge-base',
-  'log',
-  'show-ref',
-  'symbolic-ref'
-]);
-
-function isReadOnlyGitArgs(args: readonly string[]): boolean {
-  const cmd = args[0];
-  if (!cmd) return false;
-  if (GIT_READ_ONLY_SUBCOMMANDS.has(cmd)) return true;
-  if (cmd === 'worktree' && args[1] === 'list') return true;
-  if (cmd === 'branch' && (args.includes('--list') || args.includes('--merged') || args.includes('--show-current'))) {
-    return true;
-  }
-  return false;
-}
 
 async function withGitSemaphore<T>(fn: () => Promise<T>): Promise<T> {
   if (activeGitProcesses >= MAX_CONCURRENT_GIT_PROCESSES) {
@@ -273,12 +249,7 @@ function execGitQueued(
   timeoutMs: number,
   trimStdout: boolean
 ): Promise<GitExecResult> {
-  const dedupeKey = isReadOnlyGitArgs(args) ? `${trimStdout ? 'S' : 'R'}|${cwd}|${args.join('\0')}` : null;
-  if (dedupeKey) {
-    const existing = gitReadInflight.get(dedupeKey);
-    if (existing) return existing;
-  }
-  const job = withGitSemaphore(
+  return withGitSemaphore(
     () =>
       new Promise<GitExecResult>((resolve) => {
         execFile(
@@ -310,15 +281,6 @@ function execGitQueued(
         );
       })
   );
-  if (dedupeKey) {
-    gitReadInflight.set(dedupeKey, job);
-    void job.finally(() => {
-      if (gitReadInflight.get(dedupeKey) === job) {
-        gitReadInflight.delete(dedupeKey);
-      }
-    });
-  }
-  return job;
 }
 
 function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
@@ -586,6 +548,7 @@ export class WorktreeOrchestrator {
   private readonly snapshotWorktreeCache = new Map<string, SnapshotWorktreeCacheEntry>();
   private readonly snapshotRefreshInflight = new Map<string, Promise<WorktreeInfo | undefined>>();
   private readonly snapshotCacheGen = new Map<string, number>();
+  private readonly repoCacheGen = new Map<string, number>();
   private readonly gitCapabilityCache = new Map<string, { capability: WorkspaceGitCapability; at: number }>();
   private readonly gitCapabilityInflight = new Map<string, Promise<WorkspaceGitCapability>>();
   private readonly mergeInflightBranches = new Map<string, Set<string>>();
@@ -762,8 +725,9 @@ export class WorktreeOrchestrator {
     };
   }
 
-  private getSessionCacheVersion(sessionId: string): string {
-    return `${this.globalCacheGen}:${this.snapshotCacheGen.get(sessionId) ?? 0}`;
+  private getSessionCacheVersion(sessionId: string, repoRoot?: string): string {
+    const repoGen = repoRoot ? this.repoCacheGen.get(normalizeFsPath(path.resolve(repoRoot))) ?? 0 : 0;
+    return `${this.globalCacheGen}:${repoGen}:${this.snapshotCacheGen.get(sessionId) ?? 0}`;
   }
 
   public invalidateSessionWorktreeCache(sessionId?: string): void {
@@ -774,6 +738,24 @@ export class WorktreeOrchestrator {
     }
     this.snapshotWorktreeCache.clear();
     this.globalCacheGen += 1;
+  }
+
+  public invalidateRepoWorktreeCache(repoRoot?: string): void {
+    const cleanRoot = repoRoot?.trim();
+    if (!cleanRoot) {
+      this.invalidateSessionWorktreeCache();
+      return;
+    }
+    const normTarget = normalizeFsPath(path.resolve(cleanRoot));
+    this.repoCacheGen.set(normTarget, (this.repoCacheGen.get(normTarget) ?? 0) + 1);
+    for (const [sid, entry] of this.snapshotWorktreeCache.entries()) {
+      const sepIdx = entry.key.indexOf('|');
+      const entryRoot = sepIdx >= 0 ? entry.key.slice(0, sepIdx) : entry.key;
+      if (normalizeFsPath(entryRoot) === normTarget) {
+        this.snapshotWorktreeCache.delete(sid);
+        this.snapshotCacheGen.set(sid, (this.snapshotCacheGen.get(sid) ?? 0) + 1);
+      }
+    }
   }
 
   private buildSnapshotCacheKey(
@@ -1045,7 +1027,7 @@ export class WorktreeOrchestrator {
     archiveId?: string
   ): Promise<WorktreeInfo | undefined> {
     if (!session) return undefined;
-    const versionBefore = this.getSessionCacheVersion(session.id);
+    const versionBefore = this.getSessionCacheVersion(session.id, repoRoot);
     const key = this.buildSnapshotCacheKey(session, repoRoot, archiveId);
     const resolved = await this.resolveActiveBindingAsync(session, repoRoot, archiveId);
     let info: WorktreeInfo | undefined;
@@ -1076,7 +1058,7 @@ export class WorktreeOrchestrator {
       };
     }
 
-    if (this.getSessionCacheVersion(session.id) === versionBefore) {
+    if (this.getSessionCacheVersion(session.id, repoRoot) === versionBefore) {
       this.snapshotWorktreeCache.set(session.id, {
         value: info,
         refreshedAt: Date.now(),
@@ -1865,7 +1847,7 @@ export class WorktreeOrchestrator {
     };
 
     this.store.upsertReadyWorktree(archiveId, card);
-    this.invalidateSessionWorktreeCache();
+    this.invalidateRepoWorktreeCache(meta?.lastPath);
 
     if (!existing) {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
@@ -1922,18 +1904,25 @@ export class WorktreeOrchestrator {
     repoRoot: string,
     branch: string,
     baseBranch?: string,
-    existingCard?: WorktreeAcceptanceCard
+    existingCard?: WorktreeAcceptanceCard,
+    precomputedMainStatus?: {
+      readonly trackedDirty: readonly string[];
+      readonly untrackedFiles: readonly string[];
+    }
   ): Promise<MergePreflightResult> {
     const targetBase = baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
-    const [statusMain, branchExists, baseTreeRes, mergeHeadRes] = await Promise.all([
-      runGitRawAsync(repoRoot, ['status', '--porcelain=v1', '-z', '-uall'], 3000),
+    const [parsedMainStatus, branchExists, baseTreeRes, mergeHeadRes] = await Promise.all([
+      precomputedMainStatus
+        ? Promise.resolve(precomputedMainStatus)
+        : runGitRawAsync(repoRoot, ['status', '--porcelain=v1', '-z', '-uall'], 3000).then((statusMain) =>
+            statusMain.ok
+              ? parsePorcelainStatusZ(statusMain.stdout)
+              : { trackedDirty: [] as readonly string[], untrackedFiles: [] as readonly string[] }
+          ),
       runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `refs/heads/${branch}`], 3000),
       runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `${targetBase}^{tree}`], 3000),
       runGitSafeAsync(repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], 2500)
     ]);
-    const parsedMainStatus = statusMain.ok
-      ? parsePorcelainStatusZ(statusMain.stdout)
-      : { trackedDirty: [] as readonly string[], untrackedFiles: [] as readonly string[] };
     const baseTree = baseTreeRes.ok ? baseTreeRes.stdout.trim() : '';
     const hasUnfinishedMerge = Boolean(mergeHeadRes.ok && mergeHeadRes.stdout);
 
@@ -2172,6 +2161,26 @@ export class WorktreeOrchestrator {
       const meta = this.store.getMetaByArchiveId(archiveId);
       const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
       let updatedCount = 0;
+      let sharedMainStatusPromise:
+        | Promise<{
+            readonly trackedDirty: readonly string[];
+            readonly untrackedFiles: readonly string[];
+          }>
+        | null = null;
+      const getSharedMainStatus = () => {
+        if (!sharedMainStatusPromise) {
+          sharedMainStatusPromise = runGitRawAsync(
+            repoRoot,
+            ['status', '--porcelain=v1', '-z', '-uall'],
+            3000
+          ).then((statusMain) =>
+            statusMain.ok
+              ? parsePorcelainStatusZ(statusMain.stdout)
+              : { trackedDirty: [] as readonly string[], untrackedFiles: [] as readonly string[] }
+          );
+        }
+        return sharedMainStatusPromise;
+      };
 
       // Part 1: Discover and refresh cleanly committed pm/* worktrees under .agents/worktrees/pm/
       if (fs.existsSync(pmPoolDir)) {
@@ -2204,7 +2213,13 @@ export class WorktreeOrchestrator {
             continue;
           }
 
-          const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch, existing);
+          const preflight = await this.preflightMergeAsync(
+            repoRoot,
+            branch,
+            baseBranch,
+            existing,
+            await getSharedMainStatus()
+          );
           if (preflight.status === 'already_merged' || preflight.changedFiles <= 0) {
             continue;
           }
@@ -2275,7 +2290,13 @@ export class WorktreeOrchestrator {
         }
 
         const cardBase = card.baseBranch || baseBranch;
-        const preflight = await this.preflightMergeAsync(repoRoot, branch, cardBase, card);
+        const preflight = await this.preflightMergeAsync(
+          repoRoot,
+          branch,
+          cardBase,
+          card,
+          await getSharedMainStatus()
+        );
         if (opts?.isStillBusy?.(branch)) continue;
         const busyAfter = this.collectRunningWorktreeState(repoRoot, archiveId);
         if (busyAfter.branches.has(branch) || anyBusyPathOccupies(busyAfter.paths, wtPath)) {
@@ -2309,7 +2330,7 @@ export class WorktreeOrchestrator {
             status: 'merged',
             updatedAt: new Date().toISOString()
           });
-          this.invalidateSessionWorktreeCache();
+          this.invalidateRepoWorktreeCache(repoRoot);
           const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
             archiveId,
@@ -2342,7 +2363,7 @@ export class WorktreeOrchestrator {
           // (never delete the worktree directory here so dirty/empty worktrees remain safely governed by WorktreeGC).
           const removed = this.store.removeReadyWorktree(archiveId, branch);
           if (removed) {
-            this.invalidateSessionWorktreeCache();
+            this.invalidateRepoWorktreeCache(repoRoot);
             if (preflight.status === 'branch_missing') {
               for (const [sid, binding] of this.boundWorktrees.entries()) {
                 if (binding.branch === branch) this.boundWorktrees.delete(sid);
@@ -2374,7 +2395,7 @@ export class WorktreeOrchestrator {
             ...(preflight.baseCommit ? { baseCommit: preflight.baseCommit } : {}),
             updatedAt: new Date().toISOString()
           });
-          this.invalidateSessionWorktreeCache();
+          this.invalidateRepoWorktreeCache(repoRoot);
           updatedCount += 1;
         }
       }
@@ -2407,7 +2428,7 @@ export class WorktreeOrchestrator {
       updatedAt: nowIso
     };
     this.store.upsertReadyWorktree(archiveId, updated);
-    this.invalidateSessionWorktreeCache();
+    this.invalidateRepoWorktreeCache(meta?.lastPath);
     return updated;
   }
 
@@ -2450,7 +2471,8 @@ export class WorktreeOrchestrator {
         error: detail || 'git commit（含提交门禁测试）未通过'
       };
     }
-    this.invalidateSessionWorktreeCache();
+    const poolMatch = worktreePath.match(/^(.*)[\\/]\.agents[\\/]worktrees[\\/]/i);
+    this.invalidateRepoWorktreeCache(poolMatch?.[1]);
     return { ok: true, committed: true };
   }
 
@@ -2625,7 +2647,7 @@ export class WorktreeOrchestrator {
       };
       this.store.upsertReadyWorktree(archiveId, syncedCard);
       this.lastReconcileAt.delete(archiveId);
-      this.invalidateSessionWorktreeCache();
+      this.invalidateRepoWorktreeCache(repoRoot);
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       this.store.appendPmMessage(
         archiveId,
@@ -2680,7 +2702,7 @@ export class WorktreeOrchestrator {
           if (binding.branch === branch) this.boundWorktrees.delete(sid);
         }
         this.lastReconcileAt.delete(archiveId);
-        this.invalidateSessionWorktreeCache();
+        this.invalidateRepoWorktreeCache(repoRoot);
         if (cardRemoved) {
           const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
@@ -2711,7 +2733,7 @@ export class WorktreeOrchestrator {
       if (existing?.status === 'pending') {
         cardRemoved = Boolean(this.store.removeReadyWorktree(archiveId, branch));
         this.lastReconcileAt.delete(archiveId);
-        this.invalidateSessionWorktreeCache();
+        this.invalidateRepoWorktreeCache(repoRoot);
         if (cardRemoved) {
           const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
@@ -2765,7 +2787,7 @@ export class WorktreeOrchestrator {
         };
         updatedCard = nextCard;
         this.store.upsertReadyWorktree(archiveId, nextCard);
-        this.invalidateSessionWorktreeCache();
+        this.invalidateRepoWorktreeCache(repoRoot);
       }
       return {
         ok: false,
@@ -2821,7 +2843,7 @@ export class WorktreeOrchestrator {
           updatedAt: new Date().toISOString()
         };
         this.store.upsertReadyWorktree(archiveId, nextCard);
-        this.invalidateSessionWorktreeCache();
+        this.invalidateRepoWorktreeCache(repoRoot);
         updatedCard = nextCard;
       }
       return {
@@ -2870,7 +2892,7 @@ export class WorktreeOrchestrator {
 
     this.store.upsertReadyWorktree(archiveId, updated);
     this.lastReconcileAt.delete(archiveId);
-    this.invalidateSessionWorktreeCache();
+    this.invalidateRepoWorktreeCache(repoRoot);
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
@@ -3371,7 +3393,7 @@ export class WorktreeOrchestrator {
         if (cleanedMerged.length > 0 || cleanedEmpty.length > 0 || cleanedOrphans.length > 0 || retried.length > 0) {
           await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
         }
-        this.invalidateSessionWorktreeCache();
+        this.invalidateRepoWorktreeCache(repoRoot);
       }
 
       return {
@@ -3411,7 +3433,7 @@ export class WorktreeOrchestrator {
       updatedAt: new Date().toISOString()
     });
     this.lastReconcileAt.delete(archiveId);
-    this.invalidateSessionWorktreeCache();
+    this.invalidateRepoWorktreeCache(meta?.lastPath);
     const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,

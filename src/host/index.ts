@@ -5,8 +5,10 @@ import {
   type PendingNoteTarget,
   type PmPreferenceOverrides,
   type PmPreferences,
+  type StudioSnapshot,
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
+import { computeStudioSnapshotDelta, stripDuplicateLeaderChat } from '../contracts/snapshot-delta.js';
 import { assertValidContract } from '../contracts/validator.js';
 import {
   cleanRealSessionTitle,
@@ -66,6 +68,16 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+function stripUndefinedFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 export function apply(ctx: HostContext): void {
   // Validate controlled system prompts against budget on plugin boot
   verifyAllManagedPrompts();
@@ -88,7 +100,13 @@ export function apply(ctx: HostContext): void {
   );
   const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor);
 
-  const sseClients = new Set<ServerResponse>();
+  interface SseClientState {
+    readonly delta: boolean;
+    lastRevision: number;
+    hostInstanceId?: string;
+  }
+  const sseClients = new Map<ServerResponse, SseClientState>();
+  let lastBroadcastSnapshot: StudioSnapshot | null = null;
   const pmAgentHandles = new Map<string, { dispose(): Promise<void> }>();
   const agentPromptBindings = new Map<
     string,
@@ -998,16 +1016,51 @@ export function apply(ctx: HostContext): void {
 
   ctx.effect(() => {
     const detachEvents = runtimeHub.attachHostEvents();
-    const unsubscribeSse = runtimeHub.subscribe((snapshot) => {
+    const unsubscribeSse = runtimeHub.subscribe((rawSnapshot) => {
       if (sseClients.size === 0) return;
-      const frame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
-      for (const client of sseClients) {
+      const snapshot = stripDuplicateLeaderChat(rawSnapshot);
+      const prevSnapshot = lastBroadcastSnapshot;
+      let hasDeltaCandidate = false;
+      if (prevSnapshot) {
+        for (const state of sseClients.values()) {
+          if (
+            state.delta &&
+            state.lastRevision === prevSnapshot.revision &&
+            state.hostInstanceId === prevSnapshot.hostInstanceId
+          ) {
+            hasDeltaCandidate = true;
+            break;
+          }
+        }
+      }
+      const delta =
+        hasDeltaCandidate && prevSnapshot
+          ? computeStudioSnapshotDelta(prevSnapshot, snapshot)
+          : null;
+      const deltaFrame = delta ? `event: snapshot_delta\ndata: ${JSON.stringify(delta)}\n\n` : null;
+      let fullFrame: string | null = null;
+      const getFullFrame = () => {
+        if (fullFrame === null) {
+          fullFrame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
+        }
+        return fullFrame;
+      };
+      for (const [client, state] of sseClients.entries()) {
+        const useDelta =
+          state.delta &&
+          deltaFrame !== null &&
+          prevSnapshot !== null &&
+          state.lastRevision === prevSnapshot.revision &&
+          state.hostInstanceId === prevSnapshot.hostInstanceId;
         try {
-          client.write(frame);
+          client.write(useDelta ? deltaFrame : getFullFrame());
+          state.lastRevision = snapshot.revision;
+          state.hostInstanceId = snapshot.hostInstanceId;
         } catch {
           sseClients.delete(client);
         }
       }
+      lastBroadcastSnapshot = snapshot;
     });
 
     let legacyMigrationBooted = false;
@@ -1081,7 +1134,7 @@ export function apply(ctx: HostContext): void {
       } catch {
         // non-fatal idle cleanup
       }
-      for (const client of sseClients) {
+      for (const client of sseClients.keys()) {
         try {
           client.write(': ping\n\n');
         } catch {
@@ -1106,7 +1159,7 @@ export function apply(ctx: HostContext): void {
       clearInterval(governanceSweepTimer);
       store.flushDeferredWrites();
       pmSessionGovernor.dispose();
-      for (const client of sseClients) {
+      for (const client of sseClients.keys()) {
         try {
           client.end();
         } catch {
@@ -1114,6 +1167,7 @@ export function apply(ctx: HostContext): void {
         }
       }
       sseClients.clear();
+      lastBroadcastSnapshot = null;
       unsubscribeSse();
       detachEvents();
     };
@@ -1137,7 +1191,7 @@ export function apply(ctx: HostContext): void {
             // reconcile runs in the background (TTL/inflight guarded) and
             // broadcasts a fresh snapshot if it discovers committed branches.
             runtimeHub.scheduleReconcileCommittedWorktrees();
-            sendJson(res, 200, runtimeHub.getSnapshot());
+            sendJson(res, 200, stripDuplicateLeaderChat(runtimeHub.getSnapshot()));
             return;
           }
 
@@ -1179,13 +1233,26 @@ export function apply(ctx: HostContext): void {
           }
 
           if (method === 'GET' && subPath === '/events') {
+            const wantsDelta = url.searchParams.get('delta') === '1';
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-transform',
               Connection: 'keep-alive'
             });
-            sseClients.add(res);
-            res.write(`event: snapshot\ndata: ${JSON.stringify(runtimeHub.getSnapshot())}\n\n`);
+            const initialSnapshot = stripDuplicateLeaderChat(runtimeHub.getSnapshot());
+            sseClients.set(res, {
+              delta: wantsDelta,
+              lastRevision: initialSnapshot.revision,
+              hostInstanceId: initialSnapshot.hostInstanceId
+            });
+            if (
+              !lastBroadcastSnapshot ||
+              lastBroadcastSnapshot.hostInstanceId !== initialSnapshot.hostInstanceId ||
+              initialSnapshot.revision >= lastBroadcastSnapshot.revision
+            ) {
+              lastBroadcastSnapshot = initialSnapshot;
+            }
+            res.write(`event: snapshot\ndata: ${JSON.stringify(initialSnapshot)}\n\n`);
             req.on('close', () => {
               sseClients.delete(res);
             });
@@ -1927,21 +1994,19 @@ export function apply(ctx: HostContext): void {
             isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid)
           });
           if (!decision.allowed) {
-            return JSON.parse(
-              JSON.stringify({
-                ok: false,
-                blocked: true,
-                async: false,
-                action,
-                code: decision.code,
-                error: decision.reason,
-                awaitingReturn: decision.awaitingSessionIds.length > 0,
-                awaitingSessionIds: decision.awaitingSessionIds,
-                awaitingSessions: decision.awaitingSessions,
-                blockedCount: decision.blockedCount,
-                nextStep: decision.reason
-              })
-            ) as Record<string, unknown>;
+            return stripUndefinedFields({
+              ok: false,
+              blocked: true,
+              async: false,
+              action,
+              code: decision.code,
+              error: decision.reason,
+              awaitingReturn: decision.awaitingSessionIds.length > 0,
+              awaitingSessionIds: decision.awaitingSessionIds,
+              awaitingSessions: decision.awaitingSessions,
+              blockedCount: decision.blockedCount,
+              nextStep: decision.reason
+            });
           }
         }
 
@@ -1962,42 +2027,40 @@ export function apply(ctx: HostContext): void {
                 progress: t.progress,
                 worktree: t.worktree?.branch ?? null
               }));
-            return JSON.parse(
-              JSON.stringify({
-                scope: 'workspace',
-                pmId: leader.id,
-                workspaceId: leader.workspaceId,
-                workspaceName: leader.name,
-                workspacePath: leader.workspacePath,
-                tasks: scopedTasks,
-                quickQa: leader.quickQa
-                  ? {
-                      sessionId: leader.quickQa.sessionId ?? leader.quickQaSessionId ?? null,
-                      title: leader.quickQa.title,
-                      status: leader.quickQa.status ?? 'done',
-                      updatedAt: leader.quickQa.updatedAt,
-                      lastAnswer:
-                        [...leader.quickQa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
-                    }
-                  : null,
-                quickQas: (leader.quickQas ?? []).map((qa) => ({
-                  sessionId: qa.sessionId ?? null,
-                  title: qa.title,
-                  status: qa.status ?? 'done',
-                  updatedAt: qa.updatedAt,
-                  lastAnswer:
-                    [...qa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
-                })),
-                pendingNotes: (leader.pendingNotes ?? []).map((n) => ({ id: n.id, text: n.text })),
-                readyWorktrees: (leader.readyWorktrees ?? []).map((w) => ({
-                  branch: w.branch,
-                  status: w.status,
-                  titles: w.titles
-                }))
-              })
-            ) as Record<string, unknown>;
+            return stripUndefinedFields({
+              scope: 'workspace',
+              pmId: leader.id,
+              workspaceId: leader.workspaceId,
+              workspaceName: leader.name,
+              workspacePath: leader.workspacePath,
+              tasks: scopedTasks,
+              quickQa: leader.quickQa
+                ? {
+                    sessionId: leader.quickQa.sessionId ?? leader.quickQaSessionId ?? null,
+                    title: leader.quickQa.title,
+                    status: leader.quickQa.status ?? 'done',
+                    updatedAt: leader.quickQa.updatedAt,
+                    lastAnswer:
+                      [...leader.quickQa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
+                  }
+                : null,
+              quickQas: (leader.quickQas ?? []).map((qa) => ({
+                sessionId: qa.sessionId ?? null,
+                title: qa.title,
+                status: qa.status ?? 'done',
+                updatedAt: qa.updatedAt,
+                lastAnswer:
+                  [...qa.logs].reverse().find((m) => m.role === 'ai' || m.role === 'err')?.text ?? null
+              })),
+              pendingNotes: (leader.pendingNotes ?? []).map((n) => ({ id: n.id, text: n.text })),
+              readyWorktrees: (leader.readyWorktrees ?? []).map((w) => ({
+                branch: w.branch,
+                status: w.status,
+                titles: w.titles
+              }))
+            });
           }
-          return JSON.parse(JSON.stringify(full)) as Record<string, unknown>;
+          return structuredClone(stripDuplicateLeaderChat(full)) as Record<string, unknown>;
         }
         const { ws, archiveId, tasks } = findWorkspaceAndLeader(pmId);
         const isolationOverride: IsolationOverride | undefined =
@@ -2031,23 +2094,21 @@ export function apply(ctx: HostContext): void {
           );
           if (!dispatched.ok) {
             runtimeHub.notifyChanged();
-            return JSON.parse(
-              JSON.stringify({
-                ok: false,
-                async: false,
-                action: 'dispatch_desk',
-                workspaceName: ws.name,
-                title,
-                sessionId: null,
-                code: dispatched.code,
-                error: dispatched.error,
-                hint: dispatched.hint,
-                needsConfirmation: Boolean(dispatched.needsConfirmation),
-                nextStep: dispatched.needsConfirmation
-                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未启动主工作区任务；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
-                  : '并行 Worktree 隔离申请失败，已按安全策略中止派发且未在主工作区启动任务；请直接将 error 与 hint 如实告知用户，不要假装工位已启动。'
-              })
-            ) as Record<string, unknown>;
+            return stripUndefinedFields({
+              ok: false,
+              async: false,
+              action: 'dispatch_desk',
+              workspaceName: ws.name,
+              title,
+              sessionId: null,
+              code: dispatched.code,
+              error: dispatched.error,
+              hint: dispatched.hint,
+              needsConfirmation: Boolean(dispatched.needsConfirmation),
+              nextStep: dispatched.needsConfirmation
+                ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未启动主工作区任务；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                : '并行 Worktree 隔离申请失败，已按安全策略中止派发且未在主工作区启动任务；请直接将 error 与 hint 如实告知用户，不要假装工位已启动。'
+            });
           }
           runtimeHub.rememberSessionTitle(dispatched.sessionId, title);
           const awaitingSessions = waitGuard.recordDispatchSuccess({
@@ -2066,32 +2127,30 @@ export function apply(ctx: HostContext): void {
           const notices: string[] = [];
           if (dispatched.modelWarning) notices.push(dispatched.modelWarning);
           if (dispatched.forwardedAttachments?.warning) notices.push(dispatched.forwardedAttachments.warning);
-          return JSON.parse(
-            JSON.stringify({
-              ok: true,
-              async: true,
-              action: 'dispatch_desk',
-              workspaceName: ws.name,
-              title,
-              sessionId: dispatched.sessionId,
-              turnSealed: isPmAgentCaller,
-              awaitingReturn: true,
-              awaitingSessionId: dispatched.sessionId,
-              awaitingSessions,
-              usedWorktree: dispatched.usedWorktree,
-              worktreeBranch: dispatched.worktreeBranch ?? null,
-              ...(dispatched.gitCapability ? { gitCapability: dispatched.gitCapability } : {}),
-              ...(dispatched.mutationClass ? { mutationClass: dispatched.mutationClass } : {}),
-              appliedModel: dispatched.appliedModel ?? null,
-              modelSource: dispatched.modelSource ?? null,
-              ...(dispatched.modelWarning ? { modelWarning: dispatched.modelWarning } : {}),
-              ...(dispatched.forwardedAttachments ? { forwardedAttachments: dispatched.forwardedAttachments } : {}),
-              nextStep:
-                notices.length > 0
-                  ? `工位已异步启动但触发以下提醒（${notices.join('；')}）；本轮派发已收尾，请用 1~2 句告知用户派发结果与提醒，禁止轮询 snapshot。`
-                  : '工位已异步启动，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
-            })
-          ) as Record<string, unknown>;
+          return stripUndefinedFields({
+            ok: true,
+            async: true,
+            action: 'dispatch_desk',
+            workspaceName: ws.name,
+            title,
+            sessionId: dispatched.sessionId,
+            turnSealed: isPmAgentCaller,
+            awaitingReturn: true,
+            awaitingSessionId: dispatched.sessionId,
+            awaitingSessions,
+            usedWorktree: dispatched.usedWorktree,
+            worktreeBranch: dispatched.worktreeBranch ?? null,
+            ...(dispatched.gitCapability ? { gitCapability: dispatched.gitCapability } : {}),
+            ...(dispatched.mutationClass ? { mutationClass: dispatched.mutationClass } : {}),
+            appliedModel: dispatched.appliedModel ?? null,
+            modelSource: dispatched.modelSource ?? null,
+            ...(dispatched.modelWarning ? { modelWarning: dispatched.modelWarning } : {}),
+            ...(dispatched.forwardedAttachments ? { forwardedAttachments: dispatched.forwardedAttachments } : {}),
+            nextStep:
+              notices.length > 0
+                ? `工位已异步启动但触发以下提醒（${notices.join('；')}）；本轮派发已收尾，请用 1~2 句告知用户派发结果与提醒，禁止轮询 snapshot。`
+                : '工位已异步启动，完成后系统会自动将结果回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+          });
         }
         if (action === 'followup_desk') {
           const targetSessionId = String(args['sessionId'] ?? '').trim();
@@ -2132,24 +2191,22 @@ export function apply(ctx: HostContext): void {
           }
           if (!followed.ok) {
             runtimeHub.notifyChanged();
-            return JSON.parse(
-              JSON.stringify({
-                ok: false,
-                async: false,
-                action: 'followup_desk',
-                workspaceName: ws.name,
-                sessionId: targetSessionId,
-                code: followed.code,
-                error: followed.error,
-                hint: followed.hint,
-                needsConfirmation: Boolean(followed.needsConfirmation),
-                nextStep: followed.needsConfirmation
-                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未向主工作区追加指令；请先向用户确认补建独立 Worktree（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
-                  : followed.code.startsWith('WORKTREE_') || followed.code === 'ISOLATION_CONFIRMATION_REQUIRED'
-                    ? '并行 Worktree 隔离补建失败，已按安全策略中止续接且未向主工作区追加指令；请直接将 error 与 hint 如实告知用户，不要假装指令已派发。'
-                    : `未向目标会话发送指令，已按安全策略中止；请直接将 error 与 hint 如实告知用户（${followed.code}），不要假装指令已派发。`
-              })
-            ) as Record<string, unknown>;
+            return stripUndefinedFields({
+              ok: false,
+              async: false,
+              action: 'followup_desk',
+              workspaceName: ws.name,
+              sessionId: targetSessionId,
+              code: followed.code,
+              error: followed.error,
+              hint: followed.hint,
+              needsConfirmation: Boolean(followed.needsConfirmation),
+              nextStep: followed.needsConfirmation
+                ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未向主工作区追加指令；请先向用户确认补建独立 Worktree（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                : followed.code.startsWith('WORKTREE_') || followed.code === 'ISOLATION_CONFIRMATION_REQUIRED'
+                  ? '并行 Worktree 隔离补建失败，已按安全策略中止续接且未向主工作区追加指令；请直接将 error 与 hint 如实告知用户，不要假装指令已派发。'
+                  : `未向目标会话发送指令，已按安全策略中止；请直接将 error 与 hint 如实告知用户（${followed.code}），不要假装指令已派发。`
+            });
           }
           const effectiveSessionId = followed.sessionId;
           const awaitingSessions = waitGuard.recordDispatchSuccess({
@@ -2165,39 +2222,37 @@ export function apply(ctx: HostContext): void {
           });
           runtimeHub.notifyChanged();
           const followupAttachmentWarning = followed.forwardedAttachments?.warning;
-          return JSON.parse(
-            JSON.stringify({
-              ok: true,
-              async: true,
-              action: 'followup_desk',
-              workspaceName: ws.name,
-              sessionId: effectiveSessionId,
-              requestedSessionId: targetSessionId,
-              promotedFromQa: Boolean(followed.promotedFromQa),
-              ...(followed.handoffRedirected ? { handoffRedirected: true } : {}),
-              ...(followed.handedOffToContinuation ? { handedOffToContinuation: true } : {}),
-              ...(followed.unarchived ? { unarchived: true } : {}),
-              turnSealed: isPmAgentCaller,
-              awaitingReturn: true,
-              awaitingSessionId: effectiveSessionId,
-              awaitingSessions,
-              usedWorktree: followed.usedWorktree,
-              worktreeReused: Boolean(followed.worktreeReused),
-              worktreeBranch: followed.worktreeBranch ?? null,
-              ...(followed.gitCapability ? { gitCapability: followed.gitCapability } : {}),
-              ...(followed.mutationClass ? { mutationClass: followed.mutationClass } : {}),
-              ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
-              nextStep: followupAttachmentWarning
-                ? `指令已异步追加至工位（${effectiveSessionId}）但触发附件提醒（${followupAttachmentWarning}）；完成后会自动回传，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
-                : followed.promotedFromQa
-                  ? `原只读调研会话（${effectiveSessionId}）已原位转正为工位并继续执行该指令，上下文保持不变；禁止轮询 snapshot，若还有其他独立任务可同轮并行派发，否则用 1~2 句告知用户即可结束本轮。`
-                  : followed.handedOffToContinuation
-                    ? `原工位已压过且水位较高，已自动开新会话「${followed.title ?? taskTitle}」（${effectiveSessionId}）接棒续跑；禁止轮询 snapshot，请用 1~2 句告知用户即可结束本轮。`
-                    : followed.handoffRedirected
-                      ? `原会话已交棒，指令已自动改投至接班工位（${effectiveSessionId}）；禁止轮询 snapshot，请用 1~2 句告知用户即可结束本轮。`
-                      : `指令已异步追加至工位（${effectiveSessionId}），完成后系统会自动回传；禁止轮询 snapshot，若还有其他独立任务可同轮并行派发，否则用 1~2 句告知用户即可结束本轮。`
-            })
-          ) as Record<string, unknown>;
+          return stripUndefinedFields({
+            ok: true,
+            async: true,
+            action: 'followup_desk',
+            workspaceName: ws.name,
+            sessionId: effectiveSessionId,
+            requestedSessionId: targetSessionId,
+            promotedFromQa: Boolean(followed.promotedFromQa),
+            ...(followed.handoffRedirected ? { handoffRedirected: true } : {}),
+            ...(followed.handedOffToContinuation ? { handedOffToContinuation: true } : {}),
+            ...(followed.unarchived ? { unarchived: true } : {}),
+            turnSealed: isPmAgentCaller,
+            awaitingReturn: true,
+            awaitingSessionId: effectiveSessionId,
+            awaitingSessions,
+            usedWorktree: followed.usedWorktree,
+            worktreeReused: Boolean(followed.worktreeReused),
+            worktreeBranch: followed.worktreeBranch ?? null,
+            ...(followed.gitCapability ? { gitCapability: followed.gitCapability } : {}),
+            ...(followed.mutationClass ? { mutationClass: followed.mutationClass } : {}),
+            ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
+            nextStep: followupAttachmentWarning
+              ? `指令已异步追加至工位（${effectiveSessionId}）但触发附件提醒（${followupAttachmentWarning}）；完成后会自动回传，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
+              : followed.promotedFromQa
+                ? `原只读调研会话（${effectiveSessionId}）已原位转正为工位并继续执行该指令，上下文保持不变；禁止轮询 snapshot，若还有其他独立任务可同轮并行派发，否则用 1~2 句告知用户即可结束本轮。`
+                : followed.handedOffToContinuation
+                  ? `原工位已压过且水位较高，已自动开新会话「${followed.title ?? taskTitle}」（${effectiveSessionId}）接棒续跑；禁止轮询 snapshot，请用 1~2 句告知用户即可结束本轮。`
+                  : followed.handoffRedirected
+                    ? `原会话已交棒，指令已自动改投至接班工位（${effectiveSessionId}）；禁止轮询 snapshot，请用 1~2 句告知用户即可结束本轮。`
+                    : `指令已异步追加至工位（${effectiveSessionId}），完成后系统会自动回传；禁止轮询 snapshot，若还有其他独立任务可同轮并行派发，否则用 1~2 句告知用户即可结束本轮。`
+          });
         }
         if (action === 'promote_quick_qa') {
           const targetSessionId = String(args['sessionId'] ?? '').trim();
@@ -2222,23 +2277,21 @@ export function apply(ctx: HostContext): void {
           }
           if (!promoted.ok) {
             runtimeHub.notifyChanged();
-            return JSON.parse(
-              JSON.stringify({
-                ok: false,
-                async: false,
-                action: 'promote_quick_qa',
-                workspaceName: ws.name,
-                title: requestedTitle || instruction || null,
-                sessionId: targetSessionId || null,
-                code: promoted.code,
-                error: promoted.error,
-                hint: promoted.hint,
-                needsConfirmation: Boolean(promoted.needsConfirmation),
-                nextStep: promoted.needsConfirmation
-                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，调研会话仍保持只读；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
-                  : `未执行转正，原只读调研保持不变；请直接将 error 与 hint 如实告知用户（${promoted.code}），不要假装已转正。`
-              })
-            ) as Record<string, unknown>;
+            return stripUndefinedFields({
+              ok: false,
+              async: false,
+              action: 'promote_quick_qa',
+              workspaceName: ws.name,
+              title: requestedTitle || instruction || null,
+              sessionId: targetSessionId || null,
+              code: promoted.code,
+              error: promoted.error,
+              hint: promoted.hint,
+              needsConfirmation: Boolean(promoted.needsConfirmation),
+              nextStep: promoted.needsConfirmation
+                ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，调研会话仍保持只读；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                : `未执行转正，原只读调研保持不变；请直接将 error 与 hint 如实告知用户（${promoted.code}），不要假装已转正。`
+            });
           }
           if (promoted.ok && promoted.title) {
             runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
@@ -2256,28 +2309,26 @@ export function apply(ctx: HostContext): void {
           });
           runtimeHub.notifyChanged();
           const promoteAttachmentWarning = promoted.forwardedAttachments?.warning;
-          return JSON.parse(
-            JSON.stringify({
-              ok: true,
-              async: true,
-              action: 'promote_quick_qa',
-              promotedFromQa: true,
-              workspaceName: ws.name,
-              title: promoted.title ?? requestedTitle,
-              sessionId: promoted.sessionId,
-              turnSealed: isPmAgentCaller,
-              awaitingReturn: true,
-              awaitingSessionId: promoted.sessionId,
-              awaitingSessions,
-              usedWorktree: promoted.usedWorktree,
-              worktreeReused: Boolean(promoted.worktreeReused),
-              worktreeBranch: promoted.worktreeBranch ?? null,
-              ...(promoted.forwardedAttachments ? { forwardedAttachments: promoted.forwardedAttachments } : {}),
-              nextStep: promoteAttachmentWarning
-                ? `原只读调研会话已原位转正并继续执行，但触发附件提醒（${promoteAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户转正结果与提醒，禁止轮询 snapshot。`
-                : '原只读调研会话已原位转正为工位，同一会话与上下文继续执行；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
-            })
-          ) as Record<string, unknown>;
+          return stripUndefinedFields({
+            ok: true,
+            async: true,
+            action: 'promote_quick_qa',
+            promotedFromQa: true,
+            workspaceName: ws.name,
+            title: promoted.title ?? requestedTitle,
+            sessionId: promoted.sessionId,
+            turnSealed: isPmAgentCaller,
+            awaitingReturn: true,
+            awaitingSessionId: promoted.sessionId,
+            awaitingSessions,
+            usedWorktree: promoted.usedWorktree,
+            worktreeReused: Boolean(promoted.worktreeReused),
+            worktreeBranch: promoted.worktreeBranch ?? null,
+            ...(promoted.forwardedAttachments ? { forwardedAttachments: promoted.forwardedAttachments } : {}),
+            nextStep: promoteAttachmentWarning
+              ? `原只读调研会话已原位转正并继续执行，但触发附件提醒（${promoteAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户转正结果与提醒，禁止轮询 snapshot。`
+              : '原只读调研会话已原位转正为工位，同一会话与上下文继续执行；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+          });
         }
         if (action === 'start_quick_qa') {
           const question = String(args['text'] ?? args['title'] ?? '').trim();
@@ -2345,7 +2396,7 @@ export function apply(ctx: HostContext): void {
             (args['target'] as PendingNoteTarget | undefined) ?? 'memory.md'
           );
           runtimeHub.notifyChanged();
-          return JSON.parse(JSON.stringify({ ok: true, note })) as Record<string, unknown>;
+          return structuredClone({ ok: true, note }) as Record<string, unknown>;
         }
         if (action === 'rebind_archive') {
           const targetArchiveId = String(args['archiveId'] ?? '');

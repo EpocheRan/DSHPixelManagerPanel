@@ -104,7 +104,7 @@ interface ClientWorkspaceView {
   readonly sessionIds: readonly string[];
 }
 
-interface ClientWorkspaceSnapshot {
+export interface ClientWorkspaceSnapshot {
   readonly items: readonly ClientWorkspaceView[];
   readonly archivedSessionIds: readonly string[];
   readonly pinnedSessionIds?: readonly string[];
