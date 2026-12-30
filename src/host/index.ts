@@ -32,6 +32,14 @@ import type {
   HostWebServerService
 } from './dsh-types.js';
 import { LegacySessionMigrator } from './legacy-migration.js';
+import {
+  isExternalAgentBridgeProvider,
+  isExternalAgentBridgeProviderInContext
+} from './model-catalog.js';
+import {
+  PM_BRIDGE_CONTEXT_SOURCE_KIND,
+  PmBridgeGuardTracker
+} from './pm-bridge-guard.js';
 import { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import {
   type CodingDispatchResult,
@@ -40,6 +48,11 @@ import {
   PmEngine
 } from './pm-engine.js';
 import { PmSessionGovernor } from './pm-session-governor.js';
+import {
+  buildAutoMergeOutcomeFeedback,
+  buildWorkerSettledFeedbackPayload,
+  runPostMergeDistRefresh
+} from './post-merge-closing.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { SseBroker } from './sse-broker.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
@@ -108,6 +121,7 @@ export function apply(ctx: HostContext): void {
 
   const store = new PmStore();
   const waitGuard = new PmDispatchWaitGuard(store);
+  const bridgeGuard = new PmBridgeGuardTracker();
   const worktreeOrchestrator = new WorktreeOrchestrator(ctx, store);
   const contextGovernor = new ContextGovernor(ctx, store);
   const pmSessionGovernor = new PmSessionGovernor(ctx, store);
@@ -292,24 +306,27 @@ export function apply(ctx: HostContext): void {
         }
       }
 
-      // Runaway-loop safety fuse: if a model repeatedly ignores post-dispatch guard denials within
-      // the same sealed turn, cleanly reject the extra step via DSH's agent/pre-step waterfall.
+      // Runaway-loop safety fuse + external agent bridge anti-amnesia fallback via DSH's agent/pre-step waterfall.
       if (isPm && typeof agentCtx.on === 'function') {
         try {
           disposers.push(
-            agentCtx.on('agent/pre-step', (rawPayload, rawNext) => {
+            agentCtx.on('agent/pre-step', async (rawPayload, rawNext) => {
               const payload = rawPayload as
                 | {
                     readonly turn?: number;
                     readonly step?: number;
                     readonly messages?: readonly Record<string, unknown>[];
+                    readonly modelSelection?: { readonly provider?: string; readonly model?: string };
                   }
                 | undefined;
               const next = typeof rawNext === 'function' ? (rawNext as () => Promise<unknown>) : undefined;
+              let trigger: 'user' | 'auto_return' | 'unknown' = 'unknown';
               if (payload?.step === 1) {
-                let trigger: 'user' | 'auto_return' | 'unknown' = 'unknown';
                 for (const msg of payload.messages ?? []) {
                   const src = msg['source'] as { readonly kind?: unknown } | undefined;
+                  if (src?.kind === PM_BRIDGE_CONTEXT_SOURCE_KIND) {
+                    continue;
+                  }
                   if (src?.kind === 'pixel-pm-worker-settled') {
                     trigger = 'auto_return';
                     break;
@@ -324,10 +341,73 @@ export function apply(ctx: HostContext): void {
                 });
               } else if (payload && typeof payload.step === 'number' && payload.step > 1) {
                 if (waitGuard.shouldAbortRunawaySealedTurn(archiveId)) {
-                  return Promise.resolve({ kind: 'reject' });
+                  return { kind: 'reject' };
                 }
               }
-              return next ? next() : undefined;
+
+              const decision = next ? await next() : undefined;
+              if (payload?.step !== 1 || !decision || typeof decision !== 'object') {
+                return decision;
+              }
+              const entered = decision as {
+                readonly kind?: unknown;
+                readonly messages?: readonly Record<string, unknown>[];
+                readonly startsRequestSeries?: true;
+              };
+              if (entered.kind !== 'enter' || !Array.isArray(entered.messages) || entered.messages.length === 0) {
+                return decision;
+              }
+
+              const liveAgent = ctx.get<HostAgentsService>('agents')?.get(agentId);
+              const activeProvider =
+                payload.modelSelection?.provider ??
+                liveAgent?.model?.current?.()?.provider ??
+                liveAgent?.options?.provider;
+              if (!isExternalAgentBridgeProviderInContext(ctx, activeProvider)) {
+                return decision;
+              }
+
+              const alreadyHasBridgeMsg = entered.messages.some((msg) => {
+                const src = msg?.['source'] as { readonly kind?: unknown } | undefined;
+                return src?.kind === PM_BRIDGE_CONTEXT_SOURCE_KIND;
+              });
+              if (alreadyHasBridgeMsg) {
+                return decision;
+              }
+
+              const meta = store.getMetaByArchiveId(archiveId);
+              const wsName = meta?.workspaceName ?? archiveId;
+              const wsId = meta?.workspaceId ?? '';
+              const pmId = `pm-${wsId}`;
+              const effectiveToolPolicy = store.resolveEffectivePreferences(archiveId).pmToolPolicy;
+              const activeDesks = runtimeHub
+                .listWorkspaceActiveTasks(pmId)
+                .map((t) => `[${t.status}] sessionId=${t.sessionId ?? t.id} ${t.title}`);
+              const awaitingDispatches = waitGuard
+                .listAwaiting(archiveId)
+                .map((a) => `sessionId=${a.sessionId} ${a.title}`);
+              const handoffBrief = meta?.pmGovernance?.handoffBrief?.trim();
+              const liveSession = ctx.get<HostSessionsService>('sessions')?.get(agentId) ?? liveAgent?.session;
+
+              const guardResult = bridgeGuard.prepareStepMessage({
+                sessionId: agentId,
+                provider: activeProvider ?? '',
+                workspaceName: wsName,
+                pmId,
+                toolPolicy: effectiveToolPolicy,
+                activeDesks,
+                awaitingDispatches,
+                ...(handoffBrief ? { handoffBrief } : {}),
+                ...(liveSession ? { session: liveSession } : {}),
+                trigger
+              });
+              if (!guardResult.message) {
+                return decision;
+              }
+              return {
+                ...entered,
+                messages: [guardResult.message, ...entered.messages]
+              };
             })
           );
         } catch {
@@ -427,6 +507,7 @@ export function apply(ctx: HostContext): void {
       if (!liveAgent?.ctx) continue;
       agentPromptBindings.get(pmSessionId)?.dispose();
       agentPromptBindings.delete(pmSessionId);
+      bridgeGuard.clearSession(pmSessionId);
       attachPmPromptToAgent(liveAgent.ctx, pmSessionId, meta.archiveId, 'pm');
     }
   };
@@ -568,22 +649,26 @@ export function apply(ctx: HostContext): void {
         }
       }
 
-      const isExternalBridge = (p?: string) => Boolean(p && /antigravity|agy/i.test(p));
-
       const resolveFastPmModel = async (): Promise<{
         readonly provider?: string;
         readonly model?: string;
         readonly reasoningEffort?: string;
       }> => {
         const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
-        // External agent bridges (like antigravity ACP) spawn a separate full Cascade agent loop that takes
-        // minutes per turn. For initial PM session defaults, prefer a fast direct LLM when available,
+        // External agent bridges (e.g. antigravity/agy, claude-code, codex-cli, cursor-agent, *-acp)
+        // spawn a full external agent loop that is slow for quick PM turns and often drops system prompts.
+        // For initial PM session defaults, prefer a fast direct LLM or pure API proxy when available,
         // keeping its native default reasoning effort untouched.
-        if (kind === 'pm' && (!defaults?.provider || !defaults?.model || isExternalBridge(defaults.provider))) {
+        if (
+          kind === 'pm' &&
+          (!defaults?.provider ||
+            !defaults?.model ||
+            isExternalAgentBridgeProviderInContext(ctx, defaults.provider))
+        ) {
           const llm = ctx.get<HostLlmService>('llm');
           if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
             try {
-              const providers = llm.listProviders().filter((p) => !isExternalBridge(p.id));
+              const providers = llm.listProviders().filter((p) => !isExternalAgentBridgeProvider(p));
               providers.sort((a, b) => {
                 const rank = (id: string) => (id === 'deepseek-official' ? 0 : id.includes('deepseek') ? 1 : 2);
                 return rank(a.id) - rank(b.id);
@@ -640,9 +725,15 @@ export function apply(ctx: HostContext): void {
         if (liveAgent.ctx) {
           attachPmPromptToAgent(liveAgent.ctx, liveAgent.id, archiveId, kind);
         }
-        if (kind === 'pm' && resolvedModel.provider && resolvedModel.model && typeof liveAgent.model?.select === 'function') {
+        if (
+          kind === 'pm' &&
+          resolvedModel.provider &&
+          resolvedModel.model &&
+          !isExternalAgentBridgeProviderInContext(ctx, resolvedModel.provider) &&
+          typeof liveAgent.model?.select === 'function'
+        ) {
           const curProvider = liveAgent.model.current?.()?.provider;
-          if (!curProvider || isExternalBridge(curProvider)) {
+          if (!curProvider || isExternalAgentBridgeProviderInContext(ctx, curProvider)) {
             try {
               liveAgent.model.select({
                 provider: resolvedModel.provider,
@@ -833,10 +924,70 @@ export function apply(ctx: HostContext): void {
       agentPromptBindings.delete(sid);
       workerPromptBindings.get(sid)?.dispose();
       workerPromptBindings.delete(sid);
+      bridgeGuard.clearSession(sid);
       pmAgentHandles.delete(sid);
     });
 
     const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
+
+    const deliverPmAutoFeedbackNotice = async (params: {
+      readonly archiveId: string;
+      readonly workspaceId: string;
+      readonly summary: string;
+      readonly messageText: string;
+    }): Promise<void> => {
+      const controller = ctx.get<HostSessionControllerService>('sessionController');
+      const agents = ctx.get<HostAgentsService>('agents');
+      const sessions = ctx.get<HostSessionsService>('sessions');
+      if (!controller && !agents) return;
+      const pmId = `pm-${params.workspaceId}`;
+      try {
+        // Wait for any in-flight PM segment rotation so auto-feedback always delivers to the newest PM segment.
+        const ensured = await pmSessionGovernor.withArchiveRotationLock(params.archiveId, () =>
+          ensureHiddenNativeSession(pmId, 'pm', false)
+        );
+        // Prefer DSH native Agent.followup with a non-'user' source so the PM Agent receives full
+        // completion facts without creating a human user bubble, faking user activity, or polluting turnOutline.
+        let liveAgent = agents?.get(ensured.sessionId);
+        if (!liveAgent && controller && typeof controller.resolveAgent === 'function') {
+          const resolved = await controller.resolveAgent(ensured.sessionId).catch(() => undefined);
+          if (resolved && 'agent' in resolved && resolved.agent) {
+            liveAgent = resolved.agent;
+          }
+        }
+        if (liveAgent && typeof liveAgent.followup === 'function') {
+          const noticeMessage = Object.freeze({
+            id: randomUUID(),
+            role: 'user' as const,
+            content: Object.freeze([Object.freeze({ type: 'text' as const, text: params.messageText })]),
+            source: Object.freeze({
+              kind: PM_AUTO_FEEDBACK_SOURCE_KIND,
+              form: 'notice' as const,
+              summary: params.summary.slice(0, 120)
+            })
+          });
+          liveAgent.followup(noticeMessage);
+          if (liveAgent.session && typeof sessions?.flush === 'function') {
+            await sessions.flush(liveAgent.session).catch(() => undefined);
+          }
+          return;
+        }
+        if (controller) {
+          const ac = new AbortController();
+          await controller.prompt(
+            {
+              requestId: randomUUID(),
+              sessionId: ensured.sessionId,
+              content: [{ type: 'text', text: params.messageText }],
+              mode: 'queue'
+            },
+            ac.signal
+          );
+        }
+      } catch {
+        // Best-effort PM auto-feedback; never crash host event loop
+      }
+    };
 
     const runPmRotationCheckForArchive = async (archiveId: string): Promise<void> => {
       const meta = store.getMetaByArchiveId(archiveId);
@@ -904,6 +1055,21 @@ export function apply(ctx: HostContext): void {
                 },
                 prefs.pmRollover
               );
+              if (!fixup.ok) {
+                const notice = buildAutoMergeOutcomeFeedback({
+                  outcome: 'manual_fallback',
+                  branch: ev.branch,
+                  baseBranch: 'main',
+                  title: ev.title,
+                  reason: `自动提交门禁未通过且回派修复失败：${commitRes.error ?? 'git commit 门禁校验失败'}`
+                });
+                void deliverPmAutoFeedbackNotice({
+                  archiveId: ev.archiveId,
+                  workspaceId: ev.ws.workspaceId,
+                  summary: notice.summary,
+                  messageText: notice.messageText
+                });
+              }
             } else {
               store.appendPmMessage(
                 ev.archiveId,
@@ -914,6 +1080,19 @@ export function apply(ctx: HostContext): void {
                 },
                 prefs.pmRollover
               );
+              const notice = buildAutoMergeOutcomeFeedback({
+                outcome: 'manual_fallback',
+                branch: ev.branch,
+                baseBranch: 'main',
+                title: ev.title,
+                reason: `提交门禁仍未通过，已暂停自动合并：${(commitRes.error ?? '').slice(0, 240)}`
+              });
+              void deliverPmAutoFeedbackNotice({
+                archiveId: ev.archiveId,
+                workspaceId: ev.ws.workspaceId,
+                summary: notice.summary,
+                messageText: notice.messageText
+              });
             }
             runtimeHub.notifyChanged();
             return;
@@ -958,6 +1137,46 @@ export function apply(ctx: HostContext): void {
           if (mergeRes.card?.sourceSessionId) {
             archiveGovernor.markMissionEnded(ev.archiveId, mergeRes.card.sourceSessionId, 'merged');
           }
+          const baseBranch = mergeRes.card?.baseBranch ?? 'main';
+          const distRefresh = !mergeRes.alreadyMerged
+            ? await runPostMergeDistRefresh(ev.ws.path)
+            : undefined;
+          if (distRefresh?.status === 'rebuilt') {
+            store.appendPmMessage(
+              ev.archiveId,
+              ev.ws.name,
+              {
+                role: 'sys',
+                text: `自动合入 \`${baseBranch}\` 后已同步重建主目录 \`dist\`（${distRefresh.durationMs ?? 0}ms）${distRefresh.isDshPlugin ? '；本仓库为 DSH 插件，如需生效请在插件管理重载或通过原工位收尾。' : '。'}`
+              },
+              prefs.pmRollover
+            );
+          } else if (distRefresh?.status === 'failed') {
+            store.appendPmMessage(
+              ev.archiveId,
+              ev.ws.name,
+              {
+                role: 'sys',
+                text: `分支 \`${ev.branch}\` 已合入 \`${baseBranch}\`，但主目录 \`dist\` 自动重建失败：${distRefresh.error ?? '构建失败'}`
+              },
+              prefs.pmRollover
+            );
+          }
+          if (!mergeRes.alreadyMerged) {
+            const notice = buildAutoMergeOutcomeFeedback({
+              outcome: 'merged',
+              branch: ev.branch,
+              baseBranch,
+              title: ev.title,
+              ...(distRefresh ? { distRefresh } : {})
+            });
+            void deliverPmAutoFeedbackNotice({
+              archiveId: ev.archiveId,
+              workspaceId: ev.ws.workspaceId,
+              summary: notice.summary,
+              messageText: notice.messageText
+            });
+          }
           runtimeHub.scheduleReconcileCommittedWorktrees(true);
           runtimeHub.scheduleWorktreeGc(true);
           runtimeHub.notifyChanged();
@@ -984,6 +1203,21 @@ export function apply(ctx: HostContext): void {
               },
               prefs.pmRollover
             );
+            if (!dispatched.ok) {
+              const notice = buildAutoMergeOutcomeFeedback({
+                outcome: 'manual_fallback',
+                branch: ev.branch,
+                baseBranch: mergeRes.card?.baseBranch ?? 'main',
+                title: ev.title,
+                reason: `自动合并遇冲突且派发解冲突失败：${dispatched.error}`
+              });
+              void deliverPmAutoFeedbackNotice({
+                archiveId: ev.archiveId,
+                workspaceId: ev.ws.workspaceId,
+                summary: notice.summary,
+                messageText: notice.messageText
+              });
+            }
           } else {
             worktreeOrchestrator.markBranchConflictResolving(ev.archiveId, ev.branch, null);
             store.appendPmMessage(
@@ -995,6 +1229,19 @@ export function apply(ctx: HostContext): void {
               },
               prefs.pmRollover
             );
+            const notice = buildAutoMergeOutcomeFeedback({
+              outcome: 'manual_fallback',
+              branch: ev.branch,
+              baseBranch: mergeRes.card?.baseBranch ?? 'main',
+              title: ev.title,
+              reason: `连续 ${MAX_AUTO_CONFLICT_RETRIES} 次自动解冲突后仍有冲突`
+            });
+            void deliverPmAutoFeedbackNotice({
+              archiveId: ev.archiveId,
+              workspaceId: ev.ws.workspaceId,
+              summary: notice.summary,
+              messageText: notice.messageText
+            });
           }
           runtimeHub.notifyChanged();
           return;
@@ -1013,6 +1260,19 @@ export function apply(ctx: HostContext): void {
             },
             prefs.pmRollover
           );
+          const notice = buildAutoMergeOutcomeFeedback({
+            outcome: 'manual_fallback',
+            branch: ev.branch,
+            baseBranch: mergeRes.card?.baseBranch ?? 'main',
+            title: ev.title,
+            reason: `主工作区有阻断改动暂缓自动合并：${mergeRes.message}`
+          });
+          void deliverPmAutoFeedbackNotice({
+            archiveId: ev.archiveId,
+            workspaceId: ev.ws.workspaceId,
+            summary: notice.summary,
+            messageText: notice.messageText
+          });
           runtimeHub.notifyChanged();
         }
       } finally {
@@ -1021,109 +1281,35 @@ export function apply(ctx: HostContext): void {
     });
 
     runtimeHub.setWorkerSettledHandler(async (report) => {
-      const controller = ctx.get<HostSessionControllerService>('sessionController');
-      const agents = ctx.get<HostAgentsService>('agents');
-      const sessions = ctx.get<HostSessionsService>('sessions');
-      if (!controller && !agents) return;
-      const pmId = `pm-${report.workspaceId}`;
-      try {
-        // Wait for any in-flight PM segment rotation so worker auto-feedback always delivers to the newest PM segment.
-        const ensured = await pmSessionGovernor.withArchiveRotationLock(report.archiveId, () =>
-          ensureHiddenNativeSession(pmId, 'pm', false)
-        );
-        const shortId = report.sessionId.replace(/^session-/, '').slice(0, 8);
-        const cleanTitle = report.title.replace(/\s+/g, ' ').trim().slice(0, 40) || (report.kind === 'qa' ? '只读调研' : '工位任务');
-        const maxReportChars = report.kind === 'qa' ? 1200 : 2600;
-        const clipped =
-          report.outputText.length > maxReportChars
-            ? `${report.outputText.slice(0, maxReportChars)}\n...(已截断)`
-            : report.outputText;
-        const wtNote =
-          report.worktreeBranch && (report.worktreeChangedFiles ?? 0) > 0
-            ? `，分支 \`${report.worktreeBranch}\` 有 ${report.worktreeChangedFiles} 个文件变更待验收`
-            : '';
-        const deliverableNames = (report.deliverables ?? []).map((d) => d.fileName);
-        const deliverableNote =
-          deliverableNames.length > 0
-            ? `\n\n已自动在 PM 对话区投递 ${deliverableNames.length} 项可直接左键打开的产物卡片：${deliverableNames.slice(0, 6).join('、')}${deliverableNames.length > 6 ? ' 等' : ''}。`
-            : '';
-        const childNote = report.childActivitySummary ? `（${report.childActivitySummary}）` : '';
-        let summary: string;
-        let messageText: string;
-        if (report.truncation?.truncated) {
-          const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
-          const t = report.truncation;
-          const tokenNote =
-            t.outputTokens !== undefined && t.maxOutputTokens !== undefined
-              ? `，本轮输出 ${t.outputTokens}/${t.maxOutputTokens} tok`
-              : t.outputTokens !== undefined
-                ? `，本轮输出 ${t.outputTokens} tok`
-                : '';
-          const ctxNote =
-            report.contextRatio !== undefined && report.contextRatio >= 0.75
-              ? `，当前上下文水位已达 ${Math.round(report.contextRatio * 100)}%（建议拆分新工位/交接）`
-              : '';
-          const contNote =
-            t.maxContinuations > 0
-              ? `已自动续写 ${t.continuationCount}/${t.maxContinuations} 次仍触及输出上限`
-              : '自动续写已关闭';
-          const partialPreview = clipped ? `\n\n已保留的部分输出摘要：\n${clipped}` : '';
-          summary = `${kindLabel}「${cleanTitle}」输出被截断、剩余未完成`;
-          messageText = `[系统自动回传·输出被截断未完成] ${kindLabel}「${report.title}」（会话 \`${shortId}\`${wtNote}）因达到输出 token 上限被截断，剩余内容未完成（${contNote}${tokenNote}${ctxNote}；判定来源：${t.source}）${childNote}。${partialPreview}\n\n严禁向用户报完成！请先简明告知用户「输出被截断、已有部分已保留但尚未完成」，并据此采取行动：拆分后续子任务、通过 \`followup_desk\` 指示改用分批落盘继续，或请用户确认下一步。`;
-        } else if (report.errorMsg) {
-          const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
-          summary = `${kindLabel}「${cleanTitle}」执行异常`;
-          messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}${childNote}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
-        } else if (report.kind === 'qa') {
-          summary = `只读调研「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）${childNote}已输出结论：\n\n${clipped}${deliverableNote}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若确认需改代码，优先用 promote_quick_qa 在原会话转正继续，勿新开 desk；若有长期项目事实可顺手更新 project.md / memory.md）。`;
-        } else {
-          summary = `工位「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）${childNote}已完成本轮执行：\n\n${clipped}${deliverableNote}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
-        }
-
-        // Prefer DSH native Agent.followup with a non-'user' source so the PM Agent receives full
-        // completion facts without creating a human user bubble, faking user activity, or polluting turnOutline.
-        let liveAgent = agents?.get(ensured.sessionId);
-        if (!liveAgent && controller && typeof controller.resolveAgent === 'function') {
-          const resolved = await controller.resolveAgent(ensured.sessionId).catch(() => undefined);
-          if (resolved && 'agent' in resolved && resolved.agent) {
-            liveAgent = resolved.agent;
-          }
-        }
-        if (liveAgent && typeof liveAgent.followup === 'function') {
-          const noticeMessage = Object.freeze({
-            id: randomUUID(),
-            role: 'user' as const,
-            content: Object.freeze([Object.freeze({ type: 'text' as const, text: messageText })]),
-            source: Object.freeze({
-              kind: PM_AUTO_FEEDBACK_SOURCE_KIND,
-              form: 'notice' as const,
-              summary: summary.slice(0, 120)
-            })
-          });
-          liveAgent.followup(noticeMessage);
-          if (liveAgent.session && typeof sessions?.flush === 'function') {
-            await sessions.flush(liveAgent.session).catch(() => undefined);
-          }
-          return;
-        }
-
-        if (controller) {
-          const ac = new AbortController();
-          await controller.prompt(
-            {
-              requestId: randomUUID(),
-              sessionId: ensured.sessionId,
-              content: [{ type: 'text', text: messageText }],
-              mode: 'queue'
-            },
-            ac.signal
-          );
-        }
-      } catch {
-        // Best-effort PM auto-feedback; never crash host event loop
-      }
+      const prefs = store.resolveEffectivePreferences(report.archiveId);
+      const meta = store.getMetaByArchiveId(report.archiveId);
+      const worktreeAlreadyMerged = Boolean(
+        report.worktreeBranch &&
+          meta?.readyWorktrees.some((c) => c.branch === report.worktreeBranch && c.status === 'merged')
+      );
+      const feedback = buildWorkerSettledFeedbackPayload({
+        kind: report.kind,
+        sessionId: report.sessionId,
+        title: report.title,
+        outputText: report.outputText,
+        mergePolicy: prefs.mergePolicy,
+        worktreeAlreadyMerged,
+        ...(report.errorMsg ? { errorMsg: report.errorMsg } : {}),
+        ...(report.truncation ? { truncation: report.truncation } : {}),
+        ...(report.contextRatio !== undefined ? { contextRatio: report.contextRatio } : {}),
+        ...(report.worktreeBranch ? { worktreeBranch: report.worktreeBranch } : {}),
+        ...(report.worktreeChangedFiles !== undefined
+          ? { worktreeChangedFiles: report.worktreeChangedFiles }
+          : {}),
+        ...(report.deliverables ? { deliverables: report.deliverables } : {}),
+        ...(report.childActivitySummary ? { childActivitySummary: report.childActivitySummary } : {})
+      });
+      await deliverPmAutoFeedbackNotice({
+        archiveId: report.archiveId,
+        workspaceId: report.workspaceId,
+        summary: feedback.summary,
+        messageText: feedback.messageText
+      });
     });
 
     return () => {

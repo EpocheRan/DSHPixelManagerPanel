@@ -180,7 +180,11 @@ export function analyzeSessionEvents(
         lastCompactionSeq = seq;
         continue;
       }
-      if (kind !== 'pixel-pm-worker-settled' && kind !== 'time-context') {
+      if (
+        kind !== 'pixel-pm-worker-settled' &&
+        kind !== 'pixel-pm-bridge-context' &&
+        kind !== 'time-context'
+      ) {
         humanUserMessages += 1;
         if (seq > latestUserSeq) latestUserSeq = seq;
       }

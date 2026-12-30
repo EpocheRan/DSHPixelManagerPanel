@@ -48,6 +48,15 @@ export interface QuickQaToolPolicyResolution {
  * (zero plugin-layer `tools.restrict`, zero `tools.guard`, full DSH platform tools).
  * Only when the user explicitly opts in to `dispatcher_only` does the plugin restrict
  * PM to `pixel_pm_studio`, with a transparent notice naming the preference toggle.
+ *
+ * External agent bridge note:
+ * - Bridges such as `dsh-agy-link` / `claude-code` / `codex-cli` / `*-acp` may default
+ *   `forwardSystemPrompt=false` and expose their own bridge-native tools outside DSH's
+ *   `tools.restrict` surface.
+ * - For those bridge providers, the plugin automatically injects a lightweight
+ *   `pixel-pm-bridge-context` anti-amnesia identity/redline notice (from managed
+ *   `prompts/system/pm-bridge-guard.md`) without adding unauthorized DSH tool blocks;
+ *   enabling `dispatcher_only` continues to enforce DSH-side tool restriction cleanly.
  */
 export function resolvePmAgentToolPolicy(policy?: PmToolPolicy): PmAgentToolPolicyResolution {
   if (policy === 'dispatcher_only') {

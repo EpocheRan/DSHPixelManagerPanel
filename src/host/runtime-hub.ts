@@ -31,7 +31,12 @@ import {
   type WorkspaceRuntimeStateProvider,
   type WorkspaceSessionRuntimeView
 } from './workspace-archive-governor.js';
-import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
+import {
+  isExternalAgentBridgeProvider,
+  isExternalAgentBridgeProviderInContext,
+  listAvailableModels,
+  readLivePmModelSelection
+} from './model-catalog.js';
 import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import { SessionTimerTracker } from './session-timer-tracker.js';
 import type {
@@ -2758,15 +2763,14 @@ export class RuntimeHub {
   }
 
   private async resolveAuxiliaryFallbackRoute(): Promise<HostAuxiliaryRoute | undefined> {
-    const isBridge = (provider?: string) => Boolean(provider && /antigravity|agy/i.test(provider));
     const defaults = this.ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
-    if (defaults?.provider && defaults?.model && !isBridge(defaults.provider)) {
+    if (defaults?.provider && defaults?.model && !isExternalAgentBridgeProviderInContext(this.ctx, defaults.provider)) {
       return { provider: defaults.provider, model: defaults.model };
     }
     const llm = this.ctx.get<HostLlmService>('llm');
     if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
       try {
-        const providers = llm.listProviders().filter((p) => !isBridge(p.id));
+        const providers = llm.listProviders().filter((p) => !isExternalAgentBridgeProvider(p));
         providers.sort((a, b) => {
           const rank = (id: string) => (id === 'deepseek-official' ? 0 : id.includes('deepseek') ? 1 : 2);
           return rank(a.id) - rank(b.id);

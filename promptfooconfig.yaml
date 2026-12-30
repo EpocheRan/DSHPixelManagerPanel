@@ -47,7 +47,23 @@ tests:
       - type: javascript
         value: |
           const data = JSON.parse(output);
-          const anchors = ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa'];
+          const anchors = ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa', 'followup_desk', 'dispatch_desk', 'plugin_manager'];
+          const missing = anchors.filter((a) => !data.content.includes(a));
+          return missing.length === 0
+            ? true
+            : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };
+
+  - description: "桥接型反代 PM 防失忆兜底提示词防膨胀与红线锚点检查"
+    vars:
+      promptId: pm-bridge-guard
+      promptFile: prompts/system/pm-bridge-guard.md
+      maxChars: 360
+      maxLines: 10
+    assert:
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const anchors = ['Project Manager', 'pixel_pm_studio', 'followup_desk', 'dispatch_desk'];
           const missing = anchors.filter((a) => !data.content.includes(a));
           return missing.length === 0
             ? true

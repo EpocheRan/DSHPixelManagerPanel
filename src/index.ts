@@ -206,6 +206,28 @@ export {
   type WorkerTimerTier
 } from './client/task-timer.js';
 export {
+  isExternalAgentBridgeProvider,
+  isExternalAgentBridgeProviderInContext,
+  type ProviderBridgeHint
+} from './host/model-catalog.js';
+export {
+  isPmBridgeContextText,
+  PM_BRIDGE_CONTEXT_SOURCE_KIND,
+  PM_BRIDGE_CONTEXT_TEXT_RE,
+  PmBridgeGuardTracker,
+  type PmBridgeGuardInput,
+  type PmBridgeGuardResult,
+  type PmBridgeNoticeMessage
+} from './host/pm-bridge-guard.js';
+export {
+  buildAutoMergeOutcomeFeedback,
+  buildWorkerSettledFeedbackPayload,
+  runPostMergeDistRefresh,
+  type PostMergeDistRefreshResult,
+  type WorkerSettledFeedbackInput,
+  type WorkerSettledFeedbackOutput
+} from './host/post-merge-closing.js';
+export {
   DEFAULT_PM_TOOL_POLICY,
   QA_DENY_WRITE_TOOLS,
   resolvePmAgentToolPolicy,

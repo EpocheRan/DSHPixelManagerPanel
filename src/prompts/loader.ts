@@ -3,7 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GLOBAL_PROMPT_MAX_CHARS, PROMPT_REGISTRY } from './registry.js';
 
-export type ManagedPromptId = 'pm-leader' | 'quick-qa-router' | 'task-title' | 'worker-batch-output';
+export type ManagedPromptId =
+  | 'pm-leader'
+  | 'pm-bridge-guard'
+  | 'quick-qa-router'
+  | 'task-title'
+  | 'worker-batch-output';
 
 function resolvePackageRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));

@@ -19,6 +19,81 @@ export interface ResolvedModelSelection {
   readonly reasoningEffort?: string;
 }
 
+export interface ProviderBridgeHint {
+  readonly id?: string | null;
+  readonly name?: string | null;
+  readonly description?: string | null;
+}
+
+const BRIDGE_PROVIDER_ID_PATTERNS: readonly RegExp[] = [
+  /(?:^|[-_:/])(?:antigravity|agy|agy[-_]?link)(?:$|[-_:/])/i,
+  /(?:^|[-_:/])(?:claude[-_]?code|claude[-_](?:cli|acp))(?:$|[-_:/])/i,
+  /(?:^|[-_:/])codex[-_](?:cli|acp|agent)(?:$|[-_:/])/i,
+  /(?:^|[-_:/])cursor[-_](?:agent|cli|acp)(?:$|[-_:/])/i,
+  /(?:^|[-_:/])gemini[-_](?:cli|acp|app)(?:$|[-_:/])/i,
+  /(?:^|[-_:/])(?:opencode|aider|cline|roo|kiro|amp|goose)[-_](?:cli|acp|agent)(?:$|[-_:/])/i,
+  /(?:^|[-_:/])(?:windsurf|devin)[-_]agent(?:$|[-_:/])/i,
+  /(?:^|[-_:/])acp$/i,
+  /(?:^|[-_:/])acp[-_:/](?:bridge|agent|cli|link)(?:$|[-_:/])/i,
+  /(?:^|[-_:/])(?:agent|cli)[-_]?bridge(?:$|[-_:/])/i,
+  /(?:^|[-_:/])cascade(?:$|[-_:/])/i
+];
+
+const BRIDGE_PROVIDER_METADATA_PATTERNS: readonly RegExp[] = [
+  /\bagy\s*cli\b/i,
+  /\b(?:antigravity|claude\s*code|codex\s*cli|cursor\s*agent|gemini\s*cli|gemini\s*app)\b/i,
+  /\b(?:acp\s*bridge|agent\s*bridge|cli\s*bridge|external\s*agent|task\s*mode)\b/i,
+  /\((?:[^)]*\b(?:acp|agy\s*cli|agent\s*bridge|cli\s*bridge|task\s*mode)\b[^)]*)\)/i
+];
+
+/**
+ * Single authoritative classifier distinguishing external Agent / CLI bridge providers
+ * (e.g. `antigravity`, `agy`, `claude-code`, `codex-cli`, `cursor-agent`, `*-acp`,
+ * `*-agent-bridge`, or providers declaring bridge metadata) from direct LLM APIs and
+ * pure LLM API forwarding proxies (e.g. `dsh-connect-workbuddy`, `deepseek-official`,
+ * `aliyun`, `kimi-coding`, `minimax-cn`, OpenAI/Anthropic relays).
+ */
+export function isExternalAgentBridgeProvider(
+  provider: string | ProviderBridgeHint | null | undefined
+): boolean {
+  if (!provider) return false;
+  const id = typeof provider === 'string' ? provider.trim() : (provider.id ?? '').trim();
+  const name = typeof provider === 'string' ? '' : (provider.name ?? '').trim();
+  const description = typeof provider === 'string' ? '' : (provider.description ?? '').trim();
+
+  if (id && BRIDGE_PROVIDER_ID_PATTERNS.some((re) => re.test(id))) {
+    return true;
+  }
+  const metaText = [name, description].filter(Boolean).join(' ');
+  if (metaText && BRIDGE_PROVIDER_METADATA_PATTERNS.some((re) => re.test(metaText))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Context-aware wrapper that enriches a bare provider id with live `llm.listProviders()`
+ * display metadata before running `isExternalAgentBridgeProvider`.
+ */
+export function isExternalAgentBridgeProviderInContext(
+  ctx: HostContext,
+  provider: string | null | undefined
+): boolean {
+  const cleanId = typeof provider === 'string' ? provider.trim() : '';
+  if (!cleanId) return false;
+  if (isExternalAgentBridgeProvider(cleanId)) return true;
+
+  const llm = ctx.get<HostLlmService>('llm');
+  if (!llm || typeof llm.listProviders !== 'function') return false;
+  try {
+    const matched = (llm.listProviders() ?? []).find((p) => p?.id === cleanId);
+    if (!matched) return false;
+    return isExternalAgentBridgeProvider({ id: matched.id, name: matched.name });
+  } catch {
+    return false;
+  }
+}
+
 interface TaskModelDispatchResolution {
   readonly selection: ResolvedModelSelection | null;
   readonly source: 'follow_pm' | 'custom' | 'fallback_pm';

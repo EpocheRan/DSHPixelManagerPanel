@@ -15,7 +15,9 @@ import { createPmTimelineMinimap } from './PmTimelineMinimap.js';
 export const PIXEL_STUDIO_CONV_SLOT = 'pixel.studio.conversation';
 
 const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
-const AUTO_FEEDBACK_TEXT_RE = /^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/;
+const PM_BRIDGE_CONTEXT_SOURCE_KIND = 'pixel-pm-bridge-context';
+const AUTO_FEEDBACK_TEXT_RE =
+  /^\s*(?:\[系统自动回传(?:·[^\]]{1,24})?\]|\[PM\s+(?:调度身份与红线|在岗状态更新)\])/;
 const TARGET_FLOW_KINDS = new Set(['turn-trigger', 'context', 'user', 'steering']);
 const TARGET_FLOW_SELECTOR =
   '[data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"],[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]';
@@ -59,7 +61,9 @@ function sanitizeChatFlowRow(row: Element): void {
   } else if (kind === 'context') {
     const sourceText = row.querySelector('[data-context-source]')?.textContent?.trim() ?? '';
     shouldHide =
-      sourceText === PM_AUTO_FEEDBACK_SOURCE_KIND || AUTO_FEEDBACK_TEXT_RE.test(row.textContent ?? '');
+      sourceText === PM_AUTO_FEEDBACK_SOURCE_KIND ||
+      sourceText === PM_BRIDGE_CONTEXT_SOURCE_KIND ||
+      AUTO_FEEDBACK_TEXT_RE.test(row.textContent ?? '');
   } else if (kind === 'user' || kind === 'steering') {
     const bubble = row.querySelector('[data-message-bubble]');
     const rawText = (bubble ?? row).textContent ?? '';
