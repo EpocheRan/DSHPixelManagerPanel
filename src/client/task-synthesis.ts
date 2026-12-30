@@ -289,6 +289,26 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
     if (hostTask.status === 'done' && readSet.has(sid)) continue;
     const summary = sessions.byId[sid];
+    const st = statuses?.byId[sid];
+    // Never resurrect a stale Host `done` task back into an unread green checkmark when
+    // live DSH session status already exists for this session and explicitly reports it
+    // as read/idle (not unread, running, confirm, or failed) — e.g. after 20-minute
+    // standby expires or immediately after a plugin hot reload.
+    if (
+      hostTask.status === 'done' &&
+      hostTask.read !== true &&
+      st !== undefined &&
+      !st.unread &&
+      !st.running &&
+      !st.pending &&
+      !st.failed
+    ) {
+      continue;
+    }
+    if (hostTask.read === true && summary) {
+      // Loop 1 already evaluated ack-standby eligibility for this live session.
+      continue;
+    }
     const taskTitle = cleanRealSessionTitle(hostTask.taskTitle);
     const clientTitle = cleanRealSessionTitle(summary?.displayTitle) ?? cleanRealSessionTitle(summary?.title);
     const hostTitle = cleanRealSessionTitle(hostTask.title);
