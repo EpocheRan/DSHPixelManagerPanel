@@ -99,6 +99,55 @@ export function apply(ctx: HostContext): void {
       readonly dispose: () => void;
     }
   >();
+  const workerPromptBindings = new Map<
+    string,
+    {
+      readonly ctx: HostContext;
+      readonly dispose: () => void;
+    }
+  >();
+
+  const buildWorkerBatchOutputText = (sessionId: string, readOnlyQa = false): string => {
+    const base = loadManagedPrompt('worker-batch-output');
+    const liveSession = ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+    const pressure = liveSession ? contextGovernor.readContextPressure(liveSession) : undefined;
+    const highCtxLine =
+      pressure && pressure.ratio >= 0.75
+        ? `\n\n[实时上下文水位提醒] 当前会话上下文水位已达 ${Math.round(pressure.ratio * 100)}%，请优先分批收敛当前阶段成果、保持回复极简，必要时将剩余工作拆分为下一轮或交由 PM 拆分子任务。`
+        : '';
+    const qaLine = readOnlyQa
+      ? '\n\n[只读调研适配] 当前为只读调研会话（禁止写文件），超长分析请分段输出并优先给出结论与文件路径索引。'
+      : '';
+    return `${base}${qaLine}${highCtxLine}`;
+  };
+
+  const attachWorkerBatchOutputPrompt = (agentCtx: HostContext, agentId: string): void => {
+    const existing = workerPromptBindings.get(agentId);
+    if (existing) {
+      if (existing.ctx === agentCtx) return;
+      existing.dispose();
+      workerPromptBindings.delete(agentId);
+    }
+    const disposeWorker = agentCtx.effect(() => {
+      const sp = agentCtx.get<HostSystemPromptService>('systemPrompt');
+      if (!sp || typeof sp.section !== 'function') return;
+      const off = sp.section({
+        name: 'pixel-pm-worker-batch-output',
+        order: 60,
+        complete: false,
+        interpolate: false,
+        text: () => buildWorkerBatchOutputText(agentId, false)
+      });
+      return () => {
+        try {
+          off();
+        } catch {
+          // ignore
+        }
+      };
+    }, 'pixel-pm-worker-batch-output');
+    workerPromptBindings.set(agentId, { ctx: agentCtx, dispose: disposeWorker });
+  };
 
   const findWorkspaceAndLeader = (pmId: string) => {
     const snap = runtimeHub.getSnapshot();
@@ -293,7 +342,14 @@ export function apply(ctx: HostContext): void {
                 : `当前工作区：${wsName}（只读调研模式：可查阅源码与文档并给出清晰结论，严禁修改或写入任何文件）`;
               return isPm
                 ? [basePrompt, ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join('\n\n')
-                : [ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join('\n\n');
+                : [
+                    ctxBlock,
+                    buildWorkerBatchOutputText(agentId, true),
+                    '--- project.md ---',
+                    projectMd,
+                    '--- memory.md ---',
+                    memoryMd
+                  ].join('\n\n');
             }
           })
         );
@@ -425,7 +481,10 @@ export function apply(ctx: HostContext): void {
       if (!binding) return undefined;
       binding.dispose();
       agentPromptBindings.delete(sessionId);
+      attachWorkerBatchOutputPrompt(binding.ctx, sessionId);
       return () => {
+        workerPromptBindings.get(sessionId)?.dispose();
+        workerPromptBindings.delete(sessionId);
         if (!agentPromptBindings.has(sessionId)) {
           attachPmPromptToAgent(binding.ctx, sessionId, binding.archiveId, binding.kind);
         }
@@ -637,10 +696,8 @@ export function apply(ctx: HostContext): void {
 
   // Attach controlled PM/QuickQA prompt & resolved tool policy on any DSH auto-resumed PM/QA agent, and clean up on disposal
   ctx.effect(() => {
-    const offCreated = ctx.on('agent/created', (payload) => {
-      const p = payload as { agent?: { id?: string; ctx?: HostContext } } | undefined;
-      const agent = p?.agent;
-      if (!agent?.id || !agent.ctx) return;
+    const bindLiveAgentPrompt = (agent: { readonly id?: string; readonly ctx?: HostContext; readonly session?: { readonly header?: { readonly origin?: string; readonly parentSession?: string } } }): void => {
+      if (!agent.id || !agent.ctx) return;
       // Shield 1 (防重启复活): never attach or resurrect an archived PM session.
       if (store.isArchivedPmSession(agent.id)) return;
       const pmMeta = store.findMetaByPmSessionId(agent.id);
@@ -651,8 +708,33 @@ export function apply(ctx: HostContext): void {
       const qaMeta = store.findMetaByQuickQaSessionId(agent.id);
       if (qaMeta) {
         attachPmPromptToAgent(agent.ctx, agent.id, qaMeta.archiveId, 'qa');
+        return;
       }
+      // Top-level workspace coding desks receive cross-provider batch-output & anti-truncation guidance
+      // via non-overwriting systemPrompt.section (complete: false).
+      const liveSession = agent.session ?? ctx.get<HostSessionsService>('sessions')?.get(agent.id);
+      const origin = liveSession?.header?.origin;
+      if (origin === 'side' || origin === 'subagent' || liveSession?.header?.parentSession) {
+        return;
+      }
+      attachWorkerBatchOutputPrompt(agent.ctx, agent.id);
+    };
+
+    const offCreated = ctx.on('agent/created', (payload) => {
+      const p = payload as {
+        agent?: {
+          id?: string;
+          ctx?: HostContext;
+          session?: { readonly header?: { readonly origin?: string; readonly parentSession?: string } };
+        };
+      } | undefined;
+      if (p?.agent) bindLiveAgentPrompt(p.agent);
     });
+
+    // Also attach to already-live agents after plugin hot-reload.
+    for (const liveAgent of ctx.get<HostAgentsService>('agents')?.list?.() ?? []) {
+      bindLiveAgentPrompt(liveAgent);
+    }
 
     const offDisposed = ctx.on('agent/disposed', (payload) => {
       const p = payload as { agent?: { id?: string } } | undefined;
@@ -660,6 +742,8 @@ export function apply(ctx: HostContext): void {
       if (!sid) return;
       agentPromptBindings.get(sid)?.dispose();
       agentPromptBindings.delete(sid);
+      workerPromptBindings.get(sid)?.dispose();
+      workerPromptBindings.delete(sid);
       pmAgentHandles.delete(sid);
     });
 
@@ -923,7 +1007,27 @@ export function apply(ctx: HostContext): void {
             : '';
         let summary: string;
         let messageText: string;
-        if (report.errorMsg) {
+        if (report.truncation?.truncated) {
+          const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
+          const t = report.truncation;
+          const tokenNote =
+            t.outputTokens !== undefined && t.maxOutputTokens !== undefined
+              ? `，本轮输出 ${t.outputTokens}/${t.maxOutputTokens} tok`
+              : t.outputTokens !== undefined
+                ? `，本轮输出 ${t.outputTokens} tok`
+                : '';
+          const ctxNote =
+            report.contextRatio !== undefined && report.contextRatio >= 0.75
+              ? `，当前上下文水位已达 ${Math.round(report.contextRatio * 100)}%（建议拆分新工位/交接）`
+              : '';
+          const contNote =
+            t.maxContinuations > 0
+              ? `已自动续写 ${t.continuationCount}/${t.maxContinuations} 次仍触及输出上限`
+              : '自动续写已关闭';
+          const partialPreview = clipped ? `\n\n已保留的部分输出摘要：\n${clipped}` : '';
+          summary = `${kindLabel}「${cleanTitle}」输出被截断、剩余未完成`;
+          messageText = `[系统自动回传·输出被截断未完成] ${kindLabel}「${report.title}」（会话 \`${shortId}\`${wtNote}）因达到输出 token 上限被截断，剩余内容未完成（${contNote}${tokenNote}${ctxNote}；判定来源：${t.source}）。${partialPreview}\n\n严禁向用户报完成！请先简明告知用户「输出被截断、已有部分已保留但尚未完成」，并据此采取行动：拆分后续子任务、通过 \`followup_desk\` 指示改用分批落盘继续，或请用户确认下一步。`;
+        } else if (report.errorMsg) {
           const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
           summary = `${kindLabel}「${cleanTitle}」执行异常`;
           messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
@@ -990,6 +1094,14 @@ export function apply(ctx: HostContext): void {
         }
       }
       agentPromptBindings.clear();
+      for (const binding of workerPromptBindings.values()) {
+        try {
+          binding.dispose();
+        } catch {
+          // ignore
+        }
+      }
+      workerPromptBindings.clear();
       for (const handle of pmAgentHandles.values()) {
         void handle.dispose().catch(() => undefined);
       }
@@ -1423,6 +1535,20 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/task/retry') {
             const body = await readJsonBody(req);
             const snapshot = await runtimeHub.retryErrorTask(String(body['taskId'] ?? ''));
+            sendJson(res, 200, { ok: true, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/session/continue') {
+            const body = await readJsonBody(req);
+            const sessionId = String(body['sessionId'] ?? body['taskId'] ?? '').trim();
+            if (!sessionId) {
+              sendJson(res, 400, { error: 'sessionId 不能为空' });
+              return;
+            }
+            const rawKind = body['kind'];
+            const kind = rawKind === 'pm' || rawKind === 'qa' || rawKind === 'desk' ? rawKind : undefined;
+            const snapshot = await runtimeHub.continueTruncatedSession(sessionId, kind);
             sendJson(res, 200, { ok: true, snapshot });
             return;
           }

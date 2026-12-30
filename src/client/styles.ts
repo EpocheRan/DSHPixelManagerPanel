@@ -448,6 +448,52 @@ export const STUDIO_CSS = `
   color: #6ee7b7;
 }
 
+.pm-studio-trunc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  color: var(--dsw-alias-state-warn-primary, #f59e0b);
+}
+
+.pm-studio-trunc-chip.continuing {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.34);
+  color: var(--dsw-alias-state-business-primary, #60a5fa);
+}
+
+.pm-studio-truncation-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 11.5px;
+  color: var(--dsw-alias-text-primary, inherit);
+}
+
+.pm-studio-truncation-banner.continuing {
+  border-bottom-color: rgba(59, 130, 246, 0.28);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.pm-studio-truncation-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.4;
+}
+
 .pm-studio-timer-chip {
   display: inline-flex;
   align-items: center;

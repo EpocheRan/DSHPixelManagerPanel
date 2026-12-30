@@ -84,3 +84,19 @@ tests:
           return missing.length === 0
             ? true
             : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };
+
+  - description: "工位分批输出与防截断提示词防膨胀与核心语义锚点检查"
+    vars:
+      promptId: worker-batch-output
+      promptFile: prompts/system/worker-batch-output.md
+      maxChars: 420
+      maxLines: 14
+    assert:
+      - type: javascript
+        value: |
+          const data = JSON.parse(output);
+          const anchors = ['分批', '摘要', '文件路径'];
+          const missing = anchors.filter((a) => !data.content.includes(a));
+          return missing.length === 0
+            ? true
+            : { pass: false, score: 0, reason: `缺少核心锚点：${missing.join(', ')}` };

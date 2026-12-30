@@ -48,6 +48,51 @@ export const TaskTimerStateSchema = Type.Object({
 
 export type TaskTimerState = Static<typeof TaskTimerStateSchema>;
 
+export const OutputTruncationSourceSchema = Type.Union([
+  Type.Literal('turn_end_max_tokens'),
+  Type.Literal('request_finish_max_tokens'),
+  Type.Literal('text_fallback')
+]);
+
+export type OutputTruncationSource = Static<typeof OutputTruncationSourceSchema>;
+
+export const OutputTruncationPhaseSchema = Type.Union([
+  Type.Literal('continuing'),
+  Type.Literal('exhausted'),
+  Type.Literal('paused')
+]);
+
+export type OutputTruncationPhase = Static<typeof OutputTruncationPhaseSchema>;
+
+export const OutputTruncationStateSchema = Type.Object({
+  /** True while the latest observed output in this session was truncated at the output token cap. */
+  truncated: Type.Boolean(),
+  /** Provider/DSH stop reason identifier (e.g. 'max-tokens'). */
+  stopReason: Type.String({ minLength: 1 }),
+  /** Provenance of the truncation detection signal (structured event vs strict text fallback). */
+  source: OutputTruncationSourceSchema,
+  /** Current remediation phase: auto-continuing, exhausted (needs human/PM), or paused (auto-continue disabled). */
+  phase: OutputTruncationPhaseSchema,
+  /** Number of automatic continuations already dispatched for the current truncation chain. */
+  continuationCount: Type.Integer({ minimum: 0 }),
+  /** Configured maximum automatic continuations before stopping. */
+  maxContinuations: Type.Integer({ minimum: 0 }),
+  /** Turn number of the latest truncated turn/end (idempotency anchor). */
+  turn: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Durable session seq of the latest truncated turn/end (strong idempotency anchor). */
+  turnEndSeq: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Observed output tokens when reported by DSH usage/request-finish. */
+  outputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Observed output token cap when reported by DSH request-finish/request-header. */
+  maxOutputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** True while waiting for an active turn/debounce window before dispatching continuation. */
+  pendingContinuation: Type.Optional(Type.Boolean()),
+  /** Latest ISO timestamp when this truncation state was updated. */
+  updatedAt: Type.String({ minLength: 1 })
+});
+
+export type OutputTruncationState = Static<typeof OutputTruncationStateSchema>;
+
 export const QuickQaSessionSchema = Type.Object({
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   title: Type.String({ minLength: 1, maxLength: 80 }),
@@ -60,6 +105,7 @@ export const QuickQaSessionSchema = Type.Object({
     ])
   ),
   timer: Type.Optional(TaskTimerStateSchema),
+  truncation: Type.Optional(OutputTruncationStateSchema),
   logs: Type.Array(ChatMessageSchema)
 });
 
@@ -158,6 +204,7 @@ export const OfficeTaskSchema = Type.Object({
   errorMsg: Type.Optional(Type.String({ minLength: 1 })),
   worktree: Type.Optional(WorktreeInfoSchema),
   timer: Type.Optional(TaskTimerStateSchema),
+  truncation: Type.Optional(OutputTruncationStateSchema),
   logs: Type.Array(ChatMessageSchema)
 });
 
@@ -237,6 +284,8 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('day_and_ctx'),
     Type.Literal('ctx_only')
   ]),
+  /** Maximum automatic continuations when a turn hits output token limit (default 2, 0 disables). */
+  maxAutoContinuations: Type.Optional(Type.Integer({ minimum: 0, maximum: 5 })),
   pmToolPolicy: PmToolPolicySchema,
   taskModel: TaskModelPreferenceSchema
 });
@@ -491,6 +540,10 @@ export const PmMetaSchema = Type.Object({
   sessionLifecycles: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), WorkspaceSessionLifecycleSchema)
   ),
+  /** Persisted output-token truncation & idempotent continuation state per session (desk/qa/pm). */
+  sessionTruncations: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), OutputTruncationStateSchema)
+  ),
   /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),
   /** Timestamp when one-time legacy session migration completed. */
@@ -569,6 +622,7 @@ export const PmLeaderSchema = Type.Object({
   readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmTruncation: Type.Optional(Type.Union([OutputTruncationStateSchema, Type.Null()])),
   pmSessionHistory: Type.Optional(Type.Array(PmSessionHistoryOptionSchema)),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelSelection: Type.Optional(

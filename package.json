@@ -71,6 +71,7 @@
     "test:studio-ui-persistence": "node scripts/build-bundle.mjs && node scripts/test-studio-ui-persistence.mjs",
     "test:worker-timer": "node scripts/build-bundle.mjs && node scripts/test-worker-task-timer.mjs",
     "test:sidebar-entry": "node scripts/build-bundle.mjs && node scripts/test-sidebar-entry-style.mjs",
+    "test:output-truncation": "node scripts/build-bundle.mjs && node scripts/test-output-truncation-governance.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
