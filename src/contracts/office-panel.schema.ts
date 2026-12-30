@@ -651,3 +651,20 @@ export const MarkTaskReadResponseSchema = Type.Object({
 });
 
 export type MarkTaskReadResponse = Static<typeof MarkTaskReadResponseSchema>;
+
+export const StudioScalePresetSchema = Type.Union([
+  Type.Literal(1.45),
+  Type.Literal(1.75),
+  Type.Literal(2.15)
+]);
+
+export type StudioScalePreset = Static<typeof StudioScalePresetSchema>;
+
+export const StudioUiStateSchema = Type.Object({
+  version: Type.Literal(1),
+  pixelScale: StudioScalePresetSchema,
+  drawerExpanded: Type.Boolean(),
+  drawerExpandedHeight: Type.Integer({ minimum: 120, maximum: 900 })
+});
+
+export type StudioUiState = Static<typeof StudioUiStateSchema>;

@@ -21,7 +21,9 @@ export {
   PromptBudgetEntrySchema,
   QuickQaSessionSchema,
   RepoSourceRefSchema,
+  StudioScalePresetSchema,
   StudioSnapshotSchema,
+  StudioUiStateSchema,
   TaskStatusSchema,
   TaskTimerStateSchema,
   UnboundArchiveSummarySchema,
@@ -51,7 +53,9 @@ export {
   type PromptBudgetEntry,
   type QuickQaSession,
   type RepoSourceRef,
+  type StudioScalePreset,
   type StudioSnapshot,
+  type StudioUiState,
   type TaskStatus,
   type TaskTimerState,
   type UnboundArchiveSummary,
@@ -149,3 +153,13 @@ export {
   type QuickQaToolPolicyResolution
 } from './host/tool-policy.js';
 export { READ_EXIT_CADENCE } from './client/desk-lifecycle.js';
+export {
+  DEFAULT_STUDIO_UI_STATE,
+  DRAWER_FALLBACK_MAX_HEIGHT,
+  DRAWER_MAX_SAVED_HEIGHT,
+  DRAWER_MIN_EXPANDED_HEIGHT,
+  LEGACY_DRAWER_HEIGHT_STORAGE_KEY,
+  STUDIO_DEFAULT_SCALE,
+  STUDIO_SCALE_PRESETS,
+  STUDIO_UI_STATE_STORAGE_KEY
+} from './client/studio-ui-state.js';

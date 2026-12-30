@@ -30,6 +30,11 @@ const sampleTasks = Array.from({ length: 4 }, (_, i) => ({
 
 sampleLeaders.forEach((l) => mod.assertValidContract(mod.PmLeaderSchema, l, l.id));
 sampleTasks.forEach((t) => mod.assertValidContract(mod.OfficeTaskSchema, t, t.id));
+mod.assertValidContract(
+  mod.StudioUiStateSchema,
+  { version: 1, pixelScale: 1.75, drawerExpanded: false, drawerExpandedHeight: 250 },
+  'StudioUiState'
+);
 
 const res = mod.computeBentoPodLayouts(sampleLeaders, sampleTasks, {
   podW: 132,
