@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildGitSubprocessEnv } from './git-env.js';
 import type {
   WorktreeAcceptanceCard,
   WorktreeInfo,
@@ -232,8 +233,9 @@ function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise
         timeout: timeoutMs,
         windowsHide: true,
         // Read-only queries should never take the optional index lock; write
-        // commands still take the locks they require.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
+        // commands still take the locks they require. Also ensure verified Node
+        // runtime bin dir is on PATH so repository Git hooks (`#!/usr/bin/env node`) work.
+        env: buildGitSubprocessEnv({ optionalLocks: true })
       },
       (err, stdout, stderr) => {
         if (!err) {
@@ -261,7 +263,7 @@ function runGitRawAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<
         encoding: 'utf8',
         timeout: timeoutMs,
         windowsHide: true,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
+        env: buildGitSubprocessEnv({ optionalLocks: true })
       },
       (err, stdout, stderr) => {
         if (!err) {
@@ -277,6 +279,77 @@ function runGitRawAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<
       }
     );
   });
+}
+
+interface MergeRollbackResult {
+  readonly state: 'aborted' | 'not_needed' | 'abort_failed';
+  readonly abortError?: string;
+}
+
+function compactGitDetail(raw: string, maxLen = 400): string {
+  const cleaned = raw.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'git merge 返回非零退出码';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
+
+function formatMergeFailureMessage(params: {
+  readonly mergeOutput: string;
+  readonly mergeConflicted: boolean;
+  readonly conflictFiles: readonly string[];
+  readonly rollback: MergeRollbackResult;
+}): string {
+  const { mergeOutput, mergeConflicted, conflictFiles, rollback } = params;
+  const detail = compactGitDetail(mergeOutput);
+  const hookMissingNode =
+    /\/usr\/bin\/env:\s*['‘"]?node['’"]?:\s*No such file or directory/i.test(mergeOutput) ||
+    /\bnode(?:\.exe)?\b[^\n]*(?:command not found|not found|not recognized as an internal or external command)/i.test(
+      mergeOutput
+    );
+  const hookBlocked =
+    hookMissingNode ||
+    /Not committing merge;\s*use ['"]?git commit['"]? to complete the merge/i.test(mergeOutput) ||
+    /\b(?:pre-merge-commit|prepare-commit-msg|commit-msg|pre-commit|lefthook|husky)\b/i.test(mergeOutput) ||
+    /hook declined/i.test(mergeOutput);
+
+  if (mergeConflicted) {
+    const preview = formatPathPreview(conflictFiles);
+    const conflictDesc = preview ? `合并发生代码冲突（${preview}）` : '合并发生代码冲突';
+    if (rollback.state === 'aborted') {
+      return `${conflictDesc}，已自动回滚并清理未完成合并`;
+    }
+    if (rollback.state === 'not_needed') {
+      return `${conflictDesc}，主分支未变更`;
+    }
+    return `${conflictDesc}，且自动回滚未能清理未完成合并（仓库仍停留在 MERGE_HEAD，已保留现场避免丢失改动；回滚报错：${compactGitDetail(rollback.abortError ?? '', 200)}）。请检查工作区改动后手动执行 git merge --abort 清理。`;
+  }
+
+  if (hookMissingNode) {
+    if (rollback.state === 'aborted') {
+      return `合并被仓库 Git hook 阻断（hook 环境找不到 node）；已自动回滚并清理未完成合并，请检查仓库 hook 的 Node 环境配置后重试。（原始报错：${detail}）`;
+    }
+    if (rollback.state === 'not_needed') {
+      return `合并被仓库 Git hook 阻断（hook 环境找不到 node），主分支未变更，请检查仓库 hook 的 Node 环境配置后重试。（原始报错：${detail}）`;
+    }
+    return `合并被仓库 Git hook 阻断（hook 环境找不到 node），且自动回滚未能清理未完成合并（仓库仍停留在 MERGE_HEAD，已保留现场避免丢失改动；回滚报错：${compactGitDetail(rollback.abortError ?? '', 200)}）。请检查工作区未提交改动后手动执行 git merge --abort 清理。（原始报错：${detail}）`;
+  }
+
+  if (hookBlocked) {
+    if (rollback.state === 'aborted') {
+      return `合并被仓库 Git hook 阻断；已自动回滚并清理未完成合并，请修复 hook 校验问题后重试。（原始报错：${detail}）`;
+    }
+    if (rollback.state === 'not_needed') {
+      return `合并被仓库 Git hook 阻断，主分支未变更，请修复 hook 校验问题后重试。（原始报错：${detail}）`;
+    }
+    return `合并被仓库 Git hook 阻断，且自动回滚未能清理未完成合并（仓库仍停留在 MERGE_HEAD，已保留现场避免丢失改动；回滚报错：${compactGitDetail(rollback.abortError ?? '', 200)}）。请检查工作区改动后手动执行 git merge --abort 清理。（原始报错：${detail}）`;
+  }
+
+  if (rollback.state === 'aborted') {
+    return `合并失败并已自动回滚：${detail}`;
+  }
+  if (rollback.state === 'not_needed') {
+    return `合并失败（主分支未变更）：${detail}`;
+  }
+  return `合并失败且自动回滚未能清理未完成合并（仓库仍停留在 MERGE_HEAD，已保留现场避免丢失改动；回滚报错：${compactGitDetail(rollback.abortError ?? '', 200)}）。请检查工作区改动后手动执行 git merge --abort 清理。（原始报错：${detail}）`;
 }
 
 function normalizeGitRelPath(relPath: string): string {
@@ -1800,15 +1873,17 @@ export class WorktreeOrchestrator {
     existingCard?: WorktreeAcceptanceCard
   ): Promise<MergePreflightResult> {
     const targetBase = baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
-    const [statusMain, branchExists, baseTreeRes] = await Promise.all([
+    const [statusMain, branchExists, baseTreeRes, mergeHeadRes] = await Promise.all([
       runGitRawAsync(repoRoot, ['status', '--porcelain=v1', '-z', '-uall'], 3000),
       runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `refs/heads/${branch}`], 3000),
-      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `${targetBase}^{tree}`], 3000)
+      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `${targetBase}^{tree}`], 3000),
+      runGitSafeAsync(repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], 2500)
     ]);
     const parsedMainStatus = statusMain.ok
       ? parsePorcelainStatusZ(statusMain.stdout)
       : { trackedDirty: [] as readonly string[], untrackedFiles: [] as readonly string[] };
     const baseTree = baseTreeRes.ok ? baseTreeRes.stdout.trim() : '';
+    const hasUnfinishedMerge = Boolean(mergeHeadRes.ok && mergeHeadRes.stdout);
 
     if (!branchExists.ok) {
       const proof = await this.inspectBranchMergeProofAsync(repoRoot, branch, targetBase, existingCard);
@@ -1929,6 +2004,23 @@ export class WorktreeOrchestrator {
       : [];
     const conflicts = hasConflicts ? Math.max(1, conflictFiles.length) : 0;
 
+    if (hasUnfinishedMerge) {
+      return {
+        ok: false,
+        status: 'dirty_main',
+        baseBranch: targetBase,
+        branch,
+        changedFiles,
+        aheadCommits,
+        ...(headCommit ? { headCommit } : {}),
+        ...(baseCommit ? { baseCommit } : {}),
+        conflicts,
+        ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
+        dirtyMain: true,
+        ...(dirtyBlockers.length > 0 ? { dirtyBlockers } : {}),
+        message: `主工作区正处于未完成的合并状态（MERGE_HEAD），请先完成提交或手动执行 git merge --abort 清理后再合并 ${branch} 到 ${targetBase}`
+      };
+    }
     if (dirtyMain) {
       const preview = formatPathPreview(dirtyBlockers);
       return {
@@ -2326,6 +2418,7 @@ export class WorktreeOrchestrator {
     cardRemoved?: boolean;
     hasConflicts?: boolean;
     dirtyMain?: boolean;
+    rollbackFailed?: boolean;
     conflictFiles?: readonly string[];
     dirtyBlockers?: readonly string[];
   }> {
@@ -2380,6 +2473,7 @@ export class WorktreeOrchestrator {
     cardRemoved?: boolean;
     hasConflicts?: boolean;
     dirtyMain?: boolean;
+    rollbackFailed?: boolean;
     conflictFiles?: readonly string[];
     dirtyBlockers?: readonly string[];
   }> {
@@ -2640,6 +2734,16 @@ export class WorktreeOrchestrator {
       };
     }
 
+    // Never start a new merge on top of an unfinished MERGE_HEAD in the main repo.
+    const existingMergeHead = await runGitSafeAsync(repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], 3000);
+    if (existingMergeHead.ok && existingMergeHead.stdout) {
+      return {
+        ok: false,
+        dirtyMain: true,
+        message: `主工作区正处于未完成的合并状态（MERGE_HEAD），请先完成提交或手动执行 git merge --abort 清理后再合并 ${branch}`
+      };
+    }
+
     const checkout = await runGitSafeAsync(repoRoot, ['checkout', baseBranch], 5000);
     if (!checkout.ok) {
       return { ok: false, message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
@@ -2648,15 +2752,16 @@ export class WorktreeOrchestrator {
     const merge = await runGitSafeAsync(
       repoRoot,
       ['merge', '--no-ff', branch, '-m', `merge: ${branch}`],
-      30_000
+      120_000
     );
     if (!merge.ok) {
-      const mergeOutput = `${merge.stdout}\n${merge.stderr}`;
+      const mergeOutput = `${merge.stdout}\n${merge.stderr}`.trim();
       const mergeConflicted = /CONFLICT/i.test(mergeOutput);
       const conflictFiles = mergeConflicted ? extractConflictFiles(mergeOutput) : [];
-      await runGitSafeAsync(repoRoot, ['merge', '--abort'], 5000);
+      const rollback = await this.abortFailedMergeSafelyAsync(repoRoot);
+      const rollbackFailed = rollback.state === 'abort_failed';
       let updatedCard: WorktreeAcceptanceCard | undefined;
-      if (mergeConflicted && existing) {
+      if (mergeConflicted && !rollbackFailed && existing) {
         const nextCard: WorktreeAcceptanceCard = {
           ...existing,
           conflicts: Math.max(1, conflictFiles.length),
@@ -2669,9 +2774,15 @@ export class WorktreeOrchestrator {
       }
       return {
         ok: false,
-        message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}`,
+        message: formatMergeFailureMessage({
+          mergeOutput,
+          mergeConflicted,
+          conflictFiles,
+          rollback
+        }),
         ...(updatedCard ? { card: updatedCard } : {}),
-        ...(mergeConflicted ? { hasConflicts: true } : {}),
+        ...(rollbackFailed ? { rollbackFailed: true } : {}),
+        ...(mergeConflicted && !rollbackFailed ? { hasConflicts: true } : {}),
         ...(conflictFiles.length > 0 ? { conflictFiles } : {})
       };
     }
@@ -2726,6 +2837,23 @@ export class WorktreeOrchestrator {
     );
 
     return { ok: true, message: `已成功合并 ${branch} 到 ${baseBranch}`, card: updated };
+  }
+
+  private async abortFailedMergeSafelyAsync(repoRoot: string): Promise<MergeRollbackResult> {
+    const mergeHeadBefore = await runGitSafeAsync(repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], 3000);
+    if (!mergeHeadBefore.ok || !mergeHeadBefore.stdout) {
+      return { state: 'not_needed' };
+    }
+    // Safe abort ONLY — never call destructive `git reset --hard` which could wipe user edits.
+    const abortRes = await runGitSafeAsync(repoRoot, ['merge', '--abort'], 15_000);
+    const mergeHeadAfter = await runGitSafeAsync(repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], 3000);
+    if (abortRes.ok && (!mergeHeadAfter.ok || !mergeHeadAfter.stdout)) {
+      return { state: 'aborted' };
+    }
+    return {
+      state: 'abort_failed',
+      abortError: abortRes.stderr || abortRes.stdout || 'MERGE_HEAD 仍未清除'
+    };
   }
 
   private async releaseSessionLocksForWorktree(worktreePath: string, repoRoot: string): Promise<void> {
