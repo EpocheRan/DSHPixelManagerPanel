@@ -492,6 +492,8 @@ function isImagePromptRejectionError(err: unknown): boolean {
   );
 }
 
+const PM_ATTACHMENT_TAIL_WINDOW = 160;
+
 interface BoundedSessionEvents {
   readonly events: readonly HostSessionEvent[];
   readonly completeLog: boolean;
@@ -506,14 +508,27 @@ async function readSessionEventsBounded(
   if (liveSession) {
     try {
       if (typeof liveSession.readEvents === 'function') {
-        const truncatedTail =
-          typeof liveSession.seq === 'number' && liveSession.seq > MAX_TAIL_SCAN_EVENTS;
-        const fromSeq = truncatedTail
-          ? Math.max(0, Math.floor(liveSession.seq!) - MAX_TAIL_SCAN_EVENTS)
-          : undefined;
+        const seq =
+          typeof liveSession.seq === 'number' && Number.isFinite(liveSession.seq)
+            ? Math.floor(liveSession.seq)
+            : undefined;
+        // Fast path (from 30-session perf hardening): read only the latest 160 events first.
+        // If that tail already resolves a human attachment batch or detects an auto-feedback turn,
+        // stop immediately without reading deeper history.
+        if (seq !== undefined && seq > PM_ATTACHMENT_TAIL_WINDOW) {
+          const fastTail = await liveSession.readEvents(Math.max(0, seq - PM_ATTACHMENT_TAIL_WINDOW), seq);
+          if (Array.isArray(fastTail)) {
+            const fastRes = extractPmAttachmentsFromEventLog(fastTail, sessionId);
+            if (fastRes.blockedByAutoTurn || fastRes.batch) {
+              return { events: fastTail, completeLog: false };
+            }
+          }
+        }
+        const truncatedTail = seq !== undefined && seq > MAX_TAIL_SCAN_EVENTS;
+        const fromSeq = truncatedTail ? Math.max(0, seq - MAX_TAIL_SCAN_EVENTS) : undefined;
         const events =
           fromSeq !== undefined
-            ? await liveSession.readEvents(fromSeq, liveSession.seq)
+            ? await liveSession.readEvents(fromSeq, seq)
             : await liveSession.readEvents();
         if (Array.isArray(events)) {
           if (events.length > MAX_TAIL_SCAN_EVENTS) {

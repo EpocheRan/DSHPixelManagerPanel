@@ -14,6 +14,7 @@ export interface GitSubprocessEnvOptions {
 }
 
 let cachedDefaultNodeDirs: { readonly key: string; readonly dirs: readonly string[] } | null = null;
+let cachedDefaultGitEnv: { readonly key: string; readonly env: NodeJS.ProcessEnv } | null = null;
 
 function pathLibFor(platform: NodeJS.Platform) {
   return platform === 'win32' ? path.win32 : path.posix;
@@ -207,6 +208,18 @@ export function buildGitSubprocessEnv(options: GitSubprocessEnvOptions = {}): No
   const readDirNames =
     options.readDirNames ?? ((dir: string) => fs.readdirSync(dir));
 
+  let defaultEnvCacheKey: string | null = null;
+  if (isDefaultRuntimeCall) {
+    const rawPathSignature = Object.keys(baseEnv)
+      .filter((k) => k.toLowerCase() === 'path')
+      .map((k) => `${k}=${baseEnv[k] ?? ''}`)
+      .join('\0');
+    defaultEnvCacheKey = `${platform}|${execPath}|${baseEnv['DSH_DESKTOP_NODE_EXECUTABLE'] ?? ''}|${baseEnv['DSH_HOME'] ?? ''}|${homeDir}|${options.optionalLocks ? '1' : '0'}|${rawPathSignature}`;
+    if (cachedDefaultGitEnv && cachedDefaultGitEnv.key === defaultEnvCacheKey) {
+      return { ...cachedDefaultGitEnv.env };
+    }
+  }
+
   let nodeBinDirs: readonly string[];
   if (isDefaultRuntimeCall) {
     const cacheKey = `${platform}|${execPath}|${baseEnv['DSH_DESKTOP_NODE_EXECUTABLE'] ?? ''}|${baseEnv['DSH_HOME'] ?? ''}|${homeDir}`;
@@ -287,6 +300,11 @@ export function buildGitSubprocessEnv(options: GitSubprocessEnvOptions = {}): No
 
   if (options.optionalLocks) {
     env['GIT_OPTIONAL_LOCKS'] = '0';
+  }
+
+  if (defaultEnvCacheKey !== null) {
+    cachedDefaultGitEnv = { key: defaultEnvCacheKey, env };
+    return { ...env };
   }
 
   return env;

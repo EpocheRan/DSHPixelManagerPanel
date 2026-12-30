@@ -29,8 +29,10 @@ import type {
 import {
   compactSessionListEqual,
   compactSessionStatusEqual,
+  compactWorkspacesEqual,
   selectCompactSessionList,
-  selectCompactSessionStatus
+  selectCompactSessionStatus,
+  selectCompactWorkspaces
 } from '../session-selectors.js';
 import { markTaskReadEverywhere } from '../read-state.js';
 import { synthesizeDeskTasks } from '../task-synthesis.js';
@@ -98,8 +100,11 @@ function readInitialWorkbenchWidth(): number {
 
 export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
-  const PixelStudioCanvas = createPixelStudioCanvas(React);
-  const TaskDrawer = createTaskDrawer(React);
+  const rawPixelStudioCanvas = createPixelStudioCanvas(React);
+  const PixelStudioCanvas =
+    typeof React.memo === 'function' ? React.memo(rawPixelStudioCanvas) : rawPixelStudioCanvas;
+  const rawTaskDrawer = createTaskDrawer(React);
+  const TaskDrawer = typeof React.memo === 'function' ? React.memo(rawTaskDrawer) : rawTaskDrawer;
   const PmWorkbench = createPmWorkbench(React, ctx);
 
   return function StudioMainPanel(props: MainPanelSlotProps): ReactElementLike {
@@ -256,7 +261,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       []
     );
 
-    const wsSnap = props.useWorkspaces ? props.useWorkspaces((s) => s) : null;
+    const wsSnap = props.useWorkspaces
+      ? props.useWorkspaces(selectCompactWorkspaces, compactWorkspacesEqual)
+      : null;
     const sessSnap = props.useSessions
       ? props.useSessions(selectCompactSessionList, compactSessionListEqual)
       : null;
@@ -572,7 +579,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     // Always verify/resume native DSH session when viewing a specific Quick Q&A assistant
     const activeQaSessionId =
       activeTarget?.type === 'qa'
-        ? (activeTarget.sessionId ?? activeLeader?.quickQaSessionId ?? undefined)
+        ? (activeTarget.sessionId ??
+            activeLeader?.quickQas?.[activeLeader.quickQas.length - 1]?.sessionId ??
+            activeLeader?.quickQaSessionId ??
+            undefined)
         : undefined;
     React.useEffect(() => {
       if (activeTarget?.type !== 'qa' || !activeLeader) return;
@@ -761,6 +771,58 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       [dismissingReadTasks]
     );
 
+    const handleToggleWorkbench = React.useCallback(() => {
+      setShowWorkbench((v) => !v);
+    }, []);
+
+    const handleSelectCanvasTarget = React.useCallback(
+      (target: ActiveTarget) => {
+        setActiveTarget(target);
+        setShowWorkbench(true);
+        if (target.type === 'task') {
+          void api
+            .touchTask(target.pmId, target.taskId)
+            .then((res) => {
+              if (res.snapshot) applySnapshot(res.snapshot);
+            })
+            .catch(() => undefined);
+        }
+      },
+      [setActiveTarget, applySnapshot]
+    );
+
+    const handleDismissDrawerError = React.useCallback(() => {
+      setDrawerActionError(null);
+    }, []);
+
+    const handleSelectDrawerTask = React.useCallback(
+      (task: OfficeTask) => {
+        setActiveTarget({ type: 'task', taskId: task.id, pmId: task.pmId });
+        setShowWorkbench(true);
+        void api
+          .touchTask(task.pmId, task.id)
+          .then((res) => {
+            if (res.snapshot) applySnapshot(res.snapshot);
+          })
+          .catch(() => undefined);
+      },
+      [setActiveTarget, applySnapshot]
+    );
+
+    const runActionRef = React.useRef(runAction);
+    runActionRef.current = runAction;
+    const handleRetryDrawerTask = React.useCallback((taskId: string) => {
+      void runActionRef.current(() => api.retryErrorTask(taskId));
+    }, []);
+
+    const handleFocusMergeBranch = React.useCallback(
+      (pmId: string) => {
+        setActiveTarget({ type: 'leader', pmId });
+        setShowWorkbench(true);
+      },
+      [setActiveTarget]
+    );
+
     return h(
       'div',
       { ref: rootRef, className: 'pm-studio-root' },
@@ -780,19 +842,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           showWorkbench,
           onScaleChange: handleScaleChange,
           onTimerDisplayModeChange: handleTimerDisplayModeChange,
-          onToggleWorkbench: () => setShowWorkbench((v) => !v),
-          onSelectTarget: (target) => {
-            setActiveTarget(target);
-            setShowWorkbench(true);
-            if (target.type === 'task') {
-              void api
-                .touchTask(target.pmId, target.taskId)
-                .then((res) => {
-                  if (res.snapshot) applySnapshot(res.snapshot);
-                })
-                .catch(() => undefined);
-            }
-          },
+          onToggleWorkbench: handleToggleWorkbench,
+          onSelectTarget: handleSelectCanvasTarget,
           onOpenNativeSession: handleOpenNativeSession
         }),
         h(TaskDrawer, {
@@ -806,26 +857,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           markingReadIds,
           dismissingReadTasks,
           actionError: drawerActionError,
-          onDismissActionError: () => setDrawerActionError(null),
-          onSelectTask: (task) => {
-            setActiveTarget({ type: 'task', taskId: task.id, pmId: task.pmId });
-            setShowWorkbench(true);
-            void api
-              .touchTask(task.pmId, task.id)
-              .then((res) => {
-                if (res.snapshot) applySnapshot(res.snapshot);
-              })
-              .catch(() => undefined);
-          },
+          onDismissActionError: handleDismissDrawerError,
+          onSelectTask: handleSelectDrawerTask,
           onOpenNativeSession: handleOpenNativeSession,
           onMarkRead: handleMarkTaskRead,
-          onRetryTask: (taskId) => {
-            void runAction(() => api.retryErrorTask(taskId));
-          },
-          onFocusMergeBranch: (pmId) => {
-            setActiveTarget({ type: 'leader', pmId });
-            setShowWorkbench(true);
-          }
+          onRetryTask: handleRetryDrawerTask,
+          onFocusMergeBranch: handleFocusMergeBranch
         })
       ),
       showWorkbench && snapshot

@@ -90,6 +90,7 @@ export class LegacySessionMigrator {
       [
         meta.pmSessionId,
         meta.quickQaSessionId,
+        ...(meta.quickQas ?? []).map((q) => q.sessionId),
         ...(meta.previousPmSessionIds ?? []),
         ...(meta.archivedPmSessions ?? [])
       ].filter((id): id is string => Boolean(id))

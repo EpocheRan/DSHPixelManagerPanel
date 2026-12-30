@@ -28,6 +28,7 @@ export {
   QuickQaSessionSchema,
   RepoSourceRefSchema,
   StudioScalePresetSchema,
+  StudioSnapshotDeltaSchema,
   StudioSnapshotSchema,
   StudioUiStateSchema,
   TaskStatusSchema,
@@ -67,6 +68,7 @@ export {
   type RepoSourceRef,
   type StudioScalePreset,
   type StudioSnapshot,
+  type StudioSnapshotDelta,
   type StudioUiState,
   type TaskStatus,
   type TaskTimerState,
@@ -77,6 +79,11 @@ export {
   type WorktreeInfo
 } from './contracts/office-panel.schema.js';
 export { assertValidContract } from './contracts/validator.js';
+export {
+  applyStudioSnapshotDelta,
+  computeStudioSnapshotDelta,
+  stripDuplicateLeaderChat
+} from './contracts/snapshot-delta.js';
 export {
   computeBentoPodLayouts,
   type BentoGridConfig,

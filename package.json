@@ -71,6 +71,8 @@
     "test:studio-ui-persistence": "node scripts/build-bundle.mjs && node scripts/test-studio-ui-persistence.mjs",
     "test:worker-timer": "node scripts/build-bundle.mjs && node scripts/test-worker-task-timer.mjs",
     "test:sidebar-entry": "node scripts/build-bundle.mjs && node scripts/test-sidebar-entry-style.mjs",
+    "test:30-session": "node scripts/build-bundle.mjs && node scripts/test-30-session-perf-and-health.mjs",
+    "test:smoke": "node scripts/build-bundle.mjs && node scripts/test-30-session-perf-and-health.mjs && node scripts/test-host-nonblocking-snapshot.mjs && node scripts/test-render-performance.mjs && node scripts/test-multi-qa-scheduling.mjs && node scripts/test-session-archive-v4.mjs && node scripts/test-pm-dispatch-wait-guard.mjs",
     "test:output-truncation": "node scripts/build-bundle.mjs && node scripts/test-output-truncation-governance.mjs",
     "verify": "node scripts/verify.mjs"
   },

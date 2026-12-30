@@ -44,10 +44,6 @@ export interface ContextSignalInput {
   readonly consecutiveCompactions?: number;
   /** True when recent tool calls are repeatedly failing in a loop. */
   readonly toolErrorLoop?: boolean;
-  /** Legacy optional fields ignored in v4 (DSH owns compaction). */
-  readonly noiseRatio?: number;
-  readonly milestoneConverged?: boolean;
-  readonly recentUserInteraction?: boolean;
 }
 
 export interface SessionLogMetrics {
@@ -233,6 +229,11 @@ export function analyzeSessionEvents(
   };
 }
 
+const sessionLogMetricsCache = new WeakMap<
+  HostSession,
+  { readonly seq: number; readonly externalCompactionFailed: boolean; readonly metrics: SessionLogMetrics }
+>();
+
 export async function inspectSessionLogMetrics(
   session: HostSession | undefined,
   externalCompactionFailed = false
@@ -249,6 +250,13 @@ export async function inspectSessionLogMetrics(
       latestSeq: -1
     };
   }
+  const currentSeq = typeof session.seq === 'number' && Number.isFinite(session.seq) ? session.seq : -1;
+  if (currentSeq >= 0) {
+    const cached = sessionLogMetricsCache.get(session);
+    if (cached && cached.seq === currentSeq && cached.externalCompactionFailed === externalCompactionFailed) {
+      return cached.metrics;
+    }
+  }
   let events: readonly HostSessionEvent[] = [];
   try {
     if (typeof session.snapshotEvents === 'function') {
@@ -259,7 +267,11 @@ export async function inspectSessionLogMetrics(
   } catch {
     events = [];
   }
-  return analyzeSessionEvents(events, externalCompactionFailed);
+  const metrics = analyzeSessionEvents(events, externalCompactionFailed);
+  if (currentSeq >= 0) {
+    sessionLogMetricsCache.set(session, { seq: currentSeq, externalCompactionFailed, metrics });
+  }
+  return metrics;
 }
 
 /**
@@ -418,6 +430,7 @@ export class ContextGovernor {
     this.observations.delete(sessionId);
     this.notifiedLoopSessions.delete(sessionId);
     this.compactionFailedSessions.delete(sessionId);
+    this.lastUserTouch.delete(sessionId);
   }
 
   public readContextPressure(session: HostSession | undefined): {

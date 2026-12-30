@@ -498,8 +498,18 @@ export function createTaskDrawer(React: ReactRuntime) {
       }
     };
 
+    const worktreePeerCounts = React.useMemo(() => {
+      const counts = new Map<string, number>();
+      for (const t of props.tasks) {
+        if (t.read || !t.worktree?.branch) continue;
+        const key = `${t.pmId}\0${t.worktree.branch}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      return counts;
+    }, [props.tasks]);
+
     const countWorktreePeers = (pmId: string, branch: string): number =>
-      props.tasks.filter((t) => t.pmId === pmId && !t.read && t.worktree?.branch === branch).length;
+      worktreePeerCounts.get(`${pmId}\0${branch}`) ?? 0;
 
     return h(
       'div',

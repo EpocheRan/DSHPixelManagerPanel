@@ -1144,8 +1144,11 @@ async function runTests() {
           text: '大日志测试'
         });
         assert(hugeRes.ok === true && hugeRes.forwardedAttachments?.images === 1, 'persisted batch must survive beyond 1600-event tail window');
-        const boundedCall = h3.readEventsCalls.find((c) => c.sessionId === pmSid3);
-        assert(boundedCall && boundedCall.fromSeq === 900, `expected bounded tail read fromSeq=900, got ${JSON.stringify(boundedCall)}`);
+        const pm3Calls = h3.readEventsCalls.filter((c) => c.sessionId === pmSid3);
+        assert(
+          pm3Calls.some((c) => c.fromSeq === 2340) && pm3Calls.some((c) => c.fromSeq === 900),
+          `expected 160-event fast tail (2340) + 1600-event bounded fallback (900), got ${JSON.stringify(pm3Calls)}`
+        );
 
         // Archive soft-unbind + rebind preserves pmAttachmentBatches
         h3.store.syncSoftUnbinds(new Set());

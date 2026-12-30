@@ -76,9 +76,6 @@ export type CodingDispatchResult =
 
 type ActiveTasksProvider = readonly OfficeTask[] | (() => readonly OfficeTask[]);
 
-const ACTIVE_CODING_DESK_STATUSES = new Set<OfficeTask['status']>(['running', 'confirm']);
-const SETTLED_DESK_STATUSES = new Set<OfficeTask['status']>(['done', 'error']);
-const INFLIGHT_DISPATCH_WINDOW_MS = 10 * 60_000;
 const EXPLICIT_NO_CODE_MUTATION_RE =
   /(不改代码|不修改代码|不改产品代码|不修改任何代码|不改动产品源码|仅写报告|纯报告|仅产出.{0,12}报告|只产出.{0,12}报告|纯可视化报告|只读分析|纯只读)/i;
 const EXPLICIT_CODE_OVERRIDE_RE =
@@ -102,54 +99,8 @@ function resolveTaskMutationClass(
   return 'repo_mutation';
 }
 
-function isRepoMutationSession(meta: PmMeta | null, sessionId: string): boolean {
-  const mc = meta?.dispatchedSessions?.[sessionId]?.mutationClass;
-  return mc !== 'readonly' && mc !== 'independent_artifact';
-}
-
 function resolveActiveTasks(source: ActiveTasksProvider): readonly OfficeTask[] {
   return typeof source === 'function' ? source() : source;
-}
-
-function collectOtherActiveCodingDeskIds(
-  activeTasks: readonly OfficeTask[],
-  meta: PmMeta | null,
-  wsSessionIds: readonly string[] | undefined,
-  excludeSessionId?: string
-): readonly string[] {
-  const occupied = new Set<string>();
-  const settled = new Set<string>();
-  for (const task of activeTasks) {
-    const sid = task.sessionId ?? task.id;
-    if (!sid) continue;
-    if (SETTLED_DESK_STATUSES.has(task.status)) {
-      settled.add(sid);
-      continue;
-    }
-    if (!ACTIVE_CODING_DESK_STATUSES.has(task.status)) continue;
-    if (sid === excludeSessionId) continue;
-    if (!isRepoMutationSession(meta, sid)) continue;
-    occupied.add(sid);
-  }
-
-  // Also cover freshly dispatched repo_mutation coding desks during the brief
-  // window before DSH emits api-session/status.
-  if (meta?.dispatchedSessions) {
-    const readSet = new Set(meta.readCompletedSessionIds);
-    const liveWsSet = wsSessionIds ? new Set(wsSessionIds) : null;
-    const now = Date.now();
-    for (const [sid, rec] of Object.entries(meta.dispatchedSessions)) {
-      if (rec.kind !== 'desk' || !rec.awaitingReport) continue;
-      if (sid === excludeSessionId || readSet.has(sid) || settled.has(sid)) continue;
-      if (rec.mutationClass === 'readonly' || rec.mutationClass === 'independent_artifact') continue;
-      if (liveWsSet && !liveWsSet.has(sid)) continue;
-      const ts = Date.parse(rec.dispatchedAt);
-      if (Number.isFinite(ts) && now - ts > INFLIGHT_DISPATCH_WINDOW_MS) continue;
-      occupied.add(sid);
-    }
-  }
-
-  return [...occupied];
 }
 
 type WorktreeSchedulingDecision =
@@ -178,7 +129,6 @@ function decideWorktreeScheduling(params: {
   readonly mutationClass: TaskMutationClass;
   readonly workspacePref: PmPreferences['isolation'];
   readonly isolationOverride?: IsolationOverride;
-  readonly otherActiveCodingCount: number;
   readonly hasExistingWorktree: boolean;
 }): WorktreeSchedulingDecision {
   const {
@@ -391,17 +341,14 @@ export class PmEngine {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
-      const resolvedTasks = resolveActiveTasks(activeTasks);
       const meta = this.store.getMetaByArchiveId(archiveId);
-      const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
-      const otherActiveCoding = collectOtherActiveCodingDeskIds(resolvedTasks, meta, wsEntity?.sessionIds);
+      void activeTasks;
 
       const decision = decideWorktreeScheduling({
         gitCapability,
         mutationClass,
         workspacePref: prefs.isolation,
         isolationOverride: options?.isolationOverride,
-        otherActiveCodingCount: otherActiveCoding.length,
         hasExistingWorktree: false
       });
 
@@ -631,13 +578,6 @@ export class PmEngine {
         '开发任务';
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
-      const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
-      const otherActiveCoding = collectOtherActiveCodingDeskIds(
-        resolvedTasks,
-        meta,
-        wsEntity?.sessionIds,
-        effectiveTargetId
-      );
 
       const sessions = this.ctx.get<HostSessionsService>('sessions');
       const liveSession = sessions?.get(effectiveTargetId);
@@ -697,7 +637,6 @@ export class PmEngine {
         mutationClass,
         workspacePref: prefs.isolation,
         isolationOverride: options?.isolationOverride,
-        otherActiveCodingCount: otherActiveCoding.length,
         hasExistingWorktree: Boolean(existingWt)
       });
 
@@ -1023,7 +962,17 @@ export class PmEngine {
     let events: readonly HostSessionEvent[] = [];
     try {
       if (typeof liveSession.readEvents === 'function') {
-        events = await liveSession.readEvents();
+        const seq = typeof liveSession.seq === 'number' && Number.isFinite(liveSession.seq) ? liveSession.seq : undefined;
+        if (seq !== undefined && seq > 240) {
+          const tail = await liveSession.readEvents(Math.max(0, seq - 240), seq);
+          if (tail.some((ev) => ev.type === 'user/message')) {
+            events = tail;
+          } else {
+            events = await liveSession.readEvents();
+          }
+        } else {
+          events = await liveSession.readEvents();
+        }
       } else if (typeof liveSession.snapshotEvents === 'function') {
         events = liveSession.snapshotEvents();
       }
@@ -1171,13 +1120,7 @@ export class PmEngine {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, options?.text ?? '');
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
-      const resolvedTasks = resolveActiveTasks(activeTasks);
-      const otherActiveCoding = collectOtherActiveCodingDeskIds(
-        resolvedTasks,
-        meta,
-        wsEntity?.sessionIds,
-        targetSid
-      );
+      void activeTasks;
       const existingWt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
         liveSession,
         ws.path,
@@ -1193,7 +1136,6 @@ export class PmEngine {
         mutationClass,
         workspacePref: prefs.isolation,
         isolationOverride: options?.isolationOverride,
-        otherActiveCodingCount: otherActiveCoding.length,
         hasExistingWorktree: Boolean(existingWt)
       });
 
