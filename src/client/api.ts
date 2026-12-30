@@ -259,3 +259,49 @@ export function touchTask(
 ): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
   return postJson('/task/touch', { pmId, sessionId });
 }
+
+export interface DeliverableOpenApiResponse {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly error?: string;
+  readonly opener?: string;
+  readonly fileName?: string;
+  readonly filePath?: string;
+}
+
+export async function openDeliverable(
+  pmId: string,
+  deliverableId: string,
+  action: 'open' | 'reveal' = 'open'
+): Promise<DeliverableOpenApiResponse> {
+  try {
+    const res = await fetch(`${API_BASE}/deliverable/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ pmId, deliverableId, action })
+    });
+    const data = (await res.json()) as DeliverableOpenApiResponse;
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: data.code,
+        error: data.error ?? `打开文件失败 (${res.status})`
+      };
+    }
+    return data;
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : '无法连接本地服务以打开文件'
+    };
+  }
+}
+
+export function dismissDeliverable(
+  pmId: string,
+  deliverableId: string
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/deliverable/dismiss', { pmId, deliverableId });
+}

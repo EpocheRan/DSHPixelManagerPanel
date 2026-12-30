@@ -467,6 +467,14 @@ export interface HostProfileContextService {
   readonly runtimeVersion?: string;
 }
 
+export interface HostDesktopFilesService {
+  canOpen?(): boolean;
+  open(
+    request: { readonly path: string; readonly action?: 'open' | 'reveal'; readonly application?: string },
+    signal: AbortSignal
+  ): Promise<{ readonly opened: boolean }>;
+}
+
 export interface HostContext {
   get<T = unknown>(name: string): T | undefined;
   on(event: string, listener: (...args: unknown[]) => unknown): () => void;

@@ -2,11 +2,13 @@ import type {
   AvailableModelOption,
   OfficeTask,
   PendingNoteTarget,
+  PmDeliverableItem,
   PmLeader,
   PmPreferences,
   TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
+import type { DeliverableOpenApiResponse } from '../api.js';
 import { renderIcon } from '../icons.js';
 import type {
   ActiveTarget,
@@ -17,6 +19,7 @@ import type {
   SessionProviderComponent
 } from '../types.js';
 import { createNativeSessionPane } from './NativeConversationHost.js';
+import { createPmDeliverableTray } from './PmDeliverableTray.js';
 import { createTaskModelPicker } from './TaskModelPicker.js';
 
 export interface PmWorkbenchProps {
@@ -67,11 +70,19 @@ export interface PmWorkbenchProps {
   readonly onDismissArchiveDigest?: (pmId: string) => void;
   readonly onRollbackLegacyMigration?: (pmId: string, backupId?: string) => void;
   readonly onHandoffTask?: (pmId: string, sessionId: string, title?: string) => void;
+  readonly onOpenDeliverable?: (
+    pmId: string,
+    deliverableId: string,
+    action?: 'open' | 'reveal'
+  ) => Promise<DeliverableOpenApiResponse>;
+  readonly onDismissDeliverable?: (pmId: string, deliverableId: string) => void;
+  readonly onPreviewDeliverable?: (item: PmDeliverableItem) => void;
 }
 
 export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
   const NativeSessionPane = createNativeSessionPane(React, ctx);
+  const PmDeliverableTray = createPmDeliverableTray(React);
   const TaskModelPicker = createTaskModelPicker(React);
 
   return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
@@ -754,6 +765,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               : null
           );
         })(),
+        leader.deliverables && leader.deliverables.length > 0 && props.onOpenDeliverable
+          ? h(PmDeliverableTray, {
+              leaderId: leader.id,
+              deliverables: leader.deliverables,
+              onOpenDeliverable: props.onOpenDeliverable,
+              onDismissDeliverable: (pmId, deliverableId) => props.onDismissDeliverable?.(pmId, deliverableId),
+              onPreviewDeliverable: props.onPreviewDeliverable
+            })
+          : null,
         (() => {
           const priorSegments = (leader.timeline ?? []).slice(0, -1);
           if (priorSegments.length === 0) return null;
