@@ -42,8 +42,16 @@ function initGitRepo(repoDir) {
 async function createRealHostBridge() {
   const { apply } = await import('../dist/host/index.js');
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-pm-promote-e2e-'));
+  const dshHome = path.join(tmpRoot, 'dsh-home');
   const dataDir = path.join(tmpRoot, 'data');
   const repoDir = path.join(tmpRoot, 'repos', 'demo-repo');
+  fs.mkdirSync(dshHome, { recursive: true });
+  const prevDshHome = process.env['DSH_HOME'];
+  process.env['DSH_HOME'] = dshHome;
+  const restoreDshHome = () => {
+    if (prevDshHome === undefined) delete process.env['DSH_HOME'];
+    else process.env['DSH_HOME'] = prevDshHome;
+  };
   initGitRepo(repoDir);
 
   const emitter = new EventEmitter();
@@ -283,7 +291,41 @@ async function createRealHostBridge() {
     logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }
   };
 
-  const disposePlugin = apply(ctx, {});
+  let disposePlugin;
+  try {
+    disposePlugin = apply(ctx, {});
+  } catch (err) {
+    restoreDshHome();
+    throw err;
+  }
+
+  // Verify pixel_pm_studio(snapshot, scope="all") returns strictly lossless JSON (no undefined/NaN/-0)
+  const assertLosslessJson = (value, pathLabel = '$') => {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
+    if (typeof value === 'number') {
+      assert(Number.isFinite(value) && !Object.is(value, -0), `Non-lossless number at ${pathLabel}: ${String(value)}`);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        assert(value[i] !== undefined, `Undefined array element at ${pathLabel}[${i}]`);
+        assertLosslessJson(value[i], `${pathLabel}[${i}]`);
+      }
+      return;
+    }
+    if (typeof value === 'object') {
+      const proto = Object.getPrototypeOf(value);
+      assert(proto === Object.prototype || proto === null, `Non-plain object at ${pathLabel}`);
+      for (const [k, v] of Object.entries(value)) {
+        assert(v !== undefined, `Undefined property at ${pathLabel}.${k}`);
+        assertLosslessJson(v, `${pathLabel}.${k}`);
+      }
+      return;
+    }
+    throw new Error(`Non-lossless JSON value at ${pathLabel}: ${typeof value}`);
+  };
+  const allSnapRes = await studioTool.execute({ action: 'snapshot', scope: 'all' });
+  assertLosslessJson(allSnapRes, 'snapshot_all');
 
   // Seed a real Quick Q&A session via pixel_pm_studio(start_quick_qa) and finish its QA answer.
   const qaRes = await studioTool.execute({
@@ -292,6 +334,7 @@ async function createRealHostBridge() {
     title: '排查登录接口超时',
     text: '查一下登录接口为什么偶发超时，只读调研不要改代码'
   });
+  assertLosslessJson(qaRes, 'start_quick_qa');
   assert(qaRes.ok && qaRes.sessionId, `Failed to start_quick_qa: ${JSON.stringify(qaRes)}`);
   const qaSid = qaRes.sessionId;
   appendEvent(qaSid, 'assistant/message', '调研结论：超时发生在 token 刷新锁竞争，未修改任何文件。');
@@ -353,6 +396,7 @@ async function createRealHostBridge() {
       try {
         if (typeof disposePlugin === 'function') disposePlugin();
       } catch {}
+      restoreDshHome();
       try {
         fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
       } catch {}

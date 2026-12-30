@@ -1539,7 +1539,9 @@ export const STUDIO_CSS = `
 .pm-studio-digest-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  margin-top: 2px;
   flex-wrap: wrap;
 }
 

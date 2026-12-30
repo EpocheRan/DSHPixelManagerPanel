@@ -460,7 +460,7 @@ export class WorkspaceArchiveGovernor {
                 suggestedItems.push({
                   sessionId: view.sessionId,
                   title: `${view.title}（${missionLabel}）`,
-                  reason: isQaDone ? '调研已完结 · 建议收' : '使命结束 · 建议收',
+                  reason: isQaDone ? '调研已完结 · 建议归档' : '使命结束 · 建议归档',
                   kind: itemKind
                 });
               }
@@ -510,7 +510,7 @@ export class WorkspaceArchiveGovernor {
             suggestedItems.push({
               sessionId: view.sessionId,
               title: view.title,
-              reason: '你手开的旧会话 · 建议收',
+              reason: '你手开的旧会话 · 建议归档',
               kind: 'manual'
             });
           }
@@ -523,7 +523,7 @@ export class WorkspaceArchiveGovernor {
             suggestedItems.push({
               sessionId: view.sessionId,
               title: view.title,
-              reason: '上一轮没碰 · 建议收',
+              reason: '上一轮没碰 · 建议归档',
               kind: 'desk'
             });
           }
@@ -834,6 +834,170 @@ export class WorkspaceArchiveGovernor {
         ok: true,
         sessionId,
         remainingSuggestedCount: currentRemaining()
+      };
+    });
+  }
+
+  public async archiveAllSuggestedSessions(
+    archiveId: string,
+    provider?: WorkspaceRuntimeStateProvider,
+    nowMs = Date.now()
+  ): Promise<{
+    readonly ok: boolean;
+    readonly totalCount: number;
+    readonly archivedCount: number;
+    readonly alreadyArchivedCount: number;
+    readonly blockedCount: number;
+    readonly failedCount: number;
+    readonly remainingSuggestedCount: number;
+    readonly reason?: string;
+  }> {
+    return this.withArchiveLock(archiveId, async () => {
+      this.store.flushDeferredWrites();
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      const currentRemaining = () => {
+        const latest = this.store.getMetaByArchiveId(archiveId);
+        return latest?.archiveDigest?.suggestedItems?.length ?? latest?.archiveDigest?.suggestedSessionIds.length ?? 0;
+      };
+      if (!meta) {
+        return {
+          ok: false,
+          totalCount: 0,
+          archivedCount: 0,
+          alreadyArchivedCount: 0,
+          blockedCount: 0,
+          failedCount: 0,
+          remainingSuggestedCount: 0,
+          reason: '未找到对应工作区档案，无法归档。'
+        };
+      }
+
+      const digest = meta.archiveDigest;
+      const seen = new Set<string>();
+      const candidateIds: string[] = [];
+      for (const item of digest?.suggestedItems ?? []) {
+        if (item.sessionId && !seen.has(item.sessionId)) {
+          seen.add(item.sessionId);
+          candidateIds.push(item.sessionId);
+        }
+      }
+      for (const sid of digest?.suggestedSessionIds ?? []) {
+        if (sid && !seen.has(sid)) {
+          seen.add(sid);
+          candidateIds.push(sid);
+        }
+      }
+      if (candidateIds.length === 0) {
+        return {
+          ok: true,
+          totalCount: 0,
+          archivedCount: 0,
+          alreadyArchivedCount: 0,
+          blockedCount: 0,
+          failedCount: 0,
+          remainingSuggestedCount: 0
+        };
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+      const pruneIds: string[] = [];
+      let archivedCount = 0;
+      let alreadyArchivedCount = 0;
+      let blockedCount = 0;
+      let failedCount = 0;
+      const failureDetails: string[] = [];
+
+      for (const sessionId of candidateIds) {
+        const freshMeta = this.store.getMetaByArchiveId(archiveId) ?? meta;
+        const isProtectedPm =
+          freshMeta.pmSessionId === sessionId ||
+          Boolean(freshMeta.previousPmSessionIds?.includes(sessionId)) ||
+          Boolean(freshMeta.archivedPmSessions?.includes(sessionId));
+        const isRunningQuickQa =
+          (freshMeta.quickQaSessionId === sessionId && freshMeta.quickQa?.status === 'running') ||
+          Boolean(freshMeta.quickQas?.some((q) => q.sessionId === sessionId && q.status === 'running'));
+        if (isProtectedPm || isRunningQuickQa) {
+          blockedCount += 1;
+          failureDetails.push(
+            isProtectedPm ? '受保护的 PM 主会话/历史分段' : '快速问答会话仍在运行中'
+          );
+          continue;
+        }
+
+        const view = provider?.getSessionRuntimeView(archiveId, sessionId) ?? null;
+        if (view?.archived || freshMeta.sessionLifecycles?.[sessionId]?.archivedAt) {
+          pruneIds.push(sessionId);
+          alreadyArchivedCount += 1;
+          continue;
+        }
+
+        const dispatchedByPm = this.store.isSessionDispatchedByPm(freshMeta, sessionId);
+        if (view) {
+          const debts = computeSessionDebts(freshMeta, view, dispatchedByPm);
+          if (debts.length > 0) {
+            blockedCount += 1;
+            failureDetails.push(debts.map(describeDebtReason).join('、'));
+            continue;
+          }
+        } else if (
+          freshMeta.readyWorktrees.some((card) => card.status === 'pending' && card.sourceSessionId === sessionId)
+        ) {
+          blockedCount += 1;
+          failureDetails.push(describeDebtReason('unmerged_worktree'));
+          continue;
+        }
+
+        if (!wsReg) {
+          failedCount += 1;
+          failureDetails.push('工作区归档服务暂不可用');
+          continue;
+        }
+
+        const archived = await this.softArchiveOneDetailed(archiveId, sessionId, 'user', nowIso, wsReg);
+        if (!archived.ok) {
+          failedCount += 1;
+          failureDetails.push(archived.error || '底层归档服务未能完成操作');
+          continue;
+        }
+
+        pruneIds.push(sessionId);
+        archivedCount += 1;
+      }
+
+      if (pruneIds.length > 0) {
+        this.store.pruneSuggestedSessionsFromDigest(archiveId, pruneIds, nowIso);
+      }
+
+      const remainingSuggestedCount = currentRemaining();
+      const unarchivedCount = blockedCount + failedCount;
+      if (unarchivedCount === 0) {
+        return {
+          ok: true,
+          totalCount: candidateIds.length,
+          archivedCount,
+          alreadyArchivedCount,
+          blockedCount: 0,
+          failedCount: 0,
+          remainingSuggestedCount
+        };
+      }
+
+      const uniqueReasons = [...new Set(failureDetails)].slice(0, 3).join('；');
+      const doneCount = archivedCount + alreadyArchivedCount;
+      const summary =
+        doneCount > 0
+          ? `已归档 ${doneCount} 个旧会话，另有 ${unarchivedCount} 个未能归档（${uniqueReasons}），已保留在列表中可处理后重试。`
+          : `未能归档 ${unarchivedCount} 个旧会话（${uniqueReasons}），请先处理后再试。`;
+      return {
+        ok: false,
+        totalCount: candidateIds.length,
+        archivedCount,
+        alreadyArchivedCount,
+        blockedCount,
+        failedCount,
+        remainingSuggestedCount,
+        reason: summary
       };
     });
   }

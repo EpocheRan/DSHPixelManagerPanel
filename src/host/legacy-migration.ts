@@ -310,7 +310,7 @@ export class LegacySessionMigrator {
         suggestedItems.push({
           sessionId: sid,
           title: view?.title ?? formatFallbackSessionTitle(sid),
-          reason: '你手开的旧会话 · 建议收',
+          reason: '你手开的旧会话 · 建议归档',
           kind: 'manual'
         });
       }

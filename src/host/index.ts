@@ -68,14 +68,38 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
-function stripUndefinedFields(obj: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      out[key] = value;
-    }
+function toLosslessJsonValue(value: unknown): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value;
   }
-  return out;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === 'bigint') {
+    return Number(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : toLosslessJsonValue(item)));
+  }
+  if (typeof value === 'object') {
+    if (value instanceof Date) {
+      return value.toISOString();
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') {
+        continue;
+      }
+      out[key] = toLosslessJsonValue(entry);
+    }
+    return out;
+  }
+  return null;
+}
+
+function stripUndefinedFields(obj: Record<string, unknown>): Record<string, unknown> {
+  return toLosslessJsonValue(obj) as Record<string, unknown>;
 }
 
 export function apply(ctx: HostContext): void {
@@ -1873,6 +1897,37 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'POST' && subPath === '/archive/apply-all-suggested') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const result = await archiveGovernor.archiveAllSuggestedSessions(
+              archiveId,
+              runtimeHub.createWorkspaceStateProvider()
+            );
+            const totalDone = result.archivedCount + result.alreadyArchivedCount;
+            const successMsg =
+              result.archivedCount > 0
+                ? `已将全部 ${result.archivedCount} 个旧会话软归档，随时可在归档区恢复。`
+                : totalDone > 0
+                  ? '相关旧会话均已在归档区，已清空建议列表。'
+                  : '当前没有待归档的旧会话。';
+            const errorMsg = result.reason || '部分旧会话未能归档，请检查会话状态后重试。';
+            sendJson(res, result.ok ? 200 : 409, {
+              ok: result.ok,
+              totalCount: result.totalCount,
+              archivedCount: result.archivedCount,
+              alreadyArchivedCount: result.alreadyArchivedCount,
+              blockedCount: result.blockedCount,
+              failedCount: result.failedCount,
+              remainingSuggestedCount: result.remainingSuggestedCount,
+              ...(result.ok
+                ? { message: successMsg }
+                : { error: errorMsg, message: errorMsg }),
+              snapshot: runtimeHub.notifyChanged()
+            });
+            return;
+          }
+
           if (method === 'POST' && subPath === '/archive/dismiss-digest') {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
@@ -2225,7 +2280,7 @@ export function apply(ctx: HostContext): void {
               }))
             });
           }
-          return structuredClone(stripDuplicateLeaderChat(full)) as Record<string, unknown>;
+          return stripUndefinedFields(stripDuplicateLeaderChat(full) as unknown as Record<string, unknown>);
         }
         const { ws, archiveId, tasks } = findWorkspaceAndLeader(pmId);
         const isolationOverride: IsolationOverride | undefined =
@@ -2552,7 +2607,7 @@ export function apply(ctx: HostContext): void {
           });
           runtimeHub.notifyChanged();
           const qaAttachmentWarning = research.forwardedAttachments?.warning;
-          return {
+          return stripUndefinedFields({
             ok: true,
             async: true,
             action: 'start_quick_qa',
@@ -2567,7 +2622,7 @@ export function apply(ctx: HostContext): void {
             nextStep: qaAttachmentWarning
               ? `已新建独立只读调研会话并异步启动，但触发附件提醒（${qaAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户并结束本轮，禁止轮询 snapshot。`
               : '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
-          };
+          });
         }
         if (action === 'read_file') {
           const fileName = args['fileName'] === 'project.md' ? 'project.md' : 'memory.md';
@@ -2588,7 +2643,7 @@ export function apply(ctx: HostContext): void {
             (args['target'] as PendingNoteTarget | undefined) ?? 'memory.md'
           );
           runtimeHub.notifyChanged();
-          return structuredClone({ ok: true, note }) as Record<string, unknown>;
+          return stripUndefinedFields({ ok: true, note });
         }
         if (action === 'rebind_archive') {
           const targetArchiveId = String(args['archiveId'] ?? '');

@@ -351,17 +351,27 @@ export function archiveSuggestedSession(
   return postJson('/archive/apply-suggested', { pmId, sessionId });
 }
 
+export function archiveAllSuggestedSessions(
+  pmId: string
+): Promise<{
+  ok: boolean;
+  totalCount?: number;
+  archivedCount?: number;
+  alreadyArchivedCount?: number;
+  blockedCount?: number;
+  failedCount?: number;
+  remainingSuggestedCount?: number;
+  message?: string;
+  error?: string;
+  snapshot: StudioSnapshot;
+}> {
+  return postJson('/archive/apply-all-suggested', { pmId });
+}
+
 export function dismissArchiveDigest(
   pmId: string
 ): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
   return postJson('/archive/dismiss-digest', { pmId });
-}
-
-export function rollbackLegacyMigration(
-  pmId: string,
-  backupId?: string
-): Promise<{ ok: boolean; backupId?: string; unarchivedCount?: number; message?: string; snapshot: StudioSnapshot }> {
-  return postJson('/archive/rollback-migration', backupId ? { pmId, backupId } : { pmId });
 }
 
 export function handoffTask(

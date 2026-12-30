@@ -2692,8 +2692,7 @@ export class PmStore {
         const hasRemainingVisible =
           nextArchivedItems.length > 0 ||
           (meta.archiveDigest.suggestedItems ?? []).length > 0 ||
-          (meta.archiveDigest.debtItems ?? []).length > 0 ||
-          Boolean(meta.archiveDigest.backupId);
+          (meta.archiveDigest.debtItems ?? []).length > 0;
         nextDigest = {
           ...meta.archiveDigest,
           archivedSessionIds: nextArchivedIds,
@@ -2780,16 +2779,25 @@ export class PmStore {
     sessionId: string,
     nowIso = new Date().toISOString()
   ): PmMeta {
+    return this.pruneSuggestedSessionsFromDigest(archiveId, [sessionId], nowIso);
+  }
+
+  public pruneSuggestedSessionsFromDigest(
+    archiveId: string,
+    sessionIds: readonly string[],
+    nowIso = new Date().toISOString()
+  ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
-    if (!meta.archiveDigest) return meta;
-    const hadId =
-      meta.archiveDigest.suggestedSessionIds.includes(sessionId) ||
-      Boolean(meta.archiveDigest.suggestedItems?.some((item) => item.sessionId === sessionId));
-    if (!hadId) return meta;
-    const nextSuggestedIds = meta.archiveDigest.suggestedSessionIds.filter((id) => id !== sessionId);
+    if (!meta.archiveDigest || sessionIds.length === 0) return meta;
+    const removeSet = new Set(sessionIds);
+    const hadAny =
+      meta.archiveDigest.suggestedSessionIds.some((id) => removeSet.has(id)) ||
+      Boolean(meta.archiveDigest.suggestedItems?.some((item) => removeSet.has(item.sessionId)));
+    if (!hadAny) return meta;
+    const nextSuggestedIds = meta.archiveDigest.suggestedSessionIds.filter((id) => !removeSet.has(id));
     const nextSuggestedItems = (meta.archiveDigest.suggestedItems ?? []).filter(
-      (item) => item.sessionId !== sessionId
+      (item) => !removeSet.has(item.sessionId)
     );
     const hasRemainingVisible =
       (meta.archiveDigest.archivedItems ?? []).length > 0 ||

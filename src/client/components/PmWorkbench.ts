@@ -84,13 +84,15 @@ export interface PmWorkbenchProps {
     pmId: string,
     sessionId: string
   ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
+  readonly onArchiveAllSuggestedSessions?: (
+    pmId: string
+  ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
   readonly onDismissArchiveDigest?: (
     pmId: string
   ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
   readonly onSetAutoArchiveDigestNotice?: (
     notice: 'show' | 'hide'
   ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
-  readonly onRollbackLegacyMigration?: (pmId: string, backupId?: string) => void;
   readonly onHandoffTask?: (pmId: string, sessionId: string, title?: string) => void;
   readonly onOpenDeliverable?: (
     pmId: string,
@@ -185,6 +187,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [newNoteText, setNewNoteText] = React.useState<string>('');
     const [showAddNote, setShowAddNote] = React.useState<boolean>(false);
     const [digestPendingSessionId, setDigestPendingSessionId] = React.useState<string | null>(null);
+    const [digestArchivingAll, setDigestArchivingAll] = React.useState<boolean>(false);
     const [digestDismissing, setDigestDismissing] = React.useState<boolean>(false);
     const [digestError, setDigestError] = React.useState<string | null>(null);
     const [historyRestoringSessionId, setHistoryRestoringSessionId] = React.useState<string | null>(null);
@@ -195,6 +198,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
     React.useEffect(() => {
       setDigestPendingSessionId(null);
+      setDigestArchivingAll(false);
       setDigestDismissing(false);
       setDigestError(null);
     }, [leader?.id, leader?.archiveDigest?.roundId, leader?.archiveDigest?.dismissedAt]);
@@ -808,7 +812,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           if (archivedItems.length === 0 && suggestedItems.length === 0 && debtItems.length === 0) {
             return null;
           }
-          const digestActionBusy = props.busy || digestDismissing || Boolean(digestPendingSessionId);
+          const digestActionBusy =
+            props.busy || digestDismissing || digestArchivingAll || Boolean(digestPendingSessionId);
           const digestHeadline =
             archivedItems.length > 0 && suggestedItems.length > 0
               ? `已自动收纳 ${archivedItems.length} 个旧会话进归档 · 另有 ${suggestedItems.length} 个建议归档`
@@ -819,10 +824,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   : `还有 ${debtItems.length} 个欠账待你处理`;
           const dismissAriaLabel =
             archivedItems.length > 0 && suggestedItems.length > 0
-              ? '知道了，关闭自动收纳回执提示并忽略当前归档建议'
+              ? '关闭自动收纳回执提示并忽略当前归档建议'
               : archivedItems.length > 0
-                ? '知道了，关闭自动收纳回执提示（后台仍安全归档，可在设置或项目状态中恢复查看）'
-                : '知道了，关闭当前归档建议且不再重复提示';
+                ? '关闭自动收纳回执提示（后台仍安全归档，可在设置或项目状态中恢复查看）'
+                : '关闭当前归档建议且不再重复提示';
           const handleDismissDigestClick = () => {
             if (!props.onDismissArchiveDigest || digestActionBusy) return;
             setDigestError(null);
@@ -874,6 +879,23 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 setDigestPendingSessionId((cur) => (cur === sessionId ? null : cur));
               });
           };
+          const handleApplyAllSuggestedClick = () => {
+            if (!props.onArchiveAllSuggestedSessions || digestActionBusy) return;
+            setDigestError(null);
+            setDigestArchivingAll(true);
+            void Promise.resolve(props.onArchiveAllSuggestedSessions(leader.id))
+              .then((res) => {
+                if (res && res.ok === false) {
+                  setDigestError(res.error || '部分旧会话未能归档，请检查会话状态后重试。');
+                }
+              })
+              .catch((err: unknown) => {
+                setDigestError(err instanceof Error ? err.message : String(err));
+              })
+              .finally(() => {
+                setDigestArchivingAll(false);
+              });
+          };
           return h(
             'div',
             {
@@ -885,19 +907,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             h(
               'div',
               { className: 'pm-studio-digest-head' },
-              h('span', { className: 'pm-studio-digest-title' }, digestHeadline),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'pm-studio-btn sm',
-                  'data-pm-digest-dismiss': 'true',
-                  'aria-label': dismissAriaLabel,
-                  disabled: digestActionBusy,
-                  onClick: handleDismissDigestClick
-                },
-                digestDismissing ? '处理中…' : '知道了'
-              )
+              h('span', { className: 'pm-studio-digest-title' }, digestHeadline)
             ),
             digestError
               ? h(
@@ -962,7 +972,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                       h(
                         'span',
                         { className: 'pm-studio-digest-item-meta' },
-                        h('span', null, item.reason),
+                        h('span', null, item.reason.replace(/建议收/g, '建议归档')),
                         h(
                           'button',
                           {
@@ -972,7 +982,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             disabled: digestActionBusy,
                             onClick: () => handleApplySuggestedClick(item.sessionId)
                           },
-                          digestPendingSessionId === item.sessionId ? '归档中…' : '建议收'
+                          digestPendingSessionId === item.sessionId ? '归档中…' : '归档'
                         )
                       )
                     )
@@ -996,22 +1006,35 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     .join('、')}`
                 )
               : null,
-            digest.backupId
-              ? h(
-                  'div',
-                  { className: 'pm-studio-digest-actions' },
-                  h(
+            h(
+              'div',
+              { className: 'pm-studio-digest-actions' },
+              suggestedItems.length > 0
+                ? h(
                     'button',
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm',
+                      'data-pm-digest-apply-all-suggested': 'true',
                       disabled: digestActionBusy,
-                      onClick: () => props.onRollbackLegacyMigration?.(leader.id, digest.backupId ?? undefined)
+                      onClick: handleApplyAllSuggestedClick
                     },
-                    '一键回滚本次存量迁移'
+                    digestArchivingAll ? '归档中…' : '全部归档'
                   )
-                )
-              : null
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-btn sm',
+                  'data-pm-digest-dismiss': 'true',
+                  'aria-label': dismissAriaLabel,
+                  disabled: digestActionBusy,
+                  onClick: handleDismissDigestClick
+                },
+                digestDismissing ? '处理中…' : '关闭'
+              )
+            )
           );
         })(),
         leader.pmTruncation?.truncated

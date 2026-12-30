@@ -795,6 +795,7 @@ async function runBrowserE2E() {
         kind: 'manual'
       })),
       debtItems: [],
+      backupId: 'pre-archive-legacy-check',
       createdAt: '2026-12-30T08:35:47.000Z',
       dismissedAt: null
     });
@@ -889,6 +890,30 @@ async function runBrowserE2E() {
           remainingSuggestedCount: result.remainingSuggestedCount,
           ...(result.ok
             ? { message: '已将所选会话软归档，随时可在归档区恢复。' }
+            : { error: result.reason, message: result.reason }),
+          snapshot: buildSnapshot()
+        })
+      );
+      return;
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/pixel-office-pm/archive/apply-all-suggested') {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const aid = body.pmId === 'pm-b' ? aidB : aidA;
+      const result = await harness.arcGov.archiveAllSuggestedSessions(aid, makeProvider());
+      res.writeHead(result.ok ? 200 : 409, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: result.ok,
+          totalCount: result.totalCount,
+          archivedCount: result.archivedCount,
+          alreadyArchivedCount: result.alreadyArchivedCount,
+          blockedCount: result.blockedCount,
+          failedCount: result.failedCount,
+          remainingSuggestedCount: result.remainingSuggestedCount,
+          ...(result.ok
+            ? { message: `已将全部 ${result.archivedCount} 个旧会话软归档，随时可在归档区恢复。` }
             : { error: result.reason, message: result.reason }),
           snapshot: buildSnapshot()
         })
@@ -1012,6 +1037,20 @@ function App() {
         return { ok: false, error: statusMsg };
       }
     },
+    onArchiveAllSuggestedSessions: async (pmId) => {
+      try {
+        const res = await api.archiveAllSuggestedSessions(pmId);
+        if (res.snapshot) snapshot = res.snapshot;
+        statusMsg = res.message || null;
+        mounted.rerender();
+        return { ok: true };
+      } catch (err) {
+        if (err && err.snapshot) snapshot = err.snapshot;
+        statusMsg = err instanceof Error ? err.message : String(err);
+        mounted.rerender();
+        return { ok: false, error: statusMsg };
+      }
+    },
     onDismissArchiveDigest: async (pmId) => {
       try {
         const res = await api.dismissArchiveDigest(pmId);
@@ -1121,17 +1160,32 @@ window.__ready = true;
       const card = document.querySelector('[data-pm-archive-digest="true"]');
       const title = card?.querySelector('.pm-studio-digest-title')?.textContent?.trim() || '';
       const rows = [...document.querySelectorAll('[data-pm-digest-suggest-item]')].map((el) => el.getAttribute('data-pm-digest-suggest-item'));
+      const rowBtnLabels = [...document.querySelectorAll('[data-pm-digest-apply-suggested]')].map((el) => el.textContent?.trim() || '');
+      const footerBtnLabels = [...(card?.querySelectorAll('.pm-studio-digest-actions button') || [])].map((el) => el.textContent?.trim() || '');
+      const headBtnCount = card?.querySelectorAll('.pm-studio-digest-head button').length || 0;
+      const cardText = card?.textContent || '';
       const more = document.querySelector('[data-pm-digest-more="true"]')?.textContent?.trim() || '';
       const overflowDark = card ? card.scrollWidth > card.clientWidth + 1 : true;
       window.__e2e.setTheme(false);
       const lightBg = card ? getComputedStyle(card).backgroundColor : '';
       const overflowLight = card ? card.scrollWidth > card.clientWidth + 1 : true;
       window.__e2e.setTheme(true);
-      return { hasCard: Boolean(card), title, rows, more, overflowDark, overflowLight, lightBg };
+      return { hasCard: Boolean(card), title, rows, rowBtnLabels, footerBtnLabels, headBtnCount, cardText, more, overflowDark, overflowLight, lightBg };
     })()`);
     assert(initState.hasCard, 'Initial archive suggestion card must render');
     assert(initState.title === '有 5 个旧会话建议归档', `Expected 5-count title, got: ${initState.title}`);
     assert(initState.rows.length === 4, `Expected 4 visible rows, got ${initState.rows.length}`);
+    assert(
+      initState.rowBtnLabels.every((label) => label === '归档'),
+      `Row button labels must all be 归档, got: ${JSON.stringify(initState.rowBtnLabels)}`
+    );
+    assert(
+      JSON.stringify(initState.footerBtnLabels) === JSON.stringify(['全部归档', '关闭']),
+      `Footer buttons must be [全部归档, 关闭] at bottom-right, got: ${JSON.stringify(initState.footerBtnLabels)}`
+    );
+    assert(initState.headBtnCount === 0, `Header must have no buttons after moving 关闭 to bottom-right, got: ${initState.headBtnCount}`);
+    assert(!initState.cardText.includes('建议收'), `Card must not contain legacy label 建议收: ${initState.cardText}`);
+    assert(!initState.cardText.includes('一键回滚本次存量迁移'), 'Card must NOT render legacy migration rollback button');
     assert(initState.more.includes('其余 1 个旧会话'), `Expected overflow hint, got: ${initState.more}`);
     assert(!initState.overflowDark && !initState.overflowLight, 'Digest card must not overflow in dark or light theme');
 
@@ -1263,7 +1317,76 @@ window.__ready = true;
     assert(!afterLastHandled.hasCard, 'Card must auto-disappear with zero zombie banner after handling the last suggestion');
     assert(afterLastHandled.errors.length === 0, `Unexpected browser runtime errors: ${JSON.stringify(afterLastHandled.errors)}`);
 
-    console.log('[PASS] Real headless browser E2E suite: appear -> protected/fail error -> retry -> count decrement -> dismiss -> reload/restart/switch/rotation anti-resurrection -> new candidate -> empty auto-close & dual-theme layout.');
+    // 7. Batch "全部归档": 6 new items (5 normal across visible+hidden rows + 1 running protected)
+    //    First click archives all 5 normal items (including hidden ones!) and leaves the 1 running item with visible error.
+    //    Once that running item completes, clicking "全部归档" again archives it and auto-dismisses the card.
+    const batchViews = [
+      { sessionId: 'session-batch-0001', title: '批量旧会话 1', running: false, completed: true },
+      { sessionId: 'session-batch-0002', title: '批量运行中 2', running: false, completed: true },
+      { sessionId: 'session-batch-0003', title: '批量旧会话 3', running: false, completed: true },
+      { sessionId: 'session-batch-0004', title: '批量旧会话 4', running: false, completed: true },
+      { sessionId: 'session-batch-0005', title: '批量旧会话 5', running: false, completed: true },
+      { sessionId: 'session-batch-0006', title: '批量旧会话 6', running: false, completed: true }
+    ].map((item) => ({
+      ...item,
+      blank: false,
+      archived: false,
+      pinned: false,
+      confirm: false,
+      error: false,
+      hasUnmergedOrDirtyWorktree: false
+    }));
+    viewsA.push(...batchViews);
+    // 2027-01-04 is Monday (scheduled workday)
+    const tBatchRound = Date.parse('2027-01-04T01:00:00.000Z');
+    harness.arcGov.recordUserMessage(aidA, tBatchRound);
+    await harness.arcGov.sweepArchive(aidA, makeProvider(), tBatchRound + 35 * 60_000);
+    // Simulate session-batch-0002 becoming running before user clicks "全部归档"
+    batchViews[1].running = true;
+    batchViews[1].completed = false;
+    await evalExpr(`window.__e2e.refreshFromHost()`);
+    await tick();
+    const beforeBatchAll = await evalExpr(`({
+      title: document.querySelector('.pm-studio-digest-title')?.textContent?.trim() || '',
+      hasApplyAll: Boolean(document.querySelector('[data-pm-digest-apply-all-suggested="true"]'))
+    })`);
+    assert(beforeBatchAll.title === '有 6 个旧会话建议归档', `Expected 6-item batch title, got: ${beforeBatchAll.title}`);
+    assert(beforeBatchAll.hasApplyAll, '全部归档 button must be rendered');
+
+    await evalExpr(`document.querySelector('[data-pm-digest-apply-all-suggested="true"]').click()`);
+    await tick();
+    const afterPartialAll = await evalExpr(`({
+      title: document.querySelector('.pm-studio-digest-title')?.textContent?.trim() || '',
+      rows: [...document.querySelectorAll('[data-pm-digest-suggest-item]')].map((el) => el.getAttribute('data-pm-digest-suggest-item')),
+      err: document.querySelector('[data-pm-archive-digest-error="true"]')?.textContent?.trim() || ''
+    })`);
+    assert(afterPartialAll.title === '有 1 个旧会话建议归档', `Expected 1 remaining after batch archive, got: ${afterPartialAll.title}`);
+    assert(
+      afterPartialAll.rows.length === 1 && afterPartialAll.rows[0] === 'session-batch-0002',
+      `Only protected running item must remain, got: ${JSON.stringify(afterPartialAll.rows)}`
+    );
+    assert(afterPartialAll.err.includes('任务仍在运行中'), `Partial batch error must mention running debt: ${afterPartialAll.err}`);
+    assert(
+      ['session-batch-0001', 'session-batch-0003', 'session-batch-0004', 'session-batch-0005', 'session-batch-0006'].every((sid) =>
+        archivedSet.has(sid)
+      ),
+      'All 5 non-protected items (including hidden rows) must be archived'
+    );
+    assert(!archivedSet.has('session-batch-0002'), 'Protected running item must NOT be archived');
+
+    batchViews[1].running = false;
+    batchViews[1].completed = true;
+    await evalExpr(`document.querySelector('[data-pm-digest-apply-all-suggested="true"]').click()`);
+    await tick();
+    const afterFinalAll = await evalExpr(`({
+      hasCard: Boolean(document.querySelector('[data-pm-archive-digest="true"]')),
+      errors: window.__errors
+    })`);
+    assert(!afterFinalAll.hasCard, 'Card must auto-disappear after archiving final item via 全部归档');
+    assert(archivedSet.has('session-batch-0002'), 'Completed item must now be archived');
+    assert(afterFinalAll.errors.length === 0, `Unexpected browser runtime errors: ${JSON.stringify(afterFinalAll.errors)}`);
+
+    console.log('[PASS] Real headless browser E2E suite: appear -> labels/layout -> protected/fail error -> retry -> count decrement -> dismiss -> reload/restart/switch/rotation anti-resurrection -> new candidate -> batch archive-all -> empty auto-close & dual-theme layout.');
   } finally {
     if (cdp) cdp.close();
     try { chrome.kill(); } catch {}
