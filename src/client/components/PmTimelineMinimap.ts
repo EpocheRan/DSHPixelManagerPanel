@@ -27,9 +27,10 @@ interface MinimapLayout {
   readonly rightPx: number;
 }
 
-const AUTO_FEEDBACK_TEXT_RE = /^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/;
+const AUTO_FEEDBACK_TEXT_RE =
+  /^\s*(?:\[系统自动回传(?:·[^\]]{1,24})?\]|\[PM\s+(?:调度身份与红线|在岗状态更新)\])/;
 const INTERNAL_NOISE_RE =
-  /^(?:上下文注入\b|context\s*injection\b|time-context\b|working-directory-context\b|agent-instructions\b|pixel-pm-worker-settled\b|<system-reminder>|\[系统自动回传(?:·[^\]]{1,24})?\])/i;
+  /^(?:上下文注入\b|context\s*injection\b|time-context\b|working-directory-context\b|agent-instructions\b|pixel-pm-worker-settled\b|pixel-pm-bridge-context\b|<system-reminder>|\[系统自动回传(?:·[^\]]{1,24})?\]|\[PM\s+(?:调度身份与红线|在岗状态更新)\])/i;
 const STATUS_WORD_GROUP =
   '(?:已完成|已取消|已停止|已中断|已失败|思考中|执行中|处理中|运行中|等待中|Completed|Done|Running|Thinking|Failed|Cancelled|Canceled)';
 const DURATION_CLAUSE_GROUP =
@@ -185,7 +186,11 @@ function isHiddenFlowRow(row: Element): boolean {
   if (kind === 'turn-trigger' && row.querySelector('[data-turn-trigger]') !== null) return true;
   if (kind === 'context') {
     const src = row.querySelector('[data-context-source]')?.textContent?.trim() ?? '';
-    if (src === 'pixel-pm-worker-settled' || AUTO_FEEDBACK_TEXT_RE.test(row.textContent ?? '')) {
+    if (
+      src === 'pixel-pm-worker-settled' ||
+      src === 'pixel-pm-bridge-context' ||
+      AUTO_FEEDBACK_TEXT_RE.test(row.textContent ?? '')
+    ) {
       return true;
     }
   }

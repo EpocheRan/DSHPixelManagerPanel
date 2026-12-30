@@ -24,6 +24,7 @@ import type {
   HostSessionsService
 } from './dsh-types.js';
 import { AUTO_CONTINUE_SOURCE_KIND } from './output-truncation-governor.js';
+import { isPmBridgeContextText, PM_BRIDGE_CONTEXT_SOURCE_KIND } from './pm-bridge-guard.js';
 
 const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
 const MAX_TAIL_SCAN_EVENTS = 1600;
@@ -88,7 +89,8 @@ function isHiddenSystemPromptText(text: string): boolean {
   return (
     trimmed.startsWith('[系统自动回传') ||
     trimmed.startsWith('[系统自动续写]') ||
-    trimmed.startsWith('[上一段 PM 交接简报')
+    trimmed.startsWith('[上一段 PM 交接简报') ||
+    isPmBridgeContextText(trimmed)
   );
 }
 
@@ -114,8 +116,21 @@ function hasHiddenSystemText(ev: HostSessionEvent): boolean {
 function isAutoTriggerUserMessageEvent(ev: HostSessionEvent): boolean {
   if (ev.type !== 'user/message') return false;
   const sourceKind = getUserEventSourceKind(ev);
+  if (sourceKind === PM_BRIDGE_CONTEXT_SOURCE_KIND) {
+    return false;
+  }
   if (sourceKind === PM_AUTO_FEEDBACK_SOURCE_KIND || sourceKind === AUTO_CONTINUE_SOURCE_KIND) {
     return true;
+  }
+  const content = getUserEventContent(ev);
+  if (content) {
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      const rec = part as { readonly type?: unknown; readonly text?: unknown };
+      if (rec.type === 'text' && typeof rec.text === 'string' && isPmBridgeContextText(rec.text)) {
+        return false;
+      }
+    }
   }
   return hasHiddenSystemText(ev);
 }

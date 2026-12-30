@@ -190,7 +190,7 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     group: 'pm',
     key: 'pmToolPolicy',
     label: 'PM 工具权限',
-    hint: '默认继承 DSH 完整工具权限，也可切为仅负责派发调度',
+    hint: '默认继承 DSH 完整工具权限（无插件层硬拦截），切为「仅调度」后仅开放 pixel_pm_studio；外部 Agent 桥接反代若关闭 forwardSystemPrompt，插件会自动注入轻量防失忆红线，桥接内置工具边界仍由桥接插件自身控制',
     control: 'segmented',
     options: [
       { value: 'full_access', label: '完全权限' },

@@ -12,7 +12,15 @@ const RAW_PROMPT_REGISTRY: readonly PromptBudgetEntry[] = [
     file: 'prompts/system/pm-leader.md',
     maxChars: 1400,
     maxLines: 55,
-    requiredAnchors: ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa'],
+    requiredAnchors: ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa', 'followup_desk', 'dispatch_desk', 'plugin_manager'],
+    forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
+  },
+  {
+    id: 'pm-bridge-guard',
+    file: 'prompts/system/pm-bridge-guard.md',
+    maxChars: 360,
+    maxLines: 10,
+    requiredAnchors: ['Project Manager', 'pixel_pm_studio', 'followup_desk', 'dispatch_desk'],
     forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
   },
   {

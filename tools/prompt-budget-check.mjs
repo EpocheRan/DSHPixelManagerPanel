@@ -8,7 +8,14 @@ const BUDGETS = [
     file: 'prompts/system/pm-leader.md',
     maxChars: 1400,
     maxLines: 55,
-    anchors: ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa']
+    anchors: ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa', 'followup_desk', 'dispatch_desk', 'plugin_manager']
+  },
+  {
+    id: 'pm-bridge-guard',
+    file: 'prompts/system/pm-bridge-guard.md',
+    maxChars: 360,
+    maxLines: 10,
+    anchors: ['Project Manager', 'pixel_pm_studio', 'followup_desk', 'dispatch_desk']
   },
   {
     id: 'quick-qa-router',
