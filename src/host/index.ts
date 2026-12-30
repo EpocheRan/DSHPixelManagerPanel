@@ -1907,7 +1907,7 @@ export function apply(ctx: HostContext): void {
               sendJson(res, 400, { error: 'sessionId 不能为空' });
               return;
             }
-            archiveGovernor.recordSessionAcknowledged(archiveId, sessionId);
+            archiveGovernor.recordSessionTouch(archiveId, sessionId);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
