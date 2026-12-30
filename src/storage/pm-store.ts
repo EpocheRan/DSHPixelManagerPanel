@@ -768,7 +768,7 @@ export class PmStore {
         explicitAutoArchiveNotice ??
         (this.listAllMetas().some((m) => hasDismissedAutoArchiveReceipt(m)) ? 'hide' : 'show');
       const migratedIsolation = sanitizeIsolationPreference(raw['isolation']) ?? 'worktree';
-      const deskIdleOffMinutes = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240) ?? 20;
+      const deskIdleOffMinutes = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 0, 240) ?? 20;
       const workRoundGapHours = sanitizeBoundedInt(raw['workRoundGapHours'], 1, 48) ?? 5;
       const roundSweepGraceMinutes = sanitizeBoundedInt(raw['roundSweepGraceMinutes'], 5, 240) ?? 30;
       const workDays = sanitizeWorkDays(raw['workDays']) ?? [1, 2, 3, 4, 5];
@@ -1922,7 +1922,7 @@ export class PmStore {
         else delete raw['archivePolicy'];
       }
       if ('deskIdleOffMinutes' in raw) {
-        const v = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240);
+        const v = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 0, 240);
         if (v !== undefined) raw['deskIdleOffMinutes'] = v;
         else delete raw['deskIdleOffMinutes'];
       }

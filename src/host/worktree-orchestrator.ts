@@ -455,6 +455,7 @@ interface SnapshotWorktreeCacheEntry {
 
 interface BindingCheckResult {
   readonly mergedOrGone: boolean;
+  readonly provenMerged?: boolean;
   readonly statusStdout?: string;
   readonly baseBranch?: string;
 }
@@ -557,11 +558,64 @@ export class WorktreeOrchestrator {
   private readonly gcInflight = new Map<string, Promise<WorktreeGcReport>>();
   private readonly lastGcAt = new Map<string, number>();
   private globalCacheGen = 0;
+  private externalMergeHandler?: (archiveId: string, sessionId: string, branch: string) => void;
 
   constructor(
     private readonly ctx: HostContext,
     private readonly store: PmStore
   ) {}
+
+  public setExternalMergeHandler(
+    handler: (archiveId: string, sessionId: string, branch: string) => void
+  ): void {
+    this.externalMergeHandler = handler;
+  }
+
+  private notifyExternalBranchMerged(
+    archiveId: string | undefined,
+    branch: string,
+    explicitSessionId?: string
+  ): void {
+    if (!archiveId || !branch || !this.externalMergeHandler) return;
+    const notified = new Set<string>();
+    const emit = (sid: string | undefined) => {
+      if (!sid || notified.has(sid)) return;
+      notified.add(sid);
+      try {
+        this.externalMergeHandler?.(archiveId, sid, branch);
+      } catch {
+        // non-fatal callback
+      }
+    };
+    emit(explicitSessionId);
+    for (const [sid, binding] of this.boundWorktrees.entries()) {
+      if (binding.branch === branch) emit(sid);
+    }
+  }
+
+  public async detectSettledExternalMergeAsync(
+    session: HostSession,
+    repoRoot: string,
+    archiveId: string
+  ): Promise<string | undefined> {
+    if (!repoRoot || !fs.existsSync(repoRoot)) return undefined;
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    const st = worktrees?.sessionState(session);
+    const fromState = st?.created ?? st?.entered;
+    const bound = this.boundWorktrees.get(session.id);
+    const branch = bound?.branch ?? fromState?.branch;
+    if (!branch) return undefined;
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const card = meta?.readyWorktrees.find((c) => c.branch === branch || c.sourceSessionId === session.id);
+    const baseBranch = card?.baseBranch || (await detectDefaultBaseBranchAsync(repoRoot));
+    const proof = await this.inspectBranchMergeProofAsync(repoRoot, branch, baseBranch, card);
+    if (!proof.alreadyMerged) return undefined;
+    this.notifyExternalBranchMerged(archiveId, branch, session.id);
+    if (this.boundWorktrees.get(session.id)?.branch === branch) {
+      this.boundWorktrees.delete(session.id);
+    }
+    return branch;
+  }
 
   public async probeWorkspaceGitCapabilityAsync(
     workspacePath: string,
@@ -839,7 +893,7 @@ export class WorktreeOrchestrator {
     if (archiveId) {
       const meta = this.store.getMetaByArchiveId(archiveId);
       if (meta?.readyWorktrees.some((rw) => rw.branch === binding.branch && rw.status === 'merged')) {
-        return { mergedOrGone: true };
+        return { mergedOrGone: true, provenMerged: true };
       }
     }
 
@@ -869,7 +923,7 @@ export class WorktreeOrchestrator {
       const dirtyRes = await runGitSafeAsync(binding.path, ['status', '--porcelain'], 3000);
       if (dirtyRes.ok && dirtyRes.stdout.length === 0) {
         if (binding.baseCommit && tipRes.stdout !== binding.baseCommit) {
-          return { mergedOrGone: true };
+          return { mergedOrGone: true, provenMerged: true };
         }
         const mergesRes = await runGitSafeAsync(
           effectiveRoot,
@@ -880,7 +934,7 @@ export class WorktreeOrchestrator {
           for (const line of mergesRes.stdout.split(/\r?\n/)) {
             const parts = line.trim().split(/\s+/);
             if (parts.length >= 3 && parts.slice(2).includes(tipRes.stdout)) {
-              return { mergedOrGone: true };
+              return { mergedOrGone: true, provenMerged: true };
             }
           }
         }
@@ -912,6 +966,9 @@ export class WorktreeOrchestrator {
       if (repoRoot) {
         const check = await this.isBindingMergedOrGoneAsync(candidate, repoRoot, archiveId);
         if (check.mergedOrGone) {
+          if (check.provenMerged) {
+            this.notifyExternalBranchMerged(archiveId, candidate.branch, session.id);
+          }
           rejectedBranches.add(candidate.branch);
           if (this.boundWorktrees.get(session.id)?.branch === candidate.branch) {
             this.boundWorktrees.delete(session.id);
@@ -2347,6 +2404,7 @@ export class WorktreeOrchestrator {
             branch,
             preflight.mergedVia === 'patch_equivalent'
           ).catch(() => undefined);
+          this.notifyExternalBranchMerged(archiveId, branch, card.sourceSessionId);
           for (const [sid, binding] of this.boundWorktrees.entries()) {
             if (binding.branch === branch) this.boundWorktrees.delete(sid);
           }
@@ -3237,6 +3295,7 @@ export class WorktreeOrchestrator {
           }
 
           if (isKnownMerged || proof.alreadyMerged) {
+            this.notifyExternalBranchMerged(archiveId, branch, existingCard?.sourceSessionId);
             const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch, forceBranchDelete);
             if (cleaned) {
               cleanedMerged.push(branch);
@@ -3326,6 +3385,7 @@ export class WorktreeOrchestrator {
             card.branch,
             preflight.mergedVia === 'patch_equivalent'
           ).catch(() => undefined);
+          this.notifyExternalBranchMerged(archiveId, card.branch, card.sourceSessionId);
           for (const [sid, binding] of this.boundWorktrees.entries()) {
             if (binding.branch === card.branch) this.boundWorktrees.delete(sid);
           }
