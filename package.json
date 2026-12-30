@@ -80,6 +80,7 @@
     "test:output-truncation": "node scripts/build-bundle.mjs && node scripts/test-output-truncation-governance.mjs",
     "test:subagent-completion": "node scripts/build-bundle.mjs && node scripts/test-subagent-completion-state.mjs",
     "test:stale-retry": "node scripts/build-bundle.mjs && node scripts/test-stale-retry-button.mjs",
+    "test:status-record-tables": "node scripts/build-bundle.mjs && node scripts/test-status-record-tables.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

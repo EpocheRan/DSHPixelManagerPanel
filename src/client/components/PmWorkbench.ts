@@ -15,6 +15,15 @@ import {
   setPmHistorySegmentBannerDismissed,
   subscribeStudioUiState
 } from '../studio-ui-state.js';
+import {
+  STATUS_TABLE_PAGE_SIZE,
+  clampPage,
+  classifyArchiveReasonTone,
+  filterAutoArchiveItems,
+  normalizeHistorySegmentRows,
+  paginateItems,
+  renderStatusTablePagination
+} from '../status-record-table.js';
 import type {
   ActiveTarget,
   ClientContext,
@@ -192,9 +201,18 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [digestError, setDigestError] = React.useState<string | null>(null);
     const [historyRestoringSessionId, setHistoryRestoringSessionId] = React.useState<string | null>(null);
     const [autoArchiveNoticeUpdating, setAutoArchiveNoticeUpdating] = React.useState<boolean>(false);
+    const [historyPage, setHistoryPage] = React.useState<number>(1);
+    const [archivePage, setArchivePage] = React.useState<number>(1);
+    const [archiveQuery, setArchiveQuery] = React.useState<string>('');
 
     const leader = props.leader;
     const target = props.activeTarget;
+
+    const historySegmentRows = leader ? normalizeHistorySegmentRows(leader) : [];
+    const recentAutoArchivedAll = (leader?.recentAutoArchivedItems ?? []).filter(
+      (item) => item.kind !== 'pm'
+    );
+    const filteredAutoArchived = filterAutoArchiveItems(recentAutoArchivedAll, archiveQuery);
 
     React.useEffect(() => {
       setDigestPendingSessionId(null);
@@ -209,7 +227,24 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setShowRecovery(false);
       setSegDividerOpen(false);
       setHistoryRestoringSessionId(null);
+      setHistoryPage(1);
+      setArchivePage(1);
+      setArchiveQuery('');
     }, [leader?.id]);
+
+    React.useEffect(() => {
+      const safeHistoryPage = clampPage(historyPage, historySegmentRows.length, STATUS_TABLE_PAGE_SIZE);
+      if (safeHistoryPage !== historyPage) {
+        setHistoryPage(safeHistoryPage);
+      }
+    }, [historyPage, historySegmentRows.length]);
+
+    React.useEffect(() => {
+      const safeArchivePage = clampPage(archivePage, filteredAutoArchived.length, STATUS_TABLE_PAGE_SIZE);
+      if (safeArchivePage !== archivePage) {
+        setArchivePage(safeArchivePage);
+      }
+    }, [archivePage, filteredAutoArchived.length]);
 
     const jumpToDomId = (domId: string) => {
       const el = document.getElementById(domId);
@@ -1878,72 +1913,125 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             );
           })(),
 
-          // Collapsible historical PM segments (replaces old top chip bar per ADR-0005 / G-03)
+          // Collapsible historical PM segments (compact paginated table)
           (() => {
-            const historyOptions = (leader.pmSessionHistory ?? []).filter((opt) => !opt.current);
-            const priorSegments = (leader.timeline ?? []).slice(0, -1);
-            const segmentCount = historyOptions.length > 0 ? historyOptions.length : priorSegments.length;
-            if (segmentCount === 0) return null;
+            if (historySegmentRows.length === 0) return null;
+            const pagedHistory = paginateItems(historySegmentRows, historyPage, STATUS_TABLE_PAGE_SIZE);
             return h(
               'section',
               { className: 'pm-studio-sec', 'data-pm-history-fold': 'true' },
               h(
                 'div',
                 {
-                  className: 'pm-studio-sec-hd',
+                  className: 'pm-studio-sec-head pm-studio-sec-hd',
                   onClick: () => setSections((s) => ({ ...s, history: !s.history }))
                 },
                 h(
-                  'div',
+                  'span',
                   { className: 'pm-studio-sec-title' },
                   renderIcon(React, sections.history ? 'chevDown' : 'chevRight', 12),
-                  h('span', null, '历史 PM 分段')
-                ),
-                h('span', { className: 'pm-studio-sec-badge' }, `${segmentCount} 段只读留存`)
+                  h('span', null, '历史 PM 分段'),
+                  h('span', { className: 'pm-studio-sec-badge' }, `${historySegmentRows.length} 段只读留存`)
+                )
               ),
               sections.history
                 ? h(
                     'div',
                     { className: 'pm-studio-sec-body' },
-                    ...(historyOptions.length > 0
-                      ? historyOptions.map((option) => {
-                          const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
-                          return h(
-                            'div',
-                            { key: option.sessionId, className: 'pm-studio-digest-item' },
-                            h(
-                              'span',
-                              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                              option.title?.trim() || `历史分段 · ${shortId}`
-                            ),
-                            h(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'pm-studio-btn sm',
-                                disabled: props.busy,
-                                onClick: () => props.onSwitchPmSession?.(leader.id, option.sessionId)
-                              },
-                              '回看此段'
-                            )
-                          );
-                        })
-                      : priorSegments.slice(-3).map((seg) =>
+                    h(
+                      'div',
+                      { className: 'pm-studio-tbl-card', 'data-pm-history-table-card': 'true' },
+                      h(
+                        'div',
+                        { className: 'pm-studio-tbl-wrap' },
+                        h(
+                          'table',
+                          { className: 'pm-studio-tbl history-tbl', 'data-pm-history-table': 'true' },
                           h(
-                            'div',
-                            { key: seg.id, className: 'pm-studio-digest-item' },
+                            'thead',
+                            null,
                             h(
-                              'span',
-                              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                              `${seg.dateLabel} · ${seg.title} — ${seg.summary || '前文已自动衔接并只读留存。'}`
+                              'tr',
+                              null,
+                              h('th', { className: 'col-idx' }, '序号'),
+                              h('th', { className: 'col-period' }, '时段 / 标题'),
+                              h('th', { className: 'col-summary' }, '摘要说明'),
+                              h('th', { className: 'col-action' }, '操作')
+                            )
+                          ),
+                          h(
+                            'tbody',
+                            null,
+                            ...pagedHistory.items.map((row, idx) =>
+                              h(
+                                'tr',
+                                {
+                                  key: row.key,
+                                  'data-pm-history-row': row.key
+                                },
+                                h('td', { className: 'col-idx' }, String(pagedHistory.startIndex + idx + 1)),
+                                h(
+                                  'td',
+                                  { className: 'col-period' },
+                                  h(
+                                    'span',
+                                    { className: 'pm-studio-tbl-cell-primary', title: row.periodTitle },
+                                    row.periodTitle
+                                  )
+                                ),
+                                h(
+                                  'td',
+                                  { className: 'col-summary' },
+                                  h(
+                                    'span',
+                                    { className: 'pm-studio-tbl-cell-secondary', title: row.summary },
+                                    row.summary
+                                  )
+                                ),
+                                h(
+                                  'td',
+                                  { className: 'col-action' },
+                                  row.sessionId && props.onSwitchPmSession
+                                    ? h(
+                                        'button',
+                                        {
+                                          type: 'button',
+                                          className: 'pm-studio-tbl-act-btn',
+                                          disabled: props.busy,
+                                          title: `回看分段：${row.periodTitle}`,
+                                          'data-pm-history-switch': row.sessionId,
+                                          onClick: () => props.onSwitchPmSession?.(leader.id, row.sessionId!)
+                                        },
+                                        renderIcon(React, 'clock', 11),
+                                        '回看此段'
+                                      )
+                                    : h(
+                                        'span',
+                                        {
+                                          className: 'pm-studio-tbl-pill tone-neutral',
+                                          title: '前文已自动衔接并只读留存'
+                                        },
+                                        '只读留存'
+                                      )
+                                )
+                              )
                             )
                           )
-                        )),
+                        )
+                      ),
+                      renderStatusTablePagination(React, {
+                        page: pagedHistory.page,
+                        totalPages: pagedHistory.totalPages,
+                        totalItems: pagedHistory.totalItems,
+                        testIdPrefix: 'history',
+                        onPageChange: (next) => setHistoryPage(next)
+                      })
+                    ),
                     isHistoryBannerDismissed
                       ? h(
                           'div',
                           { className: 'pm-studio-seg-restore-row', 'data-pm-segment-restore-row': 'true' },
-                          h('span', null, '对话顶部历史分段提示条已隐藏（旧历史仍保留）'),
+                          h('span', { className: 'pm-studio-seg-restore-text' }, '对话顶部历史分段提示条已隐藏（旧历史仍保留）'),
                           h(
                             'button',
                             {
@@ -1961,19 +2049,17 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             );
           })(),
 
-          // Collapsible recent auto-archived sessions history & receipt notice restore
+          // Collapsible recent auto-archived sessions history (compact paginated & searchable table)
           (() => {
-            const recentAutoArchived = (leader.recentAutoArchivedItems ?? []).filter(
-              (item) => item.kind !== 'pm'
-            );
             const isAutoArchiveNoticeHidden =
               props.globalPreferences?.autoArchiveDigestNotice === 'hide' ||
               Boolean(leader.autoArchiveDigestDismissedAt);
-            if (recentAutoArchived.length === 0 && !isAutoArchiveNoticeHidden) return null;
+            if (recentAutoArchivedAll.length === 0 && !isAutoArchiveNoticeHidden) return null;
             const badgeText =
-              recentAutoArchived.length > 0
-                ? `${recentAutoArchived.length} 条可恢复`
+              recentAutoArchivedAll.length > 0
+                ? `${recentAutoArchivedAll.length} 条可恢复`
                 : '顶部提示已关闭';
+            const pagedArchived = paginateItems(filteredAutoArchived, archivePage, STATUS_TABLE_PAGE_SIZE);
             const handleHistoryRestore = (sessionId: string) => {
               if (!props.onRestoreArchivedSession || props.busy || historyRestoringSessionId) return;
               setHistoryRestoringSessionId(sessionId);
@@ -1994,63 +2080,200 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               h(
                 'div',
                 {
-                  className: 'pm-studio-sec-hd',
+                  className: 'pm-studio-sec-head pm-studio-sec-hd',
                   onClick: () => setSections((s) => ({ ...s, autoArchive: !s.autoArchive }))
                 },
                 h(
-                  'div',
+                  'span',
                   { className: 'pm-studio-sec-title' },
                   renderIcon(React, sections.autoArchive ? 'chevDown' : 'chevRight', 12),
-                  h('span', null, '最近自动归档')
-                ),
-                h('span', { className: 'pm-studio-sec-badge' }, badgeText)
+                  h('span', null, '最近自动归档'),
+                  h('span', { className: 'pm-studio-sec-badge' }, badgeText)
+                )
               ),
               sections.autoArchive
                 ? h(
                     'div',
                     { className: 'pm-studio-sec-body' },
-                    ...(recentAutoArchived.length > 0
-                      ? recentAutoArchived.slice(0, 12).map((item) =>
+                    recentAutoArchivedAll.length > 0
+                      ? h(
+                          'div',
+                          { className: 'pm-studio-tbl-card', 'data-pm-archive-table-card': 'true' },
                           h(
                             'div',
-                            {
-                              key: `hist-arc-${item.sessionId}`,
-                              className: 'pm-studio-digest-item',
-                              'data-pm-history-archived-item': item.sessionId
-                            },
+                            { className: 'pm-studio-tbl-toolbar' },
                             h(
-                              'span',
-                              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                              item.title
+                              'div',
+                              { className: 'pm-studio-tbl-search-box' },
+                              renderIcon(React, 'search', 12),
+                              h('input', {
+                                type: 'text',
+                                className: 'pm-studio-tbl-search-input',
+                                value: archiveQuery,
+                                placeholder: '搜索会话标题或归档原因…',
+                                'aria-label': '搜索最近自动归档记录',
+                                'data-pm-archive-search': 'true',
+                                onChange: (ev: { target: { value: string } }) => {
+                                  setArchiveQuery(ev.target.value);
+                                  setArchivePage(1);
+                                }
+                              }),
+                              archiveQuery
+                                ? h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'pm-studio-tbl-search-clear',
+                                      title: '清空关键词',
+                                      'aria-label': '清空关键词',
+                                      'data-pm-archive-search-clear': 'true',
+                                      onClick: () => {
+                                        setArchiveQuery('');
+                                        setArchivePage(1);
+                                      }
+                                    },
+                                    renderIcon(React, 'close', 11)
+                                  )
+                                : null
                             ),
                             h(
-                              'span',
-                              { className: 'pm-studio-digest-item-meta' },
-                              h('span', null, item.reason),
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'pm-studio-btn sm',
-                                  'data-pm-history-restore-archived': item.sessionId,
-                                  disabled: props.busy || Boolean(historyRestoringSessionId),
-                                  onClick: () => handleHistoryRestore(item.sessionId)
-                                },
-                                historyRestoringSessionId === item.sessionId ? '恢复中…' : '恢复'
-                              )
-                            )
-                          )
-                        )
-                      : [
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-tbl-tool-btn',
+                                disabled: !archiveQuery,
+                                'data-pm-archive-search-reset': 'true',
+                                onClick: () => {
+                                  setArchiveQuery('');
+                                  setArchivePage(1);
+                                }
+                              },
+                              renderIcon(React, 'refresh', 11),
+                              '重置'
+                            ),
+                            h('span', { className: 'pm-studio-tbl-toolbar-hint' }, '每页 5 条 · 恢复不丢失历史')
+                          ),
                           h(
                             'div',
-                            {
-                              key: 'hist-arc-empty',
-                              style: { fontSize: '11.5px', opacity: 0.72, padding: '4px 2px' }
-                            },
+                            { className: 'pm-studio-tbl-wrap' },
+                            h(
+                              'table',
+                              { className: 'pm-studio-tbl archive-tbl', 'data-pm-archive-table': 'true' },
+                              h(
+                                'thead',
+                                null,
+                                h(
+                                  'tr',
+                                  null,
+                                  h('th', { className: 'col-idx' }, '序号'),
+                                  h('th', { className: 'col-title' }, '会话标题'),
+                                  h('th', { className: 'col-reason' }, '归档原因'),
+                                  h('th', { className: 'col-action' }, '操作')
+                                )
+                              ),
+                              h(
+                                'tbody',
+                                null,
+                                ...(pagedArchived.items.length > 0
+                                  ? pagedArchived.items.map((item, idx) => {
+                                      const restoring = historyRestoringSessionId === item.sessionId;
+                                      const reasonTone = classifyArchiveReasonTone(item.reason);
+                                      return h(
+                                        'tr',
+                                        {
+                                          key: `hist-arc-${item.sessionId}`,
+                                          'data-pm-history-archived-item': item.sessionId
+                                        },
+                                        h('td', { className: 'col-idx' }, String(pagedArchived.startIndex + idx + 1)),
+                                        h(
+                                          'td',
+                                          { className: 'col-title' },
+                                          h(
+                                            'span',
+                                            { className: 'pm-studio-tbl-cell-primary', title: item.title },
+                                            item.title
+                                          )
+                                        ),
+                                        h(
+                                          'td',
+                                          { className: 'col-reason' },
+                                          h(
+                                            'span',
+                                            {
+                                              className: `pm-studio-tbl-pill tone-${reasonTone}`,
+                                              'data-pm-archive-reason-pill': reasonTone,
+                                              title: item.reason
+                                            },
+                                            item.reason
+                                          )
+                                        ),
+                                        h(
+                                          'td',
+                                          { className: 'col-action' },
+                                          h(
+                                            'button',
+                                            {
+                                              type: 'button',
+                                              className: `pm-studio-tbl-act-btn${restoring ? ' is-loading' : ''}`,
+                                              'data-pm-history-restore-archived': item.sessionId,
+                                              disabled: props.busy || Boolean(historyRestoringSessionId),
+                                              title: `恢复会话：${item.title}`,
+                                              onClick: () => handleHistoryRestore(item.sessionId)
+                                            },
+                                            renderIcon(React, 'restore', 11),
+                                            restoring ? '恢复中…' : '恢复'
+                                          )
+                                        )
+                                      );
+                                    })
+                                  : [
+                                      h(
+                                        'tr',
+                                        { key: 'hist-arc-no-match', className: 'pm-studio-tbl-empty-row' },
+                                        h(
+                                          'td',
+                                          { colSpan: 4 },
+                                          h(
+                                            'div',
+                                            { className: 'pm-studio-tbl-empty-inline' },
+                                            h('span', null, `未找到匹配「${archiveQuery.trim()}」的归档记录`),
+                                            h(
+                                              'button',
+                                              {
+                                                type: 'button',
+                                                className: 'pm-studio-btn sm',
+                                                onClick: () => {
+                                                  setArchiveQuery('');
+                                                  setArchivePage(1);
+                                                }
+                                              },
+                                              '清空筛选'
+                                            )
+                                          )
+                                        )
+                                      )
+                                    ])
+                              )
+                            )
+                          ),
+                          renderStatusTablePagination(React, {
+                            page: pagedArchived.page,
+                            totalPages: pagedArchived.totalPages,
+                            totalItems: pagedArchived.totalItems,
+                            filteredFromTotal: recentAutoArchivedAll.length,
+                            testIdPrefix: 'archive',
+                            onPageChange: (next) => setArchivePage(next)
+                          })
+                        )
+                      : h(
+                          'div',
+                          { className: 'pm-studio-tbl-card' },
+                          h(
+                            'div',
+                            { className: 'pm-studio-tbl-empty-box', 'data-pm-archive-empty': 'true' },
                             '暂无最近自动归档记录；后台自动收纳的旧会话会留存在此，随时可一键恢复。'
                           )
-                        ]),
+                        ),
                     isAutoArchiveNoticeHidden
                       ? h(
                           'div',
@@ -2058,7 +2281,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             className: 'pm-studio-seg-restore-row',
                             'data-pm-auto-archive-restore-row': 'true'
                           },
-                          h('span', null, '对话顶部自动收纳回执提示已关闭（后台仍安全归档，不删除会话）'),
+                          h('span', { className: 'pm-studio-seg-restore-text' }, '对话顶部自动收纳回执提示已关闭（后台仍安全归档，不删除会话）'),
                           props.onSetAutoArchiveDigestNotice
                             ? h(
                                 'button',
@@ -2069,7 +2292,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                                   disabled: props.busy || autoArchiveNoticeUpdating,
                                   onClick: handleEnableAutoArchiveNotice
                                 },
-                                autoArchiveNoticeUpdating ? '处理中…' : '重新开启提示'
+                                autoArchiveNoticeUpdating ? '处理中…' : '重新显示回执'
                               )
                             : null
                         )
