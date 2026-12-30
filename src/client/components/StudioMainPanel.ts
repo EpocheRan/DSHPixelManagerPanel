@@ -1,9 +1,16 @@
 import type {
   OfficeTask,
   PendingNoteTarget,
-  StudioSnapshot
+  StudioSnapshot,
+  StudioUiState
 } from '../../contracts/office-panel.schema.js';
 import * as api from '../api.js';
+import {
+  loadStudioUiState,
+  normalizeStudioScale,
+  sanitizePersistedDrawerHeight,
+  saveStudioUiState
+} from '../studio-ui-state.js';
 import {
   compareTasksByStableSeatOrder,
   shouldAcceptSnapshotRevision,
@@ -80,7 +87,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const rootRef = React.useRef<HTMLDivElement>(null);
     const [snapshot, setSnapshot] = React.useState<StudioSnapshot | null>(() => cachedStudioSnapshot);
     const [activeTarget, setActiveTargetState] = React.useState<ActiveTarget | null>(() => cachedActiveTarget);
-    const [pixelScale, setPixelScale] = React.useState<number>(1.75);
+    const [studioUiState, setStudioUiState] = React.useState<StudioUiState>(() => loadStudioUiState());
+    const studioUiStateRef = React.useRef<StudioUiState>(studioUiState);
+    studioUiStateRef.current = studioUiState;
     const [showWorkbench, setShowWorkbench] = React.useState<boolean>(true);
     const [workbenchWidth, setWorkbenchWidth] = React.useState<number>(() => readInitialWorkbenchWidth());
     const [rootWidth, setRootWidth] = React.useState<number>(0);
@@ -655,6 +664,38 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         });
     };
 
+    const handleScaleChange = React.useCallback((nextScale: number) => {
+      const normalized = normalizeStudioScale(nextScale);
+      if (normalized === null) return;
+      const current = studioUiStateRef.current;
+      if (current.pixelScale === normalized) return;
+      const saved = saveStudioUiState(
+        { ...current, pixelScale: normalized },
+        { syncLegacyDrawerHeight: false }
+      );
+      studioUiStateRef.current = saved;
+      setStudioUiState(saved);
+    }, []);
+
+    const handleDrawerLayoutChange = React.useCallback(
+      (patch: { readonly expanded: boolean; readonly expandedHeight: number }) => {
+        const current = studioUiStateRef.current;
+        const nextExpandedHeight =
+          sanitizePersistedDrawerHeight(patch.expandedHeight) ?? current.drawerExpandedHeight;
+        const saved = saveStudioUiState(
+          {
+            ...current,
+            drawerExpanded: patch.expanded,
+            drawerExpandedHeight: nextExpandedHeight
+          },
+          { syncLegacyDrawerHeight: true }
+        );
+        studioUiStateRef.current = saved;
+        setStudioUiState(saved);
+      },
+      []
+    );
+
     const dismissingReadIds = React.useMemo(
       () => Object.keys(dismissingReadTasks),
       [dismissingReadTasks]
@@ -673,9 +714,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           worktreePalettes,
           activeTarget,
           loading: snapshot === null,
-          pixelScale,
+          pixelScale: studioUiState.pixelScale,
           showWorkbench,
-          onScaleChange: setPixelScale,
+          onScaleChange: handleScaleChange,
           onToggleWorkbench: () => setShowWorkbench((v) => !v),
           onSelectTarget: (target) => {
             setActiveTarget(target);
@@ -696,6 +737,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           tasks,
           worktreePalettes,
           activePmId: activeLeader?.id ?? null,
+          drawerExpanded: studioUiState.drawerExpanded,
+          drawerExpandedHeight: studioUiState.drawerExpandedHeight,
+          onDrawerLayoutChange: handleDrawerLayoutChange,
           markingReadIds,
           dismissingReadTasks,
           actionError: drawerActionError,
