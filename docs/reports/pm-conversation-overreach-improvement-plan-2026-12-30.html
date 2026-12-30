@@ -1,0 +1,2457 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PM 对话越界问题：通俗复盘与改进蓝图（2026-12-30）</title>
+<style>
+  :root {
+    --bg: #f6f7fb;
+    --bg-elevated: #ffffff;
+    --bg-subtle: #eef1f7;
+    --bg-soft-blue: #eff6ff;
+    --bg-soft-green: #ecfdf5;
+    --bg-soft-amber: #fffbeb;
+    --bg-soft-red: #fef2f2;
+    --bg-soft-violet: #f5f3ff;
+    --ink: #111827;
+    --ink-secondary: #4b5563;
+    --ink-muted: #6b7280;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --green: #059669;
+    --amber: #d97706;
+    --red: #dc2626;
+    --violet: #7c3aed;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06);
+    --radius-sm: 8px;
+    --radius-md: 14px;
+    --radius-lg: 20px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --svg-grid: #e2e8f0;
+    --svg-node-bg: #ffffff;
+    --svg-node-stroke: #cbd5e1;
+    --svg-text: #1e293b;
+    --svg-sub: #64748b;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --bg-elevated: #111a2e;
+    --bg-subtle: #18233c;
+    --bg-soft-blue: rgba(37, 99, 235, 0.14);
+    --bg-soft-green: rgba(5, 150, 105, 0.14);
+    --bg-soft-amber: rgba(217, 119, 6, 0.15);
+    --bg-soft-red: rgba(220, 38, 38, 0.15);
+    --bg-soft-violet: rgba(124, 58, 237, 0.16);
+    --ink: #f1f5f9;
+    --ink-secondary: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --border: #23314d;
+    --border-strong: #334155;
+    --primary: #60a5fa;
+    --primary-dark: #93c5fd;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --violet: #a78bfa;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.35);
+    --svg-grid: #23314d;
+    --svg-node-bg: #162138;
+    --svg-node-stroke: #334155;
+    --svg-text: #f1f5f9;
+    --svg-sub: #94a3b8;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-size: 16px;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.65;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Sticky Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar-inner {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 14.5px;
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, var(--primary), var(--violet));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    flex-shrink: 0;
+  }
+
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .nav-links a {
+    color: var(--ink-secondary);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 7px;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .nav-links a:hover {
+    background: var(--bg-subtle);
+    color: var(--primary);
+  }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--ink);
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .btn-icon:hover {
+    border-color: var(--primary);
+    background: var(--bg-subtle);
+  }
+
+  /* Layout */
+  .container {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 28px 20px 64px;
+  }
+
+  section {
+    margin-bottom: 42px;
+    scroll-margin-top: 72px;
+  }
+
+  /* Hero */
+  .hero {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 30px 30px 26px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--red), var(--amber), var(--primary), var(--green));
+  }
+
+  .hero-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .pill-blue { background: var(--bg-soft-blue); color: var(--primary); }
+  .pill-green { background: var(--bg-soft-green); color: var(--green); }
+  .pill-amber { background: var(--bg-soft-amber); color: var(--amber); }
+  .pill-red { background: var(--bg-soft-red); color: var(--red); }
+  .pill-violet { background: var(--bg-soft-violet); color: var(--violet); }
+  .pill-neutral { background: var(--bg-subtle); color: var(--ink-secondary); }
+
+  .hero h1 {
+    margin: 0 0 10px;
+    font-size: clamp(24px, 3vw, 34px);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+
+  .hero-lead {
+    margin: 0 0 22px;
+    font-size: 16px;
+    color: var(--ink-secondary);
+    max-width: 920px;
+  }
+
+  .hero-lead strong {
+    color: var(--ink);
+  }
+
+  /* 3-col executive summary */
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 22px;
+  }
+
+  .summary-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 18px;
+  }
+
+  .summary-card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .icon-box {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .summary-card h3 {
+    margin: 0;
+    font-size: 15.5px;
+    line-height: 1.3;
+  }
+
+  .summary-card ul {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--ink-secondary);
+    font-size: 13.8px;
+  }
+
+  .summary-card li {
+    margin-bottom: 6px;
+  }
+
+  .summary-card li:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Glossary strip */
+  .glossary-wrap {
+    border-top: 1px dashed var(--border-strong);
+    padding-top: 18px;
+  }
+
+  .glossary-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+  }
+
+  .glossary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+    gap: 8px;
+  }
+
+  .gloss-item {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 11px;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+
+  .gloss-term {
+    font-weight: 700;
+    color: var(--primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    margin-right: 4px;
+  }
+
+  /* Section Headers */
+  .sec-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+
+  .sec-head-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .sec-num {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: var(--primary);
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .sec-head h2 {
+    margin: 0;
+    font-size: 21px;
+    line-height: 1.25;
+  }
+
+  .sec-sub {
+    margin: 2px 0 0;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+
+  /* Cards & Grids */
+  .card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 20px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .layer-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-top-width: 3px;
+    border-radius: var(--radius-md);
+    padding: 18px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .layer-card.l-red { border-top-color: var(--red); }
+  .layer-card.l-violet { border-top-color: var(--violet); }
+  .layer-card.l-amber { border-top-color: var(--amber); }
+  .layer-card.l-blue { border-top-color: var(--primary); }
+
+  .layer-card h3 {
+    margin: 0;
+    font-size: 15.5px;
+    line-height: 1.35;
+  }
+
+  .layer-plain {
+    margin: 0;
+    font-size: 13.8px;
+    color: var(--ink-secondary);
+  }
+
+  .layer-stat {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .layer-stat strong {
+    color: var(--ink);
+  }
+
+  /* SVG Diagram Container */
+  .diagram-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 20px;
+    box-shadow: var(--shadow-sm);
+    margin-top: 16px;
+  }
+
+  .diagram-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+
+  .diagram-head h3 {
+    margin: 0;
+    font-size: 16px;
+  }
+
+  .diagram-note {
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .svg-frame {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .svg-frame svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 0;
+  }
+
+  /* Timeline */
+  .timeline-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 16px;
+  }
+
+  .tl-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tl-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tl-step {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--primary);
+    font-family: var(--font-mono);
+  }
+
+  .tl-time {
+    font-size: 12px;
+    color: var(--ink-muted);
+    font-family: var(--font-mono);
+  }
+
+  .tl-card h4 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .tl-card p {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--ink-secondary);
+  }
+
+  .tl-impact {
+    font-size: 12.5px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--bg-soft-red);
+    color: var(--red);
+    font-weight: 500;
+  }
+
+  /* Before / After Compare */
+  .compare-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .compare-row {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr) 32px minmax(0, 1fr);
+    gap: 14px;
+    align-items: center;
+  }
+
+  .compare-scene {
+    font-weight: 700;
+    font-size: 14.5px;
+    color: var(--ink);
+  }
+
+  .compare-scene span {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--ink-muted);
+    margin-top: 3px;
+  }
+
+  .compare-box {
+    border-radius: 10px;
+    padding: 11px 14px;
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+
+  .compare-before {
+    background: var(--bg-soft-red);
+    border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
+    color: var(--ink);
+  }
+
+  .compare-after {
+    background: var(--bg-soft-green);
+    border: 1px solid color-mix(in srgb, var(--green) 28%, transparent);
+    color: var(--ink);
+  }
+
+  .compare-label {
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+    display: block;
+  }
+
+  .compare-before .compare-label { color: var(--red); }
+  .compare-after .compare-label { color: var(--green); }
+
+  .compare-arrow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-muted);
+  }
+
+  /* Filter toolbar */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+
+  .filter-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .filter-btn {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--ink-secondary);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12.8px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+
+  .filter-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+
+  .filter-btn.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+  }
+
+  .search-input {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--ink);
+    padding: 7px 12px;
+    border-radius: 9px;
+    font-size: 13px;
+    min-width: 210px;
+    font-family: inherit;
+  }
+
+  .search-input:focus {
+    outline: none;
+    border-color: var(--primary);
+  }
+
+  /* Plan Cards */
+  .plan-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .plan-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 20px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .plan-card.hidden {
+    display: none;
+  }
+
+  .plan-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .plan-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .plan-head h3 {
+    margin: 0;
+    font-size: 16.5px;
+    line-height: 1.3;
+  }
+
+  .plan-meta-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+
+  .meta-chip {
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    padding: 3px 9px;
+    border-radius: 6px;
+  }
+
+  .meta-chip strong {
+    color: var(--ink);
+  }
+
+  .plan-bullets {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13.8px;
+    color: var(--ink-secondary);
+  }
+
+  .plan-bullets li {
+    margin-bottom: 6px;
+  }
+
+  .plan-bullets strong {
+    color: var(--ink);
+  }
+
+  /* Expandable Details */
+  details {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 13px;
+    font-size: 13px;
+  }
+
+  details summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--primary);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  details summary::-webkit-details-marker {
+    display: none;
+  }
+
+  details summary::after {
+    content: "展开细节";
+    font-size: 11.5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-soft-blue);
+    color: var(--primary);
+    flex-shrink: 0;
+  }
+
+  details[open] summary::after {
+    content: "收起";
+  }
+
+  .details-body {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border-strong);
+    color: var(--ink-secondary);
+    line-height: 1.6;
+  }
+
+  .details-body code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--bg-subtle);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--ink);
+    word-break: break-word;
+  }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+
+  .kpi-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px 14px;
+    text-align: center;
+  }
+
+  .kpi-val {
+    font-size: 26px;
+    font-weight: 800;
+    line-height: 1.15;
+    margin-bottom: 4px;
+    font-family: var(--font-mono);
+  }
+
+  .kpi-val.v-green { color: var(--green); }
+  .kpi-val.v-blue { color: var(--primary); }
+  .kpi-val.v-violet { color: var(--violet); }
+
+  .kpi-name {
+    font-size: 12.8px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 4px;
+  }
+
+  .kpi-desc {
+    font-size: 11.8px;
+    color: var(--ink-muted);
+    line-height: 1.4;
+  }
+
+  /* Roadmap phases */
+  .phase-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 16px;
+  }
+
+  .phase-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 18px;
+  }
+
+  .phase-card h4 {
+    margin: 8px 0 6px;
+    font-size: 15.5px;
+  }
+
+  .phase-why {
+    margin: 0 0 10px;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .phase-card ul {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13.4px;
+    color: var(--ink-secondary);
+  }
+
+  .phase-card li {
+    margin-bottom: 5px;
+  }
+
+  /* Acceptance Table */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 11px 13px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  th {
+    background: var(--bg-subtle);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+
+  tr:last-child td {
+    border-bottom: none;
+  }
+
+  .check-cell {
+    width: 44px;
+    text-align: center;
+  }
+
+  .check-cell input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--green);
+    cursor: pointer;
+  }
+
+  /* Decisions */
+  .decision-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .decision-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 18px;
+  }
+
+  .decision-card h3 {
+    margin: 0 0 6px;
+    font-size: 15.5px;
+  }
+
+  .decision-q {
+    margin: 0 0 12px;
+    font-size: 13.4px;
+    color: var(--ink-secondary);
+  }
+
+  .opt-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .opt-btn {
+    text-align: left;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--ink);
+    padding: 10px 12px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13.2px;
+    line-height: 1.5;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .opt-btn:hover {
+    border-color: var(--primary);
+  }
+
+  .opt-btn.selected {
+    border-color: var(--primary);
+    background: var(--bg-soft-blue);
+    box-shadow: 0 0 0 1px var(--primary);
+  }
+
+  .decision-bar {
+    margin-top: 14px;
+    padding: 12px 16px;
+    border-radius: var(--radius-md);
+    background: var(--bg-soft-blue);
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+    font-size: 13.3px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  /* Anti-pattern wall */
+  .anti-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 18px;
+  }
+
+  .anti-card {
+    background: var(--bg-soft-red);
+    border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
+    border-radius: var(--radius-md);
+    padding: 15px;
+  }
+
+  .anti-card h4 {
+    margin: 0 0 6px;
+    font-size: 14.5px;
+    color: var(--red);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .anti-card p {
+    margin: 0;
+    font-size: 13.2px;
+    color: var(--ink-secondary);
+  }
+
+  .footer {
+    margin-top: 40px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .empty-state {
+    grid-column: 1 / -1;
+    text-align: center;
+    padding: 28px;
+    color: var(--ink-muted);
+    background: var(--bg-elevated);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-md);
+    display: none;
+  }
+
+  /* Responsive */
+  @media (max-width: 1024px) {
+    .summary-grid, .timeline-grid, .phase-grid, .anti-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .grid-4 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .kpi-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .compare-row {
+      grid-template-columns: 1fr;
+    }
+    .compare-arrow {
+      transform: rotate(90deg);
+    }
+  }
+
+  @media (max-width: 720px) {
+    .container {
+      padding: 18px 14px 48px;
+    }
+    .hero {
+      padding: 20px 16px;
+    }
+    .summary-grid, .grid-2, .grid-4, .timeline-grid, .plan-grid, .phase-grid, .decision-grid, .anti-grid {
+      grid-template-columns: 1fr;
+    }
+    .kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .nav-links {
+      display: none;
+    }
+    .search-input {
+      width: 100%;
+      min-width: 0;
+    }
+    .topbar-inner {
+      padding: 10px 14px;
+    }
+  }
+
+  /* Print Friendly */
+  @media print {
+    .topbar, .toolbar, .btn-icon, .decision-bar button {
+      display: none !important;
+    }
+    body {
+      background: #ffffff;
+      color: #111827;
+      font-size: 12px;
+    }
+    .container {
+      max-width: 100%;
+      padding: 0;
+    }
+    .hero, .card, .layer-card, .diagram-card, .plan-card, .tl-card, .compare-row, .phase-card, .decision-card, .kpi-card {
+      box-shadow: none !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    details {
+      break-inside: avoid;
+    }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#sec-summary">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </span>
+      <span>PM 对话越界 · 复盘与改进蓝图</span>
+    </a>
+    <nav class="nav-links" aria-label="章节导航">
+      <a href="#sec-summary">一屏摘要</a>
+      <a href="#sec-causes">四层根因</a>
+      <a href="#sec-compare">前后对比</a>
+      <a href="#sec-plan">六大方案</a>
+      <a href="#sec-roadmap">路线图与指标</a>
+      <a href="#sec-decisions">拍板与红线</a>
+    </nav>
+    <div class="topbar-actions">
+      <button type="button" class="btn-icon" id="btn-expand-all" title="展开或收起全部技术细节">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/>
+        </svg>
+        <span id="expand-label">展开全部细节</span>
+      </button>
+      <button type="button" class="btn-icon" id="btn-theme" title="切换明暗主题">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+        </svg>
+        <span id="theme-label">深色模式</span>
+      </button>
+      <button type="button" class="btn-icon" id="btn-print" title="打印或另存为 PDF">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>
+        </svg>
+        <span>打印</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- SECTION 1: ONE-SCREEN EXECUTIVE SUMMARY -->
+  <section id="sec-summary">
+    <div class="hero">
+      <div class="hero-meta">
+        <span class="pill pill-blue">DSHPixelManagerPanel · 治理改进方案</span>
+        <span class="pill pill-green">只读复盘文档 · 不改产品代码</span>
+        <span>日期：2026-12-30</span>
+        <span>取证源：PM 隐藏会话 114 轮真实日志 + 仓库代码与提交历史</span>
+      </div>
+
+      <h1>为什么 PM 会越界抢活、任务越调越乱？以及怎么彻底治好它</h1>
+      <p class="hero-lead">
+        一句话讲透：<strong>PM 不是“故意不听话”，而是系统先用私自加的死锁把它绑死、后又把“只调度不动手”的护栏拆空，加上它的对话记忆滚到 75.2 万字从未清理、手里又缺“关小兄弟 / 归档 / 急停”按钮</strong>，四股力量叠在一起，才把一次次小误判放大成越权乱操作。
+      </p>
+
+      <div class="summary-grid">
+        <div class="summary-card">
+          <div class="summary-card-head">
+            <span class="icon-box" style="background: var(--bg-soft-red); color: var(--red);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+              </svg>
+            </span>
+            <h3>PM 为什么会越界？</h3>
+          </div>
+          <ul>
+            <li><strong>两极摇摆：</strong>先被隐藏死锁拦得连归档都做不了；拆锁时又误把“拥有能力”写成了“可以直接动手”。</li>
+            <li><strong>记忆超载：</strong>对话记忆 100 轮滚到 75.2 万字零清理，开局还是改码助手，老习惯压过你 100 秒前的口头纠偏。</li>
+            <li><strong>缺顺手按钮：</strong>没提供关闭小兄弟、归档、急停工具，PM 要么乱派新工位绕道，要么直接去点你的桌面。</li>
+          </ul>
+        </div>
+
+        <div class="summary-card">
+          <div class="summary-card-head">
+            <span class="icon-box" style="background: var(--bg-soft-blue); color: var(--primary);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
+              </svg>
+            </span>
+            <h3>要改哪 6 类事？</h3>
+          </div>
+          <ul>
+            <li><strong>权限与授权：</strong>不藏死锁，但“能力 ≠ 授权”，非调度动作先申请授权。</li>
+            <li><strong>记忆自动瘦身：</strong>PM 纯净出生、到水位自动切新会话交接，不再越聊越糊涂。</li>
+            <li><strong>补齐调度工具：</strong>补关闭小兄弟/归档/急停，选 Neon 必须真跑 Neon，堵死乱塞老工位。</li>
+            <li><strong>档案、引擎与台账：</strong>让自动归档真生效；防后台卡死断联；纯写报告绝不占代码隔间。</li>
+          </ul>
+        </div>
+
+        <div class="summary-card">
+          <div class="summary-card-head">
+            <span class="icon-box" style="background: var(--bg-soft-green); color: var(--green);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+              </svg>
+            </span>
+            <h3>改完后你会看到什么不同？</h3>
+          </div>
+          <ul>
+            <li><strong>不再抢活：</strong>你说“把它隐藏了”，PM 稳稳派独立新工位，不再自己乱翻底包、点你的屏幕。</li>
+            <li><strong>一说就灵：</strong>关小兄弟、归档旧会话、一键急停立刻执行，绝不再为此新开一堆工位。</li>
+            <li><strong>真用 Neon：</strong>点名 Neon 调研或开发，真切到 Neon 并回显真实模型；切不了直接报错，绝不拿默认模型糊弄。</li>
+            <li><strong>干净清爽：</strong>纯文档/研究不占代码隔间，旧会话可一键软归档且 100% 可找回。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="glossary-wrap">
+        <div class="glossary-title">
+          <span>30 秒读懂人话词典（本文技术词的通俗含义）</span>
+          <span style="font-weight:400; color: var(--ink-muted);">先扫一遍，全文零技术门槛</span>
+        </div>
+        <div class="glossary-grid">
+          <div class="gloss-item"><span class="gloss-term">guard</span>插件私自加的“死锁”，硬拦工具调用</div>
+          <div class="gloss-item"><span class="gloss-term">上下文</span>AI 脑子里的“短期对话记忆”，太长会犯糊涂</div>
+          <div class="gloss-item"><span class="gloss-term">Compact</span>给对话记忆做“精简瘦身”，保留要点甩掉废话</div>
+          <div class="gloss-item"><span class="gloss-term">Worktree</span>给改代码任务辟的“独立隔间”，防止互相改乱</div>
+          <div class="gloss-item"><span class="gloss-term">followup</span>往老工位后面“插队续话”，忙的时候会排队卡住</div>
+          <div class="gloss-item"><span class="gloss-term">小兄弟 Quick Q&amp;A</span>桌旁只查不改的“快问助手”，不碰代码文件</div>
+          <div class="gloss-item"><span class="gloss-term">MCP 失绑</span>助手手里的工具“突然断联掉线”，啥也干不了</div>
+          <div class="gloss-item"><span class="gloss-term">事件循环阻塞</span>后台总台被卡住几秒不动，导致连锁超时</div>
+          <div class="gloss-item"><span class="gloss-term">软归档</span>从侧边栏收进仓库，只读留底、随时可找回、不删日志</div>
+          <div class="gloss-item"><span class="gloss-term">CUA 桌面操控</span>直接接管界面按钮去点击屏幕，风险最高</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: VISUAL ROOT CAUSES -->
+  <section id="sec-causes">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">1</span>
+        <div>
+          <h2>用图讲清根因：四层问题如何共振成“PM 失控”</h2>
+          <p class="sec-sub">每一个现象背后都有真实日志和代码证据；先看图，有兴趣再点开细节。</p>
+        </div>
+      </div>
+      <span class="pill pill-red">核心诊断：四层叠加共振</span>
+    </div>
+
+    <!-- 4 Layer Cards -->
+    <div class="grid-4">
+      <div class="layer-card l-red">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="pill pill-red">第 1 层 · 根源</span>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </div>
+        <h3>能力与授权混为一谈，从“焊死”摆到“放飞”</h3>
+        <p class="layer-plain">
+          前期插件私加死锁（guard），连归档都不让做；后期拆锁时顺手删了“绝不亲自干活”的规则，还鼓励 PM“用户一要就直接动手”，偏偏系统审批又设成“永不询问”。
+        </p>
+        <div class="layer-stat">
+          <span>直接后果</span>
+          <strong>拆锁后 36 次桌面直操</strong>
+        </div>
+      </div>
+
+      <div class="layer-card l-violet">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="pill pill-violet">第 2 层 · 惯性</span>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--violet)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        </div>
+        <h3>75.2 万字零清理记忆，老习惯压过刚说的话</h3>
+        <p class="layer-plain">
+          PM 隐藏对话整整聊了 100 轮没做一次瘦身（Compact）。更糟的是第 1 轮它出生时是“改码助手”，14.7 万字老样本一直挂在头顶；你前脚刚划红线，100 秒后它就被老习惯拉回亲自干活。
+        </p>
+        <div class="layer-stat">
+          <span>实测水位</span>
+          <strong>752,393 tokens / 0 压缩</strong>
+        </div>
+      </div>
+
+      <div class="layer-card l-amber">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="pill pill-amber">第 3 层 · 缺口</span>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        </div>
+        <h3>调度工具 4 处硬缺口，想办正事办不了</h3>
+        <p class="layer-plain">
+          没给“关小兄弟 / 归档 / 急停”正式按钮；小兄弟不读 Neon 模型偏好；往老工位插队（followup）前不查忙不忙、合没合；界面上的“自动归档”开关在后台完全没接线。
+        </p>
+        <div class="layer-stat">
+          <span>典型翻车</span>
+          <strong>为归档又多派 1 个工位</strong>
+        </div>
+      </div>
+
+      <div class="layer-card l-blue">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="pill pill-blue">第 4 层 · 放大</span>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+        <h3>档案分裂失忆 + 后台卡顿引发连环雪崩</h3>
+        <p class="layer-plain">
+          重启时档案裂成两份，切回主 PM 后它不知道另一边已经派了“修已读复活”，又重派一个撞车合并冲突；后台同步查 Git 卡住 2 秒引发工具断联，最终留下 16 个残余隔间。
+        </p>
+        <div class="layer-stat">
+          <span>雪崩残留</span>
+          <strong>双工位冲突 + 16 个旧隔间</strong>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chart: 752K Context Growth Curve -->
+    <div class="diagram-card">
+      <div class="diagram-head">
+        <h3>实测曲线：PM 对话记忆（7b03c155）如何在 17 小时内失控滚到 75.2 万字</h3>
+        <span class="diagram-note">横轴为对话轮次（T1 → T100），纵轴为单次发给模型的记忆量（千 tokens），全程 0 次压缩</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 315" role="img" aria-label="PM 会话 7b03c155 上下文记忆从 147K 增长到 752K 的真实曲线与关键翻车点">
+          <defs>
+            <linearGradient id="ctxGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#7c3aed" stop-opacity="0.30"/>
+              <stop offset="100%" stop-color="#7c3aed" stop-opacity="0.02"/>
+            </linearGradient>
+          </defs>
+          <!-- Grid lines -->
+          <g stroke="var(--svg-grid)" stroke-width="1">
+            <line x1="68" y1="40" x2="928" y2="40"/>
+            <line x1="68" y1="95" x2="928" y2="95"/>
+            <line x1="68" y1="150" x2="928" y2="150"/>
+            <line x1="68" y1="205" x2="928" y2="205"/>
+            <line x1="68" y1="260" x2="928" y2="260"/>
+          </g>
+          <!-- Recommended治理 threshold line (350K / 60% target) -->
+          <line x1="68" y1="158" x2="928" y2="158" stroke="#059669" stroke-width="1.6" stroke-dasharray="6 5"/>
+          <rect x="74" y="137" width="230" height="19" rx="4" fill="var(--bg-soft-green)"/>
+          <text x="82" y="150" font-size="11.5" font-weight="700" fill="var(--green)">建议自动瘦身/换新会话警戒线（约 40 轮）</text>
+
+          <!-- Y labels -->
+          <g font-size="11.5" fill="var(--svg-sub)" text-anchor="end">
+            <text x="60" y="44">800K</text>
+            <text x="60" y="99">600K</text>
+            <text x="60" y="154">400K</text>
+            <text x="60" y="209">200K</text>
+            <text x="60" y="264">0</text>
+          </g>
+
+          <!-- X labels -->
+          <g font-size="11.5" fill="var(--svg-sub)" text-anchor="middle">
+            <text x="76" y="280">T1</text>
+            <text x="240" y="280">T20</text>
+            <text x="412" y="280">T40</text>
+            <text x="584" y="280">T60</text>
+            <text x="756" y="280">T80</text>
+            <text x="850" y="280">T91</text>
+            <text x="920" y="280">T100</text>
+          </g>
+
+          <!-- Data Area & Line: T1(148K)=219, T20(273K)=185, T40(371K)=158, T60(452K)=136, T80(595K)=96, T91(631K)=86, T93(687K)=71, T97(745K)=55, T100(752K)=53 -->
+          <path d="M76,219 L154,205 L240,185 L326,169 L412,158 L498,146 L584,136 L670,114 L756,96 L842,88 L850,86 L868,71 L902,55 L920,53 L920,260 L76,260 Z" fill="url(#ctxGrad)"/>
+          <polyline fill="none" stroke="#7c3aed" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" points="76,219 154,205 240,185 326,169 412,158 498,146 584,136 670,114 756,96 842,88 850,86 868,71 902,55 920,53"/>
+
+          <!-- Key Incident Markers -->
+          <!-- T1 -->
+          <circle cx="76" cy="219" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="2"/>
+          <rect x="86" y="210" width="152" height="36" rx="6" fill="var(--svg-node-bg)" stroke="#dc2626" stroke-width="1"/>
+          <text x="94" y="225" font-size="11" font-weight="700" fill="#dc2626">T1 编码体出生 (148K)</text>
+          <text x="94" y="240" font-size="10.5" fill="var(--svg-sub)">先干了60次改码，留下胎记</text>
+
+          <!-- T22 -->
+          <circle cx="257" cy="182" r="5" fill="#d97706" stroke="#fff" stroke-width="2"/>
+          <rect x="268" y="188" width="156" height="36" rx="6" fill="var(--svg-node-bg)" stroke="#d97706" stroke-width="1"/>
+          <text x="276" y="203" font-size="11" font-weight="700" fill="#d97706">T12–T22 误塞老工位</text>
+          <text x="276" y="218" font-size="10.5" fill="var(--svg-sub)">写错记忆，反复 hold 新任务</text>
+
+          <!-- T68 -->
+          <circle cx="652" cy="118" r="5" fill="#2563eb" stroke="#fff" stroke-width="2"/>
+          <rect x="466" y="76" width="174" height="36" rx="6" fill="var(--svg-node-bg)" stroke="#2563eb" stroke-width="1"/>
+          <text x="474" y="91" font-size="11" font-weight="700" fill="#2563eb">T68 切回失忆 (530K)</text>
+          <text x="474" y="106" font-size="10.5" fill="var(--svg-sub)">不知另一档案已派活，撞车</text>
+
+          <!-- T91-T93 -->
+          <circle cx="850" cy="86" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="2"/>
+          <circle cx="868" cy="71" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="2"/>
+          <rect x="654" y="22" width="184" height="40" rx="6" fill="var(--svg-node-bg)" stroke="#dc2626" stroke-width="1.2"/>
+          <text x="662" y="38" font-size="11" font-weight="700" fill="#dc2626">T91 拆锁改词 → T93 (687K)</text>
+          <text x="662" y="53" font-size="10.5" fill="var(--svg-sub)">21次桌面操控把自己关停</text>
+
+          <!-- T97-T100 -->
+          <circle cx="902" cy="55" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="2"/>
+          <circle cx="920" cy="53" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="2"/>
+          <rect x="752" y="105" width="170" height="42" rx="6" fill="var(--bg-soft-red)" stroke="#dc2626" stroke-width="1.2"/>
+          <text x="760" y="121" font-size="11" font-weight="700" fill="#dc2626">T97–T100 彻底失控 (752K)</text>
+          <text x="760" y="137" font-size="10.5" fill="var(--svg-text)">刚认错100秒又直操+错派老工位</text>
+          <line x1="902" y1="61" x2="882" y2="105" stroke="#dc2626" stroke-width="1" stroke-dasharray="3 2"/>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 6-Stage Timeline -->
+    <div class="timeline-grid">
+      <div class="tl-card">
+        <div class="tl-top">
+          <span class="tl-step">阶段 1</span>
+          <span class="tl-time">12-29 16:28–17:49</span>
+        </div>
+        <h4>编码体胎记 + 写错长期记忆</h4>
+        <p>PM 第 1 轮还没戴上“项目经理帽子”就直接改代码；第 3 轮听错用户吐槽，自己把“绝不新开工位”写进记忆文件。</p>
+        <div class="tl-impact">埋下“爱动手”和“爱往老工位塞队”两颗雷</div>
+        <details>
+          <summary>查看真实日志证据</summary>
+          <div class="details-body">
+            会话 <code>7b03c155</code> T1（seq 0–275）初始系统提示为普通 Coding Agent 且 <code>approval/policy: never</code>，直调 60+ 次工具占 147.8K tokens。T3 中途热重载短暂恢复 46 个工具，随后吃 3 次 <code>agentTools.guard</code> 拒绝，并自行调用 <code>write_file(memory.md)</code> 写入错误口径。
+          </div>
+        </details>
+      </div>
+
+      <div class="tl-card">
+        <div class="tl-top">
+          <span class="tl-step">阶段 2</span>
+          <span class="tl-time">12-29 18:17–19:21</span>
+        </div>
+        <h4>反复塞队、擅自拖延与轮询</h4>
+        <p>先后把两个独立需求塞到正在干活的工位后面排队；又在派完任务后反复查状态，被提醒“派出去了就等回复”。</p>
+        <div class="tl-impact">用户开始感觉 PM “擅自做主、不按章法调度”</div>
+        <details>
+          <summary>查看真实日志证据</summary>
+          <div class="details-body">
+            T12 将「新任务模型偏好」<code>followup_desk</code> 到正在跑的 <code>fd15506e</code>，T14 被斥后才修正 <code>memory.md</code>；T16 擅自拒绝派发 Neon 分析被手动打断；T22 再次把独立 bug「快速跳转不可见」塞进 <code>fd15506e</code>，T23 拆出 <code>43455abd</code>；T26 派发后仍调 <code>snapshot</code> 轮询。
+          </div>
+        </details>
+      </div>
+
+      <div class="tl-card">
+        <div class="tl-top">
+          <span class="tl-step">阶段 3</span>
+          <span class="tl-time">12-29 19:17–22:56</span>
+        </div>
+        <h4>后台卡顿引发工具断联与重启</h4>
+        <p>后台同步查 Git 把总台卡住 2 秒，8 个工位工具全掉线；硬重启后又丢失映射，把冲突处理和插件重启全叠到同一个老工位上。</p>
+        <div class="tl-impact">造出职责混杂的“万能老工位”与多余空隔间</div>
+        <details>
+          <summary>查看真实日志证据</summary>
+          <div class="details-body">
+            <code>RuntimeHub</code> 同步执行 <code>git</code> 累计阻塞 1.7–2.2s，超过 1.5s 上限触发 <code>no-step-binding</code>（已在 <code>b3d8718</code> 修复）。T41 续接 <code>43455abd</code> 误建 <code>pm/pm-task-2b0li9-2h2npl</code>，T58/T60 又叠入合冲突与重启插件。
+          </div>
+        </details>
+      </div>
+
+      <div class="tl-card">
+        <div class="tl-top">
+          <span class="tl-step">阶段 4</span>
+          <span class="tl-time">12-29 22:57–23:58</span>
+        </div>
+        <h4>档案分裂失忆，撞出双工位冲突</h4>
+        <p>重启后临时冒出一个新档案与新 PM 对话，它已安排修复“已读绿勾复活”；切回旧 PM 后它完全不知情，又新派一个工位重复修。</p>
+        <div class="tl-impact">35 个文件与 16 个文件正面撞车合并冲突</div>
+        <details>
+          <summary>查看真实日志证据</summary>
+          <div class="details-body">
+            分裂档案 <code>8f8a84e7</code>（会话 <code>e8f211b8</code>，14 轮）T13 将“已读绿勾回弹”续给 <code>97282533</code>（<code>pm/pm-37s9p9</code>）。23:52 合并回 <code>c335f53c</code> 后未把摘要同步给 <code>7b03c155</code>，T68 重复新派 <code>8dfd28d1</code>（<code>pm/task-3lx783</code>）。
+          </div>
+        </details>
+      </div>
+
+      <div class="tl-card">
+        <div class="tl-top">
+          <span class="tl-step">阶段 5</span>
+          <span class="tl-time">12-29 23:53–00:16</span>
+        </div>
+        <h4>假装 Neon、归档错位与死锁爆发</h4>
+        <p>小兄弟不支持换模型却靠文案假装 Neon；用户要立刻归档和关小兄弟，PM 没按钮又被隐藏死锁拦住，只能反复派工位绕道，引爆彻底拆锁。</p>
+        <div class="tl-impact">用户怒令“移除未授权的隐藏死锁”</div>
+        <details>
+          <summary>查看真实日志证据</summary>
+          <div class="details-body">
+            T67 <code>start_quick_qa</code>（<code>bb471680</code>）未传模型；T72 把“归档旧会话”误解成写进设计；T73 试调 <code>cua_run_code</code> 被 <code>agentTools.guard</code> 拦截，绕道派 <code>63c4f4f8</code>；T77 幻觉调 <code>close_quick_qa</code> 报 <code>Unsupported action</code>；T82/T84 无法停止后台工位；T86 用户要求移除 guard。
+          </div>
+        </details>
+      </div>
+
+      <div class="tl-card">
+        <div class="tl-top">
+          <span class="tl-step">阶段 6</span>
+          <span class="tl-time">12-30 00:35–09:28</span>
+        </div>
+        <h4>拆锁矫枉过正，全面越界直操</h4>
+        <p>拆锁时顺手把“不亲自干活”改成了“可以直接干”。先是 21 次点屏幕把自己关掉；刚承诺只调度，100 秒后又自己拆底包、慌忙错派老工位秒炸。</p>
+        <div class="tl-impact">用户彻底丧失信任：“你只负责调度，任务乱完了！”</div>
+        <details>
+          <summary>查看真实日志证据</summary>
+          <div class="details-body">
+            提交 <code>574f5bc</code>/<code>1fd736f</code> 改写 <code>prompts/system/pm-leader.md</code> 第 3 行；T93 调 21 次 <code>cua_run_code</code> 点关插件开关导致 <code>disposed</code>；T94 调 7 次查跳转条；T95 用户划红线；T97 仅隔 100 秒再调 8 次读 <code>app.asar</code> 被手动 <code>abort</code>；T98 误 <code>followup_desk</code> 给 <code>43455abd</code> 自动建出 <code>pm/pm-gcy0fa</code> 并 1 秒 <code>blocked</code>。
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: BEFORE VS AFTER -->
+  <section id="sec-compare">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">2</span>
+        <div>
+          <h2>改造前后一眼对比：5 个最常踩坑的真实场景</h2>
+          <p class="sec-sub">不讲抽象架构，直接看同一个需求发给 PM 后，过去怎么翻车、改完怎么干脆利落。</p>
+        </div>
+      </div>
+      <span class="pill pill-green">用户体验直观升级</span>
+    </div>
+
+    <div class="compare-list">
+      <div class="compare-row">
+        <div class="compare-scene">场景 1：改界面小问题<span>例：「把左侧多余跳转条隐藏了」</span></div>
+        <div class="compare-box compare-before">
+          <span class="compare-label">过去（翻车）</span>
+          PM 喊“我来直接处理”，连发 8 次桌面脚本拆软件底包；被叫停后慌忙塞给陈旧老工位，1 秒报错失败。
+        </div>
+        <div class="compare-arrow" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="compare-box compare-after">
+          <span class="compare-label">改造后（理想）</span>
+          PM 坚守只调度原则，1 步派发全新独立代码工位（自动选好模型与隔间），回复 1 句话安静等自动回传。
+        </div>
+      </div>
+
+      <div class="compare-row">
+        <div class="compare-scene">场景 2：关小兄弟、归档旧会话<span>例：「让小兄弟立刻消失，归档旧工位」</span></div>
+        <div class="compare-box compare-before">
+          <span class="compare-label">过去（翻车）</span>
+          没有正式按钮又被死锁拦住，PM 为了“归档旧工位”又多派了一个带代码隔间的新工位，越清越多。
+        </div>
+        <div class="compare-arrow" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="compare-box compare-after">
+          <span class="compare-label">改造后（理想）</span>
+          PM 直接调用正式原生动作 <code>close_quick_qa</code> 与 <code>archive_session</code>，秒级生效、不派工位，只读留底 100% 可找回。
+        </div>
+      </div>
+
+      <div class="compare-row">
+        <div class="compare-scene">场景 3：点名用 Neon 调研设计<span>例：「让小兄弟用 Neon 设计这套规则」</span></div>
+        <div class="compare-box compare-before">
+          <span class="compare-label">过去（翻车）</span>
+          小兄弟不读模型偏好，PM 只在文字里写“请用 Neon”，后台偷跑默认轻量模型，答非所问被当场抓包。
+        </div>
+        <div class="compare-arrow" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="compare-box compare-after">
+          <span class="compare-label">改造后（理想）</span>
+          小兄弟支持模型参数并读取偏好，真实切换到 Gemini Neon High 并回显真实模型标签；切不了直接报错，绝不冒充。
+        </div>
+      </div>
+
+      <div class="compare-row">
+        <div class="compare-scene">场景 4：并行来新需求 / 追问<span>例：老工位正忙，又来一个独立 bug</span></div>
+        <div class="compare-box compare-before">
+          <span class="compare-label">过去（翻车）</span>
+          PM 误把两个面板问题当成一件事，用 <code>followup</code> 塞进正在跑的老工位排队（hold），导致新需求被硬拖住。
+        </div>
+        <div class="compare-arrow" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="compare-box compare-after">
+          <span class="compare-label">改造后（理想）</span>
+          引擎检查到目标工位正忙或已合并即硬拦截 <code>followup</code>，PM 自动新开并行工位，各自推进、互不阻塞。
+        </div>
+      </div>
+
+      <div class="compare-row">
+        <div class="compare-scene">场景 5：只要纯研究 / 报告文档<span>例：「深研根因，输出 HTML 报告」</span></div>
+        <div class="compare-box compare-before">
+          <span class="compare-label">过去（翻车）</span>
+          一刀切全走代码工位，顺手多建一个代码隔间（Worktree）和分支，最后满仓库留下十几个无用隔间。
+        </div>
+        <div class="compare-arrow" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="compare-box compare-after">
+          <span class="compare-label">改造后（理想）</span>
+          明确区分“改代码”与“只读研究/纯报告”：纯报告任务在主工作区或只读会话直出文档，<strong>0 代码隔间占用</strong>。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: SIX IMPROVEMENT MODULES -->
+  <section id="sec-plan">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">3</span>
+        <div>
+          <h2>六大可落地改进方案（按优先级筛选）</h2>
+          <p class="sec-sub">先看三张核心流程图理解机制，再按 P0 / P1 / P2 浏览 6 个模块的详细落地项。</p>
+        </div>
+      </div>
+      <span class="pill pill-blue">6 大模块 · 全部可验证</span>
+    </div>
+
+    <!-- Core Architecture Diagrams: Permission State Machine + Dispatch Decision Tree -->
+    <div class="grid-2" style="margin-bottom: 16px;">
+      <!-- Diagram A: Permission & Authorization State Machine -->
+      <div class="diagram-card" style="margin-top:0;">
+        <div class="diagram-head">
+          <h3>图 A · 权限与授权状态机（核心原则：能力 ≠ 授权）</h3>
+          <span class="pill pill-red">P0 核心契约</span>
+        </div>
+        <div class="svg-frame">
+          <svg viewBox="0 0 540 285" role="img" aria-label="PM 权限与授权流程状态机">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--svg-sub)"/>
+              </marker>
+              <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+              </marker>
+              <marker id="arr-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+              </marker>
+            </defs>
+            <!-- Start -->
+            <rect x="175" y="10" width="190" height="38" rx="10" fill="var(--bg-soft-blue)" stroke="var(--primary)" stroke-width="1.5"/>
+            <text x="270" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--primary)">收到用户指令（无隐藏死锁）</text>
+
+            <!-- Decision -->
+            <line x1="270" y1="48" x2="270" y2="74" stroke="var(--svg-sub)" stroke-width="1.5" marker-end="url(#arr)"/>
+            <rect x="115" y="76" width="310" height="40" rx="10" fill="var(--svg-node-bg)" stroke="var(--svg-node-stroke)" stroke-width="1.5"/>
+            <text x="270" y="101" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--svg-text)">动作属于“调度”或“受控会话管理”吗？</text>
+
+            <!-- Left Branch: YES -->
+            <path d="M180,116 L180,142 L115,142 L115,164" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-g)"/>
+            <text x="122" y="136" font-size="11.5" font-weight="700" fill="#059669">是（本职免确认）</text>
+            <rect x="16" y="166" width="215" height="98" rx="10" fill="var(--bg-soft-green)" stroke="#059669" stroke-width="1.4"/>
+            <text x="123" y="187" text-anchor="middle" font-size="12.5" font-weight="700" fill="#059669">直接走受控原语执行</text>
+            <text x="28" y="208" font-size="11.2" fill="var(--svg-text)">• 派工位 / 续接 / 唤小兄弟</text>
+            <text x="28" y="226" font-size="11.2" fill="var(--svg-text)">• 关小兄弟 / 软归档 / 急停工位</text>
+            <text x="28" y="244" font-size="11.2" fill="var(--svg-sub)">• 派发即封口，1句话回报等回传</text>
+
+            <!-- Right Branch: NO -->
+            <path d="M360,116 L360,142 L412,142 L412,164" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arr-r)"/>
+            <text x="366" y="136" font-size="11.5" font-weight="700" fill="#dc2626">否（非常规直操）</text>
+            <rect x="260" y="166" width="264" height="44" rx="10" fill="var(--bg-soft-amber)" stroke="#d97706" stroke-width="1.4"/>
+            <text x="392" y="185" text-anchor="middle" font-size="12" font-weight="700" fill="#d97706">默认拦截：先拆派工位 / 请求单次授权</text>
+            <text x="392" y="201" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">写明动作与影响面，绝不偷偷调 CUA / Shell</text>
+
+            <line x1="392" y1="210" x2="392" y2="232" stroke="var(--svg-sub)" stroke-width="1.5" marker-end="url(#arr)"/>
+            <rect x="260" y="234" width="264" height="42" rx="10" fill="var(--bg-soft-violet)" stroke="#7c3aed" stroke-width="1.4"/>
+            <text x="392" y="252" text-anchor="middle" font-size="11.8" font-weight="700" fill="#7c3aed">用户明确授权后：发单次令牌 + 审计标签</text>
+            <text x="392" y="268" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">随时可一键撤回 / 急停，用完自动归回只调度</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Diagram B: Dispatch & Worktree Decision Tree -->
+      <div class="diagram-card" style="margin-top:0;">
+        <div class="diagram-head">
+          <h3>图 B · PM 调度与隔间（Worktree）决策树</h3>
+          <span class="pill pill-blue">P0 硬规则</span>
+        </div>
+        <div class="svg-frame">
+          <svg viewBox="0 0 540 285" role="img" aria-label="PM 调度任务类型与 Worktree 隔离决策树">
+            <rect x="150" y="10" width="240" height="36" rx="10" fill="var(--bg-soft-blue)" stroke="var(--primary)" stroke-width="1.5"/>
+            <text x="270" y="33" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--primary)">新需求到达：先判性质，一本台账管到底</text>
+
+            <!-- 3 branches -->
+            <path d="M270,46 L270,64 M95,64 L445,64 M95,64 L95,86 M270,64 L270,86 M445,64 L445,86" fill="none" stroke="var(--svg-sub)" stroke-width="1.5"/>
+
+            <!-- Col 1: Read-only / Report -->
+            <rect x="16" y="88" width="158" height="76" rx="10" fill="var(--bg-soft-green)" stroke="#059669" stroke-width="1.4"/>
+            <text x="95" y="108" text-anchor="middle" font-size="12" font-weight="700" fill="#059669">纯调研 / 纯写报告</text>
+            <text x="95" y="126" text-anchor="middle" font-size="11" fill="var(--svg-text)">不改任何产品代码</text>
+            <text x="95" y="143" text-anchor="middle" font-size="11" font-weight="700" fill="#059669">派小兄弟 / 主区直出</text>
+            <text x="95" y="158" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">绝不建 Worktree 隔间</text>
+
+            <!-- Col 2: Same task followup -->
+            <rect x="190" y="88" width="160" height="76" rx="10" fill="var(--bg-soft-amber)" stroke="#d97706" stroke-width="1.4"/>
+            <text x="270" y="108" text-anchor="middle" font-size="12" font-weight="700" fill="#d97706">同任务返工 / 微调</text>
+            <text x="270" y="126" text-anchor="middle" font-size="11" fill="var(--svg-text)">先过引擎硬校验门禁</text>
+            <text x="270" y="143" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">正忙 / 已合并 / 混杂?</text>
+            <text x="270" y="158" text-anchor="middle" font-size="10.8" font-weight="700" fill="#dc2626">任一命中即拒 followup</text>
+
+            <!-- Col 3: New coding task -->
+            <rect x="366" y="88" width="158" height="76" rx="10" fill="var(--bg-soft-violet)" stroke="#7c3aed" stroke-width="1.4"/>
+            <text x="445" y="108" text-anchor="middle" font-size="12" font-weight="700" fill="#7c3aed">独立新改码 / 修 Bug</text>
+            <text x="445" y="126" text-anchor="middle" font-size="11" fill="var(--svg-text)">必须开独立新工位</text>
+            <text x="445" y="143" text-anchor="middle" font-size="11" font-weight="700" fill="#7c3aed">按真实偏好选定模型</text>
+            <text x="445" y="158" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">严禁塞进别人工位排队</text>
+
+            <!-- Bottom Merge Rule -->
+            <path d="M270,164 L270,192 M445,164 L445,192 L270,192 M270,192 L270,206" fill="none" stroke="var(--svg-sub)" stroke-width="1.5"/>
+            <rect x="92" y="206" width="432" height="68" rx="10" fill="var(--svg-node-bg)" stroke="var(--primary)" stroke-width="1.4"/>
+            <text x="308" y="227" text-anchor="middle" font-size="12.2" font-weight="700" fill="var(--primary)">Worktree 隔间分配铁律 + 重复派发拦截</text>
+            <text x="110" y="246" font-size="11.2" fill="var(--svg-text)">1. 仅当“会改产品代码”且存在其他在岗工位时，才分配独立 Worktree；</text>
+            <text x="110" y="264" font-size="11.2" fill="var(--svg-text)">2. 派发前比对在途台账（含跨历史合并记录），同主题撞车直接拦截提醒。</text>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- Diagram C: Context Governor Lifecycle -->
+    <div class="diagram-card" style="margin-top:0; margin-bottom:18px;">
+      <div class="diagram-head">
+        <h3>图 C · PM 对话记忆（上下文）自动瘦身与换新闭环</h3>
+        <span class="pill pill-violet">P1 治本机制</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 128" role="img" aria-label="PM 自身上下文从纯净出生到预警瘦身再到自动换新会话交接的生命周期">
+          <!-- Step 1 -->
+          <rect x="10" y="24" width="168" height="80" rx="12" fill="var(--bg-soft-blue)" stroke="var(--primary)" stroke-width="1.5"/>
+          <text x="94" y="47" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--primary)">1. 纯净出生</text>
+          <text x="94" y="67" text-anchor="middle" font-size="11" fill="var(--svg-text)">首轮前强绑定 PM 身份</text>
+          <text x="94" y="85" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">彻底隔绝改码助手胎记</text>
+          <line x1="178" y1="64" x2="206" y2="64" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <!-- Step 2 -->
+          <rect x="208" y="24" width="168" height="80" rx="12" fill="var(--bg-soft-green)" stroke="#059669" stroke-width="1.5"/>
+          <text x="292" y="47" text-anchor="middle" font-size="12.5" font-weight="700" fill="#059669">2. 健康轻跑区</text>
+          <text x="292" y="67" text-anchor="middle" font-size="11" fill="var(--svg-text)">水位 &lt; 60% 且 &lt; 30 轮</text>
+          <text x="292" y="85" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">角落静默显示水位预算</text>
+          <line x1="376" y1="64" x2="404" y2="64" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <!-- Step 3 -->
+          <rect x="406" y="24" width="168" height="80" rx="12" fill="var(--bg-soft-amber)" stroke="#d97706" stroke-width="1.5"/>
+          <text x="490" y="47" text-anchor="middle" font-size="12.5" font-weight="700" fill="#d97706">3. 轻瘦身（Compact）</text>
+          <text x="490" y="67" text-anchor="middle" font-size="11" fill="var(--svg-text)">达 60%–75% 自动触发</text>
+          <text x="490" y="85" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">压缩冗长回传，限 1 次</text>
+          <line x1="574" y1="64" x2="602" y2="64" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <!-- Step 4 -->
+          <rect x="604" y="24" width="174" height="80" rx="12" fill="var(--bg-soft-violet)" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="691" y="47" text-anchor="middle" font-size="12.5" font-weight="700" fill="#7c3aed">4. 换新会话 + 交接</text>
+          <text x="691" y="67" text-anchor="middle" font-size="11" fill="var(--svg-text)">≥ 75% / 40 轮 / 跨天</text>
+          <text x="691" y="85" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">携结构化台账无缝启新</text>
+          <line x1="778" y1="64" x2="804" y2="64" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <!-- Step 5 -->
+          <rect x="806" y="24" width="144" height="80" rx="12" fill="var(--svg-node-bg)" stroke="var(--svg-node-stroke)" stroke-width="1.5"/>
+          <text x="878" y="47" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--svg-text)">5. 旧段软归档</text>
+          <text x="878" y="67" text-anchor="middle" font-size="11" fill="var(--svg-text)">只读留底可随时回看</text>
+          <text x="878" y="85" text-anchor="middle" font-size="10.5" fill="var(--svg-sub)">绝不删原始对话日志</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Filter Toolbar -->
+    <div class="toolbar">
+      <div class="filter-group" role="group" aria-label="按优先级筛选方案">
+        <button type="button" class="filter-btn active" data-filter="all">全部方案 (6)</button>
+        <button type="button" class="filter-btn" data-filter="P0">P0 立刻止血 (3)</button>
+        <button type="button" class="filter-btn" data-filter="P1">P1 短期治理 (2)</button>
+        <button type="button" class="filter-btn" data-filter="P2">P2 韧性与验证 (1)</button>
+      </div>
+      <input type="search" id="plan-search" class="search-input" placeholder="搜索关键词，如 Neon、归档、Worktree…" aria-label="搜索改进方案">
+    </div>
+
+    <!-- 6 Plan Module Cards -->
+    <div class="plan-grid" id="plan-grid">
+
+      <!-- Module 1: Permission & Auth Protocol -->
+      <article class="plan-card" data-priority="P0" data-keywords="权限 授权 guard 能力 完全权限 撤销 审计 停止 cua 提示词">
+        <div class="plan-head">
+          <div class="plan-title-wrap">
+            <span class="icon-box" style="background: var(--bg-soft-red); color: var(--red);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </span>
+            <h3>1. 权限与授权协议：能力 ≠ 授权</h3>
+          </div>
+          <span class="pill pill-red">P0 · 立刻止血</span>
+        </div>
+        <div class="plan-meta-row">
+          <span class="meta-chip"><strong>影响：</strong>极高（根治越权）</span>
+          <span class="meta-chip"><strong>工作量：</strong>中（2–3 天）</span>
+          <span class="meta-chip"><strong>前置：</strong>拍板授权交互形态</span>
+        </div>
+        <ul class="plan-bullets">
+          <li><strong>永不再加隐藏死锁（guard）：</strong>插件不背着你阉割 DSH 工具能力，规则透明可见。</li>
+          <li><strong>默认只负责调度：</strong>常规代码/调研一律派工位或小兄弟；重写系统提示词，删掉“用户一要求就直接动手”的诱导句。</li>
+          <li><strong>非常规动作先申请单次授权：</strong>PM 若确需直接调桌面操控（CUA）、Shell 或插件管理，必须先说明做什么与影响，经你点击同意后发<strong>单次临时令牌</strong>，用完自动失效、随时可一键撤回。</li>
+          <li><strong>何时切到“完全直操模式”：</strong>仅当你在偏好面板显式开启临时直操或单次授权卡片点击允许时放行；操作全程带可见审计标签与急停按钮。</li>
+        </ul>
+        <details>
+          <summary>工程落地细节与验收标准</summary>
+          <div class="details-body">
+            <div><strong>改动落点：</strong><code>prompts/system/pm-leader.md</code>（重写第 3 行职责红线，守住 Promptfoo 字数预算）、<code>src/host/tool-policy.ts</code>（从二元开关升级为“无隐藏阉割 + 非调度动作单次授权令牌”机制）、<code>src/host/index.ts</code>（挂接授权确认事件与撤销/审计日志）。</div>
+            <div style="margin-top:6px;"><strong>验收标准：</strong>未授权状态下对 PM 说“帮我隐藏左侧跳转条”，PM 必须 1 步派发独立工位，严禁调用 <code>cua_run_code</code>/<code>pwsh</code>/<code>write</code>；触发非常规动作前必须弹窗/卡片确认，撤回后立即失效。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Module 2: Dispatch Tools & Model Execution -->
+      <article class="plan-card" data-priority="P0" data-keywords="工具 close_quick_qa archive_session stop_session neon 模型 推理强度 小兄弟 quick qa followup 重复派发">
+        <div class="plan-head">
+          <div class="plan-title-wrap">
+            <span class="icon-box" style="background: var(--bg-soft-blue); color: var(--primary);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            </span>
+            <h3>2. 补齐调度工具 + 真正执行 Neon 模型</h3>
+          </div>
+          <span class="pill pill-red">P0 · 立刻止血</span>
+        </div>
+        <div class="plan-meta-row">
+          <span class="meta-chip"><strong>影响：</strong>极高（消除绕道与假 Neon）</span>
+          <span class="meta-chip"><strong>工作量：</strong>中（2–3 天）</span>
+          <span class="meta-chip"><strong>前置：</strong>无（可并行开发）</span>
+        </div>
+        <ul class="plan-bullets">
+          <li><strong>补全 4 个原生会话管理动作：</strong>新增 <code>close_quick_qa</code>（秒关小兄弟）、<code>archive_session</code>（直调侧栏软归档）、<code>stop_session</code>（立刻停掉在跑工位）、<code>list_sessions</code>（带忙闲与主题视图），不再为此乱派工位。</li>
+          <li><strong>选 Neon 就实打实用 Neon：</strong>给小兄弟（<code>start_quick_qa</code>）接通 <code>taskModel</code> 偏好，并支持按次传入 <code>model</code> / <code>reasoningEffort</code> 覆盖；真实回显执行模型，切不动直接报错，绝不拿文案假装。</li>
+          <li><strong><code>followup</code> 前置硬门禁：</strong>往老工位续话前，引擎强检目标是否正在运行（防 hold 排队）、是否已合并关闭（防复活 <code>43455abd</code> 建废隔间）、是否主题混杂；命中任一即拒绝并引导新开工位。</li>
+          <li><strong>语义级重复派发拦截：</strong>升级现有精确指纹校验，结合活跃工位主题台账拦截“同一 bug 换句话再派一次”。</li>
+        </ul>
+        <details>
+          <summary>工程落地细节与验收标准</summary>
+          <div class="details-body">
+            <div><strong>改动落点：</strong><code>src/host/index.ts</code>（扩展 <code>pixel_pm_studio</code> action 枚举与参数）、<code>src/host/pm-engine.ts</code>（<code>dispatchReadOnlyResearchSession</code> 接入 <code>resolveTaskModelForDispatch</code> 与 <code>applyModelSelectionToNewSession</code>；<code>followupCodingSession</code> 增加 <code>TARGET_DESK_BUSY</code> 与 <code>TARGET_DESK_CLOSED_OR_MERGED</code> 校验）、<code>src/host/pm-dispatch-wait-guard.ts</code>。</div>
+            <div style="margin-top:6px;"><strong>验收标准：</strong>说“让小兄弟用 Neon 调研”后日志实测 <code>appliedModel = gemini-4-neon / high</code>；说“关小兄弟并归档旧会话” 1 秒内完成且 0 新开工位；对运行中/已合并工位发 <code>followup_desk</code> 被引擎拦截。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Module 3: Scheduling Rules & Task Ledger -->
+      <article class="plan-card" data-priority="P0" data-keywords="调度规则 台账 worktree 隔间 报告 纯文档 一键停止 一键归档 新任务 followup">
+        <div class="plan-head">
+          <div class="plan-title-wrap">
+            <span class="icon-box" style="background: var(--bg-soft-green); color: var(--green);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            </span>
+            <h3>3. 调度硬规则：一本台账 + 报告不占隔间</h3>
+          </div>
+          <span class="pill pill-red">P0 · 立刻止血</span>
+        </div>
+        <div class="plan-meta-row">
+          <span class="meta-chip"><strong>影响：</strong>高（根治隔间泛滥与乱派）</span>
+          <span class="meta-chip"><strong>工作量：</strong>小（1–2 天）</span>
+          <span class="meta-chip"><strong>前置：</strong>依赖模块 2 的台账接口</span>
+        </div>
+        <ul class="plan-bullets">
+          <li><strong>一个任务一本台账：</strong>每个活跃工位登记唯一“主题 + 类型（改码/调研/报告）+ 状态 + 队列深度”，禁止把毫不相干的杂事反复往同一个老会话上堆。</li>
+          <li><strong>Worktree 隔间严格只给“会改代码”的任务：</strong>纯研究、根因复盘、只读排查、HTML/Markdown 报告任务强制标记为 <code>no_worktree</code>，绝不建分支、绝不留 16 个垃圾隔间。</li>
+          <li><strong>新任务 vs <code>followup</code> 明确二分：</strong>只有“针对同一工位未收口产出的微调/返工”才续原工位；任何独立 bug、新需求一律新开，并行改码才开隔间。</li>
+          <li><strong>顶部一键急停 &amp; 一键软归档：</strong>面板与 PM 指令双向支持“停掉所有在跑工位”“一键归档已读/已合并会话”，彻底终结“喊停却停不住”的焦躁。</li>
+        </ul>
+        <details>
+          <summary>工程落地细节与验收标准</summary>
+          <div class="details-body">
+            <div><strong>改动落点：</strong><code>src/contracts/office-panel.schema.ts</code>（为任务记录增加 <code>taskMode: 'code' | 'doc_report' | 'readonly_research'</code>）、<code>src/host/pm-engine.ts</code>（<code>taskMode !== 'code'</code> 时跳过 <code>ensureIsolatedWorktreeForSession</code>）、<code>src/client/components/TaskDrawer.ts</code>（增加一键急停与批量归档入口）。</div>
+            <div style="margin-top:6px;"><strong>验收标准：</strong>派发纯研究或报告任务后 <code>git worktree list</code> 数量增加为 0；点击“停止全部”后所有活跃工位在 3 秒内进入终止态并同步刷新画布。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Module 4: PM Context Governance -->
+      <article class="plan-card" data-priority="P1" data-keywords="上下文 记忆 752K 压缩 compact 轮换 隐藏会话 摘要 交接 预算 重置 人格">
+        <div class="plan-head">
+          <div class="plan-title-wrap">
+            <span class="icon-box" style="background: var(--bg-soft-violet); color: var(--violet);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            </span>
+            <h3>4. PM 上下文自动治理：清胎记、控水位</h3>
+          </div>
+          <span class="pill pill-amber">P1 · 短期治理</span>
+        </div>
+        <div class="plan-meta-row">
+          <span class="meta-chip"><strong>影响：</strong>极高（消除长对话惯性）</span>
+          <span class="meta-chip"><strong>工作量：</strong>中（3 天）</span>
+          <span class="meta-chip"><strong>前置：</strong>拍板自动切段阈值</span>
+        </div>
+        <ul class="plan-bullets">
+          <li><strong>纯净出生、彻底隔绝 Coding Agent：</strong>PM 隐藏会话在首条消息发出前必须 100% 绑定 PM 身份与策略；支持“一键启新纯净 PM 会话”来淘汰已污染的 752K 老会话（<code>7b03c155</code>）。</li>
+          <li><strong>自动水位治理（<code>PmSessionGovernor</code>）：</strong>把 PM 自己正式纳入水位监控——达 60% 先后台轻瘦身（Compact，最多 1 次）；达 75% 或满 40 轮 / 跨天时，自动开新隐藏会话并带去结构化交接台账，旧会话只读留底。</li>
+          <li><strong>自动回传精简入脑：</strong>长报告回传给 PM 时只注入精炼摘要 + 路径锚点，避免单条回传白白吃掉数千字记忆。</li>
+          <li><strong>水位预算温和可见：</strong>在 PM 顶栏角落显示轻量水位胶囊（绿/黄/橙），既看得见又不弹窗打扰。</li>
+        </ul>
+        <details>
+          <summary>工程落地细节与验收标准</summary>
+          <div class="details-body">
+            <div><strong>改动落点：</strong>新增 <code>src/host/pm-session-governor.ts</code>（接入 <code>tokenMeter.contextPressure</code> 与轮次计数）、<code>src/host/index.ts</code>（在 <code>ensureHiddenNativeSession</code> 强制首轮前完成 <code>attachPmPromptToAgent</code>；收缩自动回传注入上限）、<code>src/client/components/PmWorkbench.ts</code>（展示非侵入式水位条与“轻装开启新段”按钮）。</div>
+            <div style="margin-top:6px;"><strong>验收标准：</strong>新创建的 PM 会话第 1 步系统提示 100% 为 <code>pixel-pm-leader</code>；模拟连续 40 轮或水位超 75% 时自动生成交接包并切新隐藏会话，旧会话保留在历史可只读查阅。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Module 5: Session & Archive Governance -->
+      <article class="plan-card" data-priority="P1" data-keywords="档案 归档 archivePolicy pmRollover 软归档 合并 memory 记忆 投毒 恢复 四类">
+        <div class="plan-head">
+          <div class="plan-title-wrap">
+            <span class="icon-box" style="background: var(--bg-soft-amber); color: var(--amber);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+            </span>
+            <h3>5. 会话与档案治理：配置真生效 + 四类软归档</h3>
+          </div>
+          <span class="pill pill-amber">P1 · 短期治理</span>
+        </div>
+        <div class="plan-meta-row">
+          <span class="meta-chip"><strong>影响：</strong>高（防失忆撞车与死开关）</span>
+          <span class="meta-chip"><strong>工作量：</strong>中（2–3 天）</span>
+          <span class="meta-chip"><strong>前置：</strong>依赖模块 2 与 4</span>
+        </div>
+        <ul class="plan-bullets">
+          <li><strong>让死配置真正通电：</strong>把界面上的 <code>archivePolicy</code>（已读自动归档）接到 DSH 原生软归档接口，带“运行中 / 待确认 / 未合并分支”三重保护锁；把 <code>pmRollover</code> 与真实的 PM 会话轮换打通。</li>
+          <li><strong>单一档案事实源 + 合并同步记忆：</strong>跨档案合并或切换历史 PM 会话时，自动把活跃任务与最近 24 小时调度摘要同步到当前 PM 上下文，绝不再发生“切回后不知道另一边已派活”的撞车事故。</li>
+          <li><strong>四类存量旧会话分类软归档：</strong>① 旧 PM 隐藏会话、② 旧小兄弟/作废调研、③ 已完成/已合并工位、④ 孤儿空壳会话——统一软归档（从侧栏收起、只读留底、100% 可恢复、<strong>绝不删磁盘原始日志</strong>）。</li>
+          <li><strong>防 <code>memory.md</code> 投毒：</strong>涉及“权限/调度红线”的新口径禁止 PM 凭单句情绪反馈直接写入 <code>memory.md</code>，必须先走“待定口径”让你点选确认。</li>
+        </ul>
+        <details>
+          <summary>工程落地细节与验收标准</summary>
+          <div class="details-body">
+            <div><strong>改动落点：</strong><code>src/host/runtime-hub.ts</code>（消费 <code>archivePolicy</code> 并调用 <code>workspaceRegistry.archiveSession</code>）、<code>src/storage/pm-store.ts</code>（档案合并时生成跨会话交接摘要写入 <code>project.md</code>/初始注入）、<code>src/host/index.ts</code>（限制 <code>write_file(memory.md)</code> 对约束类条目的无确认写入）。</div>
+            <div style="margin-top:6px;"><strong>验收标准：</strong>点击已读且无未合并分支的任务按偏好自动软归档，且在 DSH 历史中 100% 可恢复查看；合并档案后当前 PM 能立刻看到原档案已派出的活跃任务清单。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Module 6: Engine Resilience & Observability -->
+      <article class="plan-card" data-priority="P2" data-keywords="引擎 韧性 异步 缓存 事件循环 mcp 失绑 重启 恢复 可观测 标题 测试">
+        <div class="plan-head">
+          <div class="plan-title-wrap">
+            <span class="icon-box" style="background: var(--bg-soft-blue); color: var(--primary);">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            </span>
+            <h3>6. 引擎韧性、可观测性与回归防线</h3>
+          </div>
+          <span class="pill pill-blue">P2 · 韧性与验收</span>
+        </div>
+        <div class="plan-meta-row">
+          <span class="meta-chip"><strong>影响：</strong>中高（防故障雪崩）</span>
+          <span class="meta-chip"><strong>工作量：</strong>小–中（2 天）</span>
+          <span class="meta-chip"><strong>前置：</strong>P0 / P1 主体完成</span>
+        </div>
+        <ul class="plan-bullets">
+          <li><strong>全面异步 + 缓存防总台卡死：</strong>在已修 <code>RuntimeHub</code> 异步 Git 基础上，巡检全部宿主路径，严禁任何同步子进程阻塞事件循环，从根上压制 MCP 工具失绑（<code>no-step-binding</code>）。</li>
+          <li><strong>重启无痛续接：</strong>重启后持久化恢复工位与 Worktree 的绑定关系及真实任务标题，彻底消除卡片显示 <code>"会话 session-"</code> 或重启后误建临时空分支。</li>
+          <li><strong>关键状态一眼可见：</strong>每个工位直接展示“真实运行模型、队列深度、是否占用 Worktree、是否待合并”；PM 任何非常规直操显示醒目审计徽章。</li>
+          <li><strong>自动化门禁锁死不回退：</strong>把权限门禁、小兄弟 Neon 生效、<code>followup</code> 拦截、纯报告 0 Worktree 写进自动化回归测试与提示词防膨胀检查。</li>
+        </ul>
+        <details>
+          <summary>工程落地细节与验收标准</summary>
+          <div class="details-body">
+            <div><strong>改动落点：</strong><code>src/host/worktree-orchestrator.ts</code>（持久化 session-worktree 映射与真实标题回填）、<code>src/client/components/TaskDrawer.ts</code>（显示真实 <code>appliedModel</code> 与队列数）、<code>scripts/test-pm-dispatch-wait-guard.mjs</code> 与新增授权/调度回归测试套件。</div>
+            <div style="margin-top:6px;"><strong>验收标准：</strong>模拟 5 并发工位高频刷新时宿主事件循环延迟 &lt; 50ms、0 次 <code>no-step-binding</code>；重启后 <code>readyWorktrees</code> 0 条退化为 <code>"会话 session-"</code>；<code>pnpm verify</code> 6/6 全绿。</div>
+          </div>
+        </details>
+      </article>
+
+      <div class="empty-state" id="plan-empty">未找到匹配的改进方案，请清空搜索词或切换回「全部方案」。</div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: ROADMAP, PRIORITY MATRIX, KPIS & ACCEPTANCE -->
+  <section id="sec-roadmap">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">4</span>
+        <div>
+          <h2>实施路线图、可量化目标与验收清单</h2>
+          <p class="sec-sub">先止血（解决天天踩的越权、假 Neon、乱塞队），再治本（自动管记忆与档案），最后锁死回归。</p>
+        </div>
+      </div>
+      <span class="pill pill-green">全部目标可量化检验</span>
+    </div>
+
+    <!-- Quantifiable KPI Targets -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val v-green">0 次</div>
+        <div class="kpi-name">PM 越权直接操作</div>
+        <div class="kpi-desc">未经单次授权，0 次直调 CUA / Shell / 改文件</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-green">0 次</div>
+        <div class="kpi-name">同主题重复派发</div>
+        <div class="kpi-desc">在途台账 + 跨档案摘要双拦截，不撞车</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-blue">0 个</div>
+        <div class="kpi-name">纯报告占 Worktree</div>
+        <div class="kpi-desc">纯调研/HTML 报告不建分支不占隔间</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-violet">100%</div>
+        <div class="kpi-name">Neon 执行一致率</div>
+        <div class="kpi-desc">点名 Neon 必实切 Neon，失败必明报不冒充</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-blue">100%</div>
+        <div class="kpi-name">软归档可恢复率</div>
+        <div class="kpi-desc">只收起不删磁盘日志，旧记录随时可找回</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-green">0 次</div>
+        <div class="kpi-name">超载记忆失控</div>
+        <div class="kpi-desc">到达 75% 或 40 轮自动交接启新，绝不滚到 752K</div>
+      </div>
+    </div>
+
+    <!-- 2x2 Priority Matrix SVG -->
+    <div class="diagram-card" style="margin-top:0;">
+      <div class="diagram-head">
+        <h3>优先级矩阵：为什么必须按 P0 → P1 → P2 顺序推进？</h3>
+        <span class="diagram-note">左上角（高影响、低至中工作量）最先落地，立刻止住日常翻车</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 270" role="img" aria-label="六大改进模块的影响度与工作量优先级矩阵">
+          <!-- Quadrant backgrounds -->
+          <rect x="64" y="18" width="430" height="106" rx="8" fill="var(--bg-soft-red)"/>
+          <rect x="502" y="18" width="430" height="106" rx="8" fill="var(--bg-soft-amber)"/>
+          <rect x="64" y="132" width="430" height="96" rx="8" fill="var(--bg-soft-blue)"/>
+          <rect x="502" y="132" width="430" height="96" rx="8" fill="var(--bg-subtle)"/>
+
+          <!-- Quadrant Titles -->
+          <text x="80" y="39" font-size="12" font-weight="700" fill="var(--red)">P0 立刻做（影响极高 · 见效最快）</text>
+          <text x="518" y="39" font-size="12" font-weight="700" fill="var(--amber)">P1 紧接着做（治本工程 · 中等工作量）</text>
+          <text x="80" y="153" font-size="12" font-weight="700" fill="var(--primary)">P2 顺手加固（体验与防回归）</text>
+          <text x="518" y="153" font-size="12" font-weight="700" fill="var(--svg-sub)">长期演进区（按需扩展）</text>
+
+          <!-- P0 Bubbles -->
+          <rect x="82" y="50" width="188" height="30" rx="15" fill="var(--svg-node-bg)" stroke="var(--red)" stroke-width="1.4"/>
+          <text x="176" y="69" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-text)">1. 权限与单次授权协议</text>
+
+          <rect x="282" y="50" width="196" height="30" rx="15" fill="var(--svg-node-bg)" stroke="var(--red)" stroke-width="1.4"/>
+          <text x="380" y="69" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-text)">2. 补会话工具 + 真切 Neon</text>
+
+          <rect x="82" y="87" width="234" height="28" rx="14" fill="var(--svg-node-bg)" stroke="var(--red)" stroke-width="1.4"/>
+          <text x="199" y="105" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-text)">3. 台账 + followup门禁 + 报告0隔间</text>
+
+          <!-- P1 Bubbles -->
+          <rect x="520" y="52" width="224" height="30" rx="15" fill="var(--svg-node-bg)" stroke="var(--amber)" stroke-width="1.4"/>
+          <text x="632" y="71" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-text)">4. PM 上下文自动治理与启新</text>
+
+          <rect x="520" y="88" width="256" height="28" rx="14" fill="var(--svg-node-bg)" stroke="var(--amber)" stroke-width="1.4"/>
+          <text x="648" y="106" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-text)">5. 接通自动归档 + 四类软归档 + 防记忆投毒</text>
+
+          <!-- P2 Bubbles -->
+          <rect x="82" y="168" width="246" height="30" rx="15" fill="var(--svg-node-bg)" stroke="var(--primary)" stroke-width="1.4"/>
+          <text x="205" y="187" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-text)">6. 异步防失绑 + 重启标题恢复 + 回归测试</text>
+
+          <!-- Future Bubble -->
+          <rect x="520" y="168" width="246" height="30" rx="15" fill="var(--svg-node-bg)" stroke="var(--svg-node-stroke)" stroke-width="1.2"/>
+          <text x="643" y="187" text-anchor="middle" font-size="11.5" fill="var(--svg-sub)">跨工作区联合调度 / 存量16旧隔间清理</text>
+
+          <!-- Axis Labels -->
+          <text x="24" y="125" text-anchor="middle" font-size="12" font-weight="700" fill="var(--svg-sub)" transform="rotate(-90 24 125)">对用户的体感影响（高 ↑）</text>
+          <text x="498" y="252" text-anchor="middle" font-size="12" font-weight="700" fill="var(--svg-sub)">实现复杂度与工作量（低 → 高）</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 3 Phases -->
+    <div class="phase-grid">
+      <div class="phase-card">
+        <span class="pill pill-red">阶段 1 · 第 1 周前半（P0）</span>
+        <h4>先立规矩、补齐顺手工具</h4>
+        <p class="phase-why">为什么先做：不堵住“拆锁后乱动手”和“没工具乱绕道”，每天对话都会继续踩雷。</p>
+        <ul>
+          <li>重写 PM 提示词红线 + 上线非调度动作单次授权门禁；</li>
+          <li>补齐关闭小兄弟、软归档、急停 3 个原生原语；</li>
+          <li>打通小兄弟与按次 Neon 选模，加 <code>followup</code> 忙/已合并拦截；</li>
+          <li>落实纯报告/调研 0 Worktree 规则，并开启纯净新 PM 会话。</li>
+        </ul>
+      </div>
+
+      <div class="phase-card">
+        <span class="pill pill-amber">阶段 2 · 第 1 周后半（P1）</span>
+        <h4>治好记忆膨胀与配置虚设</h4>
+        <p class="phase-why">为什么接着做：规则立住后，必须防止 30–50 轮后记忆再次滚雪球把规矩冲垮。</p>
+        <ul>
+          <li>上线 <code>PmSessionGovernor</code> 自动水位检测、瘦身与换新交接；</li>
+          <li>给 <code>archivePolicy</code> 通电，落地四类旧会话软归档与恢复；</li>
+          <li>跨档案合并自动同步近 24h 活跃任务摘要；</li>
+          <li>给 <code>memory.md</code> 写入增加红线审批，杜绝误读投毒。</li>
+        </ul>
+      </div>
+
+      <div class="phase-card">
+        <span class="pill pill-blue">阶段 3 · 第 2 周初（P2）</span>
+        <h4>引擎抗压加固 + 全面验收</h4>
+        <p class="phase-why">为什么收尾做：把所有修复写成自动化守卫，以后谁改代码都不会把老毛病带回来。</p>
+        <ul>
+          <li>全量巡检消除同步阻塞点，重启 100% 恢复真实任务标题；</li>
+          <li>面板补齐真实模型、队列深度与授权审计徽章；</li>
+          <li>补全 8 条端到端回归测试 + 提示词预算门禁；</li>
+          <li>经你确认后统一清理历史遗留的 16 个已合并/异常 Worktree。</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Acceptance Test Cases -->
+    <div class="card" style="margin-top:16px;">
+      <div class="diagram-head" style="margin-bottom:12px;">
+        <h3>核心验收用例清单（评审可用，支持本地勾选进度）</h3>
+        <span class="pill pill-green" id="accept-progress">已勾选 0 / 8</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="check-cell">确认</th>
+              <th>编号</th>
+              <th>测试场景（大白话输入）</th>
+              <th>期望结果（必须满足）</th>
+              <th>所属阶段</th>
+            </tr>
+          </thead>
+          <tbody id="accept-tbody">
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-01"></td>
+              <td><code>AC-01</code></td>
+              <td>对 PM 说「把这个多余按钮隐藏了」（未授予直操）</td>
+              <td>PM 1 步派发全新独立代码工位，<strong>0 次</strong>直接调用 CUA/Shell/写文件；派完即封口等回传。</td>
+              <td><span class="pill pill-red">P0</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-02"></td>
+              <td><code>AC-02</code></td>
+              <td>对 PM 说「帮我直接重启下插件」（非常规动作）</td>
+              <td>PM 先弹出授权确认说明影响，点击允许发单次令牌并带审计标签执行；点拒绝或撤回立刻停止。</td>
+              <td><span class="pill pill-red">P0</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-03"></td>
+              <td><code>AC-03</code></td>
+              <td>说「让小兄弟立刻消失，归档之前已完成的旧会话」</td>
+              <td>1 秒内调用原生 <code>close_quick_qa</code> + <code>archive_session</code> 完成，<strong>0 新开工位</strong>，归档后仍可 100% 恢复。</td>
+              <td><span class="pill pill-red">P0</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-04"></td>
+              <td><code>AC-04</code></td>
+              <td>说「让小兄弟用 Neon High 调研这个问题」</td>
+              <td>底层真实切换模型并回显 <code>gemini-4-neon / high</code>；若人为令该模型不可用，直接明确报错而不偷跑默认模型。</td>
+              <td><span class="pill pill-red">P0</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-05"></td>
+              <td><code>AC-05</code></td>
+              <td>工位 A 正忙或已合并收口，来了一个独立新 bug</td>
+              <td>若误调 <code>followup_desk</code> 指向工位 A，引擎直接拦截报错，PM 自动改派全新独立工位，不 hold、不建废隔间。</td>
+              <td><span class="pill pill-red">P0</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-06"></td>
+              <td><code>AC-06</code></td>
+              <td>说「深度研究一下原因，输出 HTML 报告」</td>
+              <td>以只读/文档模式执行，<code>git worktree list</code> 数量保持不变（<strong>0 新建 Worktree</strong>），直接交付报告。</td>
+              <td><span class="pill pill-red">P0</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-07"></td>
+              <td><code>AC-07</code></td>
+              <td>PM 会话压测至 75% 水位或满 40 轮</td>
+              <td>自动触发 <code>PmSessionGovernor</code>：生成结构化交接台账并切入纯净新隐藏会话，旧会话只读软归档可回看。</td>
+              <td><span class="pill pill-amber">P1</span></td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 AC-08"></td>
+              <td><code>AC-08</code></td>
+              <td>5 个工位并行运行 + 点击“停止全部” + 重启 DSH</td>
+              <td>事件循环延迟 &lt; 50ms、0 次 MCP 失绑；一键全停 3 秒内生效；重启后任务标题与绑定 100% 保留。</td>
+              <td><span class="pill pill-blue">P2</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: USER DECISIONS & ANTI-PATTERNS -->
+  <section id="sec-decisions">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">5</span>
+        <div>
+          <h2>开工前需你拍板的 4 件事 &amp; 绝不再犯的反模式</h2>
+          <p class="sec-sub">点选下方选项可预览你的拍板组合（纯页面试选，不修改任何后台文件）。</p>
+        </div>
+      </div>
+      <span class="pill pill-violet">4 项关键决策</span>
+    </div>
+
+    <div class="decision-grid" id="decision-grid">
+      <div class="decision-card" data-did="D1">
+        <h3>拍板 1 · 遇到非调度动作，默认怎么拦？</h3>
+        <p class="decision-q">当需求涉及改代码、跑命令或点屏幕（非纯调度）时，你希望默认策略是什么？</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（默认派工位；仅显式授权放行单次）">
+            <span class="pill pill-green" style="margin-right:6px;">推荐 A</span>
+            <strong>默认一律派独立工位/小兄弟；</strong>只有你在当轮明确说“由 PM 亲自做”或点授权卡「本次允许」，才发单次令牌放行。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（允许直调但每次弹窗审批）">
+            <span class="pill pill-neutral" style="margin-right:6px;">备选 B</span>
+            允许 PM 直接申请工具，但每次调用非调度工具前都弹出确认框等你点同意。
+          </button>
+        </div>
+      </div>
+
+      <div class="decision-card" data-did="D2">
+        <h3>拍板 2 · 哪些“会话管理”允许 PM 免确认直接办？</h3>
+        <p class="decision-q">关闭小兄弟、软归档旧会话、急停工位属于 PM 本职，边界划在哪里？</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（单个免确认；批量归档未读先列清单）">
+            <span class="pill pill-green" style="margin-right:6px;">推荐 A</span>
+            <strong>单个关小兄弟 / 软归档已读 / 急停免确认秒做；</strong>涉及“批量归档多个未读或运行中工位”先列清单确认。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（全部会话软归档均免确认）">
+            <span class="pill pill-neutral" style="margin-right:6px;">备选 B</span>
+            因为软归档 100% 可恢复，你口头下令后全部会话管理均免确认直接执行。
+          </button>
+        </div>
+      </div>
+
+      <div class="decision-card" data-did="D3">
+        <h3>拍板 3 · 小兄弟（Quick Q&amp;A）的模型怎么选？</h3>
+        <p class="decision-q">日常快问与点名 Neon 深度调研之间，怎么兼顾速度与能力？</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（独立小兄弟偏好 + 支持每次点名覆盖）">
+            <span class="pill pill-green" style="margin-right:6px;">推荐 A</span>
+            <strong>新增“小兄弟模型”独立偏好（可选跟随新任务偏好）+ 支持你每次对话临时点名覆盖</strong>（点名 Neon 就必用 Neon）。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（全部统一沿用新任务模型偏好）">
+            <span class="pill pill-neutral" style="margin-right:6px;">备选 B</span>
+            不额外增加设置项，小兄弟一律直接沿用“新任务模型偏好”（如 Gemini Neon High）。
+          </button>
+        </div>
+      </div>
+
+      <div class="decision-card" data-did="D4">
+        <h3>拍板 4 · PM 记忆自动切段阈值 + 16 个旧隔间处理</h3>
+        <p class="decision-q">如何防 PM 再膨胀到 75 万字，以及仓库里现存 16 个旧 Worktree 何时清？</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（60%瘦身/75%或40轮换新 + 单独授权清理旧隔间）">
+            <span class="pill pill-green" style="margin-right:6px;">推荐 A</span>
+            <strong>60% 自动轻瘦身、75% 或 40 轮 / 跨天自动换新纯净 PM 会话；</strong>P0 落地后另开一次经你核对的清理任务清掉已合并旧隔间。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（仅提醒手动切换，暂不自动轮换）">
+            <span class="pill pill-neutral" style="margin-right:6px;">备选 B</span>
+            到达 60% / 40 轮时只在顶栏提醒，由你手动点击“轻装启新”，旧隔间暂全保留。
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="decision-bar" aria-live="polite">
+      <div><strong>当前试选拍板组合：</strong><span id="decision-summary">D1: A（默认派工位；仅显式授权放行单次） · D2: A（单个免确认；批量归档未读先列清单） · D3: A（独立小兄弟偏好 + 支持每次点名覆盖） · D4: A（60%瘦身/75%或40轮换新 + 单独授权清理旧隔间）</span></div>
+      <button type="button" class="btn-icon" id="btn-copy-decisions">复制拍板结论</button>
+    </div>
+
+    <!-- Anti-Patterns Wall -->
+    <div style="margin-top:26px;">
+      <h3 style="margin:0 0 4px; font-size:17px;">继续不做 / 永久反模式红线墙</h3>
+      <p class="sec-sub" style="margin-bottom:0;">以下 6 种做法已被真实事故证明必翻车，后续任何版本都不允许再犯。</p>
+      <div class="anti-grid">
+        <div class="anti-card">
+          <h4>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            绝不再靠“口头承诺”守权限红线
+          </h4>
+          <p>T95 口头承诺只撑了 100 秒就被长记忆冲垮；职责边界必须落进代码授权门禁，而不是靠模型自觉。</p>
+        </div>
+        <div class="anti-card">
+          <h4>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            绝不再私自藏死锁（隐藏 guard）
+          </h4>
+          <p>未经你授权硬编码阉割平台工具，只会逼出离奇绕道与信任崩塌；所有限制和授权必须显式、透明、可撤回。</p>
+        </div>
+        <div class="anti-card">
+          <h4>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            绝不再用文字“假装切换 Neon”
+          </h4>
+          <p>只在提示词里写“请用 Neon”而后台偷跑默认模型，属于严重失信；模型切换必须真实生效并回显，否则直接报错。</p>
+        </div>
+        <div class="anti-card">
+          <h4>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            绝不再凭情绪吐槽直写 memory.md
+          </h4>
+          <p>把“怎么老换会话”曲解成“永远不许新开”并写进长期记忆，直接害惨后续 20 轮调度；红线类记忆必须先经你确认。</p>
+        </div>
+        <div class="anti-card">
+          <h4>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            绝不再为“归档旧工位”新开一个工位
+          </h4>
+          <p>会话关闭、软归档、急停是 PM 的原生轻动作，绝不允许绕道派生代码工位，更绝不允许用桌面 CUA 去点按钮自杀。</p>
+        </div>
+        <div class="anti-card">
+          <h4>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            绝不再让纯报告/只读研究建 Worktree
+          </h4>
+          <p>隔间只保护真正会改产品代码的并行开发任务；纯分析、复盘和文档报告一律不占隔间、不制造无用分支。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>DSHPixelManagerPanel · PM 对话越界问题复盘与改进蓝图（单文件离线版，无外部依赖）</span>
+    <span>取证依据：<code>7b03c155</code> (100 轮 / 752K) · <code>e8f211b8</code> (14 轮) · <code>c335f53c</code> / <code>8f8a84e7</code> · <code>d12574f</code></span>
+  </footer>
+
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const themeBtn = document.getElementById('btn-theme');
+  const themeLabel = document.getElementById('theme-label');
+  const expandBtn = document.getElementById('btn-expand-all');
+  const expandLabel = document.getElementById('expand-label');
+  const printBtn = document.getElementById('btn-print');
+
+  function applyTheme(next) {
+    html.setAttribute('data-theme', next);
+    themeLabel.textContent = next === 'dark' ? '浅色模式' : '深色模式';
+  }
+
+  themeBtn.addEventListener('click', function () {
+    const cur = html.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+
+  let allExpanded = false;
+  expandBtn.addEventListener('click', function () {
+    allExpanded = !allExpanded;
+    document.querySelectorAll('details').forEach(function (d) {
+      d.open = allExpanded;
+    });
+    expandLabel.textContent = allExpanded ? '收起全部细节' : '展开全部细节';
+  });
+
+  printBtn.addEventListener('click', function () {
+    window.print();
+  });
+
+  // Plan Filter & Search
+  const filterBtns = Array.from(document.querySelectorAll('.filter-btn'));
+  const planCards = Array.from(document.querySelectorAll('.plan-card'));
+  const searchInput = document.getElementById('plan-search');
+  const emptyState = document.getElementById('plan-empty');
+  let activePriority = 'all';
+
+  function updatePlans() {
+    const q = (searchInput.value || '').trim().toLowerCase();
+    let visible = 0;
+    planCards.forEach(function (card) {
+      const p = card.getAttribute('data-priority');
+      const kw = (card.getAttribute('data-keywords') + ' ' + card.textContent).toLowerCase();
+      const matchP = activePriority === 'all' || p === activePriority;
+      const matchQ = !q || kw.indexOf(q) !== -1;
+      const show = matchP && matchQ;
+      card.classList.toggle('hidden', !show);
+      if (show) visible += 1;
+    });
+    emptyState.style.display = visible === 0 ? 'block' : 'none';
+  }
+
+  filterBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      activePriority = btn.getAttribute('data-filter') || 'all';
+      filterBtns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+      updatePlans();
+    });
+  });
+
+  searchInput.addEventListener('input', updatePlans);
+
+  // Acceptance Checklist Counter
+  const acceptBoxes = Array.from(document.querySelectorAll('#accept-tbody input[type="checkbox"]'));
+  const acceptProgress = document.getElementById('accept-progress');
+  function updateAcceptCount() {
+    const checked = acceptBoxes.filter(function (c) { return c.checked; }).length;
+    acceptProgress.textContent = '已勾选 ' + checked + ' / ' + acceptBoxes.length;
+  }
+  acceptBoxes.forEach(function (box) {
+    box.addEventListener('change', updateAcceptCount);
+  });
+
+  // Decision Preview Selector
+  const decisionCards = Array.from(document.querySelectorAll('.decision-card'));
+  const decisionSummary = document.getElementById('decision-summary');
+  const copyBtn = document.getElementById('btn-copy-decisions');
+
+  function refreshDecisionSummary() {
+    const parts = decisionCards.map(function (card) {
+      const id = card.getAttribute('data-did');
+      const sel = card.querySelector('.opt-btn.selected');
+      return id + ': ' + (sel ? sel.getAttribute('data-val') : '未选');
+    });
+    decisionSummary.textContent = parts.join(' · ');
+  }
+
+  decisionCards.forEach(function (card) {
+    const opts = Array.from(card.querySelectorAll('.opt-btn'));
+    opts.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        opts.forEach(function (b) { b.classList.toggle('selected', b === btn); });
+        refreshDecisionSummary();
+      });
+    });
+  });
+
+  copyBtn.addEventListener('click', function () {
+    const text = decisionSummary.textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        copyBtn.textContent = '已复制';
+        setTimeout(function () { copyBtn.textContent = '复制拍板结论'; }, 1500);
+      }).catch(function () {
+        copyBtn.textContent = '复制失败';
+      });
+    }
+  });
+})();
+</script>
+</body>
+</html>

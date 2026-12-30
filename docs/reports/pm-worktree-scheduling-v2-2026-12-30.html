@@ -1,0 +1,1366 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PM 对 Worktree 调度的深度研究与通用重构方案（V2 · 2026-12-30）</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --surface: #ffffff;
+    --subtle: #edf1f7;
+    --soft-blue: #eff6ff;
+    --soft-green: #ecfdf5;
+    --soft-amber: #fffbeb;
+    --soft-red: #fef2f2;
+    --soft-violet: #f5f3ff;
+    --soft-teal: #f0fdfa;
+    --ink: #0f172a;
+    --ink-2: #475569;
+    --ink-3: #64748b;
+    --border: #e2e8f0;
+    --border-2: #cbd5e1;
+    --blue: #2563eb;
+    --green: #059669;
+    --amber: #d97706;
+    --red: #dc2626;
+    --violet: #7c3aed;
+    --teal: #0d9488;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.06);
+    --r-sm: 8px;
+    --r-md: 14px;
+    --r-lg: 20px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --svg-bg: #ffffff;
+    --svg-stroke: #cbd5e1;
+    --svg-ink: #0f172a;
+    --svg-sub: #64748b;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --surface: #111b2e;
+    --subtle: #19253e;
+    --soft-blue: rgba(37, 99, 235, 0.16);
+    --soft-green: rgba(5, 150, 105, 0.16);
+    --soft-amber: rgba(217, 119, 6, 0.16);
+    --soft-red: rgba(220, 38, 38, 0.16);
+    --soft-violet: rgba(124, 58, 237, 0.18);
+    --soft-teal: rgba(13, 148, 136, 0.16);
+    --ink: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --ink-3: #94a3b8;
+    --border: #23324f;
+    --border-2: #334155;
+    --blue: #60a5fa;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --violet: #a78bfa;
+    --teal: #2dd4bf;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.35);
+    --svg-bg: #162238;
+    --svg-stroke: #334155;
+    --svg-ink: #f1f5f9;
+    --svg-sub: #94a3b8;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; font-size: 16px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.65;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Sticky Header */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 14.5px;
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, var(--blue), var(--teal));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .nav-links { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .nav-links a {
+    color: var(--ink-2);
+    text-decoration: none;
+    font-size: 12.6px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 7px;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-links a:hover { background: var(--subtle); color: var(--blue); }
+  .topbar-actions { display: flex; align-items: center; gap: 8px; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .btn:hover { border-color: var(--blue); background: var(--subtle); }
+
+  /* Layout */
+  .container { max-width: 1220px; margin: 0 auto; padding: 26px 20px 64px; }
+  section { margin-bottom: 44px; scroll-margin-top: 72px; }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .p-blue { background: var(--soft-blue); color: var(--blue); }
+  .p-green { background: var(--soft-green); color: var(--green); }
+  .p-amber { background: var(--soft-amber); color: var(--amber); }
+  .p-red { background: var(--soft-red); color: var(--red); }
+  .p-violet { background: var(--soft-violet); color: var(--violet); }
+  .p-teal { background: var(--soft-teal); color: var(--teal); }
+  .p-gray { background: var(--subtle); color: var(--ink-2); }
+
+  /* Hero */
+  .hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: 28px 30px 24px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--red), var(--amber), var(--blue), var(--green));
+  }
+  .hero-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+  .hero h1 {
+    margin: 0 0 10px;
+    font-size: clamp(23px, 2.9vw, 33px);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .hero-lead {
+    margin: 0 0 18px;
+    font-size: 15.6px;
+    color: var(--ink-2);
+    max-width: 960px;
+  }
+  .hero-lead strong { color: var(--ink); }
+
+  .correction-box {
+    background: var(--soft-amber);
+    border: 1px solid color-mix(in srgb, var(--amber) 36%, transparent);
+    border-radius: var(--r-md);
+    padding: 13px 16px;
+    margin-bottom: 20px;
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    font-size: 13.6px;
+    color: var(--ink-2);
+  }
+  .correction-box strong { color: var(--ink); }
+  .correction-title { color: var(--amber); font-weight: 700; margin-bottom: 3px; font-size: 14px; }
+
+  .hero-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .stat-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: 16px 18px;
+  }
+  .stat-num {
+    font-size: 28px;
+    font-weight: 800;
+    font-family: var(--font-mono);
+    line-height: 1.15;
+    margin-bottom: 4px;
+  }
+  .stat-title { font-weight: 700; font-size: 14.8px; margin-bottom: 4px; }
+  .stat-desc { font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+
+  /* Glossary */
+  .glossary { border-top: 1px dashed var(--border-2); padding-top: 16px; }
+  .glossary-head {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 8px; margin-bottom: 10px; font-size: 13px; font-weight: 700; color: var(--ink-2);
+  }
+  .glossary-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 8px; }
+  .gloss {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+    padding: 8px 11px; font-size: 12.4px; line-height: 1.45;
+  }
+  .gloss b { color: var(--blue); font-family: var(--font-mono); font-size: 11.8px; margin-right: 4px; }
+
+  /* Section Headings */
+  .sec-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 14px; flex-wrap: wrap; margin-bottom: 16px;
+  }
+  .sec-head-left { display: flex; align-items: center; gap: 12px; }
+  .sec-num {
+    width: 32px; height: 32px; border-radius: 10px;
+    background: var(--blue); color: #fff; font-weight: 800; font-size: 14px;
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .sec-head h2 { margin: 0; font-size: 21px; line-height: 1.25; }
+  .sec-sub { margin: 2px 0 0; font-size: 13.5px; color: var(--ink-3); }
+
+  /* Cards & Grids */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 20px; box-shadow: var(--shadow-sm);
+  }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+
+  .diagram-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 20px; box-shadow: var(--shadow-sm);
+    margin-top: 16px;
+  }
+  .diagram-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+  }
+  .diagram-head h3 { margin: 0; font-size: 16px; }
+  .diagram-note { font-size: 13px; color: var(--ink-3); }
+  .svg-frame { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .svg-frame svg { display: block; width: 100%; height: auto; min-width: 0; }
+
+  /* Forensic Cause Cards */
+  .cause-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-top: 3px solid var(--red); border-radius: var(--r-md);
+    padding: 17px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .cause-card.c-amber { border-top-color: var(--amber); }
+  .cause-card.c-violet { border-top-color: var(--violet); }
+  .cause-card.c-blue { border-top-color: var(--blue); }
+  .cause-card h3 { margin: 0; font-size: 15.2px; }
+  .cause-card p { margin: 0; font-size: 13.4px; color: var(--ink-2); }
+  .cause-card strong { color: var(--ink); }
+
+  /* Alert Callout */
+  .alert-red {
+    margin-top: 16px;
+    background: var(--soft-red);
+    border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
+    border-radius: var(--r-md);
+    padding: 16px 18px;
+    display: flex; gap: 14px; align-items: flex-start;
+  }
+  .alert-red h4 { margin: 0 0 4px; font-size: 15px; color: var(--red); }
+  .alert-red p { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+  .alert-red strong { color: var(--ink); }
+  .icon-box {
+    width: 34px; height: 34px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+
+  /* Interactive Simulator */
+  .sim-card {
+    background: var(--surface);
+    border: 1px solid color-mix(in srgb, var(--blue) 35%, var(--border));
+    border-radius: var(--r-md); padding: 20px; box-shadow: var(--shadow-md);
+    margin-top: 16px;
+  }
+  .sim-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px; align-items: stretch; }
+  .sim-group { margin-bottom: 13px; }
+  .sim-group:last-child { margin-bottom: 0; }
+  .sim-label { font-size: 12.8px; font-weight: 700; color: var(--ink-2); margin-bottom: 7px; display: block; }
+  .seg-row { display: flex; gap: 7px; flex-wrap: wrap; }
+  .seg-btn {
+    border: 1px solid var(--border); background: var(--bg); color: var(--ink-2);
+    padding: 7px 12px; border-radius: 9px; font-size: 12.6px; font-weight: 600;
+    cursor: pointer; font-family: inherit; transition: all 0.15s;
+  }
+  .seg-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .seg-btn.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .sim-out {
+    background: var(--bg); border: 1.5px solid var(--green); border-radius: var(--r-md);
+    padding: 16px 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+  }
+  .sim-verdict { font-size: 17.5px; font-weight: 800; line-height: 1.3; margin-top: 6px; }
+  .sim-kv { display: grid; grid-template-columns: 92px 1fr; gap: 6px 10px; font-size: 13px; }
+  .sim-kv dt { color: var(--ink-3); font-weight: 600; }
+  .sim-kv dd { margin: 0; color: var(--ink); }
+
+  /* Subsystem Plan Cards */
+  .sub-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 20px; box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .sub-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .sub-head h3 { margin: 0; font-size: 16.5px; }
+  .meta-row { display: flex; gap: 7px; flex-wrap: wrap; font-size: 12px; }
+  .meta-chip { background: var(--subtle); color: var(--ink-2); padding: 3px 9px; border-radius: 6px; }
+  .meta-chip strong { color: var(--ink); }
+  .sub-card ul { margin: 0; padding-left: 18px; font-size: 13.7px; color: var(--ink-2); }
+  .sub-card li { margin-bottom: 6px; }
+  .sub-card strong { color: var(--ink); }
+
+  /* Expandable details */
+  details {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 13px; font-size: 13px;
+  }
+  details summary {
+    cursor: pointer; font-weight: 600; color: var(--blue); list-style: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  details summary::-webkit-details-marker { display: none; }
+  details summary::after {
+    content: "展开细节"; font-size: 11.5px; padding: 2px 8px;
+    border-radius: 999px; background: var(--soft-blue); color: var(--blue); flex-shrink: 0;
+  }
+  details[open] summary::after { content: "收起"; }
+  .details-body {
+    margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-2);
+    color: var(--ink-2); line-height: 1.62;
+  }
+  code {
+    font-family: var(--font-mono); font-size: 12px; background: var(--subtle);
+    padding: 1px 5px; border-radius: 4px; color: var(--ink); word-break: break-word;
+  }
+
+  /* KPI Grid */
+  .kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 15px 12px; text-align: center;
+  }
+  .kpi-val { font-size: 25px; font-weight: 800; line-height: 1.15; margin-bottom: 4px; font-family: var(--font-mono); }
+  .kpi-val.v-g { color: var(--green); }
+  .kpi-val.v-b { color: var(--blue); }
+  .kpi-val.v-t { color: var(--teal); }
+  .kpi-name { font-size: 12.6px; font-weight: 700; margin-bottom: 3px; }
+  .kpi-desc { font-size: 11.6px; color: var(--ink-3); line-height: 1.4; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.3px; }
+  th, td { text-align: left; padding: 11px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--subtle); font-size: 12.3px; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  .check-cell { width: 44px; text-align: center; }
+  .check-cell input { width: 16px; height: 16px; accent-color: var(--green); cursor: pointer; }
+
+  /* Decisions */
+  .decision-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 18px;
+  }
+  .decision-card h3 { margin: 0 0 6px; font-size: 15.5px; }
+  .decision-q { margin: 0 0 11px; font-size: 13.3px; color: var(--ink-2); }
+  .opt-list { display: flex; flex-direction: column; gap: 8px; }
+  .opt-btn {
+    text-align: left; border: 1px solid var(--border); background: var(--bg); color: var(--ink);
+    padding: 10px 12px; border-radius: 10px; cursor: pointer; font-family: inherit;
+    font-size: 13px; line-height: 1.5; transition: border-color 0.15s, background 0.15s;
+  }
+  .opt-btn:hover { border-color: var(--blue); }
+  .opt-btn.selected { border-color: var(--blue); background: var(--soft-blue); box-shadow: 0 0 0 1px var(--blue); }
+  .decision-bar {
+    margin-top: 14px; padding: 12px 16px; border-radius: var(--r-md);
+    background: var(--soft-blue); border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent);
+    font-size: 13.2px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+  }
+
+  .footer {
+    margin-top: 38px; padding-top: 16px; border-top: 1px solid var(--border);
+    font-size: 12.4px; color: var(--ink-3);
+    display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+
+  @media (max-width: 1024px) {
+    .hero-stats, .grid-3, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .sim-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .container { padding: 16px 14px 48px; }
+    .hero { padding: 20px 16px; }
+    .hero-stats, .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .nav-links { display: none; }
+    .topbar-inner { padding: 10px 14px; }
+  }
+  @media print {
+    .topbar, .btn, .sim-card button { display: none !important; }
+    body { background: #fff; color: #0f172a; font-size: 12px; }
+    .container { max-width: 100%; padding: 0; }
+    .hero, .card, .cause-card, .diagram-card, .sub-card, .decision-card, .kpi-card {
+      box-shadow: none !important; break-inside: avoid; page-break-inside: avoid;
+    }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#sec-top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>
+        </svg>
+      </span>
+      <span>PM · Worktree 通用调度重构方案（V2）</span>
+    </a>
+    <nav class="nav-links" aria-label="章节导航">
+      <a href="#sec-top">一屏总览</a>
+      <a href="#sec-explosion">分支爆炸尸检</a>
+      <a href="#sec-deadlock">合并卡死剖析</a>
+      <a href="#sec-arch">通用调度架构</a>
+      <a href="#sec-plan">四大重构模块</a>
+      <a href="#sec-roadmap">指标与拍板</a>
+    </nav>
+    <div class="topbar-actions">
+      <button type="button" class="btn" id="btn-expand">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/></svg>
+        <span id="expand-txt">展开全部细节</span>
+      </button>
+      <button type="button" class="btn" id="btn-theme">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+        <span id="theme-txt">深色模式</span>
+      </button>
+      <button type="button" class="btn" id="btn-print">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+        <span>打印</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- SECTION 1: HERO & CORRECTION -->
+  <section id="sec-top">
+    <div class="hero">
+      <div class="hero-meta">
+        <span class="pill p-blue">V2 全工作区通用版 · 推倒重做</span>
+        <span class="pill p-green">只读深度研究 · 0 代码改动</span>
+        <span>日期：2026-12-30</span>
+        <span>实测范围：12 个真实 PM 工作区 + 19 个现存 Worktree 逐一尸检</span>
+      </div>
+
+      <h1>PM 到底该怎么管 Worktree？彻底治好「磁盘分支爆炸」与「合并动不动 409 卡死」</h1>
+      <p class="hero-lead">
+        一句话讲透：<strong>PM 是面向所有工作区的通用总管（有代码仓、有文档仓、甚至有压根不是 Git 的普通文件夹），它不能靠“硬编码某个项目的目录”打补丁，而必须从底层重建“按工作区能力 + 任务变更级别 + 自动垃圾回收 + 路径求交合入”四位一体的 Worktree 调度引擎。</strong>
+      </p>
+
+      <div class="correction-box">
+        <span class="icon-box" style="background: var(--surface); color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </span>
+        <div>
+          <div class="correction-title">先纠正 V1 方案的一个根本错误：PM 不是只给某一个项目用的！</div>
+          <div>上一版把 P0 写成“豁免 <code>docs/reports/*.html</code>、先在当前项目灰度”是典型的<strong>单项目近视</strong>。实地盘点你本机 PM 托管的 <strong>12 个工作区</strong>后发现：里面既有 8 个结构各异的 Git 仓库，还有 <strong>4 个根本不是 Git 的普通文件夹</strong>（<code>Downloads</code>、<code>BMW Insurance</code>、<code>Kanghong</code>、<code>DSHControlPlane</code>）。本版 V2 彻底去掉任何路径硬编码，设计一套<strong>适用于所有项目、所有文件夹</strong>的通用调度方案。</div>
+        </div>
+      </div>
+
+      <div class="hero-stats">
+        <div class="stat-card">
+          <div class="stat-num" style="color:var(--blue);">4 / 12</div>
+          <div class="stat-title">工作区压根不是 Git 仓库</div>
+          <div class="stat-desc">在现行“默认开 Worktree”策略下，<code>Downloads</code>、<code>BMW Insurance</code>、<code>Kanghong</code> 只要同时派第 2 个任务就直接报错中止！</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num" style="color:var(--red);">19 / 19</div>
+          <div class="stat-title">现存隔间竟全部无领先提交</div>
+          <div class="stat-desc">实测 19 个残留 <code>pm/*</code> 隔间：<strong>9 个空壳、6 个已合并但清理静默失败、4 个标成“已合并”里面却还躺着 8~13 个未提交代码文件！</strong></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num" style="color:var(--amber);">4 类死锁</div>
+          <div class="stat-title">合并动不动 409 的底层元凶</div>
+          <div class="stat-desc">任意无关未跟踪文件一刀切拦死 + 1 号改码弄脏主仓卡死 2 号合并 + 并发级联冲突 + 未提交假合并留脏目录。</div>
+        </div>
+      </div>
+
+      <div class="glossary">
+        <div class="glossary-head">
+          <span>20 秒人话词典（先看懂这 8 个词，后面全程大白话）</span>
+          <span style="font-weight:400; color: var(--ink-3);">零工程门槛阅读</span>
+        </div>
+        <div class="glossary-grid">
+          <div class="gloss"><b>Worktree（隔间）</b>Git 从主仓库分出来的“独立复制间 + 独立分支”，防两拨人同时改乱同一份代码</div>
+          <div class="gloss"><b>非 Git 工作区</b>像“下载目录 / 业务资料夹”这种普通文件夹，根本没有 Git，不能也不该建隔间</div>
+          <div class="gloss"><b>未跟踪文件（??）</b>目录里新冒出来、还没放进 Git 管理的新文件（如新报告、笔记、截图、导出表）</div>
+          <div class="gloss"><b>路径求交</b>比对“目录里的新文件”和“要合并的代码分支改了哪些文件”有没有重合——没重合就不挡路</div>
+          <div class="gloss"><b>主仓纯净原则</b>让主目录保持干净，所有改受控代码的活都在隔间里干，就不会出现 1 号弄脏主仓卡死 2 号</div>
+          <div class="gloss"><b>Windows 句柄锁</b>会话一直停在隔间目录没退出来，Windows 认为“文件夹正在使用”，删除就会默默失败</div>
+          <div class="gloss"><b>假合并僵尸隔间</b>代码根本没提交却点了合并，系统空跑标成“已合并”，代码卡在隔间里既没进去也删不掉</div>
+          <div class="gloss"><b>Worktree GC</b>后台定期“垃圾回收器”，专门清理已合并干净或空壳隔间，有未提交改动绝不误删</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: DISK & BRANCH EXPLOSION FORENSICS -->
+  <section id="sec-explosion">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">1</span>
+        <div>
+          <h2>深度解剖 1：磁盘和分支为什么会“爆炸”？</h2>
+          <p class="sec-sub">不是偶然没删干净，而是现行引擎<strong>“入口猛生、出口失灵、没有回收器”</strong>，导致隔间只进不出。</p>
+        </div>
+      </div>
+      <span class="pill p-red">19 个真实隔间逐一尸检结果</span>
+    </div>
+
+    <!-- SVG Autopsy of the 19 Worktrees -->
+    <div class="diagram-card" style="margin-top:0;">
+      <div class="diagram-head">
+        <h3>现场尸检图：仓库里躺着的 19 个 Worktree，到底都是怎么攒出来的？</h3>
+        <span class="diagram-note">逐一执行 <code>git rev-list</code> 与 <code>git status</code> 实测，19 个中竟没有 1 个有待合入提交（ahead=0）</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 225" role="img" aria-label="19个现存Worktree的分类尸检图：9个空壳、6个清理失败、4个假合并僵尸脏隔间">
+          <!-- Stacked Proportional Bar -->
+          <text x="16" y="24" font-size="12.5" font-weight="700" fill="var(--svg-ink)">总计 19 个遗留 Worktree &amp; pm/* 分支构成（100% 应被治理或人工核对）</text>
+          <!-- 9/19 = 440px, 6/19 = 294px, 4/19 = 194px -->
+          <rect x="16" y="36" width="438" height="40" rx="8" fill="#d97706"/>
+          <text x="235" y="61" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">9 个（47%）· 0 提交空壳隔间</text>
+
+          <rect x="460" y="36" width="292" height="40" rx="8" fill="#2563eb"/>
+          <text x="606" y="61" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">6 个（32%）· 已合并但清理失败</text>
+
+          <rect x="758" y="36" width="186" height="40" rx="8" fill="#dc2626"/>
+          <text x="851" y="61" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">4 个（21%）· 假合并脏隔间</text>
+
+          <!-- 3 Detail Breakdown Boxes -->
+          <rect x="16" y="92" width="300" height="122" rx="10" fill="var(--soft-amber)" stroke="#d97706" stroke-width="1.3"/>
+          <text x="30" y="114" font-size="13" font-weight="700" fill="#d97706">堆 1：9 个“生出来就没用”的空壳</text>
+          <text x="30" y="135" font-size="11.4" fill="var(--svg-ink)">• 成员：pm-pt2gu1、neon-pm-6pcpne、</text>
+          <text x="30" y="152" font-size="11.4" fill="var(--svg-ink)">  task-3gu14g、task-s8s7ub、pm-gcy0fa 等</text>
+          <text x="30" y="172" font-size="11.2" fill="var(--svg-sub)">• 死因：纯报告/只读/失败任务从不走合并，</text>
+          <text x="30" y="189" font-size="11.2" fill="var(--svg-sub)">  而系统只在“合并成功”时才调用清理 → 永生！</text>
+          <text x="30" y="205" font-size="11.2" font-weight="700" fill="#059669">处置：0 改动，可直接安全回收，保留日志</text>
+
+          <rect x="330" y="92" width="300" height="122" rx="10" fill="var(--soft-blue)" stroke="#2563eb" stroke-width="1.3"/>
+          <text x="344" y="114" font-size="13" font-weight="700" fill="#2563eb">堆 2：6 个“合完却删不掉”的残留</text>
+          <text x="344" y="135" font-size="11.4" fill="var(--svg-ink)">• 成员：pm-37s9p9、task-3lx783、</text>
+          <text x="344" y="152" font-size="11.4" fill="var(--svg-ink)">  task-9uhaxy、pm-guard-rq0ie3 等</text>
+          <text x="344" y="172" font-size="11.2" fill="var(--svg-sub)">• 死因：① 代理用命令行合并绕开了清理回调；</text>
+          <text x="344" y="189" font-size="11.2" fill="var(--svg-sub)">  ② 会话没退目录触发 Windows 锁，失败被吞！</text>
+          <text x="344" y="205" font-size="11.2" font-weight="700" fill="#059669">处置：代码已在 main，可一键安全回收</text>
+
+          <rect x="644" y="92" width="300" height="122" rx="10" fill="var(--soft-red)" stroke="#dc2626" stroke-width="1.4"/>
+          <text x="658" y="114" font-size="13" font-weight="700" fill="#dc2626">堆 3：4 个“标已合并、实丢代码”危险品</text>
+          <text x="658" y="135" font-size="11.4" fill="var(--svg-ink)">• 成员：task-lhrlcd(12脏)、task-r4xxwy(13脏)、</text>
+          <text x="658" y="152" font-size="11.4" fill="var(--svg-ink)">  provider-icon(13脏)、arch-auwei4(8脏)</text>
+          <text x="658" y="172" font-size="11.2" fill="var(--svg-sub)">• 死因：未提交就点了合并，git 空跑标 merged，</text>
+          <text x="658" y="189" font-size="11.2" fill="var(--svg-sub)">  删除因有脏文件被 Git 拦下，代码卡在隔间！</text>
+          <text x="658" y="205" font-size="11.2" font-weight="700" fill="#dc2626">处置：高危！严禁自动删，必须先人工核对</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 4 Mechanical Leaks -->
+    <div class="grid-4" style="margin-top:16px;">
+      <div class="cause-card c-amber">
+        <span class="pill p-amber">漏洞 1 · 源头乱生</span>
+        <h3>不看是不是 Git、不看改不改代码</h3>
+        <p>只要全局默认是 <code>worktree</code>，连 <code>done</code>/<code>error</code> 旧工位都算占坑，导致只读调研、独立报告、异常中断都会不断生出空隔间；非 Git 目录直接报错。</p>
+      </div>
+      <div class="cause-card">
+        <span class="pill p-red">漏洞 2 · 无回收出口</span>
+        <h3>只有“点合并”才清理，空壳永生</h3>
+        <p>通读 <code>worktree-orchestrator.ts</code> 发现，<code>cleanupMergedWorktree</code> 只在 UI 合并成功时调用一次。<strong>0 提交隔间、被中断隔间、由工位自行命令合并的隔间，全宇宙没有任何清理入口！</strong></p>
+      </div>
+      <div class="cause-card c-blue">
+        <span class="pill p-blue">漏洞 3 · Windows 锁吞错</span>
+        <h3>会话没退出目录，450ms 后放弃治疗</h3>
+        <p>合并后从不让旧会话执行 <code>worktrees.exit</code> 退回主目录。Windows 锁着目录句柄，后台 <code>rm</code> 重试 3×150ms 失败后直接 <code>catch {}</code> 装没事，<code>branch -d</code> 也顺带失败且永不重试。</p>
+      </div>
+      <div class="cause-card c-violet">
+        <span class="pill p-violet">漏洞 4 · 假合并留尸</span>
+        <h3>空跑合并标成 merged，代码滞留隔间</h3>
+        <p>当旧版未严检 <code>ahead &gt; 0 &amp;&amp; dirty === 0</code> 时，点击合并会空跑成功（<code>changedFiles: 0</code>），面板喜报“已合并并清理”，实际 8~13 个未提交文件全卡死在隔间里。</p>
+      </div>
+    </div>
+
+    <div class="alert-red">
+      <span class="icon-box" style="background: var(--surface); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      </span>
+      <div>
+        <h4>重要发现提醒：磁盘上那 4 个标着“已合并”的隔间里，现在还躺着未提交的代码！</h4>
+        <p>
+          分别是 <code>pm/provider-taskmodelpick-ataqyl</code>（13 个文件）、<code>pm/task-lhrlcd</code>（12 个文件）、<code>pm/task-r4xxwy</code>（13 个文件）、<code>pm/workspaceregistry-arch-auwei4</code>（8 个文件）。其中部分功能后来可能已被重做合入，但<strong>绝对不能一刀切清空 <code>.agents/worktrees/</code></strong>，必须在新方案的垃圾回收器里建立“脏隔间强制保护 + 人工核对”铁律。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: WHY MERGES DEADLOCK (HTTP 409) -->
+  <section id="sec-deadlock">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">2</span>
+        <div>
+          <h2>深度解剖 2：代码合并为什么老是“409 卡死”？</h2>
+          <p class="sec-sub">Git 本身没那么脆弱，是插件自己设计的两处粗暴逻辑，把正常并行工作变成了互相卡脖子。</p>
+        </div>
+      </div>
+      <span class="pill p-amber">核心痛点：彻底消灭误报 409</span>
+    </div>
+
+    <!-- SVG Deadlock Chains -->
+    <div class="diagram-card" style="margin-top:0;">
+      <div class="diagram-head">
+        <h3>两大 409 死锁链条（现状怎么把自己卡死 vs 新机制怎么优雅解开）</h3>
+        <span class="diagram-note">以下两类卡死在任意 Git 项目里都会必然复现，与是不是某个特定仓库毫无关系</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 286" role="img" aria-label="两大代码合并409死锁链条与通用解法对比图">
+          <defs>
+            <marker id="m-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#dc2626"/></marker>
+            <marker id="m-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#059669"/></marker>
+          </defs>
+
+          <!-- Deadlock A -->
+          <rect x="8" y="8" width="944" height="128" rx="12" fill="var(--soft-red)" stroke="#dc2626" stroke-opacity="0.32"/>
+          <text x="22" y="30" font-size="12.5" font-weight="700" fill="#dc2626">死锁链 A · “无关未跟踪文件”一刀切误杀（任何项目都会踩！）</text>
+
+          <rect x="22" y="44" width="205" height="76" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"/>
+          <text x="124" y="67" text-anchor="middle" font-size="11.8" font-weight="700" fill="var(--svg-ink)">主目录多了 1 个新文件</text>
+          <text x="124" y="86" text-anchor="middle" font-size="10.6" fill="var(--svg-sub)">报告 / 笔记 / 截图 / 导表</text>
+          <text x="124" y="103" text-anchor="middle" font-size="10.6" fill="var(--svg-sub)">跟待合并代码毫无关系</text>
+
+          <line x1="227" y1="82" x2="255" y2="82" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-r)"/>
+          <rect x="257" y="44" width="215" height="76" rx="9" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.4"/>
+          <text x="364" y="67" text-anchor="middle" font-size="11.8" font-weight="700" fill="#dc2626">现行粗暴体检（409 拦死）</text>
+          <text x="364" y="86" text-anchor="middle" font-size="10.6" fill="var(--svg-sub)">git status --porcelain 非空</text>
+          <text x="364" y="103" text-anchor="middle" font-size="10.6" fill="#dc2626">一律判 dirtyMain=true 拒合！</text>
+
+          <line x1="472" y1="82" x2="500" y2="82" stroke="#059669" stroke-width="1.8" marker-end="url(#m-g)"/>
+          <rect x="502" y="44" width="436" height="76" rx="9" fill="var(--soft-green)" stroke="#059669" stroke-width="1.5"/>
+          <text x="720" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="#059669">V2 通用解法：集合路径求交（不硬编码任何目录！）</text>
+          <text x="518" y="86" font-size="11" fill="var(--svg-ink)">• 区分「已跟踪代码改动」vs「未跟踪新文件 (??)」；</text>
+          <text x="518" y="104" font-size="11" fill="var(--svg-ink)">• 未跟踪文件与待合并分支改的文件 <tspan font-weight="700" fill="#059669">0 重合</tspan> → Git 绝不会碰它 → 直接放行合并！</text>
+
+          <!-- Deadlock B -->
+          <rect x="8" y="150" width="944" height="128" rx="12" fill="var(--soft-amber)" stroke="#d97706" stroke-opacity="0.35"/>
+          <text x="22" y="172" font-size="12.5" font-weight="700" fill="#d97706">死锁链 B · “1 号改码在主仓、2 号在隔间”的混合污染架构</text>
+
+          <rect x="22" y="186" width="205" height="76" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"/>
+          <text x="124" y="209" text-anchor="middle" font-size="11.8" font-weight="700" fill="var(--svg-ink)">1 号改码工位直接改主仓</text>
+          <text x="124" y="228" text-anchor="middle" font-size="10.6" fill="var(--svg-sub)">因为启动时独自一人</text>
+          <text x="124" y="245" text-anchor="middle" font-size="10.6" fill="var(--svg-sub)">主仓正改着 6 个代码文件</text>
+
+          <line x1="227" y1="224" x2="255" y2="224" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-r)"/>
+          <rect x="257" y="186" width="215" height="76" rx="9" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.4"/>
+          <text x="364" y="209" text-anchor="middle" font-size="11.8" font-weight="700" fill="#dc2626">2 号隔间先做完，合并卡死</text>
+          <text x="364" y="228" text-anchor="middle" font-size="10.6" fill="var(--svg-sub)">2 号分支明明零冲突</text>
+          <text x="364" y="245" text-anchor="middle" font-size="10.6" fill="#dc2626">却因 1 号弄脏主仓被 409 锁死</text>
+
+          <line x1="472" y1="224" x2="500" y2="224" stroke="#059669" stroke-width="1.8" marker-end="url(#m-g)"/>
+          <rect x="502" y="186" width="436" height="76" rx="9" fill="var(--soft-green)" stroke="#059669" stroke-width="1.5"/>
+          <text x="720" y="208" text-anchor="middle" font-size="12" font-weight="700" fill="#059669">V2 通用解法：Git 仓“纯净主仓（Clean Main）”原则</text>
+          <text x="518" y="228" font-size="11" fill="var(--svg-ink)">• 只要是改受控代码的任务，从第 1 个起就在隔间里改（或主仓受保护）；</text>
+          <text x="518" y="246" font-size="11" fill="var(--svg-ink)">• 主仓永远纯净无脏代码 → <tspan font-weight="700" fill="#059669">任意隔间做完随时合入，永远不会互相卡死！</tspan></text>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: UNIVERSAL MULTI-PROJECT ARCHITECTURE + SIMULATOR -->
+  <section id="sec-arch">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">3</span>
+        <div>
+          <h2>V2 通用调度架构：一套规则通吃所有项目，零路径硬编码</h2>
+          <p class="sec-sub">先看工作区有没有 Git，再看任务会不会改受控文件——不针对任何特定项目，也不靠猜目录名。</p>
+        </div>
+      </div>
+      <span class="pill p-teal">全工作区通用设计</span>
+    </div>
+
+    <!-- Universal 2-Layer Decision SVG -->
+    <div class="diagram-card" style="margin-top:0;">
+      <div class="diagram-head">
+        <h3>通用两层调度决策图（从非 Git 文件夹到复杂多分支代码仓全覆盖）</h3>
+        <span class="diagram-note">Layer 1 探测工作区能力；Layer 2 按通用变更等级分流；支持用户显式强制覆盖</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 320" role="img" aria-label="PM 通用两层 Worktree 调度决策架构图">
+          <defs>
+            <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#059669"/></marker>
+            <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#2563eb"/></marker>
+            <marker id="as" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="var(--svg-sub)"/></marker>
+          </defs>
+
+          <!-- Layer 1 -->
+          <rect x="315" y="10" width="330" height="44" rx="11" fill="var(--soft-blue)" stroke="var(--blue)" stroke-width="1.6"/>
+          <text x="480" y="29" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--blue)">第一层 · 自动探测工作区能力</text>
+          <text x="480" y="45" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">当前工作区是有效 Git 仓库且有初始提交吗？</text>
+
+          <!-- Left: Non-Git -->
+          <path d="M360,54 L360,76 L150,76 L150,100" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#ag)"/>
+          <text x="165" y="70" font-size="11.5" font-weight="700" fill="#059669">否（普通文件夹：如 Downloads / 业务资料）</text>
+
+          <rect x="16" y="102" width="268" height="114" rx="11" fill="var(--soft-green)" stroke="#059669" stroke-width="1.5"/>
+          <text x="150" y="126" text-anchor="middle" font-size="13" font-weight="700" fill="#059669">非 Git 模式 · 永不建 Worktree</text>
+          <text x="30" y="149" font-size="11.2" fill="var(--svg-ink)">• 彻底告别 WORKTREE_NOT_A_GIT_REPO 报错</text>
+          <text x="30" y="168" font-size="11.2" fill="var(--svg-ink)">• 多任务直接并行在目录内工作</text>
+          <text x="30" y="187" font-size="11.2" fill="var(--svg-ink)">• 若两任务声明写同一文件路径 → 仅软提醒</text>
+          <text x="30" y="205" font-size="11.2" fill="var(--svg-sub)">• 0 分支、0 合并卡、0 磁盘残留</text>
+
+          <!-- Right: Git Repo -->
+          <path d="M600,54 L600,76 L645,76 L645,100" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#ab)"/>
+          <text x="615" y="70" font-size="11.5" font-weight="700" fill="#2563eb">是（任意 Git 仓库）→ 进入第二层判定</text>
+
+          <rect x="316" y="102" width="628" height="206" rx="12" fill="var(--bg)" stroke="var(--blue)" stroke-opacity="0.45" stroke-width="1.4"/>
+          <text x="334" y="125" font-size="12.5" font-weight="700" fill="var(--blue)">第二层 · 通用任务变更等级（mutationClass · 零路径硬编码）</text>
+
+          <!-- 3 Mutation Classes -->
+          <!-- L0 -->
+          <rect x="334" y="140" width="186" height="152" rx="10" fill="var(--soft-teal)" stroke="#0d9488" stroke-width="1.4"/>
+          <text x="427" y="162" text-anchor="middle" font-size="12.2" font-weight="700" fill="#0d9488">L0 · 纯只读</text>
+          <text x="427" y="180" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">readonly</text>
+          <text x="346" y="202" font-size="11" fill="var(--svg-ink)">查日志 / 读源码 / 调研</text>
+          <text x="346" y="220" font-size="11" fill="var(--svg-ink)">不修改任何文件</text>
+          <rect x="346" y="236" width="162" height="44" rx="7" fill="var(--svg-bg)" stroke="#0d9488"/>
+          <text x="427" y="254" text-anchor="middle" font-size="11.2" font-weight="700" fill="#0d9488">永不开 Worktree</text>
+          <text x="427" y="271" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">主仓直读或小兄弟运行</text>
+
+          <!-- L1 -->
+          <rect x="536" y="140" width="188" height="152" rx="10" fill="var(--soft-green)" stroke="#059669" stroke-width="1.4"/>
+          <text x="630" y="162" text-anchor="middle" font-size="12.2" font-weight="700" fill="#059669">L1 · 独立新产物</text>
+          <text x="630" y="180" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">independent_artifact</text>
+          <text x="548" y="202" font-size="11" fill="var(--svg-ink)">新报告 / 导表 / 草稿图</text>
+          <text x="548" y="220" font-size="11" fill="var(--svg-ink)">不改已有受控源码</text>
+          <rect x="548" y="236" width="164" height="44" rx="7" fill="var(--svg-bg)" stroke="#059669"/>
+          <text x="630" y="254" text-anchor="middle" font-size="11.2" font-weight="700" fill="#059669">默认共享主仓直出</text>
+          <text x="630" y="271" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">0 隔间 · 合并预检路径豁免</text>
+
+          <!-- L2 -->
+          <rect x="740" y="140" width="188" height="152" rx="10" fill="var(--soft-blue)" stroke="#2563eb" stroke-width="1.5"/>
+          <text x="834" y="162" text-anchor="middle" font-size="12.2" font-weight="700" fill="#2563eb">L2 · 改受控代码/配置</text>
+          <text x="834" y="180" text-anchor="middle" font-size="10.8" fill="var(--svg-sub)">repo_mutation</text>
+          <text x="752" y="202" font-size="11" fill="var(--svg-ink)">开发 / 修 Bug / 改规范</text>
+          <text x="752" y="220" font-size="11" fill="var(--svg-ink)">需要 Git 提交与验收</text>
+          <rect x="752" y="236" width="164" height="44" rx="7" fill="var(--svg-bg)" stroke="#2563eb"/>
+          <text x="834" y="254" text-anchor="middle" font-size="11.2" font-weight="700" fill="#2563eb">受保护 Worktree 闭环</text>
+          <text x="834" y="271" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">保主仓纯净 · 合完即 GC 回收</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Interactive Multi-Workspace Simulator -->
+    <div class="sim-card">
+      <div class="diagram-head" style="margin-bottom:14px;">
+        <h3>多工作区调度试演器：换不同项目试试看，新规则怎么做到“全场景不翻车”</h3>
+        <span class="pill p-blue">任意工作区通用验证</span>
+      </div>
+      <div class="sim-grid">
+        <div>
+          <div class="sim-group">
+            <span class="sim-label">1. 这是哪种工作区？</span>
+            <div class="seg-row" data-sim="ws">
+              <button type="button" class="seg-btn active" data-val="git_code">Git 代码仓库（如 DSHPixelManagerPanel）</button>
+              <button type="button" class="seg-btn" data-val="git_notes">Git 文档/日常仓（如 AgentDailyWork）</button>
+              <button type="button" class="seg-btn" data-val="non_git">非 Git 普通目录（如 Downloads / BMW 保险）</button>
+            </div>
+          </div>
+          <div class="sim-group">
+            <span class="sim-label">2. 这次任务属于哪个变更等级？</span>
+            <div class="seg-row" data-sim="cls">
+              <button type="button" class="seg-btn active" data-val="artifact">L1 独立新产物（写报告/导出文档，不改旧源码）</button>
+              <button type="button" class="seg-btn" data-val="readonly">L0 纯只读（调研/问答/查日志）</button>
+              <button type="button" class="seg-btn" data-val="mutation">L2 改受控文件（开发/修 Bug/改配置）</button>
+            </div>
+          </div>
+          <div class="sim-group">
+            <span class="sim-label">3. 当前仓库现场情况</span>
+            <div class="seg-row" data-sim="env">
+              <button type="button" class="seg-btn active" data-val="parallel">有其他活跃改码工位，且主仓有个无关新文件</button>
+              <button type="button" class="seg-btn" data-val="clean_single">主仓干净，目前没有其他活跃改码工位</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sim-out" id="sim-out" aria-live="polite">
+          <div>
+            <span class="pill p-green" id="sim-badge">不开 Worktree · 直落工作区</span>
+            <div class="sim-verdict" id="sim-verdict">0 隔间、0 分支，产物直接写到目标路径即可查看</div>
+          </div>
+          <dl class="sim-kv">
+            <dt>底层逻辑</dt><dd id="sim-why"></dd>
+            <dt>409 防护</dt><dd id="sim-merge"></dd>
+            <dt>磁盘回收</dt><dd id="sim-gc"></dd>
+            <dt>对比旧版</dt><dd id="sim-old"></dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: FOUR SUBSYSTEMS -->
+  <section id="sec-plan">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">4</span>
+        <div>
+          <h2>四大核心重构模块（直击通用性、409 死锁与分支爆炸）</h2>
+          <p class="sec-sub">每一个模块都不绑定特定项目路径，按 P0 → P1 递进落地，彻底根治问题而不是贴创可贴。</p>
+        </div>
+      </div>
+      <span class="pill p-blue">4 大子系统 · 通用可落地</span>
+    </div>
+
+    <div class="grid-2">
+      <!-- Subsystem 1 -->
+      <article class="sub-card">
+        <div class="sub-head">
+          <h3>模块 1 · 通用能力探测 + 三级变更分流（P0）</h3>
+          <span class="pill p-red">P0 · 通用底座</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-chip"><strong>解决：</strong>非 Git 报错 + 非改码过度建隔间</span>
+          <span class="meta-chip"><strong>工作量：</strong>1.5 天</span>
+        </div>
+        <ul>
+          <li><strong>工作区能力缓存探测：</strong>首次触达工作区自动识别 <code>gitCapability: 'git_ready' | 'git_empty' | 'non_git'</code>。凡是 <code>non_git</code>（如 <code>Downloads</code>、<code>BMW Insurance</code>、<code>Kanghong</code>），自动跳过 Git Worktree 流程，<strong>永远不报 <code>WORKTREE_NOT_A_GIT_REPO</code></strong>。</li>
+          <li><strong>通用 <code>mutationClass</code> 契约（不硬编码目录）：</strong>只按行为本质分三档——<code>readonly</code>（不写）、<code>independent_artifact</code>（只新增独立交付物，不改受控源码）、<code>repo_mutation</code>（修改受控文件）。无论你在任何项目的哪个目录产出报告/表格/PPT，都天然适用！</li>
+          <li><strong>精确改写“占坑”判定：</strong>把 UI 画布展示状态与代码写冲突彻底解耦——<code>done</code>、<code>error</code>、<code>readonly</code>、<code>independent_artifact</code> 一律不计入代码写冲突，彻底告别“看个旧报错工位也强建隔间”。</li>
+          <li><strong><code>isolationMode</code> 支持 <code>auto | shared | worktree</code>：</strong>默认 <code>auto</code> 按两层规则自动选；用户随时可显式覆盖（想给独立文档也建分支就传 <code>worktree</code>）。</li>
+        </ul>
+        <details>
+          <summary>查看 TypeBox 契约与调度引擎改动点</summary>
+          <div class="details-body">
+            <div>• <code>src/contracts/office-panel.schema.ts</code>：新增 <code>TaskMutationClassSchema = 'readonly' | 'independent_artifact' | 'repo_mutation'</code> 与三态 <code>IsolationModeSchema = 'auto' | 'shared' | 'worktree'</code>（旧数据缺省回退为 <code>'repo_mutation'</code> + <code>'auto'</code>）。</div>
+            <div style="margin-top:5px;">• <code>src/host/pm-engine.ts</code>：<code>dispatchCodingSession</code> / <code>followupCodingSession</code> 先检工作区 <code>gitCapability</code>；若非 <code>git_ready</code> 或 <code>mutationClass !== 'repo_mutation'</code> 且模式为 <code>auto</code>，直接走主目录共享执行，不再调用 <code>ensureIsolatedWorktreeForSession</code>。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Subsystem 2 -->
+      <article class="sub-card">
+        <div class="sub-head">
+          <h3>模块 2 · 合并引擎升级：根治 409 死锁（P0）</h3>
+          <span class="pill p-red">P0 · 消灭卡合并</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-chip"><strong>解决：</strong>无关新文件误杀 409 + 1 号卡死 2 号</span>
+          <span class="meta-chip"><strong>工作量：</strong>2 天</span>
+        </div>
+        <ul>
+          <li><strong>用“路径求交算法”取代粗暴 <code>dirtyMain</code>：</strong>把主仓 <code>git status --porcelain -z</code> 拆成两类：
+            <br>① <strong>已跟踪文件的修改/暂存</strong>：确实可能污染合并，明确拦截并列出具体文件名；
+            <br>② <strong>未跟踪新文件（<code>??</code>）</strong>：拿它跟待合并分支的变更文件列表（<code>git diff --name-only base...branch</code>）做<strong>集合求交</strong>——<strong>交集为空就不挡路，直接放行合并！</strong>任何项目任何目录下的新报告、新笔记、新截图都再也不会误杀代码合并！
+          </li>
+          <li><strong>引入“纯净主仓（Clean Main）”模式：</strong>在 Git 仓里，凡是 <code>repo_mutation</code> 改码任务，默认从第 1 个起就在 Worktree 里改（可选偏好：纯净主仓 vs 仅并发隔离）。这样主仓永远不躺未提交代码，<strong>2 号分支先做完随时 1 秒合入，彻底杜绝 1 号卡死 2 号</strong>！</li>
+          <li><strong>严防“假合并”：</strong>在合并执行层强制硬断言 <code>aheadCommits &gt; 0 &amp;&amp; worktreeDirty === 0</code>；彻底封死 <code>changedFiles === 0</code> 空跑标记成 <code>merged</code> 的历史漏洞。</li>
+          <li><strong>串行合并队列 + 冲突一键回派：</strong>多分支连续点合并自动排队执行；合完一个立刻重算其余待合并卡，遇到冲突给出“一键让原工位对齐最新主线并解冲突”。</li>
+        </ul>
+        <details>
+          <summary>查看路径求交预检算法细节</summary>
+          <div class="details-body">
+            <div>改造 <code>src/host/worktree-orchestrator.ts</code> 中 <code>preflightMergeAsync</code>（L1203–1253）：</div>
+            <div>1. 解析 <code>git status --porcelain=v1 -z</code>，分为 <code>trackedDirty[]</code>（前两字符非 <code>??</code>）与 <code>untrackedFiles[]</code>（<code>??</code>）；</div>
+            <div>2. 计算 <code>branchFiles = new Set(diffNames)</code>；</div>
+            <div>3. <code>blockingUntracked = untrackedFiles.filter(f =&gt; branchFiles.has(f))</code>；</div>
+            <div>4. 仅当 <code>trackedDirty.length &gt; 0 || blockingUntracked.length &gt; 0</code> 时才判 <code>dirtyMain = true</code>，并在 409 错误里精确列出阻断文件清单（而不是笼统一句“主工作区存在未提交改动”）。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Subsystem 3 -->
+      <article class="sub-card">
+        <div class="sub-head">
+          <h3>模块 3 · Worktree 全生命周期与垃圾回收 GC（P0）</h3>
+          <span class="pill p-red">P0 · 根治磁盘爆炸</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-chip"><strong>解决：</strong>空壳永生 + Windows 锁删不掉</span>
+          <span class="meta-chip"><strong>工作量：</strong>2 天</span>
+        </div>
+        <ul>
+          <li><strong>先退目录、再拆隔间（解 Windows 锁）：</strong>在清理任何 Worktree 之前，强制先对绑定会话调用 <code>worktrees.exit</code> / <code>workingDirectory.set(repoRoot)</code> 切回主目录，释放 Windows 句柄锁后再删目录与分支。</li>
+          <li><strong>上线常驻垃圾回收器（<code>WorktreeGC</code>）：</strong>不再指望合并时那一次性 450ms 的清理！在启动、合并后、工位结束与空闲定时四个时机，自动巡检 `.agents/worktrees/pm/` 下全部隔间：
+            <br>• <strong>自动安全回收：</strong>① 已合入主线且工作树干净（<code>merged &amp;&amp; dirty === 0</code>）；② 0 提交、0 改动且对应会话已结束超过冷却期（如 5 分钟）的空壳隔间；
+            <br>• <strong>失败自动进重试队列：</strong>若遇 Windows 临时文件占用，记录待回收标记并在下次空闲重试 + <code>git worktree prune</code>，不再静默丢弃；
+            <br>• <strong>有脏改动绝对保护：</strong>只要 <code>dirty &gt; 0</code> 或 <code>ahead &gt; 0</code> 未合入，<strong>绝不自动删除</strong>，转入受保护清单提醒你核对！
+          </li>
+          <li><strong>兼容外部 CLI 合并：</strong>哪怕工位自己用 git 命令把分支合进了 <code>main</code>（绕开了 UI 按钮），<code>WorktreeGC</code> 下一轮巡检看到 <code>merged &amp;&amp; dirty === 0</code> 也能自动同步卡片状态并回收目录与分支！</li>
+        </ul>
+        <details>
+          <summary>查看 WorktreeGC 状态机与 4 类判定规则</summary>
+          <div class="details-body">
+            <div>新增 <code>src/host/worktree-gc.ts</code>，每次巡检为 `.agents/worktrees/pm/*` 逐个计算 4 态之一：</div>
+            <div>• <code>ACTIVE</code>：关联会话正在运行或 <code>confirm</code> → 跳过不动；</div>
+            <div>• <code>PENDING_REVIEW</code>：<code>ahead &gt; 0</code> 且未合入 → 保留并维持验收卡；</div>
+            <div>• <code>RECLAIMABLE</code>：（已合入 <code>baseBranch</code> 且 <code>dirty === 0</code>）或（<code>ahead === 0 &amp;&amp; dirty === 0</code> 且空闲超 5 分钟）→ 先 <code>exit</code> 句柄 → <code>git worktree remove</code> → <code>git branch -d</code> → 失败入退避重试队列；</div>
+            <div>• <code>PROTECTED_DIRTY</code>：<code>dirty &gt; 0</code>（含“假合并僵尸隔间”）→ 严禁自动删，标记待人工决策。</div>
+          </div>
+        </details>
+      </article>
+
+      <!-- Subsystem 4 -->
+      <article class="sub-card">
+        <div class="sub-head">
+          <h3>模块 4 · 可观测台账 + 存量 19 隔间无损收口（P1）</h3>
+          <span class="pill p-amber">P1 · 可见可控</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-chip"><strong>解决：</strong>黑盒不可见 + 历史烂摊子安全清理</span>
+          <span class="meta-chip"><strong>工作量：</strong>1.5 天</span>
+        </div>
+        <ul>
+          <li><strong>面板一眼看清隔间健康度：</strong>在“项目状态”提供轻量隔间台账（仅显示数字摘要，展开可见明细）：当前活跃隔间数、待合并数、可回收空壳数、受保护脏隔间数，支持一键回收全部安全项。</li>
+          <li><strong>409 报错说人话：</strong>真发生阻断时，不再只弹一句冷冰冰的 <code>409</code>，而是直接列出“哪 2 个文件挡路 + 是一号工位正在改还是你本地修改 + 一键解决建议”。</li>
+          <li><strong>当前 19 个存量隔间分三批安全处置（绝不盲删）：</strong>
+            <br>• <strong>批次 1（9 个空壳 + 6 个已合并干净 = 15 个）：</strong>经你确认后一键全清，立刻把 19 个压降到只剩待核对项；
+            <br>• <strong>批次 2（4 个假合并脏隔间）：</strong>自动输出每个隔间与当前 <code>main</code> 的差异比对——如果改动已被后续提交覆盖则标“可安心清理”，如果确有漏合入代码则提示“抢救提交”，<strong>零代码丢失风险</strong>！
+          </li>
+          <li><strong>跨项目历史档案 100% 兼容：</strong>旧版 12 个工作区的 <code>meta.json</code> 零迁移报错，非 Git 工作区界面自动隐藏无意义的 Git 合并/隔间设置行。</li>
+        </ul>
+        <details>
+          <summary>查看 UI 减负与非 Git 工作区适配细节</summary>
+          <div class="details-body">
+            <div>• <code>src/client/components/PmWorkbench.ts</code>：当工作区 <code>gitCapability === 'non_git'</code> 时，偏好里的「并行隔离（Worktree）」与「合并策略」自动显示为“非 Git 目录无需设置”并置灰，不再误导用户；</div>
+            <div style="margin-top:5px;">• <code>src/host/worktree-orchestrator.ts</code>：同步修复 <code>readyWorktrees</code> 标题退化为 <code>"会话 session-"</code> 的问题。</div>
+          </div>
+        </details>
+      </article>
+    </div>
+
+    <!-- WorktreeGC Lifecycle SVG -->
+    <div class="diagram-card">
+      <div class="diagram-head">
+        <h3>Worktree 完整生死闭环（有生必有死，绝不漏网也不误删）</h3>
+        <span class="diagram-note">每一条分支/隔间都有明确归宿：正常合完秒回收、空壳超时自动收、有脏改动锁死保护等人看</span>
+      </div>
+      <div class="svg-frame">
+        <svg viewBox="0 0 960 132" role="img" aria-label="Worktree从创建到使用再到释放句柄与垃圾回收或脏文件保护的完整生命周期">
+          <rect x="10" y="24" width="166" height="84" rx="11" fill="var(--soft-blue)" stroke="#2563eb" stroke-width="1.5"/>
+          <text x="93" y="48" text-anchor="middle" font-size="12.2" font-weight="700" fill="#2563eb">1. 精准诞生</text>
+          <text x="93" y="68" text-anchor="middle" font-size="10.8" fill="var(--svg-ink)">仅 Git 仓 + L2 改码</text>
+          <text x="93" y="86" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">非 Git / 只读 / 新产物不生</text>
+          <line x1="176" y1="66" x2="202" y2="66" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <rect x="204" y="24" width="166" height="84" rx="11" fill="var(--svg-bg)" stroke="var(--svg-stroke)" stroke-width="1.5"/>
+          <text x="287" y="48" text-anchor="middle" font-size="12.2" font-weight="700" fill="var(--svg-ink)">2. 独立开发提交</text>
+          <text x="287" y="68" text-anchor="middle" font-size="10.8" fill="var(--svg-ink)">主仓始终保持纯净</text>
+          <text x="287" y="86" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">强校验 ahead&gt;0 且干净</text>
+          <line x1="370" y1="66" x2="396" y2="66" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <rect x="398" y="24" width="170" height="84" rx="11" fill="var(--soft-teal)" stroke="#0d9488" stroke-width="1.5"/>
+          <text x="483" y="48" text-anchor="middle" font-size="12.2" font-weight="700" fill="#0d9488">3. 路径求交合入</text>
+          <text x="483" y="68" text-anchor="middle" font-size="10.8" fill="var(--svg-ink)">无关新文件不报 409</text>
+          <text x="483" y="86" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">串行队列不互撞</text>
+          <line x1="568" y1="66" x2="594" y2="66" stroke="var(--svg-sub)" stroke-width="1.8"/>
+
+          <rect x="596" y="24" width="168" height="84" rx="11" fill="var(--soft-green)" stroke="#059669" stroke-width="1.5"/>
+          <text x="680" y="48" text-anchor="middle" font-size="12.2" font-weight="700" fill="#059669">4. 退句柄 + GC 回收</text>
+          <text x="680" y="68" text-anchor="middle" font-size="10.8" fill="var(--svg-ink)">先 exit 释放 Win 锁</text>
+          <text x="680" y="86" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">删目录+删分支+失败重试</text>
+          <line x1="764" y1="66" x2="788" y2="66" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4 3"/>
+
+          <rect x="790" y="24" width="160" height="84" rx="11" fill="var(--soft-red)" stroke="#dc2626" stroke-width="1.5"/>
+          <text x="870" y="48" text-anchor="middle" font-size="12.2" font-weight="700" fill="#dc2626">安全兜底 · 脏保护</text>
+          <text x="870" y="68" text-anchor="middle" font-size="10.8" fill="var(--svg-ink)">dirty&gt;0 绝不自动删</text>
+          <text x="870" y="86" text-anchor="middle" font-size="10.4" fill="var(--svg-sub)">标红提示人工抢救/清理</text>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: METRICS, ACCEPTANCE & DECISIONS -->
+  <section id="sec-roadmap">
+    <div class="sec-head">
+      <div class="sec-head-left">
+        <span class="sec-num">5</span>
+        <div>
+          <h2>量化验收目标、跨项目测试用例与 4 项需拍板决定</h2>
+          <p class="sec-sub">所有指标对 12 个工作区通用生效；点击下方选项可试选你的拍板组合。</p>
+        </div>
+      </div>
+      <span class="pill p-green">通用可验证 · 零项目硬编码</span>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val v-g">100%</div>
+        <div class="kpi-name">非 Git 并行成功率</div>
+        <div class="kpi-desc">Downloads/业务目录并行派活 0 次报 Git 错</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-g">0 次</div>
+        <div class="kpi-name">无关文件触发 409</div>
+        <div class="kpi-desc">路径求交为 0 的未跟踪文件永不阻断合并</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-b">100%</div>
+        <div class="kpi-name">合后 30 秒内回收</div>
+        <div class="kpi-desc">退句柄+重试 GC，不再残留已合并目录/分支</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-t">0 个</div>
+        <div class="kpi-name">空壳隔间长期滞留</div>
+        <div class="kpi-desc">L0/L1 不建隔间；意外空壳空闲自动回收</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-g">0 次</div>
+        <div class="kpi-name">假合并丢代码</div>
+        <div class="kpi-desc">严禁 0 提交或有脏文件时标记 merged</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val v-b">100%</div>
+        <div class="kpi-name">改码并发保护</div>
+        <div class="kpi-desc">任意 Git 仓并行改受控代码 100% 隔离</div>
+      </div>
+    </div>
+
+    <!-- Acceptance Test Cases -->
+    <div class="card" style="margin-bottom:18px;">
+      <div class="diagram-head" style="margin-bottom:12px;">
+        <h3>跨项目通用自动化验收用例（支持本地勾选进度）</h3>
+        <span class="pill p-green" id="tc-progress">已勾选 0 / 7</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="check-cell">确认</th>
+              <th>编号</th>
+              <th>跨项目测试场景</th>
+              <th>期望结果（必须满足）</th>
+            </tr>
+          </thead>
+          <tbody id="tc-body">
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-01"></td>
+              <td><code>U-01</code></td>
+              <td>在非 Git 目录（模拟 <code>Downloads</code> / <code>BMW Insurance</code>）同时派 2 个任务</td>
+              <td>自动识别 <code>non_git</code>，2 个任务直接并行成功，<strong>0 次</strong>报 <code>WORKTREE_NOT_A_GIT_REPO</code>。</td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-02"></td>
+              <td><code>U-02</code></td>
+              <td>在任意 Git 仓库并发改码期间，派发 L0 只读或 L1 独立新产物（写任意目录新文件）</td>
+              <td>不依赖目录白名单，自动走共享主仓，<strong>0 新建 Worktree</strong>、0 合并卡。</td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-03"></td>
+              <td><code>U-03</code></td>
+              <td>Git 主仓存在任意无关未跟踪文件（如 <code>notes/a.md</code>、<code>output/b.html</code>），合并代码分支</td>
+              <td>路径求交为空 → 合并 <strong>200 成功</strong>，且所有无关新文件 100% 完好保留。</td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-04"></td>
+              <td><code>U-04</code></td>
+              <td>Git 主仓存在与待合并分支<strong>同名冲突</strong>的未跟踪文件，或已跟踪源码修改</td>
+              <td>预检精准拦截 409，并明确列出阻断文件名，绝不覆盖用户本地未提交文件。</td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-05"></td>
+              <td><code>U-05</code></td>
+              <td>Git 仓内开 2 个 L2 改码工位，2 号先完工点击合并（1 号仍在改代码）</td>
+              <td>因主仓纯净（1 号也在隔间里或主仓受保护），2 号 <strong>直接合并成功不被 1 号卡死</strong>。</td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-06"></td>
+              <td><code>U-06</code></td>
+              <td>模拟 Windows 目录句柄锁定下合并分支（或 CLI 绕开 UI 合并分支）</td>
+              <td>先执行 <code>worktrees.exit</code> 释放锁；即使首次失败也进入 <code>WorktreeGC</code> 重试队列并彻底删除目录与分支。</td>
+            </tr>
+            <tr>
+              <td class="check-cell"><input type="checkbox" aria-label="验收 U-07"></td>
+              <td><code>U-07</code></td>
+              <td>模拟隔间含未提交修改（<code>dirty &gt; 0</code>）时尝试合并或触发 GC</td>
+              <td>合并直接拒绝防“假合并”；<code>WorktreeGC</code> 将其标为 <code>PROTECTED_DIRTY</code>，<strong>绝不删除用户代码</strong>。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 4 Key Decisions -->
+    <div class="grid-2" id="dec-grid">
+      <div class="decision-card" data-did="V1">
+        <h3>拍板 1 · Git 仓库改代码时，从“第 1 个”还是“第 2 个”起进隔间？</h3>
+        <p class="decision-q">这直接决定是否能彻底消灭“1 号改码弄脏主仓卡死 2 号合并”的问题：</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（纯净主仓：L2改码从第1个起就进Worktree，L0/L1不进）">
+            <span class="pill p-green" style="margin-right:6px;">推荐 A</span>
+            <strong>纯净主仓模式：</strong>Git 仓里只要是真正改代码的 L2 任务，从第 1 个起就进隔间，主仓永远干净、随时可合；L0 只读和 L1 独立产物都不进隔间。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（仅并发隔离：第1个改码在主仓，第2个起进隔间）">
+            <span class="pill p-gray" style="margin-right:6px;">备选 B</span>
+            仅并发隔离：第 1 个改码任务仍在主仓改，第 2 个并行改码才进隔间（注意：若 2 号先做完，仍会等 1 号收尾才能合）。
+          </button>
+        </div>
+      </div>
+
+      <div class="decision-card" data-did="V2">
+        <h3>拍板 2 · 后台垃圾回收（WorktreeGC）自动清理的边界？</h3>
+        <p class="decision-q">为了不再攒出 19 个无用隔间，允许后台自动清理哪两类？</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（自动回收已合并干净 + 超5分钟0改动空壳；有脏文件绝不碰）">
+            <span class="pill p-green" style="margin-right:6px;">推荐 A</span>
+            <strong>自动回收两类绝对安全项：</strong>① 已合入主线且工作树干净；② 0 提交 0 改动且空闲超 5 分钟的空壳。凡是有未提交改动的一律标红保护不碰。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（仅提示列表，由我点“一键回收”手动触发）">
+            <span class="pill p-gray" style="margin-right:6px;">备选 B</span>
+            后台只盘点不自动删，在面板上展示“可安全回收 N 个”，由你随时点一键清理。
+          </button>
+        </div>
+      </div>
+
+      <div class="decision-card" data-did="V3">
+        <h3>拍板 3 · 盘点出的 4 个“假合并脏隔间”怎么处理？</h3>
+        <p class="decision-q">现存 19 个隔间里有 15 个可安全清掉，但有 4 个里面还躺着 8~13 个未提交文件：</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（先自动比对4个脏隔间与main差异出清单，确认无漏代码再清；15个安全项可先清）">
+            <span class="pill p-green" style="margin-right:6px;">推荐 A</span>
+            <strong>先做一次只读差异对账：</strong>确认那 4 个隔间里的未提交改动是否已全部被后续提交覆盖；无漏改再一并清理，有漏改先抢救。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（先只清 15 个绝对安全的已合并/空壳隔间，4 个脏隔间暂不动）">
+            <span class="pill p-gray" style="margin-right:6px;">备选 B</span>
+            先清掉 15 个绝对干净的空壳与已合并残留，4 个脏隔间原地保留等你抽空查看。
+          </button>
+        </div>
+      </div>
+
+      <div class="decision-card" data-did="V4">
+        <h3>拍板 4 · 多分支合并遇到代码冲突时，怎么收口？</h3>
+        <p class="decision-q">当分支 A 合入主线导致分支 B 出现真实代码冲突时：</p>
+        <div class="opt-list">
+          <button type="button" class="opt-btn selected" data-val="A（卡片提供一键“同步主线并解冲突”按钮，点一下回派原工位）">
+            <span class="pill p-green" style="margin-right:6px;">推荐 A</span>
+            <strong>验收卡增加「一键同步主线解冲突」按钮：</strong>由你点一下才派回原工位对齐最新主线、跑完验证再交你合并，可控不擅自操作。
+          </button>
+          <button type="button" class="opt-btn" data-val="B（仅清晰列出冲突文件名，由你决定手动处理或发指令）">
+            <span class="pill p-gray" style="margin-right:6px;">备选 B</span>
+            不在卡片上加自动回派按钮，只把精确冲突文件清单展示出来，由你在对话里下令处理。
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="decision-bar" aria-live="polite">
+      <div><strong>当前试选拍板组合：</strong><span id="dec-summary">V1: A（纯净主仓：L2改码从第1个起就进Worktree，L0/L1不进） · V2: A（自动回收已合并干净 + 超5分钟0改动空壳；有脏文件绝不碰） · V3: A（先自动比对4个脏隔间与main差异出清单，确认无漏代码再清；15个安全项可先清） · V4: A（卡片提供一键“同步主线并解冲突”按钮，点一下回派原工位）</span></div>
+      <button type="button" class="btn" id="btn-copy-dec">复制拍板结论</button>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>DSHPixelManagerPanel · PM Worktree 通用调度重构方案 V2（单文件离线版，0 外部依赖）</span>
+    <span>实证基础：12 个真实工作区能力审计 · 19 个现存 Worktree 逐一尸检 · <code>pm-engine.ts</code> &amp; <code>worktree-orchestrator.ts</code></span>
+  </footer>
+
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const themeBtn = document.getElementById('btn-theme');
+  const themeTxt = document.getElementById('theme-txt');
+  const expandBtn = document.getElementById('btn-expand');
+  const expandTxt = document.getElementById('expand-txt');
+  const printBtn = document.getElementById('btn-print');
+
+  themeBtn.addEventListener('click', function () {
+    const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    html.setAttribute('data-theme', next);
+    themeTxt.textContent = next === 'dark' ? '浅色模式' : '深色模式';
+  });
+
+  let expanded = false;
+  expandBtn.addEventListener('click', function () {
+    expanded = !expanded;
+    document.querySelectorAll('details').forEach(function (d) { d.open = expanded; });
+    expandTxt.textContent = expanded ? '收起全部细节' : '展开全部细节';
+  });
+
+  printBtn.addEventListener('click', function () { window.print(); });
+
+  // Universal Multi-Workspace Simulator
+  const sim = { ws: 'git_code', cls: 'artifact', env: 'parallel' };
+  const sBadge = document.getElementById('sim-badge');
+  const sVerdict = document.getElementById('sim-verdict');
+  const sWhy = document.getElementById('sim-why');
+  const sMerge = document.getElementById('sim-merge');
+  const sGc = document.getElementById('sim-gc');
+  const sOld = document.getElementById('sim-old');
+  const sOut = document.getElementById('sim-out');
+
+  function updateSim() {
+    let useWt = false;
+    if (sim.ws === 'non_git') {
+      useWt = false;
+      sBadge.className = 'pill p-green';
+      sBadge.textContent = '非 Git 目录 · 永不开 Worktree';
+      sVerdict.textContent = '直接在文件夹内并行执行，零 Git 报错';
+      sWhy.textContent = '第一层探测为 non_git（如 Downloads / BMW Insurance / Kanghong），自动跳过所有 Git 隔间逻辑。';
+      sMerge.textContent = '非 Git 目录无分支合并概念，界面自动隐藏多余的合并与隔间开关。';
+      sGc.textContent = '0 分支、0 隔间目录产生，完全无磁盘负担。';
+      sOld.textContent = '旧版只要同时派第 2 个任务就直接报 WORKTREE_NOT_A_GIT_REPO 失败中止！';
+    } else if (sim.cls === 'readonly') {
+      useWt = false;
+      sBadge.className = 'pill p-teal';
+      sBadge.textContent = 'L0 纯只读 · 0 Worktree';
+      sVerdict.textContent = '不写任何文件，直读主仓或由小兄弟执行';
+      sWhy.textContent = 'mutationClass = readonly，不会修改任何受控文件，无论旁边跑几个任务都无需隔离。';
+      sMerge.textContent = '不产生任何未跟踪文件或代码修改，对其他分支合并零影响。';
+      sGc.textContent = '0 隔间创建，彻底杜绝类似 neon-pm-6pcpne 的空壳分支。';
+      sOld.textContent = '旧版走 dispatch_desk 时只要有其他工位就会强建空隔间并永久滞留。';
+    } else if (sim.cls === 'artifact') {
+      useWt = false;
+      sBadge.className = 'pill p-green';
+      sBadge.textContent = 'L1 独立新产物 · 0 Worktree';
+      sVerdict.textContent = '直落工作区目标路径，不挑目录、不建分支、不出合并卡';
+      sWhy.textContent = 'mutationClass = independent_artifact，只新建独立交付物且不改已有受控源码，适用任意项目任意输出目录。';
+      sMerge.textContent = '即使主目录多出此未跟踪新文件，其他代码分支合入时做“路径求交”为 0，绝不触发 409！';
+      sGc.textContent = '0 隔间创建、0 合并负担；如需纳入 Git 版本库，可随时单独提交。';
+      sOld.textContent = '旧版会强建空隔间（如 pm-pt2gu1），同时主仓新报告还会触发 409 卡死后续代码合并！';
+    } else {
+      // Git repo + L2 repo_mutation
+      useWt = true;
+      sBadge.className = 'pill p-blue';
+      sBadge.textContent = 'L2 改受控文件 · 纯净主仓 Worktree 闭环';
+      sVerdict.textContent = '分配独立 Worktree 开发，主仓始终保持纯净随时可合';
+      sWhy.textContent = sim.env === 'parallel'
+        ? '会修改 Git 受控文件且存在并行工位，进入独立隔间彻底隔离冲突。'
+        : '推荐“纯净主仓”模式：从第 1 个改码任务起即用隔间，防止后续第 2 个分支完工时被主仓脏改动 409 卡死。';
+      sMerge.textContent = '合入时采用“路径求交”体检：主仓里的无关未跟踪新文件绝不拦合并；强校验 ahead>0 且无脏文件防假合并。';
+      sGc.textContent = '合并后先 exit 释放 Windows 句柄，由 WorktreeGC 自动删目录+删分支，失败自动进重试队列。';
+      sOld.textContent = '旧版第 1 个改主仓易卡死 2 号合并，合完又常因句柄锁静默吞错残留十几个旧隔间。';
+    }
+    sOut.style.borderColor = useWt ? 'var(--blue)' : 'var(--green)';
+  }
+
+  document.querySelectorAll('.seg-row').forEach(function (row) {
+    const key = row.getAttribute('data-sim');
+    const btns = Array.from(row.querySelectorAll('.seg-btn'));
+    btns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        sim[key] = btn.getAttribute('data-val');
+        btns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+        updateSim();
+      });
+    });
+  });
+  updateSim();
+
+  // Checklist counter
+  const tcBoxes = Array.from(document.querySelectorAll('#tc-body input[type="checkbox"]'));
+  const tcProg = document.getElementById('tc-progress');
+  tcBoxes.forEach(function (cb) {
+    cb.addEventListener('change', function () {
+      const n = tcBoxes.filter(function (x) { return x.checked; }).length;
+      tcProg.textContent = '已勾选 ' + n + ' / ' + tcBoxes.length;
+    });
+  });
+
+  // Decision selector
+  const decCards = Array.from(document.querySelectorAll('#dec-grid .decision-card'));
+  const decSum = document.getElementById('dec-summary');
+  const copyBtn = document.getElementById('btn-copy-dec');
+  function updateDec() {
+    decSum.textContent = decCards.map(function (c) {
+      const id = c.getAttribute('data-did');
+      const s = c.querySelector('.opt-btn.selected');
+      return id + ': ' + (s ? s.getAttribute('data-val') : '未选');
+    }).join(' · ');
+  }
+  decCards.forEach(function (card) {
+    const opts = Array.from(card.querySelectorAll('.opt-btn'));
+    opts.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        opts.forEach(function (b) { b.classList.toggle('selected', b === btn); });
+        updateDec();
+      });
+    });
+  });
+  copyBtn.addEventListener('click', function () {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(decSum.textContent || '').then(function () {
+        copyBtn.textContent = '已复制';
+        setTimeout(function () { copyBtn.textContent = '复制拍板结论'; }, 1500);
+      }).catch(function () { copyBtn.textContent = '复制失败'; });
+    }
+  });
+})();
+</script>
+</body>
+</html>

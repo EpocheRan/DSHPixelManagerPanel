@@ -1,0 +1,1221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSHPixelManagerPanel · 会话管理方案 v4（DSH 管压缩 · 插件管换新 · 开工轮次管归档）</title>
+<style>
+  :root {
+    --bg: #0b1020; --card: #121a2b; --card2: #172136; --stage: #0e1626; --border: #22304a; --border2: #2e3f5f;
+    --text: #e5ecf6; --muted: #93a3bd; --dim: #6c7c98;
+    --red: #f87171; --red-bg: rgba(248,113,113,.10); --red-bd: rgba(248,113,113,.35);
+    --amber: #fbbf24; --amber-bg: rgba(251,191,36,.10); --amber-bd: rgba(251,191,36,.35);
+    --green: #34d399; --green-bg: rgba(52,211,153,.10); --green-bd: rgba(52,211,153,.35);
+    --blue: #60a5fa; --blue-bg: rgba(96,165,250,.10); --blue-bd: rgba(96,165,250,.35);
+    --violet: #a78bfa; --violet-bg: rgba(167,139,250,.10); --violet-bd: rgba(167,139,250,.35);
+    --cyan: #22d3ee;
+    --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: Consolas, "Cascadia Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.6; }
+  html { scroll-behavior: smooth; }
+  code { font-family: var(--mono); font-size: 12px; background: var(--stage); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; color: #c7d2fe; word-break: break-all; }
+  a { color: var(--blue); }
+  .topbar { position: sticky; top: 0; z-index: 20; background: rgba(11,16,32,.93); border-bottom: 1px solid var(--border); backdrop-filter: blur(6px); }
+  .topbar-inner { max-width: 1260px; margin: 0 auto; padding: 9px 20px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; flex-wrap: wrap; }
+  .brand-mark { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #60a5fa, #a78bfa); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .draft-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--amber-bd); background: var(--amber-bg); color: var(--amber); font-weight: 700; }
+  .nav { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav a { font-size: 12px; color: var(--muted); text-decoration: none; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--border); white-space: nowrap; }
+  .nav a:hover { color: var(--text); border-color: var(--border2); }
+  .nav a.ext { color: #c4b5fd; border-color: var(--violet-bd); }
+  main { max-width: 1260px; margin: 0 auto; padding: 22px 20px 60px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 19px; margin: 0; }
+  .sub { color: var(--muted); margin: 0; }
+  .section { margin-top: 34px; scroll-margin-top: 70px; }
+  .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+  .sec-lead { color: var(--muted); margin: 0 0 12px; font-size: 13.5px; }
+  .sec-lead strong { color: var(--text); }
+  .num { min-width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; padding: 0 6px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; min-width: 0; }
+  .stack > * + * { margin-top: 14px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .card-title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+  .b-red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-bd); }
+  .b-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); }
+  .b-green { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+  .b-blue { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
+  .b-violet { background: var(--violet-bg); color: var(--violet); border: 1px solid var(--violet-bd); }
+  .b-cyan { background: rgba(34,211,238,.10); color: var(--cyan); border: 1px solid rgba(34,211,238,.35); }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; }
+  .gap-top { margin-top: 14px; }
+  .svg-stage { background: var(--stage); border: 1px solid var(--border); border-radius: 11px; padding: 10px; margin-top: 12px; }
+  .svg-stage svg { display: block; width: 100%; height: auto; }
+
+  /* hero */
+  .principle { margin-top: 14px; display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+  .pr { border-radius: 13px; padding: 14px 16px; border: 1px solid var(--border); background: var(--card); }
+  .pr .k { font-size: 12px; font-weight: 800; letter-spacing: .5px; }
+  .pr .v { font-size: 18px; font-weight: 800; margin-top: 2px; }
+  .pr .d { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .decided { margin-top: 14px; background: linear-gradient(135deg, rgba(52,211,153,.08), rgba(96,165,250,.06)); border: 1px solid var(--green-bd); border-radius: 13px; padding: 12px 16px; }
+  .decided-row { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-top: 8px; }
+  .dchip { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; background: rgba(0,0,0,.18); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+  .dchip svg { flex: none; margin-top: 3px; }
+  .dchip b { display: block; color: var(--text); font-size: 13px; }
+  .dchip span { color: var(--muted); }
+  .ov-card .vs { margin-top: 10px; }
+  .vs { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; margin-top: 12px; }
+  .vs-box { border-radius: 11px; padding: 10px 12px; font-size: 12.5px; }
+  .vs-box h4 { margin: 0 0 5px; font-size: 12.5px; }
+  .vs-box ul { margin: 0; padding-left: 17px; }
+  .vs-box li { margin: 2px 0; }
+  .vs-now { background: var(--red-bg); border: 1px solid var(--red-bd); }
+  .vs-now h4 { color: #fecaca; }
+  .vs-target { background: var(--green-bg); border: 1px solid var(--green-bd); }
+  .vs-target h4 { color: #a7f3d0; }
+
+  /* trigger cards */
+  .trig { border-radius: 12px; padding: 13px 14px; background: var(--card2); border: 1px solid var(--border); }
+  .trig .t-tag { font-size: 11.5px; font-weight: 800; }
+  .trig .t-title { font-size: 15px; font-weight: 800; margin-top: 2px; }
+  .trig .t-body { font-size: 12.5px; color: var(--muted); margin-top: 5px; }
+
+  /* simulators */
+  .sim-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px 14px; margin-top: 12px; }
+  .ctl { min-width: 0; }
+  .ctl-label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+  .ctl-label strong { color: var(--text); }
+  .seg { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+  .seg-btn { background: var(--card2); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; font-family: var(--sans); cursor: pointer; }
+  .seg-btn:hover { color: var(--text); border-color: var(--border2); }
+  .seg-btn.active { background: var(--blue-bg); color: #bfdbfe; border-color: var(--blue-bd); }
+  input[type=range] { width: 100%; accent-color: #60a5fa; margin-top: 8px; }
+  .gauge { position: relative; height: 16px; border-radius: 8px; margin-top: 14px; background: linear-gradient(90deg, #1e3a33 0%, #1e3a33 80%, #3a2f17 80%, #3a2f17 90%, #3a1d1d 90%); border: 1px solid var(--border); }
+  .gauge-pointer { position: absolute; top: -5px; width: 4px; height: 24px; border-radius: 2px; background: #e5ecf6; box-shadow: 0 0 6px rgba(255,255,255,.6); transform: translateX(-50%); }
+  .gauge-ticks { position: relative; height: 18px; font-size: 11px; color: var(--dim); }
+  .gauge-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; top: 2px; }
+  .sim-out { margin-top: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--card2); padding: 12px 14px; }
+  .verdict-badge { display: inline-block; font-size: 16px; font-weight: 800; padding: 4px 12px; border-radius: 9px; }
+  .tone-green { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+  .tone-blue { background: var(--blue-bg); color: #93c5fd; border: 1px solid var(--blue-bd); }
+  .tone-violet { background: var(--violet-bg); color: #c4b5fd; border: 1px solid var(--violet-bd); }
+  .tone-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); }
+  .tone-red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-bd); }
+  .out-lines { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; margin-top: 10px; }
+  .out-line { font-size: 12.5px; background: rgba(0,0,0,.2); border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px; }
+  .out-line b { color: var(--muted); font-weight: 600; margin-right: 4px; }
+  .out-why { font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+  /* table */
+  .tbl-wrap { overflow-x: auto; margin-top: 12px; border: 1px solid var(--border); border-radius: 11px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 640px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--card2); color: var(--muted); font-weight: 700; font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  td.dim { color: var(--muted); }
+  .filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .filter-btn { background: var(--card2); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 4px 11px; font-size: 12px; font-family: var(--sans); cursor: pointer; }
+  .filter-btn.active { background: var(--blue-bg); color: #bfdbfe; border-color: var(--blue-bd); }
+
+  /* steps */
+  .steps { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-top: 12px; }
+  .step { border-radius: 11px; padding: 11px 12px; background: var(--card2); border: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+  .step .s-n { display: inline-flex; width: 22px; height: 22px; border-radius: 6px; align-items: center; justify-content: center; font-weight: 800; font-size: 12px; margin-right: 6px; }
+  .step strong { color: var(--text); }
+  .handoff-doc { margin-top: 12px; font-family: var(--mono); font-size: 12px; background: var(--stage); border: 1px dashed var(--border2); border-radius: 10px; padding: 10px 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; }
+
+  /* rules */
+  .rule { border-radius: 12px; padding: 14px; border: 1px solid var(--border); background: var(--card2); }
+  .rule .r-num { font-size: 12px; font-weight: 800; color: var(--cyan); }
+  .rule .r-title { font-size: 16px; font-weight: 800; margin-top: 2px; }
+  .rule .r-body { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .exc { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .exc .badge { white-space: normal; line-height: 1.45; padding: 4px 10px; border-radius: 10px; font-size: 12px; }
+  .lock { border-radius: 11px; padding: 11px 12px; background: var(--red-bg); border: 1px solid var(--red-bd); }
+  .lock h4 { margin: 0; font-size: 13.5px; color: #fecaca; display: flex; align-items: center; gap: 6px; }
+  .lock p { margin: 5px 0 0; font-size: 12.5px; color: var(--muted); }
+  .mock-digest { margin-top: 12px; border-radius: 12px; border: 1px solid var(--violet-bd); background: #171a30; padding: 12px 14px; }
+  .mock-digest .md-title { font-weight: 800; color: #c4b5fd; display: flex; align-items: center; gap: 8px; }
+  .mock-digest ul { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: 12.5px; color: #cbd5e1; }
+  .mock-digest li { display: flex; justify-content: space-between; gap: 8px; background: rgba(0,0,0,.2); border-radius: 8px; padding: 5px 9px; flex-wrap: wrap; }
+  .mock-digest li span:last-child { color: var(--dim); }
+  .mock-btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .mock-btn { font-size: 12px; padding: 4px 11px; border-radius: 8px; border: 1px solid var(--border2); color: var(--text); background: var(--card2); }
+  .mock-btn.pri { border-color: var(--violet-bd); color: #ddd6fe; background: var(--violet-bg); }
+  .policy { border-radius: 12px; padding: 13px 14px; border: 1px solid var(--border); background: var(--card2); }
+  .policy h4 { margin: 0; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 5px 0; border-bottom: 1px dashed var(--border); }
+  .kv:last-child { border-bottom: none; }
+  .kv span:first-child { color: var(--muted); flex: none; }
+  .kv span:last-child { text-align: right; }
+
+  /* swimlane */
+  .swim { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; margin-top: 12px; }
+  .lane { border-radius: 12px; border: 1px solid var(--border); background: var(--card2); padding: 12px; min-width: 0; }
+  .lane-title { font-size: 12.5px; font-weight: 700; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .chat { margin-top: 10px; display: grid; gap: 8px; }
+  .divider-btn { width: 100%; display: flex; justify-content: space-between; gap: 8px; align-items: center; background: rgba(96,165,250,.08); border: 1px dashed var(--blue-bd); color: #93c5fd; border-radius: 9px; padding: 6px 10px; font-size: 12px; font-family: var(--sans); cursor: pointer; }
+  .drawer { background: var(--stage); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: 12px; color: var(--muted); }
+  .bubble { max-width: 88%; padding: 7px 11px; border-radius: 11px; font-size: 12.5px; }
+  .bubble-user { justify-self: end; background: #1d3557; color: #dbeafe; }
+  .bubble-pm { justify-self: start; background: #171f30; border: 1px solid var(--border); }
+  .dl { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .dl li { display: flex; gap: 8px; font-size: 12.5px; color: var(--muted); }
+  .dl li b { color: var(--text); }
+  .dot { flex: none; width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; }
+  .shield { border-radius: 11px; padding: 11px 12px; background: var(--card2); border: 1px solid var(--border); }
+  .shield h4 { margin: 0; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+  .shield p { margin: 5px 0 0; font-size: 12.5px; color: var(--muted); }
+  .cat { border-radius: 12px; padding: 13px 14px; background: var(--card2); border: 1px solid var(--border); }
+  .cat h4 { margin: 0; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .cat p { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+  .build { border-radius: 11px; padding: 11px 12px; background: var(--card2); border: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+  .build b { color: var(--text); display: block; font-size: 13.5px; margin-bottom: 3px; }
+  details.fold { margin-top: 14px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+  details.fold > summary { cursor: pointer; padding: 13px 18px; font-weight: 700; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  details.fold .fold-body { padding: 0 18px 16px; }
+  footer { margin-top: 40px; color: var(--dim); font-size: 12px; text-align: center; }
+
+  @media (max-width: 1000px) {
+    .grid-4, .steps, .decided-row { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .grid-3, .sim-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  }
+  @media (max-width: 760px) {
+    .grid-2, .grid-3, .grid-4, .principle, .decided-row, .vs, .sim-grid, .out-lines, .steps, .swim { grid-template-columns: 1fr; }
+    h1 { font-size: 21px; }
+    main { padding: 16px 12px 40px; }
+    .topbar-inner { padding: 8px 12px; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+      </span>
+      <span>会话管理方案 v4</span>
+      <span class="draft-pill">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        设计稿 · 未实施
+      </span>
+    </div>
+    <nav class="nav" aria-label="页面导航">
+      <a href="#overview">总览</a>
+      <a href="#pm">1 PM 换段</a>
+      <a href="#worker">2 工位换新</a>
+      <a href="#archive">3 下桌与归档</a>
+      <a href="#legacy">4 存量迁移</a>
+      <a href="#roadmap">5 落地与验收</a>
+      <a class="ext" href="pm-session-archive-design-challenge-2026-12-30.html">评审意见</a>
+      <a class="ext" href="quick-qa-design-2026-12-30.html">小兄弟专题</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- OVERVIEW -->
+  <section id="overview">
+    <h1>会话管理方案：DSH 管压缩，插件管换新，开工轮次管归档</h1>
+    <p class="sub">v4 已按评审拍板重写：删掉插件自己的压缩阈值和 C1~C4 分档，规则从 25 个以上的数字收敛到 3 个可调默认值。只管 PM 派出去的会话，全程软归档、不删磁盘、随时恢复。</p>
+
+    <div class="principle">
+      <div class="pr" style="border-top:3px solid var(--blue);">
+        <div class="k" style="color:var(--blue);">原则 1</div>
+        <div class="v">DSH 管压缩</div>
+        <div class="d">什么时候压、压多少，全部交给 DSH 自带的压缩。插件不再按百分比调 <code>compactNow</code>。</div>
+      </div>
+      <div class="pr" style="border-top:3px solid var(--violet);">
+        <div class="k" style="color:var(--violet);">原则 2</div>
+        <div class="v">插件管换新</div>
+        <div class="d">插件只决定什么时候换一个新会话：PM 换新隐藏段，工位开「标题（续）」并接上原 Worktree。</div>
+      </div>
+      <div class="pr" style="border-top:3px solid var(--green);">
+        <div class="k" style="color:var(--green);">原则 3</div>
+        <div class="v">开工轮次管归档</div>
+        <div class="d">你不在的时候计时停止。新一轮开工 30 分钟还没碰的旧会话才收走，两天前的会话不会留在侧栏。</div>
+      </div>
+    </div>
+
+    <div class="decided">
+      <div class="card-title" style="color:#a7f3d0;">已拍板（2026-12-30）</div>
+      <div class="decided-row">
+        <div class="dchip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8"><path d="M20 6 9 17l-5-5"/></svg><div><b>1. 压缩交给 DSH</b><span>插件只管什么时候换新会话</span></div></div>
+        <div class="dchip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8"><path d="M20 6 9 17l-5-5"/></svg><div><b>2. 按开工轮次算不活跃</b><span>不按钟表算</span></div></div>
+        <div class="dchip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8"><path d="M20 6 9 17l-5-5"/></svg><div><b>3. 只管 PM 派出的会话</b><span>你手开的只提建议</span></div></div>
+        <div class="dchip"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.6"><path d="M5 12h14M13 6l6 6-6 6"/></svg><div><b>4. 不试跑，直接上完整功能</b><span>靠备份、开工摘要卡、一键恢复兜底</span></div></div>
+      </div>
+    </div>
+
+    <div class="grid-2 gap-top">
+      <article class="card ov-card">
+        <div class="card-head">
+          <div class="card-title"><span class="num b-blue">1</span>PM 主会话：什么时候换新段</div>
+          <span class="badge b-red">P0 · G-01 / G-02</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 560 74" role="img" aria-label="PM 换段流程">
+            <defs><marker id="ov" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#64748b"/></marker></defs>
+            <rect x="4" y="10" width="120" height="52" rx="9" fill="#132a24" stroke="#34d399"/>
+            <text x="64" y="32" fill="#34d399" font-size="11.5" font-weight="700" text-anchor="middle">段内</text>
+            <text x="64" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">DSH 自动压</text>
+            <path d="M126 36 H142" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="146" y="10" width="128" height="52" rx="9" fill="#18243a" stroke="#60a5fa"/>
+            <text x="210" y="32" fill="#93c5fd" font-size="11.5" font-weight="700" text-anchor="middle">收工 5 小时</text>
+            <text x="210" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">或压过仍 ≥80%</text>
+            <path d="M276 36 H292" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="296" y="10" width="124" height="52" rx="9" fill="#1d1830" stroke="#a78bfa"/>
+            <text x="358" y="32" fill="#c4b5fd" font-size="11.5" font-weight="700" text-anchor="middle">后台换新段</text>
+            <text x="358" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">CAS 校验防丢</text>
+            <path d="M422 36 H438" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="442" y="10" width="114" height="52" rx="9" fill="#1c2333" stroke="#93a3bd"/>
+            <text x="499" y="32" fill="#e5ecf6" font-size="11.5" font-weight="700" text-anchor="middle">一条连续对话</text>
+            <text x="499" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">分割线可展开</text>
+          </svg>
+        </div>
+        <div class="vs">
+          <div class="vs-box vs-now"><h4>现在</h4><ul><li>PM 会话 <code>origin:'side'</code> 被过滤，根本不进治理</li><li><code>pmRollover</code> 偏好没有接上</li></ul></div>
+          <div class="vs-box vs-target"><h4>目标</h4><ul><li>段内由 DSH 压；收工、压过仍高、压不动这三种情况才换段</li><li>换段在后台空闲时完成，用户零等待</li></ul></div>
+        </div>
+      </article>
+
+      <article class="card ov-card">
+        <div class="card-head">
+          <div class="card-title"><span class="num b-violet">2</span>工位会话：什么时候开（续）</div>
+          <span class="badge b-red">P0 · G-04</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 560 74" role="img" aria-label="工位换新流程">
+            <rect x="4" y="10" width="120" height="52" rx="9" fill="#132a24" stroke="#34d399"/>
+            <text x="64" y="32" fill="#34d399" font-size="11.5" font-weight="700" text-anchor="middle">干活中</text>
+            <text x="64" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">DSH 自动压</text>
+            <path d="M126 36 H142" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="146" y="10" width="128" height="52" rx="9" fill="#2a1f12" stroke="#fbbf24"/>
+            <text x="210" y="32" fill="#fbbf24" font-size="11.5" font-weight="700" text-anchor="middle">压过仍 ≥80%</text>
+            <text x="210" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">且 PM 要派续接</text>
+            <path d="M276 36 H292" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="296" y="10" width="124" height="52" rx="9" fill="#1d1830" stroke="#a78bfa"/>
+            <text x="358" y="32" fill="#c4b5fd" font-size="11.5" font-weight="700" text-anchor="middle">开「标题（续）」</text>
+            <text x="358" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">接上原 Worktree</text>
+            <path d="M422 36 H438" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="442" y="10" width="114" height="52" rx="9" fill="#1c2333" stroke="#93a3bd"/>
+            <text x="499" y="32" fill="#e5ecf6" font-size="11.5" font-weight="700" text-anchor="middle">旧会话已接棒</text>
+            <text x="499" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">本轮 30 分钟后收</text>
+          </svg>
+        </div>
+        <div class="vs">
+          <div class="vs-box vs-now"><h4>现在</h4><ul><li>插件按 75/80/90% 自己调压缩，和 DSH 自带压缩重复</li><li>压缩次数存在内存里，重启清零；交接单是写死的模板句</li></ul></div>
+          <div class="vs-box vs-target"><h4>目标</h4><ul><li>插件不再主动压缩；压缩次数从会话日志数</li><li>只在该换的时候开（续），交接单写真实 diff 和结论</li></ul></div>
+        </div>
+      </article>
+
+      <article class="card ov-card">
+        <div class="card-head">
+          <div class="card-title"><span class="num b-green">3</span>下桌与归档：开工轮次</div>
+          <span class="badge b-red">P0 · G-05</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 560 74" role="img" aria-label="下桌与归档流程">
+            <rect x="4" y="10" width="120" height="52" rx="9" fill="#132a24" stroke="#34d399"/>
+            <text x="64" y="32" fill="#34d399" font-size="11.5" font-weight="700" text-anchor="middle">完成 · 亮绿勾</text>
+            <text x="64" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">已读只消绿勾</text>
+            <path d="M126 36 H142" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="146" y="10" width="128" height="52" rx="9" fill="#1c2333" stroke="#93a3bd"/>
+            <text x="210" y="32" fill="#e5ecf6" font-size="11.5" font-weight="700" text-anchor="middle">20 分钟没人碰</text>
+            <text x="210" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">下桌 · 留在侧栏</text>
+            <path d="M276 36 H292" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="296" y="10" width="124" height="52" rx="9" fill="#18243a" stroke="#60a5fa"/>
+            <text x="358" y="32" fill="#93c5fd" font-size="11.5" font-weight="700" text-anchor="middle">新一轮开工</text>
+            <text x="358" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">30 分钟还没碰</text>
+            <path d="M422 36 H438" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="442" y="10" width="114" height="52" rx="9" fill="#1d1830" stroke="#a78bfa"/>
+            <text x="499" y="32" fill="#c4b5fd" font-size="11.5" font-weight="700" text-anchor="middle">软归档</text>
+            <text x="499" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">开工摘要卡可恢复</text>
+          </svg>
+        </div>
+        <div class="vs">
+          <div class="vs-box vs-now"><h4>现在</h4><ul><li><code>archivePolicy</code> 后端从没读过，等于空开关</li><li>点已读就下桌；旧会话一直堆在侧栏</li></ul></div>
+          <div class="vs-box vs-target"><h4>目标</h4><ul><li>周末、请假、开长会都不会误收；两天前的会话照样收走</li><li>有欠账的会话永远不会被自动收</li></ul></div>
+        </div>
+      </article>
+
+      <article class="card ov-card">
+        <div class="card-head">
+          <div class="card-title"><span class="num b-amber">4</span>存量旧会话：首次启用一次收干净</div>
+          <span class="badge b-red">P0 · G-06</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 560 74" role="img" aria-label="存量迁移流程">
+            <rect x="4" y="10" width="120" height="52" rx="9" fill="#18243a" stroke="#60a5fa"/>
+            <text x="64" y="32" fill="#93c5fd" font-size="11.5" font-weight="700" text-anchor="middle">体检</text>
+            <text x="64" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">同一套规则</text>
+            <path d="M126 36 H142" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="146" y="10" width="128" height="52" rx="9" fill="#132a24" stroke="#34d399"/>
+            <text x="210" y="32" fill="#34d399" font-size="11.5" font-weight="700" text-anchor="middle">先备份</text>
+            <text x="210" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">meta + 历史段</text>
+            <path d="M276 36 H292" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="296" y="10" width="124" height="52" rx="9" fill="#1d1830" stroke="#a78bfa"/>
+            <text x="358" y="32" fill="#c4b5fd" font-size="11.5" font-weight="700" text-anchor="middle">按顺序软归档</text>
+            <text x="358" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">空壳 → 工位 → 旧 PM</text>
+            <path d="M422 36 H438" stroke="#64748b" stroke-width="1.5" marker-end="url(#ov)"/>
+            <rect x="442" y="10" width="114" height="52" rx="9" fill="#2a1f12" stroke="#fbbf24"/>
+            <text x="499" y="32" fill="#fbbf24" font-size="11.5" font-weight="700" text-anchor="middle">摘要卡</text>
+            <text x="499" y="49" fill="#cbd5e1" font-size="10" text-anchor="middle">一键恢复 / 回滚</text>
+          </svg>
+        </div>
+        <div class="vs">
+          <div class="vs-box vs-now"><h4>现在</h4><ul><li>旧 PM 和旧工位没有归档状态，重启后可能复活</li></ul></div>
+          <div class="vs-box vs-target"><h4>目标</h4><ul><li>PM 派出的旧会话按规则直接收；你手开的只列建议</li><li>出问题时一键整体回滚</li></ul></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- SECTION 1 PM -->
+  <section id="pm" class="section">
+    <div class="sec-head">
+      <span class="num b-blue">1</span>
+      <h2>PM 主会话：段内交给 DSH 压，插件只管什么时候换新段</h2>
+      <span class="badge b-blue">PmSessionGovernor</span>
+    </div>
+    <p class="sec-lead">PM 是跨天的长寿会话。<strong>压缩不归插件管</strong>，插件只在下面 3 种情况换一个新的隐藏段。你看到的始终是一条连续的 PM 对话。</p>
+    <div class="stack">
+      <div class="grid-3">
+        <div class="trig" style="border-top:3px solid var(--blue);">
+          <div class="t-tag" style="color:var(--blue);">换段条件 A · 收工</div>
+          <div class="t-title">5 小时没你的消息，后台换段</div>
+          <div class="t-body">这一轮工作算结束。PM 空闲时悄悄换新段，第二天你开口直接在新段，不用等。本段不到 4 轮就不换。<code>pmRollover = ctx_only</code> 时不按收工换。</div>
+        </div>
+        <div class="trig" style="border-top:3px solid var(--violet);">
+          <div class="t-tag" style="color:var(--violet);">换段条件 B · 压过仍高</div>
+          <div class="t-title">DSH 压过一次，还在 80% 以上</div>
+          <div class="t-body">再压只会越压越糊，等 PM 下次空闲就换新段。压缩次数从会话日志里的压缩标记数，DSH 自动压的也算，重启也不会丢。</div>
+        </div>
+        <div class="trig" style="border-top:3px solid var(--red);">
+          <div class="t-tag" style="color:var(--red);">换段条件 C · 压不动</div>
+          <div class="t-title">90% 以上且这次压缩失败</div>
+          <div class="t-body">DSH 报压缩失败（<code>compaction/summary-error</code>），或者压完水位没降下来：不再等，PM 一空闲就换段。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">PM 换段模拟器（点一点：插件什么时候出手）</div>
+          <span class="badge b-cyan">实时判定</span>
+        </div>
+        <div id="pm-sim">
+          <div class="ctl-label" style="margin-top:10px;"><span>PM 上下文水位</span><strong id="pm-ratio-val">72%</strong></div>
+          <div class="gauge"><div class="gauge-pointer" id="pm-pointer" style="left:72%;"></div></div>
+          <div class="gauge-ticks"><span style="left:0%;transform:none;">0%</span><span style="left:80%;">80%</span><span style="left:90%;">90%</span><span style="left:100%;transform:translateX(-100%);">100%</span></div>
+          <input type="range" id="pm-ratio" min="0" max="100" value="72" aria-label="PM 上下文水位">
+          <div class="sim-grid">
+            <div class="ctl"><div class="ctl-label"><span>本段 DSH 已压次数（读日志）</span></div>
+              <div class="seg" data-group="comp"><button type="button" class="seg-btn active" data-val="0">0 次</button><button type="button" class="seg-btn" data-val="1">1 次</button><button type="button" class="seg-btn" data-val="2">2 次以上</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>距你上一条消息</span></div>
+              <div class="seg" data-group="idle"><button type="button" class="seg-btn active" data-val="10m">10 分钟</button><button type="button" class="seg-btn" data-val="2h">2 小时</button><button type="button" class="seg-btn" data-val="5h">5 小时以上</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>本段有效轮数</span></div>
+              <div class="seg" data-group="turns"><button type="button" class="seg-btn" data-val="lt4">不到 4 轮</button><button type="button" class="seg-btn active" data-val="ge4">4 轮以上</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>DSH 最近一次压缩</span></div>
+              <div class="seg" data-group="result"><button type="button" class="seg-btn active" data-val="ok">正常</button><button type="button" class="seg-btn" data-val="stuck">失败 / 压不动</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>pmRollover 偏好</span></div>
+              <div class="seg" data-group="pref"><button type="button" class="seg-btn active" data-val="day">收工 + 水位</button><button type="button" class="seg-btn" data-val="ctx">仅水位</button></div></div>
+          </div>
+          <div class="sim-out">
+            <span class="verdict-badge tone-green" id="pm-verdict">不动</span>
+            <div class="out-lines">
+              <div class="out-line"><b>插件</b><span id="pm-plugin"></span></div>
+              <div class="out-line"><b>DSH</b><span id="pm-dsh"></span></div>
+            </div>
+            <div class="out-why" id="pm-why"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">换段怎么保证不丢消息（原子状态机）</div>
+          <span class="badge b-green">保留 v3 设计</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 980 236" role="img" aria-label="PM 换段原子状态机">
+            <defs><marker id="sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#64748b"/></marker></defs>
+            <rect x="10" y="40" width="160" height="58" rx="10" fill="#132a24" stroke="#34d399" stroke-width="1.5"/>
+            <text x="90" y="64" fill="#34d399" font-size="13" font-weight="700" text-anchor="middle">ACTIVE</text>
+            <text x="90" y="83" fill="#cbd5e1" font-size="10.5" text-anchor="middle">当前唯一的隐藏 PM</text>
+            <path d="M172 69 H200" stroke="#64748b" stroke-width="1.6" marker-end="url(#sm)"/>
+            <rect x="204" y="40" width="160" height="58" rx="10" fill="#18243a" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="284" y="64" fill="#93c5fd" font-size="13" font-weight="700" text-anchor="middle">PREPARING</text>
+            <text x="284" y="83" fill="#cbd5e1" font-size="10.5" text-anchor="middle">写交接简报 ≤1200 字</text>
+            <path d="M366 69 H394" stroke="#64748b" stroke-width="1.6" marker-end="url(#sm)"/>
+            <rect x="398" y="40" width="160" height="58" rx="10" fill="#18243a" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="478" y="64" fill="#93c5fd" font-size="13" font-weight="700" text-anchor="middle">CREATING_NEXT</text>
+            <text x="478" y="83" fill="#cbd5e1" font-size="10.5" text-anchor="middle">建新段 origin:'side'</text>
+            <path d="M560 69 H588" stroke="#64748b" stroke-width="1.6" marker-end="url(#sm)"/>
+            <rect x="592" y="40" width="170" height="58" rx="10" fill="#2a1f12" stroke="#fbbf24" stroke-width="1.5"/>
+            <text x="677" y="64" fill="#fbbf24" font-size="13" font-weight="700" text-anchor="middle">VERIFYING_CAS</text>
+            <text x="677" y="83" fill="#cbd5e1" font-size="10.5" text-anchor="middle">旧段仍空闲、没有新消息？</text>
+            <path d="M764 69 H792" stroke="#64748b" stroke-width="1.6" marker-end="url(#sm)"/>
+            <text x="778" y="60" fill="#6c7c98" font-size="9.5" text-anchor="middle">通过</text>
+            <rect x="796" y="40" width="174" height="58" rx="10" fill="#1d1830" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="883" y="64" fill="#c4b5fd" font-size="13" font-weight="700" text-anchor="middle">COMMITTING</text>
+            <text x="883" y="83" fill="#cbd5e1" font-size="10.5" text-anchor="middle">写 meta + 历史段 → 切前端</text>
+            <path d="M883 38 C 883 8, 90 8, 90 36" stroke="#34d399" stroke-width="1.3" stroke-dasharray="5 4" fill="none" marker-end="url(#sm)"/>
+            <text x="490" y="22" fill="#6ee7b7" font-size="10.5" text-anchor="middle">新段成为 ACTIVE；30 秒后释放旧段活体，磁盘记录保留</text>
+            <path d="M677 100 V140" stroke="#fbbf24" stroke-width="1.4" marker-end="url(#sm)"/>
+            <text x="690" y="124" fill="#fbbf24" font-size="10">你突然发言</text>
+            <rect x="592" y="144" width="300" height="58" rx="10" fill="#231c10" stroke="#fbbf24" stroke-dasharray="4 3"/>
+            <text x="742" y="168" fill="#fcd34d" font-size="12" font-weight="700" text-anchor="middle">DEFERRED：回收临时新段</text>
+            <text x="742" y="187" fill="#cbd5e1" font-size="10.5" text-anchor="middle">旧段照常回答你，下次空闲再换</text>
+            <path d="M478 100 V140" stroke="#f87171" stroke-width="1.4" marker-end="url(#sm)"/>
+            <text x="490" y="124" fill="#f87171" font-size="10">创建失败</text>
+            <rect x="250" y="144" width="300" height="58" rx="10" fill="#2a1717" stroke="#f87171" stroke-dasharray="4 3"/>
+            <text x="400" y="168" fill="#fca5a5" font-size="12" font-weight="700" text-anchor="middle">FAILED：退避 2m / 10m / 30m</text>
+            <text x="400" y="187" fill="#cbd5e1" font-size="10.5" text-anchor="middle">原 PM 不动，对话不丢</text>
+            <text x="490" y="226" fill="#6c7c98" font-size="10.5" text-anchor="middle">换段期间在途的工位回传绑定 archiveId，自动投递给新段</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">你看到的 vs 后台做的</div>
+          <span class="badge b-cyan">点分割线试试</span>
+        </div>
+        <div class="swim">
+          <div class="lane">
+            <div class="lane-title"><span style="color:#93c5fd;">你看到的：一条连续 PM 对话</span><span class="badge b-blue">不用手动切会话</span></div>
+            <div class="chat">
+              <button type="button" class="divider-btn" id="seg-toggle" aria-expanded="false" aria-controls="seg-drawer"><span>12-29 收工后已换新段 · 查看上一段摘要</span><span id="seg-caret">展开</span></button>
+              <div class="drawer" id="seg-drawer" hidden>
+                <div><strong style="color:var(--text);">上一段摘要</strong>（原会话只读保留）</div>
+                <div>已定：压缩交给 DSH；不活跃按开工轮次算；只管 PM 派出的会话。待办：按 v4 改方案页。</div>
+                <div style="margin-top:5px;color:#7dd3fc;">需要查原始工具输出时，可以临时只读打开上一段，顶部常驻「返回当前 PM」。</div>
+              </div>
+              <div class="bubble bubble-user">按昨天拍板的 4 件事改方案页。</div>
+              <div class="bubble bubble-pm">收到，已接上上一段的结论，开始改。</div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-title"><span style="color:#c4b5fd;">后台做的：4 道隐身防线</span><span class="badge b-green">侧栏里看不到 PM</span></div>
+            <ul class="dl">
+              <li><span class="dot b-violet">1</span><span><b>建段隔离：</b>新段一律 <code>origin:'side'</code>，永不进 <code>ws.sessionIds</code>。</span></li>
+              <li><span class="dot b-blue">2</span><span><b>全量过滤：</b>当前段、历史段、已归档段 ID 全部从侧栏和画布里过滤掉。</span></li>
+              <li><span class="dot b-cyan">3</span><span><b>交接简报：</b>放进动态 System Prompt，一直有效到下次换段，不额外发言。</span></li>
+              <li><span class="dot b-green">4</span><span><b>只读留存：</b>旧段 30 秒后释放内存，DSH 磁盘记录永久保留。</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2 WORKER -->
+  <section id="worker" class="section">
+    <div class="sec-head">
+      <span class="num b-violet">2</span>
+      <h2>工位会话：同样交给 DSH 压，插件只在该换的时候开「（续）」</h2>
+      <span class="badge b-violet">ContextGovernor 精简版</span>
+    </div>
+    <p class="sec-lead">和 PM 的区别不在于几 % 压，而在于<strong>什么时候换</strong>：工位绝不因为跨天换新，只在有人要接着用、而这个会话已经压不动的时候才换。</p>
+    <div class="stack">
+      <div class="card">
+        <div class="card-title">PM 主会话 vs 工位会话</div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th style="width:18%;">对比项</th><th>PM 主会话（第 1 节）</th><th>工位会话（本节）</th></tr></thead>
+            <tbody>
+              <tr><td class="dim">谁来压缩</td><td>DSH 自带压缩</td><td>DSH 自带压缩（一样）</td></tr>
+              <tr><td class="dim">什么时候换新</td><td>收工 5 小时 / 压过仍 ≥80% / 90% 压不动</td><td>压过仍 ≥80% 且 PM 要派续接；报错死循环时 PM 先问你</td></tr>
+              <tr><td class="dim">跨天换不换</td><td>换（收工后后台换段）</td><td><strong>不换</strong>。冷掉的工位交给第 3 节归档，不花钱</td></tr>
+              <tr><td class="dim">新会话长什么样</td><td>隐藏的新段，你看到的还是同一条对话</td><td>侧栏里可见的「标题（续）」</td></tr>
+              <tr><td class="dim">Worktree</td><td>不涉及</td><td>新会话先 <code>worktrees.enter</code> 接上原分支和未提交改动</td></tr>
+              <tr><td class="dim">压缩次数从哪来</td><td colspan="2">都从会话日志里的压缩标记数，DSH 自动压的也算，重启不丢</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">工位换新判断流程</div>
+          <span class="badge b-green">没人续聊就一分钱不花</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 980 262" role="img" aria-label="工位换新判断流程">
+            <defs><marker id="wf" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#64748b"/></marker></defs>
+            <rect x="10" y="102" width="150" height="56" rx="10" fill="#18243a" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="85" y="126" fill="#93c5fd" font-size="12.5" font-weight="700" text-anchor="middle">工位会话</text>
+            <text x="85" y="144" fill="#cbd5e1" font-size="10.5" text-anchor="middle">PM 派出的</text>
+            <path d="M162 130 H196" stroke="#64748b" stroke-width="1.5" marker-end="url(#wf)"/>
+            <rect x="200" y="102" width="170" height="56" rx="10" fill="#1c2333" stroke="#93a3bd" stroke-width="1.5"/>
+            <text x="285" y="126" fill="#e5ecf6" font-size="12.5" font-weight="700" text-anchor="middle">有人要接着用吗？</text>
+            <text x="285" y="144" fill="#93a3bd" font-size="10.5" text-anchor="middle">只在这一刻判断</text>
+            <path d="M372 120 C 395 120, 395 50, 416 50" stroke="#34d399" stroke-width="1.5" fill="none" marker-end="url(#wf)"/>
+            <path d="M372 130 H416" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#wf)"/>
+            <path d="M372 140 C 395 140, 395 212, 416 212" stroke="#fbbf24" stroke-width="1.5" fill="none" marker-end="url(#wf)"/>
+            <rect x="420" y="24" width="170" height="54" rx="10" fill="#132a24" stroke="#34d399"/>
+            <text x="505" y="46" fill="#34d399" font-size="12" font-weight="700" text-anchor="middle">没人续聊</text>
+            <text x="505" y="64" fill="#cbd5e1" font-size="10.5" text-anchor="middle">不压、不换，交给第 3 节</text>
+            <rect x="420" y="104" width="170" height="54" rx="10" fill="#1d1830" stroke="#a78bfa"/>
+            <text x="505" y="126" fill="#c4b5fd" font-size="12" font-weight="700" text-anchor="middle">PM 要派续接</text>
+            <text x="505" y="144" fill="#cbd5e1" font-size="10.5" text-anchor="middle">插件在派发前检查</text>
+            <rect x="420" y="186" width="170" height="54" rx="10" fill="#2a1f12" stroke="#fbbf24"/>
+            <text x="505" y="208" fill="#fbbf24" font-size="12" font-weight="700" text-anchor="middle">你在原生窗口直接聊</text>
+            <text x="505" y="226" fill="#cbd5e1" font-size="10.5" text-anchor="middle">插件不拦截</text>
+            <path d="M592 131 H620" stroke="#64748b" stroke-width="1.5" marker-end="url(#wf)"/>
+            <rect x="624" y="104" width="150" height="54" rx="10" fill="#1c2333" stroke="#93a3bd"/>
+            <text x="699" y="126" fill="#e5ecf6" font-size="12" font-weight="700" text-anchor="middle">DSH 压过</text>
+            <text x="699" y="144" fill="#e5ecf6" font-size="12" font-weight="700" text-anchor="middle">且仍 ≥80%？</text>
+            <path d="M776 122 C 790 122, 790 66, 804 66" stroke="#a78bfa" stroke-width="1.5" fill="none" marker-end="url(#wf)"/>
+            <text x="796" y="84" fill="#c4b5fd" font-size="10">是</text>
+            <path d="M776 140 C 790 140, 790 190, 804 190" stroke="#60a5fa" stroke-width="1.5" fill="none" marker-end="url(#wf)"/>
+            <text x="796" y="182" fill="#93c5fd" font-size="10">否</text>
+            <rect x="808" y="38" width="162" height="56" rx="10" fill="#1d1830" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="889" y="61" fill="#c4b5fd" font-size="12" font-weight="700" text-anchor="middle">先开「标题（续）」</text>
+            <text x="889" y="79" fill="#cbd5e1" font-size="10.5" text-anchor="middle">再把续接派给新会话</text>
+            <rect x="808" y="162" width="162" height="56" rx="10" fill="#18243a" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="889" y="185" fill="#93c5fd" font-size="12" font-weight="700" text-anchor="middle">直接续聊</text>
+            <text x="889" y="203" fill="#cbd5e1" font-size="10.5" text-anchor="middle">快满时 DSH 自己压</text>
+            <path d="M592 213 C 700 213, 700 240, 808 240" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="4 3" fill="none"/>
+            <text x="700" y="256" fill="#fcd34d" font-size="10.5" text-anchor="middle">压过仍高时，工位卡上提示「建议开（续）」，点一下就开</text>
+            <text x="85" y="232" fill="#6c7c98" font-size="10.5" text-anchor="middle">报错死循环：PM 提议换新，</text>
+            <text x="85" y="248" fill="#6c7c98" font-size="10.5" text-anchor="middle">你同意才换</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">工位换新模拟器</div>
+          <span class="badge b-cyan">实时判定</span>
+        </div>
+        <div id="wk-sim">
+          <div class="sim-grid">
+            <div class="ctl"><div class="ctl-label"><span>谁要接着用</span></div>
+              <div class="seg" data-group="src"><button type="button" class="seg-btn" data-val="none">没人</button><button type="button" class="seg-btn active" data-val="pm">PM 派续接</button><button type="button" class="seg-btn" data-val="native">你在原生窗口聊</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>DSH 已压次数（读日志）</span></div>
+              <div class="seg" data-group="comp"><button type="button" class="seg-btn active" data-val="0">0 次</button><button type="button" class="seg-btn" data-val="1">1 次</button><button type="button" class="seg-btn" data-val="2">2 次以上</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>当前水位</span></div>
+              <div class="seg" data-group="ratio"><button type="button" class="seg-btn active" data-val="60">60%</button><button type="button" class="seg-btn" data-val="85">85%</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>工具接连报错、原地打转</span></div>
+              <div class="seg" data-group="loop"><button type="button" class="seg-btn active" data-val="no">没有</button><button type="button" class="seg-btn" data-val="yes">有</button></div></div>
+          </div>
+          <div class="sim-out">
+            <span class="verdict-badge tone-blue" id="wk-verdict">直接续聊</span>
+            <div class="out-why" id="wk-why"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">开「标题（续）」的 4 步</div>
+          <span class="badge b-violet">先接分支，再交接</span>
+        </div>
+        <div class="steps">
+          <div class="step"><span class="s-n b-violet">1</span><strong>建新会话</strong><br>同一工作区新建一级会话，命名「原标题（续）」。</div>
+          <div class="step"><span class="s-n b-blue">2</span><strong>接上 Worktree</strong><br>新会话先 <code>worktrees.enter</code> 原分支，未提交改动原样带过去。</div>
+          <div class="step"><span class="s-n b-cyan">3</span><strong>写真交接单</strong><br>真实 <code>git status</code>、<code>diff --stat</code>、已定结论、下一步，≤1200 字。</div>
+          <div class="step"><span class="s-n b-green">4</span><strong>旧会话标「已接棒」</strong><br>记下 <code>handoffChildSessionId</code>，按第 3 节「使命结束」规则收走。</div>
+        </div>
+        <div class="handoff-doc">[交接单示例]
+目标：修复画布拖拽抖动（原会话：画布拖拽优化）
+分支：feat/canvas-drag@3f2a91c（已接上，含 2 个未提交文件）
+git diff --stat：src/client/canvas.ts | 48 ++++--  src/client/drag.ts | 21 +++
+已定：节流改用 rAF；不改公共事件接口
+下一步：补 drag.ts 单测；跑 pnpm verify</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3 ARCHIVE -->
+  <section id="archive" class="section">
+    <div class="sec-head">
+      <span class="num b-green">3</span>
+      <h2>下桌与归档：按开工轮次算，只管 PM 派出去的会话</h2>
+      <span class="badge b-green">WorkspaceArchiveGovernor</span>
+    </div>
+    <p class="sec-lead">3 条规则加 3 个例外，只有 3 个可调数字：<strong>下桌 20 分钟、5 小时没消息算新一轮、新一轮宽限 30 分钟</strong>。上下文水位不决定收不收，只决定你回来时是直接聊还是开（续）。</p>
+    <div class="stack">
+      <div class="card">
+        <div class="grid-3">
+          <div class="rule" style="border-top:3px solid var(--blue);">
+            <div class="r-num">规则 1 · 收悉</div>
+            <div class="r-title">结果送到你面前，才算收悉</div>
+            <div class="r-body">你点开看过、点了已读，或者 PM 已经把它的结论回传给你，三种都算收悉。点已读只消掉绿勾，<strong>不下桌，也不归档</strong>。</div>
+          </div>
+          <div class="rule" style="border-top:3px solid var(--green);">
+            <div class="r-num">规则 2 · 下桌</div>
+            <div class="r-title">收悉后 20 分钟没人碰，就下桌</div>
+            <div class="r-body">小人离开工位，画布变清爽，会话<strong>还留在侧栏</strong>，随时点开接着聊。不分档，只有一个数。</div>
+          </div>
+          <div class="rule" style="border-top:3px solid var(--violet);">
+            <div class="r-num">规则 3 · 归档</div>
+            <div class="r-title">新一轮开工 30 分钟还没碰，就收走</div>
+            <div class="r-body">连续 5 小时没有你的消息，下次你开口就算新一轮。新一轮开始满 30 分钟时，本轮还没碰过的旧会话软归档，并写进开工摘要卡。</div>
+          </div>
+        </div>
+        <div class="exc">
+          <span class="badge b-red">例外 1 · 有欠账永远不自动收：在跑 / 待审批 / 报错 / 未合并或脏 Worktree / 置顶 / 结果还没收悉</span>
+          <span class="badge b-violet">例外 2 · 使命结束（已合并、已被（续）接棒）：本轮内 30 分钟没碰就收</span>
+          <span class="badge b-blue">例外 3 · 只管 PM 派出的会话；你手开的只在开工摘要里提建议</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">一个工位会话的一生</div>
+          <span class="badge b-green">完成 ≠ 已读 ≠ 归档</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 980 176" role="img" aria-label="工位会话生命周期">
+            <defs><marker id="lc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#64748b"/></marker></defs>
+            <rect x="10" y="24" width="172" height="82" rx="10" fill="#18243a" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="96" y="48" fill="#93c5fd" font-size="13" font-weight="700" text-anchor="middle">干活中</text>
+            <text x="96" y="68" fill="#cbd5e1" font-size="10.5" text-anchor="middle">在工位 · 在侧栏</text>
+            <text x="96" y="86" fill="#93a3bd" font-size="10.5" text-anchor="middle">DSH 按需自动压</text>
+            <path d="M184 65 H204" stroke="#64748b" stroke-width="1.5" marker-end="url(#lc)"/>
+            <text x="194" y="56" fill="#6c7c98" font-size="9.5" text-anchor="middle">完成</text>
+            <rect x="208" y="24" width="172" height="82" rx="10" fill="#132a24" stroke="#34d399" stroke-width="1.5"/>
+            <text x="294" y="48" fill="#34d399" font-size="13" font-weight="700" text-anchor="middle">完成 · 亮绿勾</text>
+            <text x="294" y="68" fill="#cbd5e1" font-size="10.5" text-anchor="middle">在工位等你看</text>
+            <text x="294" y="86" fill="#93a3bd" font-size="10.5" text-anchor="middle">未收悉 = 欠账，不收</text>
+            <path d="M382 65 H402" stroke="#64748b" stroke-width="1.5" marker-end="url(#lc)"/>
+            <text x="392" y="56" fill="#6c7c98" font-size="9.5" text-anchor="middle">收悉</text>
+            <rect x="406" y="24" width="172" height="82" rx="10" fill="#18243a" stroke="#22d3ee" stroke-width="1.5"/>
+            <text x="492" y="48" fill="#67e8f9" font-size="13" font-weight="700" text-anchor="middle">已收悉 · 在工位</text>
+            <text x="492" y="68" fill="#cbd5e1" font-size="10.5" text-anchor="middle">绿勾消失，安静待命</text>
+            <text x="492" y="86" fill="#93a3bd" font-size="10.5" text-anchor="middle">点开 / 已读 / PM 已回传</text>
+            <path d="M580 65 H600" stroke="#64748b" stroke-width="1.5" marker-end="url(#lc)"/>
+            <text x="590" y="56" fill="#6c7c98" font-size="9.5" text-anchor="middle">20m</text>
+            <rect x="604" y="24" width="172" height="82" rx="10" fill="#1c2333" stroke="#93a3bd" stroke-width="1.5"/>
+            <text x="690" y="48" fill="#e5ecf6" font-size="13" font-weight="700" text-anchor="middle">下桌 · 在侧栏</text>
+            <text x="690" y="68" fill="#cbd5e1" font-size="10.5" text-anchor="middle">画布清爽</text>
+            <text x="690" y="86" fill="#93a3bd" font-size="10.5" text-anchor="middle">随时点开接着聊</text>
+            <path d="M778 65 H798" stroke="#64748b" stroke-width="1.5" marker-end="url(#lc)"/>
+            <text x="788" y="56" fill="#6c7c98" font-size="9.5" text-anchor="middle">新一轮</text>
+            <rect x="802" y="24" width="168" height="82" rx="10" fill="#1d1830" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="886" y="48" fill="#c4b5fd" font-size="13" font-weight="700" text-anchor="middle">软归档</text>
+            <text x="886" y="68" fill="#cbd5e1" font-size="10.5" text-anchor="middle">开工 30 分钟还没碰</text>
+            <text x="886" y="86" fill="#93a3bd" font-size="10.5" text-anchor="middle">摘要卡一键恢复</text>
+            <path d="M886 108 C 886 146, 96 146, 96 110" stroke="#34d399" stroke-width="1.2" stroke-dasharray="4 3" fill="none" marker-end="url(#lc)"/>
+            <text x="490" y="168" fill="#6c7c98" font-size="10.5" text-anchor="middle">任何时候你开口或 PM 派续接 → 回到「干活中」；恢复的会话如果压过仍 ≥80%，会建议开（续）</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">什么算「新一轮」：你不在的时候计时停止</div>
+          <span class="badge b-blue">5 小时没消息 = 下次开口是新一轮</span>
+        </div>
+        <div class="svg-stage">
+          <svg viewBox="0 0 980 200" role="img" aria-label="开工轮次时间线示例">
+            <defs>
+              <pattern id="off" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#141b2c"/><line x1="0" y1="0" x2="0" y2="8" stroke="#2e3f5f" stroke-width="3"/></pattern>
+            </defs>
+            <text x="10" y="22" fill="#93c5fd" font-size="12" font-weight="700">普通工作日</text>
+            <line x1="40" y1="56" x2="960" y2="56" stroke="#2e3f5f" stroke-width="2"/>
+            <circle cx="50" cy="56" r="5" fill="#60a5fa"/>
+            <text x="50" y="42" fill="#93a3bd" font-size="10.5" text-anchor="middle">9:00 开工</text>
+            <rect x="170" y="47" width="60" height="18" rx="4" fill="#1c2333" stroke="#93a3bd"/>
+            <text x="200" y="84" fill="#93a3bd" font-size="10" text-anchor="middle">午饭 1h · 同一轮</text>
+            <rect x="290" y="47" width="150" height="18" rx="4" fill="#1c2333" stroke="#93a3bd"/>
+            <text x="365" y="84" fill="#93a3bd" font-size="10" text-anchor="middle">开会 3.5h · 还是同一轮</text>
+            <circle cx="490" cy="56" r="5" fill="#93a3bd"/>
+            <text x="490" y="42" fill="#93a3bd" font-size="10.5" text-anchor="middle">18:00 收工</text>
+            <rect x="496" y="47" width="284" height="18" rx="4" fill="url(#off)"/>
+            <text x="638" y="84" fill="#6c7c98" font-size="10" text-anchor="middle">15 小时没消息（≥5h），计时停止</text>
+            <circle cx="790" cy="56" r="6" fill="#34d399"/>
+            <text x="790" y="42" fill="#34d399" font-size="10.5" font-weight="700" text-anchor="middle">次日 9:00 新一轮</text>
+            <circle cx="880" cy="56" r="6" fill="#a78bfa"/>
+            <text x="880" y="84" fill="#c4b5fd" font-size="10.5" font-weight="700" text-anchor="middle">9:30 收走昨天没碰的</text>
+            <text x="10" y="122" fill="#fbbf24" font-size="12" font-weight="700">周五到周一</text>
+            <line x1="40" y1="156" x2="960" y2="156" stroke="#2e3f5f" stroke-width="2"/>
+            <circle cx="60" cy="156" r="5" fill="#93a3bd"/>
+            <text x="60" y="142" fill="#93a3bd" font-size="10.5" text-anchor="middle">周五 18:00 收工</text>
+            <rect x="66" y="147" width="714" height="18" rx="4" fill="url(#off)"/>
+            <text x="423" y="184" fill="#6c7c98" font-size="10.5" text-anchor="middle">周末你不在：计时停止，一个都不收</text>
+            <circle cx="790" cy="156" r="6" fill="#34d399"/>
+            <text x="790" y="142" fill="#34d399" font-size="10.5" font-weight="700" text-anchor="middle">周一 9:00 新一轮</text>
+            <circle cx="880" cy="156" r="6" fill="#a78bfa"/>
+            <text x="880" y="184" fill="#c4b5fd" font-size="10.5" font-weight="700" text-anchor="middle">9:30 收走上周没碰的</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">下桌与归档模拟器（点一点：这个会话现在在哪）</div>
+          <span class="badge b-cyan">实时判定</span>
+        </div>
+        <div id="arc-sim">
+          <div class="sim-grid">
+            <div class="ctl"><div class="ctl-label"><span>会话从哪来</span></div>
+              <div class="seg" data-group="src"><button type="button" class="seg-btn active" data-val="pm">PM 派出</button><button type="button" class="seg-btn" data-val="hand">你手开</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>有没有欠账</span></div>
+              <div class="seg" data-group="debt"><button type="button" class="seg-btn active" data-val="none">没有</button><button type="button" class="seg-btn" data-val="running">在跑 / 待审批</button><button type="button" class="seg-btn" data-val="error">报错</button><button type="button" class="seg-btn" data-val="wt">未合并分支</button><button type="button" class="seg-btn" data-val="pinned">置顶</button><button type="button" class="seg-btn" data-val="unack">结果未收悉</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>使命</span></div>
+              <div class="seg" data-group="mission"><button type="button" class="seg-btn active" data-val="open">进行中</button><button type="button" class="seg-btn" data-val="merged">已合并</button><button type="button" class="seg-btn" data-val="handed">已被（续）接棒</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>上次有人碰它</span></div>
+              <div class="seg" data-group="touch"><button type="button" class="seg-btn active" data-val="r10">本轮 10 分钟前</button><button type="button" class="seg-btn" data-val="r60">本轮 1 小时前</button><button type="button" class="seg-btn" data-val="prev">上一轮</button><button type="button" class="seg-btn" data-val="old">两天前</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>这一轮已经开工</span></div>
+              <div class="seg" data-group="round"><button type="button" class="seg-btn" data-val="10">10 分钟</button><button type="button" class="seg-btn active" data-val="45">45 分钟</button></div></div>
+            <div class="ctl"><div class="ctl-label"><span>归档策略</span></div>
+              <div class="seg" data-group="policy"><button type="button" class="seg-btn active" data-val="rounds">rounds（默认）</button><button type="button" class="seg-btn" data-val="manual">manual</button></div></div>
+          </div>
+          <div class="sim-out">
+            <span class="verdict-badge tone-green" id="arc-verdict">在工位安静待命</span>
+            <div class="out-lines">
+              <div class="out-line"><b>画布</b><span id="arc-canvas"></span></div>
+              <div class="out-line"><b>侧栏</b><span id="arc-sidebar"></span></div>
+            </div>
+            <div class="out-why" id="arc-why"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">欠账：这 6 种永远不会被自动收</div>
+          <span class="badge b-red">接入 DSH 原生归档钩子</span>
+        </div>
+        <div class="grid-3" style="margin-top:12px;">
+          <div class="lock"><h4><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>在跑 / 待审批</h4><p><code>running</code> 和 <code>confirm</code> 状态的会话，不下桌也不归档。</p></div>
+          <div class="lock"><h4><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>报错</h4><p>不会悄悄吞掉报错。新一轮开工时，开工摘要卡里会列出来，由你决定怎么处理。</p></div>
+          <div class="lock"><h4><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-10 6"/></svg>未合并 / 脏 Worktree</h4><p>代码没合进主干之前不能让你忘了它。合并或放弃后，转入「使命结束」规则。</p></div>
+          <div class="lock"><h4><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2"><path d="M12 17v5M9 3h6l-1 7 4 3H6l4-3-1-7Z"/></svg>置顶</h4><p>你亲手置顶的会话，永久保留在侧栏。</p></div>
+          <div class="lock"><h4><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2"><path d="M4 4h16v12H5.2L4 17.2V4Z"/><path d="M8 9h8M8 12h5"/></svg>结果未收悉</h4><p>结果还没送到你面前（没点开、没已读、PM 也没回传），举着绿勾留在工位。</p></div>
+          <div class="lock" style="background:var(--blue-bg);border-color:var(--blue-bd);"><h4 style="color:#bfdbfe;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.2"><path d="M12 2 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6l-8-4Z"/></svg>接入原生钩子</h4><p>插件注册 <code>workspace/session-activity</code>，把欠账报给 DSH。你在原生侧栏手动点归档时，也会先提醒「还有未合并分支」。</p></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">开工摘要卡：自动收了什么，一眼看到</div>
+            <span class="badge b-violet">替代 10 秒撤销条</span>
+          </div>
+          <div class="mock-digest">
+            <div class="md-title"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2.2"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/></svg>上一轮留下的 4 个会话已收进归档</div>
+            <ul>
+              <li><span>画布拖拽优化</span><span>上一轮没碰</span></li>
+              <li><span>修复 SSE 断流（已被（续）接棒）</span><span>使命结束</span></li>
+              <li><span>主题色 token 调整（已合并）</span><span>使命结束</span></li>
+              <li><span>空白会话 · 0 轮</span><span>空壳</span></li>
+            </ul>
+            <div style="font-size:12.5px;color:#fca5a5;margin-top:8px;">还有 2 个欠账在等你：1 个报错，1 个未合并分支</div>
+            <div class="mock-btns"><span class="mock-btn pri">查看 / 一键恢复</span><span class="mock-btn">知道了</span></div>
+          </div>
+          <p class="sub" style="font-size:12.5px;margin-top:8px;">卡片插在 PM 对话流顶部，新一轮开工满 30 分钟收完时出现一次，不弹窗、不打断。你手开的旧会话只会以「建议收」的形式出现在这里。</p>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">归档策略：只剩 2 档</div>
+            <span class="badge b-green">archivePolicy</span>
+          </div>
+          <div class="grid-2" style="margin-top:12px;">
+            <div class="policy" style="border-top:3px solid var(--green);">
+              <h4>rounds <span class="badge b-green">默认</span></h4>
+              <div class="kv"><span>下桌</span><span>收悉后 20 分钟</span></div>
+              <div class="kv"><span>归档</span><span>新一轮 30 分钟没碰</span></div>
+              <div class="kv"><span>使命结束</span><span>本轮 30 分钟没碰</span></div>
+            </div>
+            <div class="policy">
+              <h4>manual</h4>
+              <div class="kv"><span>下桌</span><span>收悉后 20 分钟</span></div>
+              <div class="kv"><span>归档</span><span>从不自动</span></div>
+              <div class="kv"><span>提醒</span><span>开工摘要卡里建议收</span></div>
+            </div>
+          </div>
+          <div class="kv" style="margin-top:10px;"><span>旧配置迁移</span><span><code>on_read</code>、<code>3d</code> → <code>rounds</code>；<code>manual</code> 保持不变</span></div>
+          <div class="kv"><span>彻底删除</span><span>永不。只做软归档，磁盘 JSONL 和 Worktree 不删</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4 LEGACY -->
+  <section id="legacy" class="section">
+    <div class="sec-head">
+      <span class="num b-amber">4</span>
+      <h2>存量旧会话：首次启用时按同一套规则直接收一次</h2>
+      <span class="badge b-amber">不试跑 · 备份兜底</span>
+    </div>
+    <p class="sec-lead">已拍板不试跑：功能第一次启用时自动跑一次迁移。<strong>先备份再动手</strong>，结果写进开工摘要卡，单个恢复和整体回滚都是一键操作。</p>
+    <div class="stack">
+      <div class="grid-4">
+        <div class="cat"><h4>A. 旧 PM 隐藏会话 <span class="badge b-violet">直接收</span></h4><p>当前主 PM 以外的历史 PM（如 <code>7b03c155…</code>、<code>e8f211b8…</code>）：补封段摘要 → 移入 <code>archivedPmSessions</code> → 释放活体。顶部手动切换条一并撤下。</p></div>
+        <div class="cat"><h4>B. PM 派出的旧工位 <span class="badge b-violet">按规则收</span></h4><p>当成「新一轮开工 30 分钟」处理：没欠账的直接软归档；已合并、已接棒的也收；有欠账的保留。</p></div>
+        <div class="cat"><h4>C. 空壳会话 <span class="badge b-violet">直接收</span></h4><p>0 轮、早期 Worktree 失败留下的空白会话，创建超过 10 分钟就静默收掉，底层文件不删。</p></div>
+        <div class="cat"><h4>D. 你手开的旧会话 <span class="badge b-blue">只建议</span></h4><p>一个都不动，只在开工摘要卡里列「建议收 N 个」，点一下才收。</p></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">迁移流水线（幂等，可以重复跑）</div>
+          <span class="badge b-green">100% 可回滚</span>
+        </div>
+        <div class="steps">
+          <div class="step"><span class="s-n b-blue">1</span><strong>体检</strong><br>交叉扫描 <code>meta.json</code>、派发登记表、<code>readyWorktrees</code>、<code>git worktree list</code>，给每个会话算出归类和欠账。</div>
+          <div class="step"><span class="s-n b-green">2</span><strong>备份</strong><br><code>meta.json</code> 和 <code>history/segments.json</code> 复制到 <code>backups/pre-archive-&lt;ts&gt;/</code>，写 <code>migration-plan.json</code>。</div>
+          <div class="step"><span class="s-n b-violet">3</span><strong>执行</strong><br>拿工作区互斥锁，动手前再查一遍欠账，按「空壳 → 工位 → 旧 PM」顺序软归档。</div>
+          <div class="step"><span class="s-n b-amber">4</span><strong>回执 + 摘要卡</strong><br>写 <code>migration-receipt.json</code>，PM 顶部出摘要卡；整体回滚 = 逐个 <code>unarchiveSession</code> + 还原备份。</div>
+        </div>
+      </div>
+
+      <div class="grid-4">
+        <div class="shield"><h4 style="color:#93c5fd;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>防重启复活</h4><p>合并历史 PM 时减去 <code>archivedPmSessions</code>；<code>agent/created</code> 不再唤醒已归档的 PM。</p></div>
+        <div class="shield"><h4 style="color:#a7f3d0;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.2"><path d="M20 6 9 17l-5-5"/></svg>防已读截断复活</h4><p><code>readCompletedSessionIds</code> 只保留最近 500 条。是否已归档以 DSH 归档状态和 <code>sessionLifecycles</code> 为准。</p></div>
+        <div class="shield"><h4 style="color:#fcd34d;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.2"><path d="M4 4h16v12H5.2L4 17.2V4Z"/></svg>防过期回传</h4><p>归档时同步把 <code>awaitingReport</code> 设为 false，旧任务重启后不会再给 PM 回传，也不会占工位。</p></div>
+        <div class="shield"><h4 style="color:#c4b5fd;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2.2"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7"/></svg>防 Worktree 丢失</h4><p>不删 <code>readyWorktrees</code> 里的 pending / merged / kept 记录；全程不调用 <code>git worktree remove</code>。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 5 ROADMAP -->
+  <section id="roadmap" class="section">
+    <div class="sec-head">
+      <span class="num b-cyan">5</span>
+      <h2>落地：差距、一次交付的施工顺序、验收用例</h2>
+      <span class="badge b-cyan">OpenSpec → TypeBox → pnpm verify</span>
+    </div>
+    <p class="sec-lead">已拍板不试跑，所以按一个完整版本交付，不拆成观察期。小兄弟相关内容见 <a href="quick-qa-design-2026-12-30.html">独立专题</a>。</p>
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">规范 / 代码差距（9 项）</div>
+          <span class="badge b-red">6 项 P0</span>
+        </div>
+        <div class="filter-bar" id="gap-filter">
+          <button type="button" class="filter-btn active" data-lv="all">全部 (9)</button>
+          <button type="button" class="filter-btn" data-lv="p0">P0 (6)</button>
+          <button type="button" class="filter-btn" data-lv="p1">P1 (2)</button>
+          <button type="button" class="filter-btn" data-lv="conflict">规范冲突 (1)</button>
+        </div>
+        <div class="tbl-wrap">
+          <table id="gap-table">
+            <thead><tr><th style="width:7%;">编号</th><th style="width:8%;">级别</th><th style="width:17%;">主题</th><th>现在</th><th>v4 方案</th></tr></thead>
+            <tbody>
+              <tr data-lv="p0"><td><code>G-01</code></td><td><span class="badge b-red">P0</span></td><td>PM 不进治理</td><td class="dim"><code>onSessionTurnSettled</code> 过滤掉 <code>origin:'side'</code>，PM 从不被检查</td><td>独立 <code>PmSessionGovernor</code>：只负责换段，触发条件为收工 / 压过仍高 / 压不动</td></tr>
+              <tr data-lv="p0"><td><code>G-02</code></td><td><span class="badge b-red">P0</span></td><td><code>pmRollover</code> 空开关</td><td class="dim">原生 PM 对话不走 <code>appendPmMessage</code>，偏好不生效</td><td>收工 5 小时后后台换段，<code>ctx_only</code> 时只看水位</td></tr>
+              <tr data-lv="p0"><td><code>G-04</code></td><td><span class="badge b-red">P0</span></td><td>插件重复压缩</td><td class="dim">按 75/80/90% 自己调 <code>compactNow</code>，和 DSH 自带 <code>compactIfNeeded</code> 重复；次数存内存，重启清零</td><td>删除插件主动压缩；压缩次数从会话日志里的压缩标记数</td></tr>
+              <tr data-lv="p0"><td><code>G-05</code></td><td><span class="badge b-red">P0</span></td><td>归档空开关</td><td class="dim"><code>archivePolicy</code> 后端从没读过；点已读就下桌；旧会话一直堆着</td><td>开工轮次引擎：收悉、20 分钟下桌、新一轮 30 分钟归档，外加 6 类欠账</td></tr>
+              <tr data-lv="p0"><td><code>G-06</code></td><td><span class="badge b-red">P0</span></td><td>存量归档缺失</td><td class="dim">旧 PM、旧工位没有归档状态，重启后可能复活</td><td>首次启用自动迁移，备份、回执、一键回滚</td></tr>
+              <tr data-lv="p0"><td><code>G-09</code></td><td><span class="badge b-red">P0</span></td><td>作用范围不清</td><td class="dim">没区分 PM 派出的会话和你手开的会话，自动归档会越权</td><td>新增派发登记表 <code>dispatchedSessionIds</code>，只自动管登记过的会话</td></tr>
+              <tr data-lv="p1"><td><code>G-07</code></td><td><span class="badge b-amber">P1</span></td><td>交接单空泛</td><td class="dim"><code>completed</code>、<code>decisions</code> 是写死的模板句</td><td>真实 <code>git status</code> / <code>diff --stat</code>，加上辅助模型提炼的结论</td></tr>
+              <tr data-lv="p1"><td><code>G-08</code></td><td><span class="badge b-amber">P1</span></td><td>欠账没接原生钩子</td><td class="dim">锁只存在于插件自己的定时器里</td><td>注册 <code>workspace/session-activity</code> 和 <code>workspace/session-unarchiving</code></td></tr>
+              <tr data-lv="conflict"><td><code>G-03</code></td><td><span class="badge b-violet">冲突</span></td><td>PM 历史呈现</td><td class="dim">ADR-0005 禁止手动切会话，但现在顶部有切换芯片条</td><td>撤下芯片条，改用切段分割线和项目状态折叠区回看</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">一次交付的施工顺序</div>
+          <span class="badge b-green">按依赖排序</span>
+        </div>
+        <div class="grid-4" style="margin-top:12px;">
+          <div class="build"><b>1. 契约与登记</b>TypeBox 新字段、<code>archivePolicy</code> 迁移、派发登记表</div>
+          <div class="build"><b>2. 删插件压缩</b>去掉 <code>compactNow</code> 阈值逻辑，改从日志统计压缩次数</div>
+          <div class="build"><b>3. PM 换段引擎</b>3 种触发条件 + CAS 状态机 + 在途回传转投</div>
+          <div class="build"><b>4. 工位（续）</b>派续接前检查，接 Worktree，写真交接单</div>
+          <div class="build"><b>5. 开工轮次引擎</b>收悉 / 下桌 / 归档 + 6 类欠账 + 原生钩子</div>
+          <div class="build"><b>6. 开工摘要卡</b>PM 对话流顶部卡片，一键恢复</div>
+          <div class="build"><b>7. 存量迁移</b>体检 → 备份 → 执行 → 回执 / 回滚</div>
+          <div class="build"><b>8. 连续流 UI</b>切段分割线 + Minimap，撤下切换芯片条</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">验收用例（16 项，可自动化回归）</div>
+          <span class="badge b-green">点击筛选</span>
+        </div>
+        <div class="filter-bar" id="tc-filter">
+          <button type="button" class="filter-btn active" data-tc="all">全部 (16)</button>
+          <button type="button" class="filter-btn" data-tc="pm">PM 换段 (4)</button>
+          <button type="button" class="filter-btn" data-tc="wk">工位换新 (3)</button>
+          <button type="button" class="filter-btn" data-tc="arc">下桌与归档 (6)</button>
+          <button type="button" class="filter-btn" data-tc="leg">存量迁移 (3)</button>
+        </div>
+        <div class="tbl-wrap">
+          <table id="tc-table">
+            <thead><tr><th style="width:12%;">编号</th><th style="width:12%;">模块</th><th>场景与通过标准</th></tr></thead>
+            <tbody>
+              <tr data-tc="pm"><td><code>TC-PM-01</code></td><td>PM 换段</td><td>PM 段内水位升高时插件不调 <code>compactNow</code>，由 DSH 自动压缩；压缩次数从日志读取，重启后一致。</td></tr>
+              <tr data-tc="pm"><td><code>TC-PM-02</code></td><td>PM 换段</td><td>收工 5 小时后后台换段，次日第一句落在新段、零等待；本段不到 4 轮不换；<code>ctx_only</code> 不按收工换。</td></tr>
+              <tr data-tc="pm"><td><code>TC-PM-03</code></td><td>PM 换段</td><td>DSH 压过 1 次仍 ≥80% → 空闲时换段；≥90% 且压缩失败 → 空闲第一时间换段。</td></tr>
+              <tr data-tc="pm"><td><code>TC-PM-04</code></td><td>PM 换段</td><td>换段时用户发言触发 CAS 中止，零丢消息；在途工位回传投递给新段；创建失败时原 PM 不动并按 2m / 10m / 30m 退避。</td></tr>
+              <tr data-tc="wk"><td><code>TC-WK-01</code></td><td>工位换新</td><td>工位任何水位下插件都不主动压缩；没人续聊的高水位工位不压、不换、零额外 token。</td></tr>
+              <tr data-tc="wk"><td><code>TC-WK-02</code></td><td>工位换新</td><td>压过仍 ≥80% 且 PM 派续接 → 先开「标题（续）」，<code>worktrees.enter</code> 接上原分支和未提交改动，交接单含真实 diff，旧会话记录 <code>handoffChildSessionId</code>。</td></tr>
+              <tr data-tc="wk"><td><code>TC-WK-03</code></td><td>工位换新</td><td>用户在原生窗口直接聊高水位工位，插件不拦截，工位卡出现「建议开（续）」；报错死循环时 PM 先提议，用户同意后才换。</td></tr>
+              <tr data-tc="arc"><td><code>TC-ARC-01</code></td><td>下桌与归档</td><td>点已读只消绿勾；收悉后 20 分钟没人碰才下桌；PM 已回传算收悉；未收悉的举着绿勾留在工位。</td></tr>
+              <tr data-tc="arc"><td><code>TC-ARC-02</code></td><td>下桌与归档</td><td>午饭 1 小时、开会 3.5 小时不算新一轮；5 小时没消息后下次开口算新一轮，满 30 分钟时收走本轮没碰过的旧会话。</td></tr>
+              <tr data-tc="arc"><td><code>TC-ARC-03</code></td><td>下桌与归档</td><td>周五 18:00 收工 → 周末零归档 → 周一开工 30 分钟后收走上周没碰的；两天前的会话不留在侧栏。</td></tr>
+              <tr data-tc="arc"><td><code>TC-ARC-04</code></td><td>下桌与归档</td><td>6 类欠账 100% 不被自动收；原生侧栏手动归档时，经 <code>workspace/session-activity</code> 提示欠账。</td></tr>
+              <tr data-tc="arc"><td><code>TC-ARC-05</code></td><td>下桌与归档</td><td>已合并、已接棒的会话本轮 30 分钟没碰就收；你手开的会话从不自动收，只出现在摘要卡建议里；<code>manual</code> 策略从不自动归档。</td></tr>
+              <tr data-tc="arc"><td><code>TC-ARC-06</code></td><td>下桌与归档</td><td>开工摘要卡准确列出本次收走的会话和剩余欠账；一键恢复后重新计算活跃；恢复的会话压过仍高时提示开（续）。</td></tr>
+              <tr data-tc="leg"><td><code>TC-LEG-01</code></td><td>存量迁移</td><td>首次启用自动迁移：先备份，再按「空壳 → 工位 → 旧 PM」顺序软归档；手开会话零改动；生成回执和摘要卡；重复执行结果不变。</td></tr>
+              <tr data-tc="leg"><td><code>TC-LEG-02</code></td><td>存量迁移</td><td>迁移后重启两次：旧 PM 不复活、已读列表超过 500 条也不复活、<code>readyWorktrees</code> 零丢失、磁盘日志零删除。</td></tr>
+              <tr data-tc="leg"><td><code>TC-LEG-03</code></td><td>存量迁移</td><td>一键整体回滚后，侧栏和 <code>meta.json</code> 完整还原到迁移前状态。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <details class="fold">
+      <summary><span>展开 · TypeBox 新字段与默认值速查</span><span class="badge b-blue">office-panel.schema.ts</span></summary>
+      <div class="fold-body">
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th style="width:30%;">契约（均为 Optional，兼容旧档）</th><th>字段</th></tr></thead>
+            <tbody>
+              <tr><td><code>PmGovernanceStateSchema</code></td><td><code>lastRotationAt</code>、<code>rotationReason('offwork'|'compacted_high'|'stuck')</code>、<code>consecutiveFailures</code>、<code>inflightTargetSessionId</code>（不再存压缩次数）</td></tr>
+              <tr><td><code>WorkRoundStateSchema</code></td><td><code>roundId</code>、<code>roundStartedAt</code>、<code>lastUserMessageAt</code>、<code>sweptAt</code></td></tr>
+              <tr><td><code>WorkspaceSessionLifecycleSchema</code></td><td><code>sessionId</code>、<code>dispatchedByPm</code>、<code>acknowledgedAt</code>、<code>lastTouchedAt</code>、<code>lastTouchedRoundId</code>、<code>missionEnded('merged'|'handed_off'|null)</code>、<code>handoffChildSessionId</code>、<code>archivedAt</code>、<code>archivedBy('rounds'|'mission'|'user'|'migration')</code></td></tr>
+              <tr><td><code>ArchiveDigestSchema</code></td><td><code>roundId</code>、<code>archivedSessionIds</code>、<code>suggestedSessionIds</code>、<code>debtSessionIds</code>、<code>createdAt</code>、<code>dismissedAt</code></td></tr>
+              <tr><td><code>PmPreferences.archivePolicy</code></td><td><code>'rounds' | 'manual'</code>（<code>on_read</code>、<code>3d</code> 迁移为 <code>rounds</code>）</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th style="width:30%;">默认值</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td>下桌 <code>20 分钟</code></td><td>收悉后没人碰的时长</td></tr>
+              <tr><td>新一轮间隔 <code>5 小时</code></td><td>这么久没有你的任何消息，下次开口算新一轮</td></tr>
+              <tr><td>新一轮宽限 <code>30 分钟</code></td><td>新一轮开始后多久收走旧会话（使命结束的会话：本轮没碰 30 分钟）</td></tr>
+              <tr><td>换新水位 <code>80%</code></td><td>DSH 已压过至少 1 次后仍在这条线以上 → PM 换段 / 工位开（续）</td></tr>
+              <tr><td>PM 紧急换段 <code>90%</code></td><td>且 DSH 压缩失败或压完没降</td></tr>
+              <tr><td>PM 收工换段最少 <code>4 轮</code></td><td>本段太短就不换</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <footer>DSHPixelManagerPanel · 会话管理方案 v4 · 状态：设计稿 · 未实施 · 未改动产品代码，未归档任何会话 · 离线单文件，零外部依赖</footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  function byId(id) { return document.getElementById(id); }
+  function setText(id, text) { var el = byId(id); if (el) el.textContent = text; }
+  function setVerdict(id, text, tone) {
+    var el = byId(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'verdict-badge tone-' + tone;
+  }
+  function bindSeg(rootId, state, onChange) {
+    var rows = document.querySelectorAll('#' + rootId + ' [data-group]');
+    for (var r = 0; r < rows.length; r += 1) {
+      (function (row) {
+        var key = row.getAttribute('data-group');
+        var btns = row.querySelectorAll('.seg-btn');
+        for (var b = 0; b < btns.length; b += 1) {
+          btns[b].addEventListener('click', function (ev) {
+            for (var k = 0; k < btns.length; k += 1) btns[k].classList.remove('active');
+            ev.currentTarget.classList.add('active');
+            state[key] = ev.currentTarget.getAttribute('data-val');
+            onChange();
+          });
+        }
+      })(rows[r]);
+    }
+  }
+
+  // 1. PM rotation simulator
+  var pm = { ratio: 72, comp: '0', idle: '10m', turns: 'ge4', result: 'ok', pref: 'day' };
+  function renderPm() {
+    var r = pm.ratio;
+    var c = parseInt(pm.comp, 10);
+    setText('pm-ratio-val', r + '%');
+    var ptr = byId('pm-pointer');
+    if (ptr) ptr.style.left = Math.min(99.5, Math.max(0.5, r)) + '%';
+    var v; var tone; var plugin; var dsh; var why;
+    if (r >= 90 && pm.result === 'stuck') {
+      v = '紧急换新段'; tone = 'red';
+      plugin = 'PM 一空闲就换新隐藏段，带交接简报';
+      dsh = '刚尝试压缩，失败或压完没降';
+      why = '水位 90% 以上而且这次压不动了，不能再等下一轮，空闲的第一时间换段。';
+    } else if (c >= 1 && r >= 80) {
+      v = '压过仍高 → 空闲时换新段'; tone = 'violet';
+      plugin = '等 PM 这一回合结束、空闲后换段';
+      dsh = '已压过 ' + (c >= 2 ? '2 次以上' : '1 次') + '（从日志统计）';
+      why = 'DSH 已经压过，水位还在 80% 以上，再压只会越压越糊。换一个干净的新段，你看到的对话不断。';
+    } else if (pm.idle === '5h' && pm.pref === 'day' && pm.turns === 'ge4') {
+      v = '收工 → 后台换新段'; tone = 'blue';
+      plugin = '后台悄悄换段，下次你开口就在新段';
+      dsh = r >= 80 ? '可能已自动压过' : '不需要动作';
+      why = '你已经 5 小时以上没发消息，这一轮工作算结束。趁你不在时换段，第二天开口零等待。';
+    } else if (r >= 80) {
+      v = '交给 DSH 自己压'; tone = 'green';
+      plugin = '不动';
+      dsh = '下一次请求前按自己的策略自动压缩';
+      why = '插件不按百分比出手。DSH 压完如果还在 80% 以上，下次空闲时插件再换段。';
+    } else {
+      v = '不动'; tone = 'green';
+      plugin = '不动';
+      dsh = '不需要动作';
+      why = '水位正常。';
+      if (pm.idle === '5h' && pm.pref === 'ctx') why = '仅水位模式：收工不换段，只看水位。';
+      else if (pm.idle === '5h' && pm.turns === 'lt4') why = '已经收工，但本段不到 4 轮，太短不值得换段。';
+    }
+    setVerdict('pm-verdict', v, tone);
+    setText('pm-plugin', plugin);
+    setText('pm-dsh', dsh);
+    setText('pm-why', why);
+  }
+  var slider = byId('pm-ratio');
+  if (slider) slider.addEventListener('input', function () { pm.ratio = parseInt(slider.value, 10); renderPm(); });
+  bindSeg('pm-sim', pm, renderPm);
+  renderPm();
+
+  // 2. Worker handoff simulator
+  var wk = { src: 'pm', comp: '0', ratio: '60', loop: 'no' };
+  function renderWk() {
+    var c = parseInt(wk.comp, 10);
+    var high = wk.ratio === '85';
+    var v; var tone; var why;
+    if (wk.src === 'none') {
+      v = '不动 · 不花一分钱'; tone = 'green';
+      why = '没人要接着用，就不压缩也不换新，交给第 3 节的下桌和归档规则。' + (c >= 1 && high ? '以后要是有人续聊，到时候再开（续）。' : '');
+    } else if (wk.loop === 'yes') {
+      v = 'PM 提议换新会话'; tone = 'amber';
+      why = '工具接连报错、原地打转。PM 在对话里问一句「这个会话在打转，要不要换个干净的（续）？」，你同意才换，不会自动换。';
+    } else if (c >= 1 && high) {
+      if (wk.src === 'pm') {
+        v = '先开「标题（续）」，再续聊'; tone = 'violet';
+        why = 'DSH 已经压过，还在 85%，再续只会再压一次，越压越糊。PM 派续接前先开（续）：接上原 Worktree，带真实 diff 交接单，旧会话标记为已接棒。';
+      } else {
+        v = '插件不拦 · 工位卡提示建议开（续）'; tone = 'amber';
+        why = '你在原生窗口直接聊，插件拦不住也不该拦，DSH 照常自动压。工位卡上会亮一个小提示，点一下就帮你开（续）。';
+      }
+    } else {
+      v = '直接续聊 · DSH 按需自动压'; tone = 'blue';
+      why = high ? '虽然 85%，但还没压过：直接续聊，快满时 DSH 自己压。压完还高的话，下次续接再开（续）。' : '余量充足，直接接着聊，插件不插手。';
+    }
+    setVerdict('wk-verdict', v, tone);
+    setText('wk-why', why);
+  }
+  bindSeg('wk-sim', wk, renderWk);
+  renderWk();
+
+  // 3. Archive simulator
+  var arc = { src: 'pm', debt: 'none', mission: 'open', touch: 'r10', round: '45', policy: 'rounds' };
+  var debtText = {
+    running: ['在工位干活', '保留', '在跑或待审批的会话，不下桌也不归档。'],
+    error: ['已下桌', '保留，摘要卡里提醒你', '报错不会被悄悄吞掉，开工摘要卡里会列出来，由你决定。'],
+    wt: ['已下桌', '保留', '还有未合并或没提交的代码，不能让你忘了它。合并或放弃后转入「使命结束」规则。'],
+    pinned: ['已下桌', '永久保留', '你亲手置顶的会话。'],
+    unack: ['举着绿勾等你看', '保留', '结果还没送到你面前（没点开、没已读、PM 也没回传），不下桌也不收。']
+  };
+  function renderArc() {
+    var v; var tone; var canvas; var side; var why;
+    var ended = arc.mission !== 'open';
+    if (arc.src === 'hand') {
+      v = '不动 · 只在摘要卡里建议'; tone = 'blue';
+      canvas = '不上画布'; side = '保留';
+      why = '这是你自己手开的会话，插件不替你动手。符合条件时，开工摘要卡里会出现「建议收」，点一下才收。';
+    } else if (arc.debt !== 'none') {
+      var d = debtText[arc.debt];
+      v = '欠账保护 · 永不自动收'; tone = 'red';
+      canvas = d[0]; side = d[1]; why = d[2];
+    } else if (arc.touch === 'r10') {
+      v = '在工位安静待命'; tone = 'green';
+      canvas = '在工位（绿勾已消）'; side = '保留';
+      why = '收悉后还不到 20 分钟，随时可以原位接着聊。';
+    } else if (arc.touch === 'r60') {
+      if (ended && arc.policy === 'rounds') {
+        v = '软归档 · 使命结束'; tone = 'violet';
+        canvas = '已下桌'; side = '移入已归档，可一键恢复';
+        why = (arc.mission === 'merged' ? '代码已合并' : '已经被（续）接棒') + '，本轮 30 分钟没碰，直接收走，写进开工摘要卡。';
+      } else {
+        v = '下桌 · 留在侧栏'; tone = 'blue';
+        canvas = '已下桌'; side = '保留';
+        why = arc.policy === 'manual' ? 'manual 策略：只下桌，不自动归档。' : '同一轮里还在用的会话，不收。';
+      }
+    } else if (arc.touch === 'old') {
+      if (arc.policy === 'rounds') {
+        v = '早已软归档'; tone = 'violet';
+        canvas = '不在画布'; side = '在已归档区，可一键恢复';
+        why = '两天前的会话，中间你至少开工过一轮都没碰它，那一轮开工 30 分钟时就收走了。';
+      } else {
+        v = '留在侧栏 · 摘要卡建议收'; tone = 'amber';
+        canvas = '不在画布'; side = '保留';
+        why = 'manual 策略从不自动归档，开工摘要卡会建议你收。';
+      }
+    } else {
+      if (arc.round === '10') {
+        v = '下桌 · 新一轮宽限中'; tone = 'blue';
+        canvas = '已下桌'; side = '保留，20 分钟后收';
+        why = '新一轮才开工 10 分钟，先给你 30 分钟瞄一眼上一轮的会话，碰过就留下。';
+      } else if (arc.policy === 'rounds') {
+        v = '软归档 · 写进开工摘要卡'; tone = 'violet';
+        canvas = '已下桌'; side = '移入已归档，可一键恢复';
+        why = '新一轮开工满 30 分钟还没碰，收走。开工摘要卡里能看到它，点一下就能恢复。';
+      } else {
+        v = '留在侧栏 · 摘要卡建议收'; tone = 'amber';
+        canvas = '已下桌'; side = '保留';
+        why = 'manual 策略从不自动归档，开工摘要卡会建议你收。';
+      }
+    }
+    setVerdict('arc-verdict', v, tone);
+    setText('arc-canvas', canvas);
+    setText('arc-sidebar', side);
+    setText('arc-why', why);
+  }
+  bindSeg('arc-sim', arc, renderArc);
+  renderArc();
+
+  // 4. Segment summary toggle
+  var segBtn = byId('seg-toggle');
+  var segDrawer = byId('seg-drawer');
+  if (segBtn && segDrawer) {
+    segBtn.addEventListener('click', function () {
+      var open = segDrawer.hasAttribute('hidden');
+      if (open) segDrawer.removeAttribute('hidden'); else segDrawer.setAttribute('hidden', '');
+      segBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      setText('seg-caret', open ? '收起' : '展开');
+    });
+  }
+
+  // 5. Table filters
+  function bindFilter(barId, tableId, attr) {
+    var bar = byId(barId);
+    var table = byId(tableId);
+    if (!bar || !table) return;
+    var btns = bar.querySelectorAll('.filter-btn');
+    var rows = table.querySelectorAll('tbody tr');
+    for (var i = 0; i < btns.length; i += 1) {
+      btns[i].addEventListener('click', function (ev) {
+        var val = ev.currentTarget.getAttribute('data-' + attr);
+        for (var j = 0; j < btns.length; j += 1) btns[j].classList.remove('active');
+        ev.currentTarget.classList.add('active');
+        for (var k = 0; k < rows.length; k += 1) {
+          if (val === 'all' || rows[k].getAttribute('data-' + attr) === val) rows[k].removeAttribute('hidden');
+          else rows[k].setAttribute('hidden', '');
+        }
+      });
+    }
+  }
+  bindFilter('gap-filter', 'gap-table', 'lv');
+  bindFilter('tc-filter', 'tc-table', 'tc');
+})();
+</script>
+</body>
+</html>
