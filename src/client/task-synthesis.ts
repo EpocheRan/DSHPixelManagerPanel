@@ -1,4 +1,4 @@
-import type { OfficeTask, PmLeader, TaskStatus } from '../contracts/office-panel.schema.js';
+import type { OfficeTask, PmLeader, PmPreferences, TaskStatus } from '../contracts/office-panel.schema.js';
 import type { CompactSessionList, CompactSessionStatusList } from './session-selectors.js';
 import type { ActiveTarget } from './types.js';
 
@@ -19,6 +19,7 @@ export interface SynthesizeDeskTasksInput {
   readonly statuses: CompactSessionStatusList | null;
   readonly locallyReadIds: readonly string[];
   readonly activeTarget: ActiveTarget | null;
+  readonly globalPreferences?: PmPreferences;
 }
 
 /**
@@ -29,7 +30,7 @@ export interface SynthesizeDeskTasksInput {
  * flagged `read`, which suppresses the green completion hand.
  */
 export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly OfficeTask[] {
-  const { leaders, hostTasks, workspaces, sessions, statuses, locallyReadIds, activeTarget } = input;
+  const { leaders, hostTasks, workspaces, sessions, statuses, locallyReadIds, activeTarget, globalPreferences } = input;
   const leaderByWsId = new Map(leaders.map((leader) => [leader.workspaceId, leader]));
   const hostTaskById = new Map(hostTasks.map((task) => [task.sessionId ?? task.id, task]));
   const archivedSet = new Set(workspaces.archivedSessionIds ?? []);
@@ -73,13 +74,15 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
       const lifecycle = leader.sessionLifecycles?.[sid];
       const isHostAckStandby = Boolean(hostMatch?.read && hostMatch.acknowledgedAt);
+      const deskIdleOffMs =
+        (leader.prefOverrides?.deskIdleOffMinutes ?? globalPreferences?.deskIdleOffMinutes ?? 20) * 60_000;
       const isLifecycleAckStandby = (() => {
         if (!lifecycle?.acknowledgedAt || lifecycle.archivedAt) return false;
         const refMs = Math.max(
           Date.parse(lifecycle.acknowledgedAt) || 0,
           Date.parse(lifecycle.lastTouchedAt ?? lifecycle.acknowledgedAt) || 0
         );
-        return refMs > 0 && Date.now() - refMs < 20 * 60_000;
+        return refMs > 0 && Date.now() - refMs < deskIdleOffMs;
       })();
       const isReadDone =
         (isSelectedDesk || isHostAckStandby || isLifecycleAckStandby) &&

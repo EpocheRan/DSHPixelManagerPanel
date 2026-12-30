@@ -154,7 +154,7 @@ export class WorkspaceArchiveGovernor {
   public recordUserMessage(
     archiveId: string,
     nowMs = Date.now(),
-    gapMs = SESSION_GOVERNANCE_DEFAULTS.workRoundGapMs
+    gapMs?: number
   ): { readonly round: WorkRoundState; readonly startedNewRound: boolean } {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const nowIso = new Date(nowMs).toISOString();
@@ -167,10 +167,16 @@ export class WorkspaceArchiveGovernor {
       };
       return { round: fresh, startedNewRound: true };
     }
+    const prefs = this.store.resolveEffectivePreferences(archiveId);
+    const resolvedGapMs =
+      gapMs ??
+      (prefs.workRoundGapHours !== undefined
+        ? prefs.workRoundGapHours * 60 * 60_000
+        : SESSION_GOVERNANCE_DEFAULTS.workRoundGapMs);
 
     const prev = meta.workRound;
     const prevLastMsgMs = prev?.lastUserMessageAt ? Date.parse(prev.lastUserMessageAt) : NaN;
-    if (!prev || !Number.isFinite(prevLastMsgMs) || nowMs - prevLastMsgMs >= gapMs) {
+    if (!prev || !Number.isFinite(prevLastMsgMs) || nowMs - prevLastMsgMs >= resolvedGapMs) {
       const nextRound: WorkRoundState = {
         roundId: `round-${nowMs}`,
         roundStartedAt: nowIso,
@@ -251,6 +257,10 @@ export class WorkspaceArchiveGovernor {
       }
 
       const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const graceMs =
+        prefs.roundSweepGraceMinutes !== undefined
+          ? prefs.roundSweepGraceMinutes * 60_000
+          : SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs;
       const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
       const sessions = provider.listWorkspaceSessions(archiveId);
       const nowIso = new Date(nowMs).toISOString();
@@ -260,7 +270,7 @@ export class WorkspaceArchiveGovernor {
         round &&
           !round.sweptAt &&
           Number.isFinite(roundStartedMs) &&
-          nowMs - roundStartedMs >= SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs
+          nowMs - roundStartedMs >= graceMs
       );
 
       const archivedItems: ArchiveDigestItem[] = [];
@@ -324,10 +334,10 @@ export class WorkspaceArchiveGovernor {
 
         const lastTouchMs = lifecycle?.lastTouchedAt ? Date.parse(lifecycle.lastTouchedAt) : NaN;
 
-        // Exception 2: Mission-ended PM-dispatched sessions (merged or handed_off) -> 30m untouched in same round
+        // Exception 2: Mission-ended PM-dispatched sessions (merged or handed_off) -> graceMs untouched in same round
         if (dispatchedByPm && (lifecycle?.missionEnded === 'merged' || lifecycle?.missionEnded === 'handed_off')) {
-          const untouchedMs = Number.isFinite(lastTouchMs) ? nowMs - lastTouchMs : SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs;
-          if (untouchedMs >= SESSION_GOVERNANCE_DEFAULTS.roundSweepGraceMs) {
+          const untouchedMs = Number.isFinite(lastTouchMs) ? nowMs - lastTouchMs : graceMs;
+          if (untouchedMs >= graceMs) {
             const missionLabel = lifecycle.missionEnded === 'merged' ? '已合并' : '已被（续）接棒';
             if (prefs.archivePolicy === 'rounds' && wsReg) {
               const ok = await this.softArchiveOne(archiveId, view.sessionId, 'mission', nowIso, wsReg);

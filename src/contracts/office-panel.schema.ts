@@ -192,6 +192,12 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('rounds'),
     Type.Literal('manual')
   ]),
+  /** Minutes a completed acknowledged desk stays seated before leaving the canvas (default 20). */
+  deskIdleOffMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 240 })),
+  /** Hours of user inactivity before the next user message starts a new work round (default 5). */
+  workRoundGapHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 48 })),
+  /** Minutes after a new work round starts (or mission ends) before untouched sessions archive (default 30). */
+  roundSweepGraceMinutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 240 })),
   reportStyle: Type.Union([
     Type.Literal('urgent'),
     Type.Literal('milestone')

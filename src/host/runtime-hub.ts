@@ -2023,6 +2023,8 @@ export class RuntimeHub {
           : {})
       });
 
+      const effectivePrefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
+      const deskIdleOffMs = (effectivePrefs.deskIdleOffMinutes ?? 20) * 60_000;
       const hiddenPmSids = new Set<string>(
         [
           bundle.meta.pmSessionId,
@@ -2065,7 +2067,7 @@ export class RuntimeHub {
           !isConfirm &&
           !isRunning &&
           !isDoneUnread &&
-          isAcknowledgedDeskStillSeated(lifecycle, nowMs);
+          isAcknowledgedDeskStillSeated(lifecycle, nowMs, deskIdleOffMs);
 
         if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isAckStandby) {
           continue;

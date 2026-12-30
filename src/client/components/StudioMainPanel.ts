@@ -444,7 +444,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         sessions: sessSnap,
         statuses: statusSnap,
         locallyReadIds,
-        activeTarget
+        activeTarget,
+        globalPreferences: snapshot.globalPreferences
       }).map((t) => {
         const leader = leaderById.get(t.pmId);
         const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);

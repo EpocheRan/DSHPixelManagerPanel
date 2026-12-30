@@ -77,7 +77,8 @@ const PREF_CONTROLS: readonly {
   key: ScalarPrefKey;
   label: string;
   control: 'segmented' | 'select';
-  options: readonly { value: string; label: string }[];
+  defaultValue?: string | number;
+  options: readonly { value: string | number; label: string }[];
 }[] = [
   {
     key: 'isolation',
@@ -114,6 +115,41 @@ const PREF_CONTROLS: readonly {
     options: [
       { value: 'rounds', label: '开工轮次' },
       { value: 'manual', label: '纯手动' }
+    ]
+  },
+  {
+    key: 'deskIdleOffMinutes',
+    label: '收悉后下桌',
+    control: 'segmented',
+    defaultValue: 20,
+    options: [
+      { value: 10, label: '10 分钟' },
+      { value: 20, label: '20 分钟' },
+      { value: 30, label: '30 分钟' },
+      { value: 60, label: '60 分钟' }
+    ]
+  },
+  {
+    key: 'workRoundGapHours',
+    label: '新一轮间隔',
+    control: 'segmented',
+    defaultValue: 5,
+    options: [
+      { value: 3, label: '3 小时' },
+      { value: 5, label: '5 小时' },
+      { value: 8, label: '8 小时' },
+      { value: 12, label: '12 小时' }
+    ]
+  },
+  {
+    key: 'roundSweepGraceMinutes',
+    label: '归档宽限期',
+    control: 'segmented',
+    defaultValue: 30,
+    options: [
+      { value: 15, label: '15 分钟' },
+      { value: 30, label: '30 分钟' },
+      { value: 60, label: '60 分钟' }
     ]
   },
   {
@@ -1520,7 +1556,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     'div',
                     { className: 'pm-studio-pref-list' },
                     ...PREF_CONTROLS.map((ctrl) => {
-                      const effective = prefOverrides[ctrl.key] ?? props.globalPreferences[ctrl.key];
+                      const effective =
+                        prefOverrides[ctrl.key] ?? props.globalPreferences[ctrl.key] ?? ctrl.defaultValue;
                       return h(
                         'div',
                         { key: ctrl.key, className: 'pm-studio-pref-row' },
@@ -1533,7 +1570,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                                 h(
                                   'button',
                                   {
-                                    key: o.value,
+                                    key: String(o.value),
                                     type: 'button',
                                     className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
                                     onClick: () => {
@@ -1549,13 +1586,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                               'select',
                               {
                                 className: 'pm-studio-select',
-                                value: effective,
+                                value: String(effective ?? ''),
                                 onChange: (ev: { target: { value: string } }) => {
                                   props.onSetPref(leader.id, ctrl.key, ev.target.value as PmPreferences[typeof ctrl.key]);
                                   flashPrefSaved('已保存');
                                 }
                               },
-                              ...ctrl.options.map((o) => h('option', { key: o.value, value: o.value }, o.label))
+                              ...ctrl.options.map((o) => h('option', { key: String(o.value), value: String(o.value) }, o.label))
                             )
                       );
                     }),

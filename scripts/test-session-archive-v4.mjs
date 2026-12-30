@@ -61,10 +61,13 @@ const {
 // 0. Preference migration & defaults
 // =============================================================================
 assert(DEFAULT_GLOBAL_PREFERENCES.archivePolicy === 'rounds', 'default archivePolicy must be rounds');
+assert(DEFAULT_GLOBAL_PREFERENCES.deskIdleOffMinutes === 20, 'default deskIdleOffMinutes must be 20');
+assert(DEFAULT_GLOBAL_PREFERENCES.workRoundGapHours === 5, 'default workRoundGapHours must be 5');
+assert(DEFAULT_GLOBAL_PREFERENCES.roundSweepGraceMinutes === 30, 'default roundSweepGraceMinutes must be 30');
 assert(sanitizeArchivePolicy('on_read') === 'rounds', 'legacy on_read must migrate to rounds');
 assert(sanitizeArchivePolicy('3d') === 'rounds', 'legacy 3d must migrate to rounds');
 assert(sanitizeArchivePolicy('manual') === 'manual', 'manual must stay manual');
-console.log('[PASS] Preferences default & archivePolicy migration (on_read/3d -> rounds)');
+console.log('[PASS] Preferences default & archivePolicy migration (on_read/3d -> rounds, 20m/5h/30m defaults)');
 
 // =============================================================================
 // TC-PM-01..04: PM Main Session Rotation (No plugin compactNow, 3 triggers, CAS, backoff)
@@ -606,11 +609,26 @@ async function testArchiveRoundSuite() {
       'TC-ARC-06: restored session must reset lastTouchedRoundId to current round'
     );
 
-    // TC-ARC-05b: manual policy NEVER auto-archives
-    store.writePrefOverrides(archiveId, { archivePolicy: 'manual' });
-    const tue0900 = Date.parse('2026-12-29T09:00:00.000Z');
-    arcGov.recordUserMessage(archiveId, tue0900);
-    const tueSweep = await arcGov.sweepArchive(archiveId, provider, tue0900 + 40 * 60_000);
+    // TC-ARC-05b: manual policy NEVER auto-archives & custom timing preferences take effect
+    store.writePrefOverrides(archiveId, {
+      archivePolicy: 'manual',
+      deskIdleOffMinutes: 10,
+      workRoundGapHours: 3,
+      roundSweepGraceMinutes: 15
+    });
+    const customPrefs = store.resolveEffectivePreferences(archiveId);
+    assert(
+      customPrefs.deskIdleOffMinutes === 10 &&
+        customPrefs.workRoundGapHours === 3 &&
+        customPrefs.roundSweepGraceMinutes === 15,
+      `custom timing overrides must resolve cleanly: ${JSON.stringify(customPrefs)}`
+    );
+    const wed0900 = Date.parse('2026-12-29T09:00:00.000Z');
+    const r3 = arcGov.recordUserMessage(archiveId, wed0900);
+    assert(r3.startedNewRound, 'custom 3h gap starts new round');
+    const r3b = arcGov.recordUserMessage(archiveId, wed0900 + 3.1 * 60 * 60_000);
+    assert(r3b.startedNewRound, 'custom 3h gap must start new round after 3.1h');
+    const tueSweep = await arcGov.sweepArchive(archiveId, provider, wed0900 + 3.1 * 60 * 60_000 + 20 * 60_000);
     assert(tueSweep.archivedSessionIds.length === 0, 'TC-ARC-05: manual policy must NEVER auto-archive');
     assert(tueSweep.suggestedSessionIds.includes('pm-high'), 'TC-ARC-05: manual policy must suggest pm-high in digest');
 

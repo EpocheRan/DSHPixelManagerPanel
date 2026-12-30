@@ -39,6 +39,9 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   mergePolicy: 'confirm',
   contextPolicy: 'auto',
   archivePolicy: 'rounds',
+  deskIdleOffMinutes: 20,
+  workRoundGapHours: 5,
+  roundSweepGraceMinutes: 30,
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   pmToolPolicy: 'full_access',
@@ -50,6 +53,14 @@ export function sanitizeArchivePolicy(raw: unknown): PmPreferences['archivePolic
   // Migrate legacy v1-v3 values ('on_read', '3d') transparently to 'rounds'.
   if (raw === 'on_read' || raw === '3d') return 'rounds';
   return undefined;
+}
+
+function sanitizeBoundedInt(raw: unknown, min: number, max: number): number | undefined {
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+  if (!Number.isFinite(num)) return undefined;
+  const int = Math.round(num);
+  if (int < min || int > max) return undefined;
+  return int;
 }
 
 function sanitizePmToolPolicy(raw: unknown): PmToolPolicy | undefined {
@@ -542,12 +553,18 @@ export class PmStore {
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
       const migratedToolPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']) ?? 'full_access';
       const migratedArchivePolicy = sanitizeArchivePolicy(raw['archivePolicy']) ?? 'rounds';
+      const deskIdleOffMinutes = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240) ?? 20;
+      const workRoundGapHours = sanitizeBoundedInt(raw['workRoundGapHours'], 1, 48) ?? 5;
+      const roundSweepGraceMinutes = sanitizeBoundedInt(raw['roundSweepGraceMinutes'], 5, 240) ?? 30;
       const validated = assertValidContract(
         PmPreferencesSchema,
         {
           ...DEFAULT_GLOBAL_PREFERENCES,
           ...raw,
           archivePolicy: migratedArchivePolicy,
+          deskIdleOffMinutes,
+          workRoundGapHours,
+          roundSweepGraceMinutes,
           pmToolPolicy: migratedToolPolicy,
           taskModel: migratedTaskModel
         },
@@ -1378,6 +1395,21 @@ export class PmStore {
         const sanitizedArchive = sanitizeArchivePolicy(raw['archivePolicy']);
         if (sanitizedArchive) raw['archivePolicy'] = sanitizedArchive;
         else delete raw['archivePolicy'];
+      }
+      if ('deskIdleOffMinutes' in raw) {
+        const v = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240);
+        if (v !== undefined) raw['deskIdleOffMinutes'] = v;
+        else delete raw['deskIdleOffMinutes'];
+      }
+      if ('workRoundGapHours' in raw) {
+        const v = sanitizeBoundedInt(raw['workRoundGapHours'], 1, 48);
+        if (v !== undefined) raw['workRoundGapHours'] = v;
+        else delete raw['workRoundGapHours'];
+      }
+      if ('roundSweepGraceMinutes' in raw) {
+        const v = sanitizeBoundedInt(raw['roundSweepGraceMinutes'], 5, 240);
+        if (v !== undefined) raw['roundSweepGraceMinutes'] = v;
+        else delete raw['roundSweepGraceMinutes'];
       }
       const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
       this.prefOverrideCache.set(archiveId, validated);

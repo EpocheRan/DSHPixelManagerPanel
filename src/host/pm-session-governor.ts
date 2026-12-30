@@ -20,6 +20,7 @@ export interface PmRotationSignalInput {
   readonly idleSinceLastUserMs: number;
   readonly effectiveTurns: number;
   readonly pmRollover: PmPreferences['pmRollover'];
+  readonly offworkGapMs?: number;
 }
 
 export interface PmRotationDecision {
@@ -59,15 +60,16 @@ export function evaluatePmRotation(input: PmRotationSignalInput): PmRotationDeci
     };
   }
 
+  const offworkGapMs = input.offworkGapMs ?? SESSION_GOVERNANCE_DEFAULTS.workRoundGapMs;
   if (
     input.pmRollover === 'day_and_ctx' &&
-    input.idleSinceLastUserMs >= SESSION_GOVERNANCE_DEFAULTS.workRoundGapMs &&
+    input.idleSinceLastUserMs >= offworkGapMs &&
     input.effectiveTurns >= SESSION_GOVERNANCE_DEFAULTS.pmMinTurnsForOffwork
   ) {
     return {
       shouldRotate: true,
       reason: 'offwork',
-      summary: '距离你上次发消息已满 5 小时，收工后台换新段以便次日零等待'
+      summary: `距离你上次发消息已满 ${Math.round(offworkGapMs / 3_600_000)} 小时，收工后台换新段以便次日零等待`
     };
   }
 
@@ -247,7 +249,10 @@ export class PmSessionGovernor {
         compactionFailedOrStuck,
         idleSinceLastUserMs,
         effectiveTurns: metrics.effectiveTurns,
-        pmRollover: prefs.pmRollover
+        pmRollover: prefs.pmRollover,
+        ...(prefs.workRoundGapHours !== undefined
+          ? { offworkGapMs: prefs.workRoundGapHours * 60 * 60_000 }
+          : {})
       });
 
       if (!decision.shouldRotate || !decision.reason) {
