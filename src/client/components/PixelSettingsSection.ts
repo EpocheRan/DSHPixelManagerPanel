@@ -33,6 +33,7 @@ const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
   mergePolicy: 'confirm',
   contextPolicy: 'auto',
   archivePolicy: 'rounds',
+  autoArchiveDigestNotice: 'show',
   deskIdleOffMinutes: 20,
   workRoundGapHours: 5,
   roundSweepGraceMinutes: 30,
@@ -80,6 +81,18 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     options: [
       { value: 'rounds', label: '按开工轮次收' },
       { value: 'manual', label: '全手动' }
+    ]
+  },
+  {
+    group: 'archive',
+    key: 'autoArchiveDigestNotice',
+    label: '自动收纳回执提示',
+    hint: '后台自动归档旧会话后是否在对话顶部弹出回执卡；隐藏后仍安全归档，可随时在「项目状态 → 最近自动归档」恢复',
+    control: 'segmented',
+    defaultValue: 'show',
+    options: [
+      { value: 'show', label: '显示' },
+      { value: 'hide', label: '隐藏' }
     ]
   },
   {
@@ -371,7 +384,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
       const effective = globalPrefs[ctrl.key] ?? ctrl.defaultValue;
       return h(
         'div',
-        { key: ctrl.key, className: 'pm-studio-pref-row pm-settings-row' },
+        { key: ctrl.key, className: 'pm-studio-pref-row pm-settings-row', 'data-pref-key': ctrl.key },
         h(
           'div',
           { className: 'pm-studio-pref-label-col' },
@@ -381,7 +394,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
         ctrl.control === 'segmented'
           ? h(
               'div',
-              { className: 'pm-studio-pb-seg' },
+              { className: 'pm-studio-pb-seg', role: 'group', 'aria-label': ctrl.label },
               ...ctrl.options.map((o) =>
                 h(
                   'button',
@@ -389,6 +402,8 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                     key: String(o.value),
                     type: 'button',
                     className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
+                    'aria-pressed': effective === o.value ? 'true' : 'false',
+                    'data-pref-option': `${ctrl.key}:${String(o.value)}`,
                     onClick: () => applyPatch({ [ctrl.key]: o.value } as Partial<PmPreferences>)
                   },
                   o.label

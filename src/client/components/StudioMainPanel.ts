@@ -1169,13 +1169,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 onContinueSession: (sessionId, kind) => {
                   void runAction(() => api.continueTruncatedSession(sessionId, kind));
                 },
-                onRestoreArchivedSession: (pmId, sessionId) => {
-                  void runAction(() => api.restoreArchivedSession(pmId, sessionId));
-                },
+                onRestoreArchivedSession: (pmId, sessionId) =>
+                  runAction(() => api.restoreArchivedSession(pmId, sessionId)),
                 onArchiveSuggestedSession: (pmId, sessionId) =>
                   runAction(() => api.archiveSuggestedSession(pmId, sessionId)),
                 onDismissArchiveDigest: (pmId) =>
                   runAction(() => api.dismissArchiveDigest(pmId)),
+                onSetAutoArchiveDigestNotice: (notice) =>
+                  runAction(() => api.updateGlobalPmPreferences({ autoArchiveDigestNotice: notice }, false)),
                 onRollbackLegacyMigration: (pmId, backupId) => {
                   void runAction(() => api.rollbackLegacyMigration(pmId, backupId));
                 },

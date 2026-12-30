@@ -312,7 +312,13 @@ export function resolveWorktreeConflict(
 export function restoreArchivedSession(
   pmId: string,
   sessionId: string
-): Promise<{ ok: boolean; handoffSuggested?: boolean; message?: string; snapshot: StudioSnapshot }> {
+): Promise<{
+  ok: boolean;
+  handoffSuggested?: boolean;
+  message?: string;
+  error?: string;
+  snapshot: StudioSnapshot;
+}> {
   return postJson('/archive/restore', { pmId, sessionId });
 }
 

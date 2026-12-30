@@ -3603,6 +3603,20 @@ export class RuntimeHub {
           ? { archivedPmSessions: [...bundle.meta.archivedPmSessions] }
           : {}),
         ...(bundle.meta.archiveDigest !== undefined ? { archiveDigest: bundle.meta.archiveDigest } : {}),
+        ...(bundle.meta.autoArchiveDigestDismissedAt !== undefined
+          ? { autoArchiveDigestDismissedAt: bundle.meta.autoArchiveDigestDismissedAt }
+          : {}),
+        ...(() => {
+          const rawRecent =
+            bundle.meta.recentAutoArchivedItems !== undefined
+              ? bundle.meta.recentAutoArchivedItems
+              : (bundle.meta.archiveDigest?.archivedItems ?? []).filter((item) => item.kind !== 'pm');
+          const filtered = rawRecent.filter((item) => {
+            const lc = bundle.meta.sessionLifecycles?.[item.sessionId];
+            return !(lc && lc.archivedAt === null && !this.archivedSessions.has(item.sessionId));
+          });
+          return filtered.length > 0 ? { recentAutoArchivedItems: filtered } : {};
+        })(),
         ...(bundle.meta.workRound !== undefined ? { workRound: bundle.meta.workRound } : {}),
         ...(bundle.meta.pmGovernance !== undefined ? { pmGovernance: bundle.meta.pmGovernance } : {}),
         ...(bundle.meta.sessionLifecycles ? { sessionLifecycles: bundle.meta.sessionLifecycles } : {}),

@@ -16,6 +16,7 @@ import {
   WorkRoundStateSchema,
   WorkspaceSessionLifecycleSchema,
   type ArchiveDigest,
+  type ArchiveDigestItem,
   type ChatMessage,
   type OutputTruncationState,
   type PendingNoteTarget,
@@ -47,6 +48,7 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   mergePolicy: 'confirm',
   contextPolicy: 'auto',
   archivePolicy: 'rounds',
+  autoArchiveDigestNotice: 'show',
   deskIdleOffMinutes: 20,
   workRoundGapHours: 5,
   roundSweepGraceMinutes: 30,
@@ -65,6 +67,39 @@ export function sanitizeArchivePolicy(raw: unknown): PmPreferences['archivePolic
   // Migrate legacy v1-v3 values ('on_read', '3d') transparently to 'rounds'.
   if (raw === 'on_read' || raw === '3d') return 'rounds';
   return undefined;
+}
+
+function sanitizeAutoArchiveDigestNotice(
+  raw: unknown
+): PmPreferences['autoArchiveDigestNotice'] | undefined {
+  if (raw === 'show' || raw === 'hide') return raw;
+  return undefined;
+}
+
+function hasDismissedAutoArchiveReceipt(meta: PmMeta | null | undefined): boolean {
+  if (!meta) return false;
+  if (meta.autoArchiveDigestDismissedAt) return true;
+  const digest = meta.archiveDigest;
+  if (!digest?.dismissedAt) return false;
+  return digest.archivedSessionIds.length > 0 || (digest.archivedItems?.length ?? 0) > 0;
+}
+
+const MAX_RECENT_AUTO_ARCHIVED_ITEMS = 30;
+
+function mergeRecentAutoArchivedItems(
+  incoming: readonly ArchiveDigestItem[],
+  existing?: readonly ArchiveDigestItem[],
+  limit = MAX_RECENT_AUTO_ARCHIVED_ITEMS
+): ArchiveDigestItem[] {
+  const result: ArchiveDigestItem[] = [];
+  const seen = new Set<string>();
+  for (const item of [...incoming, ...(existing ?? [])]) {
+    if (!item?.sessionId || item.kind === 'pm' || seen.has(item.sessionId)) continue;
+    seen.add(item.sessionId);
+    result.push(item);
+    if (result.length >= limit) break;
+  }
+  return result;
 }
 
 function sanitizeIsolationPreference(raw: unknown): PmPreferences['isolation'] | undefined {
@@ -711,7 +746,12 @@ export class PmStore {
     this.ensureCacheFresh();
     if (this.globalPrefsCache) return this.globalPrefsCache;
     if (!fs.existsSync(this.globalPrefsFile)) {
-      const fallback = { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
+      const legacySuppressed = this.listAllMetas().some((m) => hasDismissedAutoArchiveReceipt(m));
+      const fallback: PmPreferences = {
+        ...DEFAULT_GLOBAL_PREFERENCES,
+        autoArchiveDigestNotice: legacySuppressed ? 'hide' : 'show',
+        taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel }
+      };
       this.globalPrefsCache = fallback;
       return fallback;
     }
@@ -723,6 +763,10 @@ export class PmStore {
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
       const migratedToolPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']) ?? 'full_access';
       const migratedArchivePolicy = sanitizeArchivePolicy(raw['archivePolicy']) ?? 'rounds';
+      const explicitAutoArchiveNotice = sanitizeAutoArchiveDigestNotice(raw['autoArchiveDigestNotice']);
+      const autoArchiveDigestNotice: 'show' | 'hide' =
+        explicitAutoArchiveNotice ??
+        (this.listAllMetas().some((m) => hasDismissedAutoArchiveReceipt(m)) ? 'hide' : 'show');
       const migratedIsolation = sanitizeIsolationPreference(raw['isolation']) ?? 'worktree';
       const deskIdleOffMinutes = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240) ?? 20;
       const workRoundGapHours = sanitizeBoundedInt(raw['workRoundGapHours'], 1, 48) ?? 5;
@@ -739,6 +783,7 @@ export class PmStore {
           ...raw,
           isolation: migratedIsolation,
           archivePolicy: migratedArchivePolicy,
+          autoArchiveDigestNotice,
           deskIdleOffMinutes,
           workRoundGapHours,
           roundSweepGraceMinutes,
@@ -754,7 +799,12 @@ export class PmStore {
       this.globalPrefsCache = validated;
       return validated;
     } catch {
-      const fallback = { ...DEFAULT_GLOBAL_PREFERENCES, taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel } };
+      const legacySuppressed = this.listAllMetas().some((m) => hasDismissedAutoArchiveReceipt(m));
+      const fallback: PmPreferences = {
+        ...DEFAULT_GLOBAL_PREFERENCES,
+        autoArchiveDigestNotice: legacySuppressed ? 'hide' : 'show',
+        taskModel: { ...DEFAULT_GLOBAL_PREFERENCES.taskModel }
+      };
       this.globalPrefsCache = fallback;
       return fallback;
     }
@@ -763,12 +813,33 @@ export class PmStore {
   public saveGlobalPreferences(prefs: PmPreferences): PmPreferences {
     const normalized: PmPreferences = {
       ...prefs,
-      isolation: sanitizeIsolationPreference((prefs as Record<string, unknown>)['isolation']) ?? 'worktree'
+      isolation: sanitizeIsolationPreference((prefs as Record<string, unknown>)['isolation']) ?? 'worktree',
+      autoArchiveDigestNotice:
+        sanitizeAutoArchiveDigestNotice((prefs as Record<string, unknown>)['autoArchiveDigestNotice']) ??
+        'show'
     };
     const validated = assertValidContract(PmPreferencesSchema, normalized, 'GlobalPreferences');
     fs.mkdirSync(this.rootDir, { recursive: true });
     this.writeFileAtomic(this.globalPrefsFile, JSON.stringify(validated, null, 2));
     this.invalidateReadCaches();
+    if (validated.autoArchiveDigestNotice === 'show') {
+      const nowIso = new Date().toISOString();
+      for (const meta of this.listAllMetas()) {
+        if (meta.autoArchiveDigestDismissedAt) {
+          this.saveMeta({
+            ...meta,
+            autoArchiveDigestDismissedAt: null,
+            updatedAt: nowIso
+          });
+        }
+        const overrides = this.readPrefOverrides(meta.archiveId);
+        if (overrides.autoArchiveDigestNotice === 'hide') {
+          const nextOverrides: PmPreferenceOverrides = { ...overrides };
+          delete nextOverrides.autoArchiveDigestNotice;
+          this.writePrefOverrides(meta.archiveId, nextOverrides);
+        }
+      }
+    }
     return validated;
   }
 
@@ -1487,6 +1558,24 @@ export class PmStore {
       ...(targetMeta.archiveDigest ?? sourceMeta.archiveDigest
         ? { archiveDigest: targetMeta.archiveDigest ?? sourceMeta.archiveDigest }
         : {}),
+      ...(() => {
+        const dismissedAt =
+          targetMeta.autoArchiveDigestDismissedAt ??
+          sourceMeta.autoArchiveDigestDismissedAt ??
+          (hasDismissedAutoArchiveReceipt(targetMeta)
+            ? targetMeta.archiveDigest?.dismissedAt ?? null
+            : hasDismissedAutoArchiveReceipt(sourceMeta)
+              ? sourceMeta.archiveDigest?.dismissedAt ?? null
+              : null);
+        return dismissedAt ? { autoArchiveDigestDismissedAt: dismissedAt } : {};
+      })(),
+      ...(() => {
+        const mergedRecent = mergeRecentAutoArchivedItems(
+          targetMeta.recentAutoArchivedItems ?? [],
+          sourceMeta.recentAutoArchivedItems ?? []
+        );
+        return mergedRecent.length > 0 ? { recentAutoArchivedItems: mergedRecent } : {};
+      })(),
       ...(mergedDismissedArchiveSuggestionIds.length > 0
         ? { dismissedArchiveSuggestionIds: mergedDismissedArchiveSuggestionIds }
         : {}),
@@ -2552,6 +2641,80 @@ export class PmStore {
     });
   }
 
+  public isAutoArchiveDigestSuppressed(archiveId: string): boolean {
+    const effective = this.resolveEffectivePreferences(archiveId);
+    if (effective.autoArchiveDigestNotice === 'hide') return true;
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (meta?.autoArchiveDigestDismissedAt) return true;
+    return false;
+  }
+
+  public recordRecentAutoArchivedItems(
+    archiveId: string,
+    items: readonly ArchiveDigestItem[],
+    nowIso = new Date().toISOString()
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const restorable = items.filter((item) => Boolean(item?.sessionId) && item.kind !== 'pm');
+    if (restorable.length === 0) return meta;
+    const merged = mergeRecentAutoArchivedItems(restorable, meta.recentAutoArchivedItems);
+    return this.saveMeta({
+      ...meta,
+      recentAutoArchivedItems: merged,
+      updatedAt: nowIso
+    });
+  }
+
+  public removeArchivedSessionFromHistoryAndDigest(
+    archiveId: string,
+    sessionId: string,
+    nowIso = new Date().toISOString()
+  ): PmMeta {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const prevRecent = meta.recentAutoArchivedItems ?? [];
+    const nextRecent = prevRecent.filter((item) => item.sessionId !== sessionId);
+    const recentChanged = nextRecent.length !== prevRecent.length;
+
+    let nextDigest = meta.archiveDigest;
+    let digestChanged = false;
+    if (meta.archiveDigest) {
+      const hadArcId = meta.archiveDigest.archivedSessionIds.includes(sessionId);
+      const hadArcItem = Boolean(
+        meta.archiveDigest.archivedItems?.some((item) => item.sessionId === sessionId)
+      );
+      if (hadArcId || hadArcItem) {
+        const nextArchivedIds = meta.archiveDigest.archivedSessionIds.filter((id) => id !== sessionId);
+        const nextArchivedItems = (meta.archiveDigest.archivedItems ?? []).filter(
+          (item) => item.sessionId !== sessionId
+        );
+        const hasRemainingVisible =
+          nextArchivedItems.length > 0 ||
+          (meta.archiveDigest.suggestedItems ?? []).length > 0 ||
+          (meta.archiveDigest.debtItems ?? []).length > 0 ||
+          Boolean(meta.archiveDigest.backupId);
+        nextDigest = {
+          ...meta.archiveDigest,
+          archivedSessionIds: nextArchivedIds,
+          archivedItems: nextArchivedItems,
+          dismissedAt: hasRemainingVisible
+            ? (meta.archiveDigest.dismissedAt ?? null)
+            : (meta.archiveDigest.dismissedAt ?? nowIso)
+        };
+        digestChanged = true;
+      }
+    }
+
+    if (!recentChanged && !digestChanged) return meta;
+    return this.saveMeta({
+      ...meta,
+      ...(recentChanged ? { recentAutoArchivedItems: nextRecent } : {}),
+      ...(digestChanged ? { archiveDigest: nextDigest } : {}),
+      updatedAt: nowIso
+    });
+  }
+
   public dismissArchiveDigest(archiveId: string, nowIso = new Date().toISOString()): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -2560,6 +2723,9 @@ export class PmStore {
       ...meta.archiveDigest.suggestedSessionIds,
       ...(meta.archiveDigest.suggestedItems ?? []).map((item) => item.sessionId)
     ]);
+    const hasArchivedReceipt =
+      meta.archiveDigest.archivedSessionIds.length > 0 ||
+      (meta.archiveDigest.archivedItems ?? []).length > 0;
     const nextDismissedIds = uniqueStrings([
       ...(meta.dismissedArchiveSuggestionIds ?? []),
       ...digestSuggestedIds
@@ -2582,16 +2748,31 @@ export class PmStore {
         nextLifecycles = cloned;
       }
     }
-    return this.saveMeta({
+    const saved = this.saveMeta({
       ...meta,
       ...(nextLifecycles ? { sessionLifecycles: nextLifecycles } : {}),
       ...(nextDismissedIds.length > 0 ? { dismissedArchiveSuggestionIds: nextDismissedIds } : {}),
+      ...(hasArchivedReceipt ? { autoArchiveDigestDismissedAt: nowIso } : {}),
       archiveDigest: {
         ...meta.archiveDigest,
         dismissedAt: nowIso
       },
       updatedAt: nowIso
     });
+    if (hasArchivedReceipt) {
+      const overrides = this.readPrefOverrides(archiveId);
+      if (overrides.autoArchiveDigestNotice === 'show') {
+        const nextOverrides: PmPreferenceOverrides = { ...overrides };
+        delete nextOverrides.autoArchiveDigestNotice;
+        this.writePrefOverrides(archiveId, nextOverrides);
+      }
+      const currentGlobal = this.getGlobalPreferences();
+      this.saveGlobalPreferences({
+        ...currentGlobal,
+        autoArchiveDigestNotice: 'hide'
+      });
+    }
+    return saved;
   }
 
   public pruneSuggestedSessionFromDigest(

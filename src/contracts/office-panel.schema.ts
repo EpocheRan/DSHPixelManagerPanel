@@ -335,6 +335,10 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('rounds'),
     Type.Literal('manual')
   ]),
+  /** Whether to show the auto-archived sessions receipt card at the top of PM chat ('show' | 'hide', default 'show'). */
+  autoArchiveDigestNotice: Type.Optional(
+    Type.Union([Type.Literal('show'), Type.Literal('hide')])
+  ),
   /** Minutes a completed acknowledged desk stays seated before leaving the canvas (default 20). */
   deskIdleOffMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 240 })),
   /** Hours of user inactivity before the next user message starts a new work round (default 5). */
@@ -684,6 +688,10 @@ export const PmMetaSchema = Type.Object({
   ),
   /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),
+  /** Timestamp when the user dismissed an auto-archived receipt digest (persists suppression). */
+  autoArchiveDigestDismissedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** Rolling history of recently auto-archived workspace sessions for restoration in Project Status. */
+  recentAutoArchivedItems: Type.Optional(Type.Array(ArchiveDigestItemSchema)),
   /** Canonical session IDs whose archive suggestions were explicitly dismissed by the user. */
   dismissedArchiveSuggestionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   /** Timestamp when one-time legacy session migration completed. */
@@ -783,6 +791,8 @@ export const PmLeaderSchema = Type.Object({
   awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema)),
   archivedPmSessions: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),
+  autoArchiveDigestDismissedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  recentAutoArchivedItems: Type.Optional(Type.Array(ArchiveDigestItemSchema)),
   workRound: Type.Optional(Type.Union([WorkRoundStateSchema, Type.Null()])),
   pmGovernance: Type.Optional(Type.Union([PmGovernanceStateSchema, Type.Null()])),
   sessionLifecycles: Type.Optional(
