@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanRealSessionTitle } from '../contracts/session-title.js';
+import { buildGitSubprocessEnv } from '../host/git-env.js';
 import {
   ArchiveDigestSchema,
   PmGovernanceStateSchema,
@@ -358,7 +360,8 @@ function runGitAnchorAsync(cwd: string, args: string[]): Promise<string | null> 
         cwd,
         encoding: 'utf8',
         timeout: 1500,
-        windowsHide: true
+        windowsHide: true,
+        env: buildGitSubprocessEnv({ optionalLocks: true })
       },
       (err, stdout) => {
         if (err) {
@@ -2158,11 +2161,15 @@ export class PmStore {
     const prev = existingMap[sessionId];
     const resolvedMutationClass = mutationClass ?? prev?.mutationClass;
     const now = new Date().toISOString();
+    const resolvedTitle =
+      cleanRealSessionTitle(title) ??
+      cleanRealSessionTitle(prev?.title) ??
+      (kind === 'qa' ? '只读调研' : '开发任务');
     const nextEntries = Object.entries({
       ...existingMap,
       [sessionId]: {
         kind,
-        title: title.slice(0, 120) || (kind === 'qa' ? '只读调研' : '开发任务'),
+        title: resolvedTitle,
         awaitingReport: true,
         ...(resolvedMutationClass ? { mutationClass: resolvedMutationClass } : {}),
         ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
@@ -2262,7 +2269,7 @@ export class PmStore {
     const now = new Date().toISOString();
     const nextRecord: PmDispatchedSessionRecord = {
       kind: cur?.kind ?? (meta.quickQaSessionId === sessionId ? 'qa' : 'desk'),
-      title: cur?.title ?? meta.quickQa?.title ?? '任务',
+      title: cleanRealSessionTitle(cur?.title) ?? cleanRealSessionTitle(meta.quickQa?.title) ?? '任务',
       awaitingReport: false,
       ...(cur?.mutationClass ? { mutationClass: cur.mutationClass } : {}),
       ...(lastReportedSeq !== undefined
@@ -2310,10 +2317,10 @@ export class PmStore {
 
     const now = new Date().toISOString();
     const title = (
-      options?.title?.trim() ||
-      matchedStanding?.title?.trim() ||
-      (meta.quickQaSessionId === sessionId ? meta.quickQa?.title?.trim() : '') ||
-      prev?.title?.trim() ||
+      cleanRealSessionTitle(options?.title) ??
+      cleanRealSessionTitle(matchedStanding?.title) ??
+      (meta.quickQaSessionId === sessionId ? cleanRealSessionTitle(meta.quickQa?.title) : undefined) ??
+      cleanRealSessionTitle(prev?.title) ??
       '开发任务'
     ).slice(0, 120);
     const nextRecord: PmDispatchedSessionRecord = {

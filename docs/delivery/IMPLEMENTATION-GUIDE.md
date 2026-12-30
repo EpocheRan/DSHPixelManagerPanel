@@ -24,6 +24,7 @@
    - 严禁回潮按前端/后端/QA 拆分的多角色群聊；PM 承接需求后调度的是工作区**一级开发会话**（复用/续接相关会话或新建会话），而非嵌套在 PM 内的子会话。
    - **管理态与只读问答正交切分**：PM 自身会话专注管理态交互；需要读取源码但不改文件的轻量问答隔离至桌旁站立小人（「简单问答」），支持「结束问答」或「转入工位」。
    - **工具权限「未授权=完全权限」原则**：未经用户显式授权的工具限制不得存在于插件层；PM 默认配置 `pmToolPolicy: 'full_access'`，不注入任何插件级 `tools.restrict` / `tools.guard`，继承 DSH 平台完整工具集（含 `cua_run_code`、`pwsh`、`read`/`write`、会话管理/归档工具与 `pixel_pm_studio`）并保持平台原有沙箱与审批策略；仅当用户在「PM 协作偏好 → PM 工具权限」显式开启「仅调度」（`dispatcher_only`）时生效受限边界且拒绝提示透明指明偏好开关与恢复路径；Quick Q&A 保留获 ADR-0003 §3 明确授权的只读限制并在「转入工位」时解除。
+   - **任务标题多源优先级与防占位回落**：Host（`RuntimeHub`、`PmEngine`、`PmStore`、`WorktreeOrchestrator`）与 Client（`synthesizeDeskTasks`）共享 `src/contracts/session-title.ts`，统一按「当前轮次已生成任务名 > 真实 DSH 会话标题 > PM 派发持久化非占位标题 > 首条/最新用户请求摘要 > 安全短 ID（剥离 `session-` 前缀）」解析标题；`RuntimeHub` 同时从 `SessionSummary.projections.values.title` / `titleSnapshot` / `titleInput`、live `sessionProjections`、`session/title` 与按需 `sessionQuery.readTitleSnapshots` 恢复真实标题并在变更时即时广播，`followup_desk` / `trackDispatchedSession` / 分支验收卡严禁用 `会话 <短ID>` 或 `会话 session-` 覆写既有真实标题，确保任务抽屉、像素画布、详情顶栏、PM 活跃列表、归档摘要卡与分支验收卡一致。
    - **自动回传内部载荷与用户对话隔离**：工位或只读调研完成后，Host 侧通过非 `'user'` 来源（`Agent.followup` 搭配 `source.kind = 'pixel-pm-worker-settled'` 与一行 `summary`）唤醒 PM Agent 总结汇报；PM 嵌入对话视图内隐藏所有新旧自动回传原文（含历史 `[系统自动回传·...]` 气泡与原始时间线提示词预览），绝不向用户露出会话 ID、未渲染 Markdown 或大段原始报告，同时保留 PM 中文摘要、时间线锚点与普通 DSH 原生会话不受干扰。
    - **引擎级派发即止与等待回传护栏**：`dispatch_desk` / `followup_desk` / `start_quick_qa` 成功返回后，Host 侧 `PmDispatchWaitGuard` 通过 PM `tools.guard`、`pixel_pm_studio` 串行防御层与 `agent/pre-step` 失控熔断机制强制封口当前 PM 轮次（同轮内拒绝任何后续工具调用，返回 `PM_TURN_DISPATCH_SEALED`）；等待自动回传期间拒绝 `snapshot` / `read_file` 轮询（返回 `PM_AWAITING_WORKER_RETURN`）与同指纹重复派发（返回 `PM_DUPLICATE_AWAITING_DISPATCH`），但不阻断用户主动发起的新任务派发；按 `(archiveId, sessionId)` 精确对应多任务并行解锁，并在派发失败、目标异常/中止/移除、超时或重启恢复时自动清理，杜绝永久锁死。
 2. **后台零负担自治（水位 + 记忆沉淀均静默完成）**：
@@ -36,6 +37,7 @@
      - `ask`：未获显式确认前 fail-closed 返回待确认提示，不静默切主工作区也不静默强建。
    - 凡需隔离但 Worktree 申请/创建失败（如无初始提交、非 Git 仓库、服务不可用等），一律 **fail-closed**：严禁向主工作区下发/追加编码提示，清理未启动空白会话并向 PM 与用户返回明确原因与可操作建议；合并回 `main` 等高风险操作默认经由 PM `对话` 流内的「分支验收卡」+ 输入框正上方轻提醒条由用户拍板，完成后清理 Worktree。
    - **合并验收卡真实 Git 单一事实源对账与幂等语义**：预检、合并、启动预热、刷新快照与 `WorktreeGC` 均以真实 Git 状态（分支存在性、提交与 diff、Worktree 脏状态、祖先/合并父提交/`headCommit`/reflog 及 `merge-tree`/`git cherry` patch 等价性）为准：已合入（含重复点击、CLI、FF、squash/cherry-pick）幂等同步为 `merged` 并回收干净 Worktree/分支（刷新与重启不复活）；未合入的分支缺失与零差异自动清理过期 `pending` 卡并给出准确原因（绝不误导「请先提交工位改动」或假合并），其他活跃/脏/未合入工位受严密保护。
+   - **Git 子进程 Node PATH 注入与 MERGE_HEAD 真实核验回滚**：所有 Git 子进程统一通过 `src/host/git-env.ts` 归一化 `PATH` 并补充经校验的 Node 运行时目录（不跳过 `--no-verify`、不修改用户 hook），确保 `#!/usr/bin/env node` 仓库 hook 在无全局 Node 的 Windows/DSH 环境下正常执行；合并失败时二次核验 `MERGE_HEAD` 与 `git merge --abort` 结果，安全保留无关改动并给出可读中文诊断，绝不误报「已自动回滚」。
 4. **双层活状态数据防漂移**：
    - 底层会话增删、状态、水位与 Git Worktree 拓扑由运行时事件事实层自动同步，确保用户绕过 PM 直接操作工位会话时状态不漂移。
 

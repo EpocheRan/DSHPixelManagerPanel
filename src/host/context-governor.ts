@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { buildGitSubprocessEnv } from './git-env.js';
 import { randomUUID } from 'node:crypto';
 import {
   ContextGovernanceDecisionSchema,
@@ -316,7 +317,8 @@ function runGitCmdAsync(cwd: string, args: string[], timeoutMs = 2500): Promise<
         cwd,
         encoding: 'utf8',
         timeout: timeoutMs,
-        windowsHide: true
+        windowsHide: true,
+        env: buildGitSubprocessEnv({ optionalLocks: true })
       },
       (err, stdout) => {
         if (err) {

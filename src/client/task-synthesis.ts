@@ -5,6 +5,7 @@ import type {
   TaskStatus,
   TaskTimerState
 } from '../contracts/office-panel.schema.js';
+import { cleanRealSessionTitle, formatFallbackSessionTitle } from '../contracts/session-title.js';
 import type { CompactSessionList, CompactSessionStatusList } from './session-selectors.js';
 import type { ActiveTarget } from './types.js';
 
@@ -124,9 +125,10 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
             ? 'running'
             : 'done';
 
-      const cleanTitle = (summary.displayTitle || summary.title || '').trim();
-      const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
-      const taskTitle = hostMatch?.taskTitle?.trim();
+      const taskTitle = cleanRealSessionTitle(hostMatch?.taskTitle);
+      const clientTitle = cleanRealSessionTitle(summary.displayTitle) ?? cleanRealSessionTitle(summary.title);
+      const hostTitle = cleanRealSessionTitle(hostMatch?.title);
+      const fallbackTitle = formatFallbackSessionTitle(sid);
       const seatOrder = leader.deskSeatOrder?.[sid] ?? hostMatch?.seatOrder;
 
       let resolvedTimer: TaskTimerState | undefined = hostMatch?.timer;
@@ -154,7 +156,7 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       liveTasks.push({
         id: sid,
         pmId: leader.id,
-        title: taskTitle || cleanTitle || fallbackTitle,
+        title: taskTitle ?? clientTitle ?? hostTitle ?? fallbackTitle,
         ...(taskTitle ? { taskTitle } : {}),
         ...(typeof seatOrder === 'number' && Number.isFinite(seatOrder) ? { seatOrder } : {}),
         status,
@@ -184,15 +186,26 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
   }
 
   // Preserve Host-persisted unread/active desks (including QA→desk promotions) when live DSH
-  // hooks have not rehydrated their completion state yet after a restart.
+  // hooks have not rehydrated their completion state yet after a restart. Always merge any
+  // real title already known by DSH client `useSessions()` so preserved tasks never show
+  // stale `会话 <id>` placeholders.
   const liveTaskIds = new Set(liveTasks.map((t) => t.id));
   for (const hostTask of hostTasks) {
     const sid = hostTask.sessionId ?? hostTask.id;
     if (liveTaskIds.has(sid)) continue;
     if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
     if (hostTask.status === 'done' && readSet.has(sid)) continue;
+    const summary = sessions.byId[sid];
+    const taskTitle = cleanRealSessionTitle(hostTask.taskTitle);
+    const clientTitle = cleanRealSessionTitle(summary?.displayTitle) ?? cleanRealSessionTitle(summary?.title);
+    const hostTitle = cleanRealSessionTitle(hostTask.title);
+    const resolvedTitle = taskTitle ?? clientTitle ?? hostTitle ?? formatFallbackSessionTitle(sid);
     liveTaskIds.add(sid);
-    liveTasks.push({ ...hostTask });
+    liveTasks.push({
+      ...hostTask,
+      title: resolvedTitle,
+      ...(taskTitle ? { taskTitle } : {})
+    });
   }
 
   return liveTasks;

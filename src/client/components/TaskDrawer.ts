@@ -134,10 +134,11 @@ export function createTaskDrawer(React: ReactRuntime) {
           drawerRef.current?.getBoundingClientRect().width ?? observed.getBoundingClientRect().width;
         if (width > DRAWER_FILTERS_COLLAPSE_MAX_WIDTH) {
           const active = document.activeElement as Node | null;
-          const menu = filterMenuRef.current;
+          const region = filterRegionRef.current;
           setFiltersOpen(false);
-          // 拉宽后面板菜单消失；若焦点仍在菜单内，交给当前可见的选中筛选标签，避免焦点掉到 body。
-          if (menu && active && menu.contains(active)) {
+          // 拉宽后「筛选」按钮与菜单都会隐藏；若焦点仍在筛选区域内（按钮或菜单项），
+          // 交给当前可见的选中筛选标签，避免焦点掉到 body。
+          if (region && active && region.contains(active)) {
             drawerRef.current?.querySelector<HTMLButtonElement>('.pm-studio-st-tab.active')?.focus();
           }
         }
@@ -374,7 +375,12 @@ export function createTaskDrawer(React: ReactRuntime) {
     };
 
     const handleSearchKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape' || isImeComposing(ev)) return;
+      if (ev.key !== 'Escape') return;
+      if (isImeComposing(ev)) {
+        // IME 取消候选的 Escape 交给输入法处理；仅阻止冒泡，避免宿主全局 Escape 同时响应。
+        ev.stopPropagation();
+        return;
+      }
       if (isSearchIconLayout()) {
         ev.preventDefault();
         ev.stopPropagation();
