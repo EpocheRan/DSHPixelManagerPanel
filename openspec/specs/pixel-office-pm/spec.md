@@ -82,15 +82,19 @@
 - **THEN** 作用域胶囊保持单行不换行，工作区名容器以最大宽度、溢出隐藏与不换行兜底，右侧「展开 / 收起」按钮完整可见且可点击
 
 ### Requirement: 已读完成任务持久化同步与防复活守卫
-系统 SHALL 将项目档案持久化的 `readCompletedSessionIds`（至少保留 500 条）通过 `StudioSnapshot.leaders[].readCompletedSessionIds` 下发，并在快照携带 `hostInstanceId` 与 `revision`。Host `POST /api/pixel-office-pm/task/mark-read` MUST 校验归属与运行态，拒绝 `running / confirm / error` 及非一级工位会话（返回 `400/404/409`），仅对完成/空闲任务落盘已读并保留 `readyWorktrees`。客户端 MUST 以持久化已读与本地确认并集过滤 DSH `completionUnread`，禁止 `isSelectedDesk` 复活已读工位，按 `hostInstanceId + revision` 丢弃同实例旧快照；档案合并与重绑定 MUST 保留已读集合，仅在新一轮 `running` 启动时清除已读标记。
+系统 SHALL 将项目档案持久化的 `readCompletedSessionIds`（至少保留 500 条）与 `readCompletedSessionTurns` 经快照下发，并携带 `hostInstanceId` 与 `revision`。Host SHALL 订阅 DSH `sessionStatus.follow(signal)` 实现已读双向收敛，启动水合严禁复活 DSH 已读工位；`mark-read` MUST 解析真实 `completedTurn` 落盘且严禁写入伪 `0`；`task/touch` MUST 仅刷新 `lastTouchedAt`。客户端 MUST 合并持久与本地已读并禁止 `hostTasks` 在 DSH 明确非未读时复活绿勾；`PmStore` 异步延迟落盘 MUST 防止覆写同步已读，仅在新一轮启动或更高轮次完成时清除已读。
 
-#### Scenario: 全部标记已读后刷新、重启、热重载或档案恢复均不复活
-- **WHEN** 用户将多个已完成工位全部点击「已读」并收到后端持久化确认，随后刷新页面、重挂载面板、热重载插件、重启 Host 或触发档案合并/重绑定，而 DSH 客户端原生的 `completionUnread` 仍为 `true`
-- **THEN** 新快照持续下发 `readCompletedSessionIds`，客户端将已读工位保持隐藏状态，不会重新出现绿勾或已完成工位
+#### Scenario: 全部标记已读后刷新、重启、热重载、待命期满或档案恢复均不复活
+- **WHEN** 用户将多个已完成工位点击「已读」或在原生会话/工作台读完并完成双向收敛，随后刷新页面、重挂载面板、热重载插件、重启 Host、20 分钟静默待命期满或触发档案合并/重绑定，无论 DSH 客户端 `completionUnread` 是否陈旧或 `hostTasks` 是否残留旧完成项
+- **THEN** 新快照持续以持久化单一事实源为准，已读工位不会重新出现绿勾或回弹为未读态
+
+#### Scenario: 休眠工位重启后已读与异步落盘并发均不回弹
+- **WHEN** 休眠多轮已完成工位在重启后点击「已读」且随后触发历史事件回放，或延迟落盘 `flushDeferredWritesAsync` 与同步 `markSessionCompletedRead` 并发执行
+- **THEN** 历史 `turn/end` 不会反杀已读记录，磁盘 `meta.json` 不会被旧延迟写入覆写，重新加载后已读状态保持稳定
 
 #### Scenario: 当前选中的已完成工位点击已读后解除选中并退场
 - **WHEN** 用户先点击选中某个已完成工位（`activeTarget.type === 'task'`，且已写入 `sessionStorage`），再在任务抽屉或右侧工位详情页点击「已读」
-- **THEN** 后端持久化成功并将 `activeTarget` 切回对应 PM 对话，退场结束后该工位彻底消失，刷新页面也不会因选中态被复活
+- **THEN** 后端持久化成功并立即清除绿勾，待命期满退场后将 `activeTarget` 切回对应 PM 对话，刷新页面也不会因选中态被复活
 
 #### Scenario: 已读会话开启新一轮任务并再次完成时重新提示未读
 - **WHEN** 某已读会话随后收到新指令重新进入 `running` 态，并顺利完成新一轮执行

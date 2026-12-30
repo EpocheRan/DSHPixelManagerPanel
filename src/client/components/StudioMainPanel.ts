@@ -711,6 +711,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         persist: () => api.markTaskRead(pmId, taskId)
       })
         .then((res) => {
+          if (res.snapshot && typeof res.snapshot.revision === 'number') {
+            readClickRevisionRef.current.set(taskId, res.snapshot.revision);
+          }
           setLocallyReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
           if (res.snapshot) {
             applySnapshot(res.snapshot);

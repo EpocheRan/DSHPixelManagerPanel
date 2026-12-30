@@ -188,6 +188,26 @@ function shortHash(seed: string): string {
 
 const STABLE_ARCHIVE_ID_NAMESPACE = 'pixel-pm-workspace-v2';
 
+function mergeReadCompletedSessionTurns(
+  primary: Readonly<Record<string, number>> | undefined,
+  secondary: Readonly<Record<string, number>> | undefined,
+  allowedIds: readonly string[]
+): Record<string, number> | undefined {
+  if (!primary && !secondary) return undefined;
+  const allowed = new Set(allowedIds);
+  const merged: Record<string, number> = {};
+  for (const source of [primary, secondary]) {
+    if (!source) continue;
+    for (const [sid, turn] of Object.entries(source)) {
+      if (!allowed.has(sid)) continue;
+      if (typeof turn !== 'number' || !Number.isFinite(turn) || turn < 0) continue;
+      const floored = Math.floor(turn);
+      merged[sid] = merged[sid] === undefined ? floored : Math.max(merged[sid]!, floored);
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function stableArchiveIdFor(workspaceId: string, workspaceName: string): string {
   return `${sanitizeSlug(workspaceName)}--${shortHash(`${STABLE_ARCHIVE_ID_NAMESPACE}:${workspaceId}`)}`;
 }
@@ -558,6 +578,7 @@ export class PmStore {
   private readonly prefOverrideCache = new Map<string, PmPreferenceOverrides>();
   private readonly repoSourcesCache = new Map<string, RepoSourceRef[]>();
   private readonly deferredMetaWrites = new Map<string, PmMeta>();
+  private readonly metaWriteSeq = new Map<string, number>();
   private deferredFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private deferredFlushInFlight: Promise<void> | null = null;
   private cacheEpoch = -1;
@@ -682,14 +703,26 @@ export class PmStore {
     this.deferredFlushTimer.unref?.();
   }
 
-  private async writeFileAtomicAsync(filePath: string, content: string): Promise<void> {
+  private bumpMetaWriteSeq(archiveId: string): number {
+    const next = (this.metaWriteSeq.get(archiveId) ?? 0) + 1;
+    this.metaWriteSeq.set(archiveId, next);
+    return next;
+  }
+
+  private async writeFileAtomicAsync(
+    filePath: string,
+    content: string,
+    shouldCommit?: () => boolean
+  ): Promise<boolean> {
     const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (shouldCommit && !shouldCommit()) return false;
         try {
           await fs.promises.writeFile(tempPath, content, 'utf8');
+          if (shouldCommit && !shouldCommit()) return false;
           await fs.promises.rename(tempPath, filePath);
-          return;
+          return true;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code ?? '';
           if (attempt === 4 || !['EACCES', 'EBUSY', 'EPERM'].includes(code)) {
@@ -701,6 +734,7 @@ export class PmStore {
           });
         }
       }
+      return false;
     } finally {
       try {
         await fs.promises.rm(tempPath, { force: true });
@@ -719,11 +753,29 @@ export class PmStore {
       while (this.deferredMetaWrites.size > 0) {
         const batch = [...this.deferredMetaWrites.entries()];
         for (const [archiveId, pending] of batch) {
+          const seqBefore = this.metaWriteSeq.get(archiveId) ?? 0;
           const dir = this.findArchiveDir(archiveId);
           const metaPath = path.join(dir, 'meta.json');
           try {
             await fs.promises.mkdir(dir, { recursive: true });
-            await this.writeFileAtomicAsync(metaPath, JSON.stringify(pending, null, 2));
+            const committed = await this.writeFileAtomicAsync(
+              metaPath,
+              JSON.stringify(pending, null, 2),
+              () => (this.metaWriteSeq.get(archiveId) ?? 0) === seqBefore
+            );
+            if ((this.metaWriteSeq.get(archiveId) ?? 0) !== seqBefore) {
+              // A newer synchronous saveMeta or deferred write happened while this async
+              // flush was in flight. If rename already committed stale content, immediately
+              // restore the latest authoritative in-memory meta onto disk so read flags
+              // and other critical updates can never be rolled back.
+              if (committed) {
+                const latest = this.getMetaByArchiveId(archiveId);
+                if (latest) {
+                  this.writeFileAtomic(metaPath, JSON.stringify(latest, null, 2));
+                }
+              }
+              continue;
+            }
             if (this.deferredMetaWrites.get(archiveId) === pending) {
               this.deferredMetaWrites.delete(archiveId);
             }
@@ -767,6 +819,7 @@ export class PmStore {
 
   private saveMetaDeferred(meta: PmMeta): PmMeta {
     const validated = assertValidContract(PmMetaSchema, meta, `PmMeta(${meta.archiveId})`);
+    this.bumpMetaWriteSeq(validated.archiveId);
     this.deferredMetaWrites.set(validated.archiveId, validated);
     this.upsertMetaInCache(validated);
     this.scheduleDeferredFlush();
@@ -884,6 +937,7 @@ export class PmStore {
       }
     }
     fs.mkdirSync(dir, { recursive: true });
+    this.bumpMetaWriteSeq(validated.archiveId);
     this.writeFileAtomic(metaPath, JSON.stringify(validated, null, 2));
     this.deferredMetaWrites.delete(validated.archiveId);
     this.upsertMetaInCache(validated);
@@ -1263,6 +1317,18 @@ export class PmStore {
         ...targetMeta.readCompletedSessionIds,
         ...sourceMeta.readCompletedSessionIds
       ]).slice(-500),
+      ...(() => {
+        const mergedIds = uniqueStrings([
+          ...targetMeta.readCompletedSessionIds,
+          ...sourceMeta.readCompletedSessionIds
+        ]).slice(-500);
+        const mergedTurns = mergeReadCompletedSessionTurns(
+          targetMeta.readCompletedSessionTurns,
+          sourceMeta.readCompletedSessionTurns,
+          mergedIds
+        );
+        return mergedTurns ? { readCompletedSessionTurns: mergedTurns } : {};
+      })(),
       ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
       ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
         ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
@@ -1504,8 +1570,13 @@ export class PmStore {
     }
     const anchors = readGitAnchor(ws.path);
     const mergedReadIds = current && current.archiveId !== archiveId
-      ? uniqueStrings([...target.readCompletedSessionIds, ...current.readCompletedSessionIds])
+      ? uniqueStrings([...target.readCompletedSessionIds, ...current.readCompletedSessionIds]).slice(-500)
       : target.readCompletedSessionIds;
+    const mergedReadTurns = mergeReadCompletedSessionTurns(
+      target.readCompletedSessionTurns,
+      current && current.archiveId !== archiveId ? current.readCompletedSessionTurns : undefined,
+      mergedReadIds
+    );
     const mergedSeatOrder = current && current.archiveId !== archiveId
       ? mergeDeskSeatOrders(
           target.deskSeatOrder,
@@ -1525,6 +1596,7 @@ export class PmStore {
       gitRemoteUrl: anchors.gitRemoteUrl ?? target.gitRemoteUrl,
       repoRootCommit: anchors.repoRootCommit ?? target.repoRootCommit,
       readCompletedSessionIds: mergedReadIds,
+      ...(mergedReadTurns ? { readCompletedSessionTurns: mergedReadTurns } : {}),
       ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
       ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
         ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
