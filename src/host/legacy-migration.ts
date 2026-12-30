@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ArchiveDigest, ArchiveDigestItem, PmMeta } from '../contracts/office-panel.schema.js';
+import { formatFallbackSessionTitle } from '../contracts/session-title.js';
 import type { PmStore } from '../storage/pm-store.js';
 import { SESSION_GOVERNANCE_DEFAULTS } from './context-governor.js';
 import type { HostContext, WorkspaceRegistryService } from './dsh-types.js';
@@ -304,7 +305,7 @@ export class LegacySessionMigrator {
         const view = viewById.get(sid);
         suggestedItems.push({
           sessionId: sid,
-          title: view?.title ?? `会话 ${sid.slice(0, 8)}`,
+          title: view?.title ?? formatFallbackSessionTitle(sid),
           reason: '你手开的旧会话 · 建议收',
           kind: 'manual'
         });
@@ -314,7 +315,7 @@ export class LegacySessionMigrator {
         const view = viewById.get(sid);
         debtItems.push({
           sessionId: sid,
-          title: view?.title ?? `会话 ${sid.slice(0, 8)}`,
+          title: view?.title ?? formatFallbackSessionTitle(sid),
           reason: view?.error ? '报错待处理' : view?.hasUnmergedOrDirtyWorktree ? '未合并分支' : '待收悉',
           kind: 'desk'
         });

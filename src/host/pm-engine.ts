@@ -9,6 +9,7 @@ import type {
   TaskMutationClass,
   WorkspaceGitCapability
 } from '../contracts/office-panel.schema.js';
+import { cleanRealSessionTitle, summarizePromptAsTempTitle } from '../contracts/session-title.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import {
@@ -622,7 +623,12 @@ export class PmEngine {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       const resolvedTasks = resolveActiveTasks(activeTasks);
       const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === effectiveTargetId);
-      const resolvedTitle = options?.title ?? matchedTask?.title ?? promptText.slice(0, 28);
+      const resolvedTitle =
+        cleanRealSessionTitle(options?.title) ??
+        cleanRealSessionTitle(matchedTask?.title) ??
+        cleanRealSessionTitle(meta?.dispatchedSessions?.[effectiveTargetId]?.title) ??
+        summarizePromptAsTempTitle(promptText, 28) ??
+        '开发任务';
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
       const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
@@ -750,6 +756,7 @@ export class PmEngine {
         ok: true,
         sessionId: effectiveTargetId,
         requestedSessionId: targetSessionId,
+        title: resolvedTitle,
         ...(wasRedirected ? { handoffRedirected: true } : {}),
         ...(unarchived ? { unarchived: true } : {}),
         usedWorktree,
@@ -1373,7 +1380,7 @@ export class PmEngine {
       if (hasOriginal) {
         this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, preferredSessionId);
         const res = await this.followupCodingSession(ws, archiveId, preferredSessionId, promptText, activeTasks, {
-          title: card.titles[0] ?? title,
+          title: cleanRealSessionTitle(card.titles[0]) ?? title,
           isolationOverride: 'worktree',
           mutationClass: 'repo_mutation'
         });

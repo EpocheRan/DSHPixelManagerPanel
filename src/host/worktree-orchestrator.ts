@@ -6,6 +6,7 @@ import type {
   WorktreeInfo,
   WorkspaceGitCapability
 } from '../contracts/office-panel.schema.js';
+import { cleanRealSessionTitle } from '../contracts/session-title.js';
 import type { PmStore } from '../storage/pm-store.js';
 import type {
   HostAgentsService,
@@ -1707,11 +1708,15 @@ export class WorktreeOrchestrator {
   ): WorktreeAcceptanceCard {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const existing = meta?.readyWorktrees.find((w) => w.branch === worktree.branch);
-    const titles = existing
-      ? existing.titles.includes(taskTitle)
+    const cleanNextTitle = cleanRealSessionTitle(taskTitle);
+    const existingRealTitles = existing ? existing.titles.filter((t) => Boolean(cleanRealSessionTitle(t))) : [];
+    const titles = cleanNextTitle
+      ? existingRealTitles.includes(cleanNextTitle)
+        ? existingRealTitles
+        : [...existingRealTitles, cleanNextTitle]
+      : existing && existing.titles.length > 0
         ? existing.titles
-        : [...existing.titles, taskTitle]
-      : [taskTitle];
+        : [taskTitle];
 
     const card: WorktreeAcceptanceCard = {
       branch: worktree.branch,
