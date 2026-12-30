@@ -17,12 +17,32 @@ import type {
   HostWorktreesService
 } from './dsh-types.js';
 
+type MergePreflightStatus =
+  | 'ready'
+  | 'already_merged'
+  | 'branch_missing'
+  | 'zero_diff'
+  | 'dirty_main'
+  | 'conflict';
+
+type MergeProofMethod =
+  | 'ancestor_merge_commit'
+  | 'ancestor_reflog'
+  | 'ancestor_history'
+  | 'head_commit'
+  | 'patch_equivalent'
+  | 'merge_log';
+
 export interface MergePreflightResult {
   readonly ok: boolean;
+  readonly status?: MergePreflightStatus;
   readonly baseBranch: string;
   readonly branch: string;
   readonly changedFiles: number;
   readonly aheadCommits?: number;
+  readonly headCommit?: string;
+  readonly baseCommit?: string;
+  readonly mergedVia?: MergeProofMethod;
   readonly conflicts: number;
   readonly conflictFiles?: readonly string[];
   readonly dirtyMain: boolean;
@@ -39,6 +59,7 @@ export interface WorktreeGcReport {
   readonly protectedDirty: readonly string[];
   readonly protectedUnmerged: readonly string[];
   readonly syncedExternalMerges: readonly string[];
+  readonly prunedStalePending?: readonly string[];
 }
 
 export type WorktreeIsolationResult =
@@ -422,8 +443,19 @@ interface PendingWorktreeCleanupEntry {
   readonly repoRoot: string;
   readonly worktreePath?: string;
   readonly branch: string;
+  readonly forceBranchDelete?: boolean;
   readonly enqueuedAt: number;
   attempts: number;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isMergeSubjectReferencingBranch(subject: string, branch: string): boolean {
+  if (!subject || !branch) return false;
+  const pattern = new RegExp(`(?:^|[\\s'"\`(:])${escapeRegExp(branch)}(?:$|[\\s'"\`):,;，。])`);
+  return pattern.test(subject);
 }
 
 export class WorktreeOrchestrator {
@@ -1018,61 +1050,246 @@ export class WorktreeOrchestrator {
     return true;
   }
 
-  private async isExternallyMergedIntoBaseAsync(
+  private async inspectBranchMergeProofAsync(
     repoRoot: string,
     branch: string,
     baseBranch: string,
     existingCard?: WorktreeAcceptanceCard
-  ): Promise<boolean> {
-    if (!existingCard || existingCard.status !== 'pending') return false;
+  ): Promise<{
+    readonly branchExists: boolean;
+    readonly alreadyMerged: boolean;
+    readonly mergedVia?: MergeProofMethod;
+    readonly baseHead?: string;
+    readonly branchHead?: string;
+  }> {
     const [baseHeadRes, branchHeadRes] = await Promise.all([
       runGitSafeAsync(repoRoot, ['rev-parse', '--verify', baseBranch], 2500),
-      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', branch], 2500)
+      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `refs/heads/${branch}`], 2500)
     ]);
-    if (!baseHeadRes.ok) return false;
+    if (!baseHeadRes.ok) {
+      return { branchExists: branchHeadRes.ok, alreadyMerged: false };
+    }
     const baseHead = baseHeadRes.stdout.trim();
-    if (!baseHead) return false;
+    if (!baseHead) {
+      return { branchExists: branchHeadRes.ok, alreadyMerged: false };
+    }
 
     if (!branchHeadRes.ok) {
-      // Branch ref was already deleted after an external merge. Confirm via merge history
-      // and ensure the worktree directory is already gone so we never drop live work.
-      if (existingCard.worktreePath && fs.existsSync(existingCard.worktreePath)) return false;
+      // Branch ref no longer exists. Verify positive cryptographic/merge-log proof
+      // so a branch deleted WITHOUT merging is classified as branch_missing (never merged).
+      if (
+        existingCard?.headCommit &&
+        existingCard.headCommit !== existingCard.baseCommit
+      ) {
+        const headAnc = await runGitSafeAsync(
+          repoRoot,
+          ['merge-base', '--is-ancestor', existingCard.headCommit, baseHead],
+          2500
+        );
+        if (headAnc.ok) {
+          return {
+            branchExists: false,
+            alreadyMerged: true,
+            mergedVia: 'head_commit',
+            baseHead
+          };
+        }
+      }
       const logRes = await runGitSafeAsync(
         repoRoot,
-        ['log', '--merges', '-n', '1', '--grep', branch, '--format=%H', baseBranch],
+        ['log', '--merges', '-n', '200', '--fixed-strings', '--grep', branch, '--format=%s', baseBranch],
         2500
       );
-      return Boolean(logRes.ok && logRes.stdout.trim());
+      if (logRes.ok && logRes.stdout) {
+        const matched = logRes.stdout
+          .split(/\r?\n/)
+          .some((subject) => isMergeSubjectReferencingBranch(subject.trim(), branch));
+        if (matched) {
+          return {
+            branchExists: false,
+            alreadyMerged: true,
+            mergedVia: 'merge_log',
+            baseHead
+          };
+        }
+      }
+      return { branchExists: false, alreadyMerged: false, baseHead };
     }
 
     const branchHead = branchHeadRes.stdout.trim();
-    if (!branchHead) return false;
+    if (!branchHead) {
+      return { branchExists: false, alreadyMerged: false, baseHead };
+    }
 
     const ancRes = await runGitSafeAsync(
       repoRoot,
       ['merge-base', '--is-ancestor', branchHead, baseHead],
       2500
     );
-    if (!ancRes.ok) return false;
+    if (!ancRes.ok) {
+      // Not an ancestor: check patch equivalence (squash merge / cherry-pick / rebase)
+      const [baseTreeRes, probeRes, diffNamesRes] = await Promise.all([
+        runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `${baseBranch}^{tree}`], 2500),
+        runGitSafeAsync(repoRoot, ['merge-tree', '--write-tree', baseBranch, branch], 4000),
+        runGitRawAsync(repoRoot, ['diff', '--name-only', '-z', `${baseBranch}...${branch}`], 2500)
+      ]);
+      const baseTree = baseTreeRes.ok ? baseTreeRes.stdout.trim() : '';
+      const mergeTree = probeRes.ok ? probeRes.stdout.trim().split(/\r?\n/)[0]?.trim() ?? '' : '';
+      const branchFiles =
+        diffNamesRes.ok && diffNamesRes.stdout
+          ? diffNamesRes.stdout.split('\0').filter((entry) => entry.length > 0)
+          : [];
+      if (baseTree && mergeTree && mergeTree === baseTree) {
+        if (branchFiles.length > 0) {
+          return {
+            branchExists: true,
+            alreadyMerged: true,
+            mergedVia: 'patch_equivalent',
+            baseHead,
+            branchHead
+          };
+        }
+        const cherryRes = await runGitSafeAsync(repoRoot, ['cherry', baseBranch, branch], 2500);
+        const cherryLines = cherryRes.ok
+          ? cherryRes.stdout
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          : [];
+        if (cherryLines.length > 0 && cherryLines.every((line) => line.startsWith('- '))) {
+          return {
+            branchExists: true,
+            alreadyMerged: true,
+            mergedVia: 'patch_equivalent',
+            baseHead,
+            branchHead
+          };
+        }
+      }
+      return { branchExists: true, alreadyMerged: false, baseHead, branchHead };
+    }
 
-    // Strict ancestor (branchHead !== baseHead): branch was already merged into baseBranch
-    // via a merge commit or an earlier fast-forward before subsequent commits on baseBranch.
+    // branchHead IS an ancestor of baseHead (aheadCommits === 0).
+    // Require positive proof that commits made on `branch` were integrated into `baseBranch`,
+    // so an empty shell branch created at baseHead (even if baseBranch later moved forward)
+    // is NEVER falsely marked merged!
+
+    // Proof 1: branchHead is a non-first parent of a merge commit on baseBranch.
     if (branchHead !== baseHead) {
-      return (existingCard.changedFiles ?? 0) > 0;
+      const mergesRes = await runGitSafeAsync(
+        repoRoot,
+        ['rev-list', '--merges', '--parents', '-n', '200', `${branchHead}..${baseHead}`],
+        2500
+      );
+      if (mergesRes.ok && mergesRes.stdout) {
+        for (const line of mergesRes.stdout.split(/\r?\n/)) {
+          const parts = line.trim().split(/\s+/);
+          if (parts.length >= 3 && parts.slice(2).includes(branchHead)) {
+            return {
+              branchExists: true,
+              alreadyMerged: true,
+              mergedVia: 'ancestor_merge_commit',
+              baseHead,
+              branchHead
+            };
+          }
+        }
+      }
     }
 
-    // Fast-forward merge sitting right at baseBranch tip: verify positive merge evidence
-    // so an uncommitted empty shell branch created at baseHead is never falsely marked merged.
-    if ((existingCard.changedFiles ?? 0) <= 0) return false;
-    const [parentsRes, subjRes] = await Promise.all([
-      runGitSafeAsync(repoRoot, ['rev-list', '--parents', '-n', '1', baseHead], 2500),
-      runGitSafeAsync(repoRoot, ['log', '-1', '--format=%s', baseHead], 2500)
-    ]);
-    if (parentsRes.ok && parentsRes.stdout.trim().split(/\s+/).length >= 3) {
-      return true;
+    // Proof 2: Card recorded fork-point baseCommit and branchHead genuinely advanced past it.
+    if (existingCard?.baseCommit && existingCard.baseCommit !== branchHead) {
+      const movedPastBase = await runGitSafeAsync(
+        repoRoot,
+        ['merge-base', '--is-ancestor', existingCard.baseCommit, branchHead],
+        2500
+      );
+      if (movedPastBase.ok) {
+        return {
+          branchExists: true,
+          alreadyMerged: true,
+          mergedVia: 'head_commit',
+          baseHead,
+          branchHead
+        };
+      }
     }
-    const subject = subjRes.ok ? subjRes.stdout.trim() : '';
-    return Boolean(subject && existingCard.titles.some((t) => t === subject));
+
+    // Proof 3: Branch reflog shows branchHead was genuinely committed on this branch (covers fast-forward merges).
+    const reflogRes = await runGitSafeAsync(
+      repoRoot,
+      ['reflog', 'show', `refs/heads/${branch}`, '-n', '20', '--format=%H\t%gs'],
+      2500
+    );
+    if (reflogRes.ok && reflogRes.stdout) {
+      for (const line of reflogRes.stdout.split(/\r?\n/)) {
+        const [sha, action] = line.split('\t');
+        if (!sha || !action) continue;
+        if (sha.trim() !== branchHead) continue;
+        const normalizedAction = action.trim();
+        if (/^(?:commit|cherry-pick|rebase|merge)\b/i.test(normalizedAction)) {
+          return {
+            branchExists: true,
+            alreadyMerged: true,
+            mergedVia: 'ancestor_reflog',
+            baseHead,
+            branchHead
+          };
+        }
+        // If newest matching reflog entry is `branch: Created` or `reset:`, stop trusting reflog.
+        break;
+      }
+    }
+
+    // Proof 4: Explicit merge commit subject referencing this exact branch name.
+    const logRes = await runGitSafeAsync(
+      repoRoot,
+      ['log', '--merges', '-n', '200', '--fixed-strings', '--grep', branch, '--format=%s', baseBranch],
+      2500
+    );
+    if (logRes.ok && logRes.stdout) {
+      const matched = logRes.stdout
+        .split(/\r?\n/)
+        .some((subject) => isMergeSubjectReferencingBranch(subject.trim(), branch));
+      if (matched) {
+        return {
+          branchExists: true,
+          alreadyMerged: true,
+          mergedVia: 'merge_log',
+          baseHead,
+          branchHead
+        };
+      }
+    }
+
+    // Proof 5: Legacy card fast-forward sitting right at baseHead with matching commit title.
+    if (branchHead === baseHead && (existingCard?.changedFiles ?? 0) > 0 && existingCard) {
+      const [parentsRes, subjRes] = await Promise.all([
+        runGitSafeAsync(repoRoot, ['rev-list', '--parents', '-n', '1', baseHead], 2500),
+        runGitSafeAsync(repoRoot, ['log', '-1', '--format=%s', baseHead], 2500)
+      ]);
+      const subject = subjRes.ok ? subjRes.stdout.trim() : '';
+      if (subject && existingCard.titles.some((t) => t === subject)) {
+        return {
+          branchExists: true,
+          alreadyMerged: true,
+          mergedVia: 'ancestor_history',
+          baseHead,
+          branchHead
+        };
+      }
+      if (parentsRes.ok && parentsRes.stdout.trim().split(/\s+/).length >= 3 && isMergeSubjectReferencingBranch(subject, branch)) {
+        return {
+          branchExists: true,
+          alreadyMerged: true,
+          mergedVia: 'ancestor_merge_commit',
+          baseHead,
+          branchHead
+        };
+      }
+    }
+
+    return { branchExists: true, alreadyMerged: false, baseHead, branchHead };
   }
 
   public getCachedSessionWorktree(
@@ -1509,6 +1726,8 @@ export class WorktreeOrchestrator {
       ...(preflight.dirtyBlockers && preflight.dirtyBlockers.length > 0
         ? { dirtyBlockers: [...preflight.dirtyBlockers] }
         : {}),
+      ...(preflight.headCommit ? { headCommit: preflight.headCommit } : existing?.headCommit ? { headCommit: existing.headCommit } : {}),
+      ...(preflight.baseCommit ? { baseCommit: preflight.baseCommit } : existing?.baseCommit ? { baseCommit: existing.baseCommit } : {}),
       testsPassed: worktree.testsPassed,
       ...(existing?.sourceSessionId ?? sourceSessionId
         ? { sourceSessionId: existing?.sourceSessionId ?? sourceSessionId }
@@ -1558,8 +1777,10 @@ export class WorktreeOrchestrator {
     if ((worktree.dirtyFiles ?? 0) > 0) return undefined;
     if ((worktree.committedFiles ?? 0) <= 0) return undefined;
     if (shouldAbort?.()) return undefined;
-    const preflight = await this.preflightMergeAsync(repoRoot, worktree.branch, worktree.baseBranch);
-    if (preflight.changedFiles <= 0) return undefined;
+    const existing = this.store.getMetaByArchiveId(archiveId)?.readyWorktrees.find((w) => w.branch === worktree.branch);
+    if (existing?.status === 'merged') return undefined;
+    const preflight = await this.preflightMergeAsync(repoRoot, worktree.branch, worktree.baseBranch, existing);
+    if (preflight.status === 'already_merged' || preflight.changedFiles <= 0) return undefined;
     // A queued followup may have resumed the session while git was running.
     if (shouldAbort?.()) return undefined;
     return this.upsertAcceptanceCardFromPreflight(
@@ -1575,21 +1796,40 @@ export class WorktreeOrchestrator {
   public async preflightMergeAsync(
     repoRoot: string,
     branch: string,
-    baseBranch?: string
+    baseBranch?: string,
+    existingCard?: WorktreeAcceptanceCard
   ): Promise<MergePreflightResult> {
     const targetBase = baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
-    const [statusMain, branchExists] = await Promise.all([
+    const [statusMain, branchExists, baseTreeRes] = await Promise.all([
       runGitRawAsync(repoRoot, ['status', '--porcelain=v1', '-z', '-uall'], 3000),
-      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', branch], 3000)
+      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `refs/heads/${branch}`], 3000),
+      runGitSafeAsync(repoRoot, ['rev-parse', '--verify', `${targetBase}^{tree}`], 3000)
     ]);
     const parsedMainStatus = statusMain.ok
       ? parsePorcelainStatusZ(statusMain.stdout)
       : { trackedDirty: [] as readonly string[], untrackedFiles: [] as readonly string[] };
+    const baseTree = baseTreeRes.ok ? baseTreeRes.stdout.trim() : '';
 
     if (!branchExists.ok) {
+      const proof = await this.inspectBranchMergeProofAsync(repoRoot, branch, targetBase, existingCard);
       const dirtyBlockers = parsedMainStatus.trackedDirty;
+      if (proof.alreadyMerged) {
+        return {
+          ok: false,
+          status: 'already_merged',
+          baseBranch: targetBase,
+          branch,
+          changedFiles: 0,
+          aheadCommits: 0,
+          ...(proof.mergedVia ? { mergedVia: proof.mergedVia } : {}),
+          conflicts: 0,
+          dirtyMain: false,
+          message: `分支 ${branch} 已合入 ${targetBase}，无需重复合并`
+        };
+      }
       return {
         ok: false,
+        status: 'branch_missing',
         baseBranch: targetBase,
         branch,
         changedFiles: 0,
@@ -1597,16 +1837,19 @@ export class WorktreeOrchestrator {
         conflicts: 0,
         dirtyMain: dirtyBlockers.length > 0,
         ...(dirtyBlockers.length > 0 ? { dirtyBlockers } : {}),
-        message: `未找到特性分支 ${branch}`
+        message: `未找到特性分支 ${branch}（可能已被外部删除且未合入 ${targetBase}）`
       };
     }
 
-    const [aheadRes, diffNames, probe] = await Promise.all([
+    const headCommit = branchExists.stdout.trim() || undefined;
+    const [aheadRes, diffNames, probe, mergeBaseRes] = await Promise.all([
       runGitSafeAsync(repoRoot, ['rev-list', '--count', `${targetBase}..${branch}`], 3000),
       runGitRawAsync(repoRoot, ['diff', '--name-only', '-z', `${targetBase}...${branch}`], 3000),
-      runGitSafeAsync(repoRoot, ['merge-tree', '--write-tree', targetBase, branch], 4000)
+      runGitSafeAsync(repoRoot, ['merge-tree', '--write-tree', targetBase, branch], 4000),
+      runGitSafeAsync(repoRoot, ['merge-base', targetBase, branch], 3000)
     ]);
     const aheadCommits = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) || 0 : 0;
+    const baseCommit = mergeBaseRes.ok ? mergeBaseRes.stdout.trim() || undefined : undefined;
     const branchFiles =
       diffNames.ok && diffNames.stdout
         ? diffNames.stdout.split('\0').filter((entry) => entry.length > 0)
@@ -1626,16 +1869,57 @@ export class WorktreeOrchestrator {
     const dirtyMain = dirtyBlockers.length > 0;
 
     if (aheadCommits <= 0 || changedFiles === 0) {
+      const proof = await this.inspectBranchMergeProofAsync(repoRoot, branch, targetBase, existingCard);
+      if (proof.alreadyMerged) {
+        return {
+          ok: false,
+          status: 'already_merged',
+          baseBranch: targetBase,
+          branch,
+          changedFiles: 0,
+          aheadCommits,
+          ...(headCommit ? { headCommit } : {}),
+          ...(baseCommit ? { baseCommit } : {}),
+          ...(proof.mergedVia ? { mergedVia: proof.mergedVia } : {}),
+          conflicts: 0,
+          dirtyMain: false,
+          message: `分支 ${branch} 已合入 ${targetBase}，无需重复合并`
+        };
+      }
       return {
         ok: false,
+        status: 'zero_diff',
         baseBranch: targetBase,
         branch,
         changedFiles: 0,
         aheadCommits,
+        ...(headCommit ? { headCommit } : {}),
+        ...(baseCommit ? { baseCommit } : {}),
         conflicts: 0,
         dirtyMain,
         ...(dirtyBlockers.length > 0 ? { dirtyBlockers } : {}),
-        message: `分支 ${branch} 相对 ${targetBase} 没有可合并的提交变更；请先提交工位改动后再合并`
+        message: `分支 ${branch} 相对 ${targetBase} 没有可合并的提交变更（未检测到已提交差异）`
+      };
+    }
+
+    // Patch-equivalence check: even when aheadCommits > 0 and diff base...branch is non-empty,
+    // if merge-tree produces the exact same tree as targetBase^{tree}, every change from `branch`
+    // is already present in targetBase (e.g. squash-merged or cherry-picked externally).
+    const mergeTree = probe.ok ? probe.stdout.trim().split(/\r?\n/)[0]?.trim() ?? '' : '';
+    if (probe.ok && baseTree && mergeTree && mergeTree === baseTree) {
+      return {
+        ok: false,
+        status: 'already_merged',
+        baseBranch: targetBase,
+        branch,
+        changedFiles: 0,
+        aheadCommits,
+        ...(headCommit ? { headCommit } : {}),
+        ...(baseCommit ? { baseCommit } : {}),
+        mergedVia: 'patch_equivalent',
+        conflicts: 0,
+        dirtyMain: false,
+        message: `分支 ${branch} 的改动已等价合入 ${targetBase}，无需重复合并`
       };
     }
 
@@ -1649,10 +1933,13 @@ export class WorktreeOrchestrator {
       const preview = formatPathPreview(dirtyBlockers);
       return {
         ok: false,
+        status: 'dirty_main',
         baseBranch: targetBase,
         branch,
         changedFiles,
         aheadCommits,
+        ...(headCommit ? { headCommit } : {}),
+        ...(baseCommit ? { baseCommit } : {}),
         conflicts,
         ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
         dirtyMain: true,
@@ -1664,10 +1951,13 @@ export class WorktreeOrchestrator {
       const conflictPreview = formatPathPreview(conflictFiles);
       return {
         ok: false,
+        status: 'conflict',
         baseBranch: targetBase,
         branch,
         changedFiles,
         aheadCommits,
+        ...(headCommit ? { headCommit } : {}),
+        ...(baseCommit ? { baseCommit } : {}),
         conflicts,
         ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
         dirtyMain: false,
@@ -1678,10 +1968,13 @@ export class WorktreeOrchestrator {
     }
     return {
       ok: true,
+      status: 'ready',
       baseBranch: targetBase,
       branch,
       changedFiles,
       aheadCommits,
+      ...(headCommit ? { headCommit } : {}),
+      ...(baseCommit ? { baseCommit } : {}),
       conflicts: 0,
       dirtyMain: false,
       message: `预检通过：${changedFiles} 个文件变更，零冲突`
@@ -1707,7 +2000,9 @@ export class WorktreeOrchestrator {
   ): Promise<number> {
     if (!repoRoot || !fs.existsSync(repoRoot)) return 0;
     const pmPoolDir = path.resolve(repoRoot, '.agents', 'worktrees', 'pm');
-    if (!fs.existsSync(pmPoolDir)) return 0;
+    const metaBefore = this.store.getMetaByArchiveId(archiveId);
+    const hasPendingCards = Boolean(metaBefore?.readyWorktrees.some((c) => c.status === 'pending'));
+    if (!fs.existsSync(pmPoolDir) && !hasPendingCards) return 0;
 
     const existingInflight = this.reconcileInflight.get(archiveId);
     if (existingInflight) {
@@ -1726,86 +2021,218 @@ export class WorktreeOrchestrator {
 
       const baseBranch = await detectDefaultBaseBranchAsync(repoRoot);
       const entries = parseGitWorktreeList(wtList.stdout);
+      const wtByBranch = new Map<string, { readonly path: string; readonly branch: string | null }>();
+      for (const entry of entries) {
+        if (entry.branch) wtByBranch.set(entry.branch, entry);
+      }
       const meta = this.store.getMetaByArchiveId(archiveId);
       const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
       let updatedCount = 0;
 
-      for (const entry of entries) {
-        const branch = entry.branch;
-        if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
-        if (!isInsideDir(entry.path, pmPoolDir) || !fs.existsSync(entry.path)) continue;
-        if (opts?.excludeBranches?.has(branch)) continue;
-        const entryPath = normalizeFsPath(entry.path);
-        if (opts?.excludePaths?.has(entryPath)) continue;
-        // Never surface a branch whose worktree is occupied by a running
-        // session, even if the caller's branch/path snapshot was stale.
-        if (busy.branches.has(branch) || anyBusyPathOccupies(busy.paths, entry.path)) continue;
+      // Part 1: Discover and refresh cleanly committed pm/* worktrees under .agents/worktrees/pm/
+      if (fs.existsSync(pmPoolDir)) {
+        for (const entry of entries) {
+          const branch = entry.branch;
+          if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
+          if (!isInsideDir(entry.path, pmPoolDir) || !fs.existsSync(entry.path)) continue;
+          if (opts?.excludeBranches?.has(branch)) continue;
+          const entryPath = normalizeFsPath(entry.path);
+          if (opts?.excludePaths?.has(entryPath)) continue;
+          // Never surface a branch whose worktree is occupied by a running
+          // session, even if the caller's branch/path snapshot was stale.
+          if (busy.branches.has(branch) || anyBusyPathOccupies(busy.paths, entry.path)) continue;
 
-        const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
-        if (existing && (existing.status === 'merged' || existing.status === 'kept')) {
+          const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+          if (existing && (existing.status === 'merged' || existing.status === 'kept')) {
+            continue;
+          }
+
+          const [aheadRes, statusRes] = await Promise.all([
+            runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
+            runGitSafeAsync(entry.path, ['status', '--porcelain'], 2500)
+          ]);
+          const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : 0;
+          if (!Number.isFinite(aheadCount) || aheadCount <= 0) {
+            continue;
+          }
+          // Only surface cleanly committed worktrees, never half-edited dirty worktrees
+          if (!statusRes.ok || statusRes.stdout.trim().length > 0) {
+            continue;
+          }
+
+          const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch, existing);
+          if (preflight.status === 'already_merged' || preflight.changedFiles <= 0) {
+            continue;
+          }
+          // The session may have resumed or moved while preflight was in flight;
+          // never write a pending card from a stale idle observation.
+          if (opts?.isStillBusy?.(branch)) continue;
+          const busyAfter = this.collectRunningWorktreeState(repoRoot, archiveId);
+          if (
+            busyAfter.branches.has(branch) ||
+            anyBusyPathOccupies(busyAfter.paths, entry.path) ||
+            this.isSourceSessionOccupyingWorktree(busyAfter, existing?.sourceSessionId, branch, entry.path)
+          ) {
+            continue;
+          }
+
+          if (
+            existing &&
+            existing.status === 'pending' &&
+            existing.changedFiles === preflight.changedFiles &&
+            existing.conflicts === preflight.conflicts &&
+            JSON.stringify(existing.conflictFiles ?? []) === JSON.stringify(preflight.conflictFiles ?? []) &&
+            existing.baseBranch === preflight.baseBranch &&
+            path.resolve(existing.worktreePath) === entry.path &&
+            (preflight.headCommit === undefined || existing.headCommit === preflight.headCommit)
+          ) {
+            continue;
+          }
+
+          const subjRes = await runGitSafeAsync(repoRoot, ['log', '-1', '--format=%s', branch], 2500);
+          const commitTitle = (subjRes.ok && subjRes.stdout.trim()) || branch;
+
+          this.upsertAcceptanceCardFromPreflight(
+            archiveId,
+            workspaceName,
+            {
+              branch,
+              path: entry.path,
+              baseBranch: preflight.baseBranch,
+              changedFiles: preflight.changedFiles,
+              conflicts: preflight.conflicts,
+              testsPassed: true,
+              waitingMerge: true
+            },
+            preflight,
+            commitTitle
+          );
+          updatedCount += 1;
+        }
+      }
+
+      // Part 2: Audit every existing 'pending' card against real Git truth
+      // (covers externally merged branches, squash/cherry-pick merges, deleted branches,
+      // and zero-diff stale cards — even if the worktree dir or pm pool dir is already gone).
+      const latestMeta = this.store.getMetaByArchiveId(archiveId);
+      const pendingCards = (latestMeta?.readyWorktrees ?? []).filter((c) => c.status === 'pending');
+      for (const card of pendingCards) {
+        const branch = card.branch;
+        const wtPath = wtByBranch.get(branch)?.path ?? card.worktreePath;
+        const normWtPath = wtPath ? normalizeFsPath(wtPath) : '';
+        if (
+          busy.branches.has(branch) ||
+          opts?.excludeBranches?.has(branch) ||
+          anyBusyPathOccupies(busy.paths, wtPath) ||
+          (normWtPath && opts?.excludePaths?.has(normWtPath)) ||
+          opts?.isStillBusy?.(branch)
+        ) {
           continue;
         }
 
-        const [aheadRes, statusRes] = await Promise.all([
-          runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
-          runGitSafeAsync(entry.path, ['status', '--porcelain'], 2500)
-        ]);
-        const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : 0;
-        if (!Number.isFinite(aheadCount) || aheadCount <= 0) {
-          continue;
-        }
-        // Only surface cleanly committed worktrees, never half-edited dirty worktrees
-        if (!statusRes.ok || statusRes.stdout.trim().length > 0) {
-          continue;
-        }
-
-        const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
-        if (preflight.changedFiles <= 0) {
-          continue;
-        }
-        // The session may have resumed or moved while preflight was in flight;
-        // never write a pending card from a stale idle observation.
+        const cardBase = card.baseBranch || baseBranch;
+        const preflight = await this.preflightMergeAsync(repoRoot, branch, cardBase, card);
         if (opts?.isStillBusy?.(branch)) continue;
         const busyAfter = this.collectRunningWorktreeState(repoRoot, archiveId);
-        if (
-          busyAfter.branches.has(branch) ||
-          anyBusyPathOccupies(busyAfter.paths, entry.path) ||
-          this.isSourceSessionOccupyingWorktree(busyAfter, existing?.sourceSessionId, branch, entry.path)
-        ) {
+        if (busyAfter.branches.has(branch) || anyBusyPathOccupies(busyAfter.paths, wtPath)) {
           continue;
         }
 
-        if (
-          existing &&
-          existing.status === 'pending' &&
-          existing.changedFiles === preflight.changedFiles &&
-          existing.conflicts === preflight.conflicts &&
-          JSON.stringify(existing.conflictFiles ?? []) === JSON.stringify(preflight.conflictFiles ?? []) &&
-          existing.baseBranch === preflight.baseBranch &&
-          path.resolve(existing.worktreePath) === entry.path
-        ) {
-          continue;
-        }
-
-        const subjRes = await runGitSafeAsync(repoRoot, ['log', '-1', '--format=%s', branch], 2500);
-        const commitTitle = (subjRes.ok && subjRes.stdout.trim()) || branch;
-
-        this.upsertAcceptanceCardFromPreflight(
-          archiveId,
-          workspaceName,
-          {
+        if (preflight.status === 'already_merged') {
+          // Neither busyAfter.branches nor busyAfter.paths occupies this worktree;
+          // safe to sync & reclaim even if sourceSessionId is running elsewhere (or cwd opaque),
+          // provided the worktree directory is clean or already removed.
+          if (wtPath && fs.existsSync(wtPath) && normalizeFsPath(wtPath) !== normalizeFsPath(repoRoot)) {
+            const dirtyCheck = await runGitRawAsync(wtPath, ['status', '--porcelain=v1', '-z'], 2500);
+            if (!dirtyCheck.ok || dirtyCheck.stdout.length > 0) {
+              continue;
+            }
+          }
+          this.store.upsertReadyWorktree(archiveId, {
+            branch: card.branch,
+            worktreePath: wtPath || card.worktreePath,
+            baseBranch: cardBase,
+            titles: card.titles,
+            changedFiles: card.changedFiles,
+            conflicts: 0,
+            ...(card.headCommit ? { headCommit: card.headCommit } : preflight.headCommit ? { headCommit: preflight.headCommit } : {}),
+            ...(card.baseCommit ? { baseCommit: card.baseCommit } : preflight.baseCommit ? { baseCommit: preflight.baseCommit } : {}),
+            testsPassed: card.testsPassed,
+            ...(card.sourceSessionId ? { sourceSessionId: card.sourceSessionId } : {}),
+            conflictResolving: false,
+            conflictResolveSessionId: null,
+            conflictResolveStartedAt: null,
+            status: 'merged',
+            updatedAt: new Date().toISOString()
+          });
+          this.invalidateSessionWorktreeCache();
+          const prefs = this.store.resolveEffectivePreferences(archiveId);
+          this.store.appendPmMessage(
+            archiveId,
+            workspaceName,
+            {
+              role: 'sys',
+              text: `检测到分支 \`${branch}\` 已合入 \`${cardBase}\`，已自动同步状态并清理过期验收卡。`
+            },
+            prefs.pmRollover
+          );
+          void this.cleanupMergedWorktree(
+            repoRoot,
+            wtPath,
             branch,
-            path: entry.path,
-            baseBranch: preflight.baseBranch,
+            preflight.mergedVia === 'patch_equivalent'
+          ).catch(() => undefined);
+          for (const [sid, binding] of this.boundWorktrees.entries()) {
+            if (binding.branch === branch) this.boundWorktrees.delete(sid);
+          }
+          updatedCount += 1;
+          continue;
+        }
+
+        if (preflight.status === 'branch_missing' || preflight.status === 'zero_diff') {
+          // Do not prune while the owning session is still actively running in this worktree.
+          if (this.isSourceSessionOccupyingWorktree(busyAfter, card.sourceSessionId, branch, wtPath)) {
+            continue;
+          }
+          // Never mark missing/zero-diff branches as 'merged'; remove the stale pending card only
+          // (never delete the worktree directory here so dirty/empty worktrees remain safely governed by WorktreeGC).
+          const removed = this.store.removeReadyWorktree(archiveId, branch);
+          if (removed) {
+            this.invalidateSessionWorktreeCache();
+            if (preflight.status === 'branch_missing') {
+              for (const [sid, binding] of this.boundWorktrees.entries()) {
+                if (binding.branch === branch) this.boundWorktrees.delete(sid);
+              }
+            }
+            updatedCount += 1;
+          }
+          continue;
+        }
+
+        // Real unmerged branch outside pmPoolDir (not handled in Part 1): refresh drifted metadata.
+        const inPool = Boolean(wtPath && isInsideDir(wtPath, pmPoolDir) && fs.existsSync(wtPath));
+        if (
+          !inPool &&
+          preflight.changedFiles > 0 &&
+          (card.changedFiles !== preflight.changedFiles ||
+            card.conflicts !== preflight.conflicts ||
+            JSON.stringify(card.conflictFiles ?? []) !== JSON.stringify(preflight.conflictFiles ?? []) ||
+            (preflight.headCommit !== undefined && card.headCommit !== preflight.headCommit))
+        ) {
+          this.store.upsertReadyWorktree(archiveId, {
+            ...card,
             changedFiles: preflight.changedFiles,
             conflicts: preflight.conflicts,
-            testsPassed: true,
-            waitingMerge: true
-          },
-          preflight,
-          commitTitle
-        );
-        updatedCount += 1;
+            ...(preflight.conflictFiles && preflight.conflictFiles.length > 0
+              ? { conflictFiles: [...preflight.conflictFiles] }
+              : { conflictFiles: undefined }),
+            ...(preflight.headCommit ? { headCommit: preflight.headCommit } : {}),
+            ...(preflight.baseCommit ? { baseCommit: preflight.baseCommit } : {}),
+            updatedAt: new Date().toISOString()
+          });
+          this.invalidateSessionWorktreeCache();
+          updatedCount += 1;
+        }
       }
 
       return updatedCount;
@@ -1887,11 +2314,16 @@ export class WorktreeOrchestrator {
     archiveId: string,
     workspaceName: string,
     repoRoot: string,
-    branch: string
+    branch: string,
+    opts?: {
+      readonly isOwnerSessionRunning?: () => boolean;
+    }
   ): Promise<{
     ok: boolean;
     message: string;
     card?: WorktreeAcceptanceCard;
+    alreadyMerged?: boolean;
+    cardRemoved?: boolean;
     hasConflicts?: boolean;
     dirtyMain?: boolean;
     conflictFiles?: readonly string[];
@@ -1912,7 +2344,7 @@ export class WorktreeOrchestrator {
     const prevQueue = this.mergeQueues.get(archiveId) ?? Promise.resolve();
     const runTask = prevQueue
       .catch(() => undefined)
-      .then(() => this.executeSerializedMerge(archiveId, workspaceName, repoRoot, branch));
+      .then(() => this.executeSerializedMerge(archiveId, workspaceName, repoRoot, branch, opts));
     const tail = runTask.then(
       () => undefined,
       () => undefined
@@ -1936,11 +2368,16 @@ export class WorktreeOrchestrator {
     archiveId: string,
     workspaceName: string,
     repoRoot: string,
-    branch: string
+    branch: string,
+    opts?: {
+      readonly isOwnerSessionRunning?: () => boolean;
+    }
   ): Promise<{
     ok: boolean;
     message: string;
     card?: WorktreeAcceptanceCard;
+    alreadyMerged?: boolean;
+    cardRemoved?: boolean;
     hasConflicts?: boolean;
     dirtyMain?: boolean;
     conflictFiles?: readonly string[];
@@ -1949,19 +2386,131 @@ export class WorktreeOrchestrator {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
     const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
+
+    // 1. Idempotent re-entry if this branch is already recorded as merged:
+    // never fail with "branch not found" or create empty commits on repeat clicks.
+    if (existing?.status === 'merged') {
+      const canCleanup =
+        !busy.branches.has(branch) && !anyBusyPathOccupies(busy.paths, existing.worktreePath);
+      if (canCleanup) {
+        const wtDirty =
+          existing.worktreePath &&
+          fs.existsSync(existing.worktreePath) &&
+          normalizeFsPath(existing.worktreePath) !== normalizeFsPath(repoRoot)
+            ? await runGitRawAsync(existing.worktreePath, ['status', '--porcelain=v1', '-z'], 2500)
+                .then((r) => !r.ok || r.stdout.length > 0)
+                .catch(() => true)
+            : false;
+        if (!wtDirty) {
+          void this.cleanupMergedWorktree(repoRoot, existing.worktreePath, branch).catch(() => undefined);
+        }
+      }
+      return {
+        ok: true,
+        alreadyMerged: true,
+        card: existing,
+        message: `分支 ${branch} 已合入 ${existing.baseBranch}，无需重复合并`
+      };
+    }
+
+    // 2. Direct active occupancy on this branch/worktree always blocks merge.
+    if (busy.branches.has(branch) || anyBusyPathOccupies(busy.paths, existing?.worktreePath)) {
+      return {
+        ok: false,
+        message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
+      };
+    }
+
+    const baseBranch = existing?.baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
+    // 3. Real Git preflight (single source of truth): check branch existence, commits/diff,
+    // ancestor/merge-parent/headCommit/reflog, and patch-equivalence before deciding.
+    const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch, existing);
+
+    // 4. Already merged into baseBranch (via external CLI, fast-forward, squash, or cherry-pick):
+    // idempotently sync card -> merged and clean clean worktree/branch, even if sourceSessionId
+    // has already moved on to another worktree!
+    if (preflight.status === 'already_merged') {
+      if (
+        existing?.worktreePath &&
+        fs.existsSync(existing.worktreePath) &&
+        normalizeFsPath(existing.worktreePath) !== normalizeFsPath(repoRoot)
+      ) {
+        const statusRes = await runGitRawAsync(existing.worktreePath, ['status', '--porcelain=v1', '-z'], 3000);
+        if (!statusRes.ok || statusRes.stdout.length > 0) {
+          return {
+            ok: false,
+            message: `分支 ${branch} 的提交已合入 ${baseBranch}，但对应工位仍有未提交修改，已保留工位目录待你提交或清理`
+          };
+        }
+      }
+      const forceBranchDelete = preflight.mergedVia === 'patch_equivalent';
+      void this.cleanupMergedWorktree(repoRoot, existing?.worktreePath, branch, forceBranchDelete).catch(
+        () => undefined
+      );
+      for (const [sid, binding] of this.boundWorktrees.entries()) {
+        if (binding.branch === branch) {
+          this.boundWorktrees.delete(sid);
+        }
+      }
+      const syncedCard: WorktreeAcceptanceCard = {
+        branch,
+        worktreePath: existing?.worktreePath ?? repoRoot,
+        baseBranch,
+        titles: existing?.titles ?? [branch],
+        changedFiles: existing?.changedFiles ?? 0,
+        conflicts: 0,
+        ...(existing?.headCommit
+          ? { headCommit: existing.headCommit }
+          : preflight.headCommit
+            ? { headCommit: preflight.headCommit }
+            : {}),
+        ...(existing?.baseCommit
+          ? { baseCommit: existing.baseCommit }
+          : preflight.baseCommit
+            ? { baseCommit: preflight.baseCommit }
+            : {}),
+        testsPassed: existing?.testsPassed ?? true,
+        ...(existing?.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
+        conflictResolving: false,
+        conflictResolveSessionId: null,
+        conflictResolveStartedAt: null,
+        status: 'merged',
+        updatedAt: new Date().toISOString()
+      };
+      this.store.upsertReadyWorktree(archiveId, syncedCard);
+      this.lastReconcileAt.delete(archiveId);
+      this.invalidateSessionWorktreeCache();
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      this.store.appendPmMessage(
+        archiveId,
+        workspaceName,
+        {
+          role: 'sys',
+          text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，无需重复合并，已同步状态并清理对应 Worktree。`
+        },
+        prefs.pmRollover
+      );
+      return {
+        ok: true,
+        alreadyMerged: true,
+        message: `分支 ${branch} 已合入 ${baseBranch}，无需重复合并，已同步状态并清理对应 Worktree`,
+        card: syncedCard
+      };
+    }
+
+    // 5. Branch is NOT already merged: protect any card whose owning session is still running.
     if (
-      busy.branches.has(branch) ||
-      anyBusyPathOccupies(busy.paths, existing?.worktreePath) ||
-      this.isSourceSessionOccupyingWorktree(busy, existing?.sourceSessionId, branch, existing?.worktreePath)
+      (existing?.sourceSessionId !== undefined && busy.sessionIds.has(existing.sourceSessionId)) ||
+      opts?.isOwnerSessionRunning?.()
     ) {
       return {
         ok: false,
         message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
       };
     }
-    // A pending card can become dirty after it was registered (e.g. a
-    // follow-up edit or an interrupted repair). Never merge that branch:
-    // `worktree remove` would otherwise discard uncommitted work.
+
+    // 6. A pending card can become dirty after it was registered (e.g. a
+    // follow-up edit or an interrupted repair). Never merge or delete a dirty worktree.
     if (
       existing?.worktreePath &&
       fs.existsSync(existing.worktreePath) &&
@@ -1975,52 +2524,71 @@ export class WorktreeOrchestrator {
         };
       }
     }
-    const baseBranch = existing?.baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
-    // Async preflight: git status/rev-parse/diff/merge-tree run in parallel
-    // child processes, so the Host event loop keeps responding while checking.
-    const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
 
-    if (!preflight.ok) {
-      // Idempotent external-merge sync: if a pending card's branch was already merged into
-      // baseBranch externally (e.g. via git CLI) with a clean worktree, sync its status to
-      // 'merged' and reclaim the stale worktree instead of misleadingly asking to commit.
-      if (
-        existing?.status === 'pending' &&
-        (preflight.aheadCommits ?? 0) <= 0 &&
-        preflight.changedFiles === 0 &&
-        (await this.isExternallyMergedIntoBaseAsync(repoRoot, branch, baseBranch, existing))
-      ) {
-        void this.cleanupMergedWorktree(repoRoot, existing.worktreePath, branch).catch(() => undefined);
+    // 7. Missing branch (not merged): clean stale pending card and report exact reason.
+    if (preflight.status === 'branch_missing') {
+      let cardRemoved = false;
+      if (existing?.status === 'pending') {
+        cardRemoved = Boolean(this.store.removeReadyWorktree(archiveId, branch));
         for (const [sid, binding] of this.boundWorktrees.entries()) {
-          if (binding.branch === branch) {
-            this.boundWorktrees.delete(sid);
-          }
+          if (binding.branch === branch) this.boundWorktrees.delete(sid);
         }
-        const syncedCard: WorktreeAcceptanceCard = {
-          ...existing,
-          conflicts: 0,
-          status: 'merged',
-          updatedAt: new Date().toISOString()
-        };
-        this.store.upsertReadyWorktree(archiveId, syncedCard);
         this.lastReconcileAt.delete(archiveId);
         this.invalidateSessionWorktreeCache();
-        const prefs = this.store.resolveEffectivePreferences(archiveId);
-        this.store.appendPmMessage(
-          archiveId,
-          workspaceName,
-          {
-            role: 'sys',
-            text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，已同步状态并清理对应 Worktree。`
-          },
-          prefs.pmRollover
-        );
-        return {
-          ok: true,
-          message: `分支 ${branch} 已合入 ${baseBranch}，已同步状态并清理对应 Worktree`,
-          card: syncedCard
-        };
+        if (cardRemoved) {
+          const prefs = this.store.resolveEffectivePreferences(archiveId);
+          this.store.appendPmMessage(
+            archiveId,
+            workspaceName,
+            {
+              role: 'sys',
+              text: `分支 \`${branch}\` 已不存在且未合入 \`${baseBranch}\`，已自动清理过期验收卡。`
+            },
+            prefs.pmRollover
+          );
+        }
       }
+      return {
+        ok: false,
+        ...(cardRemoved ? { cardRemoved: true } : {}),
+        message: cardRemoved
+          ? `分支 ${branch} 已不存在（可能已被外部删除且未合入 ${baseBranch}），已清理过期的待合并验收卡`
+          : preflight.message
+      };
+    }
+
+    // 8. True zero-diff branch (clean/absent worktree, NOT merged):
+    // never create an empty merge commit, never mark merged, and clear stale pending card
+    // with an accurate explanation instead of misleadingly asking to commit edits.
+    if (preflight.status === 'zero_diff') {
+      let cardRemoved = false;
+      if (existing?.status === 'pending') {
+        cardRemoved = Boolean(this.store.removeReadyWorktree(archiveId, branch));
+        this.lastReconcileAt.delete(archiveId);
+        this.invalidateSessionWorktreeCache();
+        if (cardRemoved) {
+          const prefs = this.store.resolveEffectivePreferences(archiveId);
+          this.store.appendPmMessage(
+            archiveId,
+            workspaceName,
+            {
+              role: 'sys',
+              text: `分支 \`${branch}\` 相对 \`${baseBranch}\` 无可合并提交变更，已自动清理过期验收卡。`
+            },
+            prefs.pmRollover
+          );
+        }
+      }
+      return {
+        ok: false,
+        ...(cardRemoved ? { cardRemoved: true } : {}),
+        message: cardRemoved
+          ? `分支 ${branch} 相对 ${baseBranch} 没有可合并的提交变更（工作树亦无待提交改动），已清理过期验收卡`
+          : preflight.message
+      };
+    }
+
+    if (!preflight.ok) {
       let updatedCard: WorktreeAcceptanceCard | undefined;
       const nextConflictFiles = preflight.conflictFiles ?? [];
       const nextDirtyBlockers = preflight.dirtyBlockers ?? [];
@@ -2029,6 +2597,7 @@ export class WorktreeOrchestrator {
       if (
         existing &&
         (existing.conflicts !== preflight.conflicts ||
+          existing.changedFiles !== (preflight.changedFiles || existing.changedFiles) ||
           prevConflictSig !== JSON.stringify(nextConflictFiles) ||
           prevBlockerSig !== JSON.stringify(nextDirtyBlockers))
       ) {
@@ -2041,6 +2610,8 @@ export class WorktreeOrchestrator {
           conflicts: preflight.conflicts,
           ...(nextConflictFiles.length > 0 ? { conflictFiles: [...nextConflictFiles] } : {}),
           ...(nextDirtyBlockers.length > 0 ? { dirtyBlockers: [...nextDirtyBlockers] } : {}),
+          ...(preflight.headCommit ? { headCommit: preflight.headCommit } : existing.headCommit ? { headCommit: existing.headCommit } : {}),
+          ...(preflight.baseCommit ? { baseCommit: preflight.baseCommit } : existing.baseCommit ? { baseCommit: existing.baseCommit } : {}),
           testsPassed: existing.testsPassed,
           ...(existing.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
           status: existing.status,
@@ -2084,9 +2655,22 @@ export class WorktreeOrchestrator {
       const mergeConflicted = /CONFLICT/i.test(mergeOutput);
       const conflictFiles = mergeConflicted ? extractConflictFiles(mergeOutput) : [];
       await runGitSafeAsync(repoRoot, ['merge', '--abort'], 5000);
+      let updatedCard: WorktreeAcceptanceCard | undefined;
+      if (mergeConflicted && existing) {
+        const nextCard: WorktreeAcceptanceCard = {
+          ...existing,
+          conflicts: Math.max(1, conflictFiles.length),
+          ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
+          updatedAt: new Date().toISOString()
+        };
+        this.store.upsertReadyWorktree(archiveId, nextCard);
+        this.invalidateSessionWorktreeCache();
+        updatedCard = nextCard;
+      }
       return {
         ok: false,
         message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}`,
+        ...(updatedCard ? { card: updatedCard } : {}),
         ...(mergeConflicted ? { hasConflicts: true } : {}),
         ...(conflictFiles.length > 0 ? { conflictFiles } : {})
       };
@@ -2110,8 +2694,13 @@ export class WorktreeOrchestrator {
       titles: existing?.titles ?? [branch],
       changedFiles: preflight.changedFiles,
       conflicts: 0,
+      ...(preflight.headCommit ? { headCommit: preflight.headCommit } : existing?.headCommit ? { headCommit: existing.headCommit } : {}),
+      ...(preflight.baseCommit ? { baseCommit: preflight.baseCommit } : existing?.baseCommit ? { baseCommit: existing.baseCommit } : {}),
       testsPassed: true,
       ...(existing?.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
+      conflictResolving: false,
+      conflictResolveSessionId: null,
+      conflictResolveStartedAt: null,
       status: 'merged',
       updatedAt: new Date().toISOString()
     };
@@ -2188,7 +2777,8 @@ export class WorktreeOrchestrator {
   private async cleanupMergedWorktree(
     repoRoot: string,
     worktreePath: string | undefined,
-    branch: string
+    branch: string,
+    forceBranchDelete = false
   ): Promise<boolean> {
     const cleanKey = `${normalizeFsPath(repoRoot)}::${branch}`;
     const hasDistinctPath =
@@ -2220,7 +2810,8 @@ export class WorktreeOrchestrator {
     const branchCheck = await runGitSafeAsync(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], 3000);
     let branchDeleted = !branchCheck.ok;
     if (branchCheck.ok) {
-      const delRes = await runGitSafeAsync(repoRoot, ['branch', '-d', branch], 5000);
+      const delFlag = forceBranchDelete ? '-D' : '-d';
+      const delRes = await runGitSafeAsync(repoRoot, ['branch', delFlag, branch], 5000);
       branchDeleted = delRes.ok;
     }
 
@@ -2230,6 +2821,7 @@ export class WorktreeOrchestrator {
         repoRoot,
         ...(worktreePath ? { worktreePath } : {}),
         branch,
+        ...(forceBranchDelete || prev?.forceBranchDelete ? { forceBranchDelete: true } : {}),
         enqueuedAt: prev?.enqueuedAt ?? Date.now(),
         attempts: (prev?.attempts ?? 0) + 1
       });
@@ -2291,6 +2883,7 @@ export class WorktreeOrchestrator {
       const protectedDirty: string[] = [];
       const protectedUnmerged: string[] = [];
       const syncedExternalMerges: string[] = [];
+      const prunedStalePending: string[] = [];
 
       const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
       const normRoot = normalizeFsPath(repoRoot);
@@ -2316,13 +2909,21 @@ export class WorktreeOrchestrator {
             continue;
           }
         }
-        const ok = await this.cleanupMergedWorktree(entry.repoRoot, entry.worktreePath, entry.branch);
+        const ok = await this.cleanupMergedWorktree(
+          entry.repoRoot,
+          entry.worktreePath,
+          entry.branch,
+          Boolean(entry.forceBranchDelete)
+        );
         if (ok) retried.push(entry.branch);
         else deferredRetry.push(entry.branch);
       }
 
       const pmPoolDir = path.resolve(repoRoot, '.agents', 'worktrees', 'pm');
-      if (!fs.existsSync(pmPoolDir)) {
+      const pmPoolExists = fs.existsSync(pmPoolDir);
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      const hasPendingCards = Boolean(meta?.readyWorktrees.some((c) => c.status === 'pending'));
+      if (!pmPoolExists && !hasPendingCards) {
         return {
           cleanedMerged,
           cleanedEmpty,
@@ -2331,7 +2932,8 @@ export class WorktreeOrchestrator {
           deferredRetry,
           protectedDirty,
           protectedUnmerged,
-          syncedExternalMerges
+          syncedExternalMerges,
+          prunedStalePending
         };
       }
 
@@ -2345,128 +2947,144 @@ export class WorktreeOrchestrator {
           deferredRetry,
           protectedDirty,
           protectedUnmerged,
-          syncedExternalMerges
+          syncedExternalMerges,
+          prunedStalePending
         };
       }
 
       const baseBranch = await detectDefaultBaseBranchAsync(repoRoot);
-      const baseHeadRes = await runGitSafeAsync(repoRoot, ['rev-parse', '--verify', baseBranch], 2500);
-      const baseHead = baseHeadRes.ok ? baseHeadRes.stdout.trim() : '';
       const entries = parseGitWorktreeList(wtListRes.stdout);
       const registeredDirNames = new Set<string>();
-      const meta = this.store.getMetaByArchiveId(archiveId);
 
       // 2. Inspect registered PM worktrees
-      for (const entry of entries) {
-        if (!isInsideDir(entry.path, pmPoolDir)) continue;
-        registeredDirNames.add(normalizeFsPath(entry.path));
-        const branch = entry.branch;
-        if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
-        if (
-          busy.branches.has(branch) ||
-          opts?.excludeBranches?.has(branch) ||
-          anyBusyPathOccupies(busy.paths, entry.path) ||
-          opts?.excludePaths?.has(normalizeFsPath(entry.path))
-        ) {
-          continue;
-        }
-        const existingCard = meta?.readyWorktrees.find((w) => w.branch === branch);
-        if (existingCard?.status === 'kept') continue;
-        if (this.isSourceSessionOccupyingWorktree(busy, existingCard?.sourceSessionId, branch, entry.path)) {
-          continue;
-        }
-
-        const [aheadRes, statusRes, branchHeadRes] = await Promise.all([
-          runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
-          fs.existsSync(entry.path)
-            ? runGitRawAsync(entry.path, ['status', '--porcelain=v1', '-z'], 2500)
-            : Promise.resolve({ ok: true, stdout: '', stderr: '' }),
-          runGitSafeAsync(repoRoot, ['rev-parse', '--verify', branch], 2500)
-        ]);
-
-        // Strict dirty protection: never touch if dirty or git status unreadable
-        if (!statusRes.ok || statusRes.stdout.length > 0) {
-          protectedDirty.push(branch);
-          continue;
-        }
-        const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : -1;
-        if (!Number.isFinite(aheadCount) || aheadCount < 0) {
-          protectedUnmerged.push(branch);
-          continue;
-        }
-        if (aheadCount > 0) {
-          protectedUnmerged.push(branch);
-          continue;
-        }
-
-        // Here: aheadCount === 0 && dirty === 0.
-        // Case A: Already merged (either recorded as 'merged', or previously 'pending' and
-        // now merged externally via git CLI, or strict ancestor of baseBranch).
-        const branchHead = branchHeadRes.ok ? branchHeadRes.stdout.trim() : '';
-        const isStrictMergedAncestor = Boolean(baseHead && branchHead && branchHead !== baseHead);
-        const isPendingExternallyMerged =
-          existingCard?.status === 'pending' &&
-          (isStrictMergedAncestor ||
-            (await this.isExternallyMergedIntoBaseAsync(repoRoot, branch, baseBranch, existingCard)));
-        const isKnownMerged = existingCard?.status === 'merged';
-
-        if (isPendingExternallyMerged && existingCard) {
-          this.store.upsertReadyWorktree(archiveId, {
-            ...existingCard,
-            conflicts: 0,
-            status: 'merged',
-            updatedAt: new Date().toISOString()
-          });
-          syncedExternalMerges.push(branch);
-          const prefs = this.store.resolveEffectivePreferences(archiveId);
-          this.store.appendPmMessage(
-            archiveId,
-            workspaceName,
-            {
-              role: 'sys',
-              text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，已同步状态并自动回收对应 Worktree。`
-            },
-            prefs.pmRollover
-          );
-        }
-
-        if (isKnownMerged || isPendingExternallyMerged || isStrictMergedAncestor) {
-          const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch);
-          if (cleaned) {
-            cleanedMerged.push(branch);
-            for (const [sid, binding] of this.boundWorktrees.entries()) {
-              if (binding.branch === branch) this.boundWorktrees.delete(sid);
-            }
-          } else {
-            deferredRetry.push(branch);
+      if (pmPoolExists) {
+        for (const entry of entries) {
+          if (!isInsideDir(entry.path, pmPoolDir)) continue;
+          registeredDirNames.add(normalizeFsPath(entry.path));
+          const branch = entry.branch;
+          if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
+          if (
+            busy.branches.has(branch) ||
+            opts?.excludeBranches?.has(branch) ||
+            anyBusyPathOccupies(busy.paths, entry.path) ||
+            opts?.excludePaths?.has(normalizeFsPath(entry.path))
+          ) {
+            continue;
           }
-          continue;
-        }
+          const existingCard = meta?.readyWorktrees.find((w) => w.branch === branch);
+          if (existingCard?.status === 'kept') continue;
+          const sourceSessionOccupying = this.isSourceSessionOccupyingWorktree(
+            busy,
+            existingCard?.sourceSessionId,
+            branch,
+            entry.path
+          );
 
-        // Case B: Empty shell (0 commits ahead, 0 dirty, sitting at baseBranch tip).
-        // Auto-recycle only after emptyCooldownMs has elapsed since last touch.
-        let dirMtimeMs = 0;
-        try {
-          dirMtimeMs = fs.statSync(entry.path).mtimeMs;
-        } catch {
-          dirMtimeMs = 0;
-        }
-        if (Date.now() - dirMtimeMs >= emptyCooldownMs) {
-          const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch);
-          if (cleaned) {
-            cleanedEmpty.push(branch);
-            for (const [sid, binding] of this.boundWorktrees.entries()) {
-              if (binding.branch === branch) this.boundWorktrees.delete(sid);
+          const [aheadRes, statusRes] = await Promise.all([
+            runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
+            fs.existsSync(entry.path)
+              ? runGitRawAsync(entry.path, ['status', '--porcelain=v1', '-z'], 2500)
+              : Promise.resolve({ ok: true, stdout: '', stderr: '' })
+          ]);
+
+          // Strict dirty protection: never touch if dirty or git status unreadable
+          if (!statusRes.ok || statusRes.stdout.length > 0) {
+            protectedDirty.push(branch);
+            continue;
+          }
+          const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : -1;
+          if (!Number.isFinite(aheadCount) || aheadCount < 0) {
+            protectedUnmerged.push(branch);
+            continue;
+          }
+
+          const proof = await this.inspectBranchMergeProofAsync(repoRoot, branch, baseBranch, existingCard);
+          if (aheadCount > 0 && !proof.alreadyMerged) {
+            protectedUnmerged.push(branch);
+            continue;
+          }
+
+          // Case A: Proven merged (via UI, external CLI, fast-forward, or patch-equivalent squash/cherry-pick).
+          // Safe to sync & reclaim even if sourceSessionId is running elsewhere (or its cwd is opaque),
+          // because neither busy.branches nor busy.paths occupies this worktree directory and it is clean.
+          const isPendingExternallyMerged = existingCard?.status === 'pending' && proof.alreadyMerged;
+          const isKnownMerged = existingCard?.status === 'merged';
+          const forceBranchDelete = proof.mergedVia === 'patch_equivalent';
+
+          if (isPendingExternallyMerged && existingCard) {
+            this.store.upsertReadyWorktree(archiveId, {
+              ...existingCard,
+              conflicts: 0,
+              conflictResolving: false,
+              conflictResolveSessionId: null,
+              conflictResolveStartedAt: null,
+              status: 'merged',
+              updatedAt: new Date().toISOString()
+            });
+            syncedExternalMerges.push(branch);
+            const prefs = this.store.resolveEffectivePreferences(archiveId);
+            this.store.appendPmMessage(
+              archiveId,
+              workspaceName,
+              {
+                role: 'sys',
+                text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，已同步状态并自动回收对应 Worktree。`
+              },
+              prefs.pmRollover
+            );
+          }
+
+          if (isKnownMerged || proof.alreadyMerged) {
+            const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch, forceBranchDelete);
+            if (cleaned) {
+              cleanedMerged.push(branch);
+              for (const [sid, binding] of this.boundWorktrees.entries()) {
+                if (binding.branch === branch) this.boundWorktrees.delete(sid);
+              }
+            } else {
+              deferredRetry.push(branch);
             }
-          } else {
-            deferredRetry.push(branch);
+            continue;
+          }
+
+          // Never prune or recycle an unmerged/empty shell whose sourceSessionId is still running.
+          if (sourceSessionOccupying) {
+            continue;
+          }
+
+          // Stale pending card on an unmerged 0-commit branch: prune card (never fake-merge!).
+          if (existingCard?.status === 'pending') {
+            if (this.store.removeReadyWorktree(archiveId, branch)) {
+              prunedStalePending.push(branch);
+            }
+          }
+
+          // Case B: Empty shell (0 commits ahead, 0 dirty, never merged).
+          // Auto-recycle only after emptyCooldownMs has elapsed since last touch.
+          let dirMtimeMs = 0;
+          try {
+            dirMtimeMs = fs.statSync(entry.path).mtimeMs;
+          } catch {
+            dirMtimeMs = 0;
+          }
+          if (Date.now() - dirMtimeMs >= emptyCooldownMs) {
+            const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch);
+            if (cleaned) {
+              cleanedEmpty.push(branch);
+              for (const [sid, binding] of this.boundWorktrees.entries()) {
+                if (binding.branch === branch) this.boundWorktrees.delete(sid);
+              }
+            } else {
+              deferredRetry.push(branch);
+            }
           }
         }
       }
 
       // 2b. Reconcile stale 'pending' cards whose worktree directory was already removed externally
       const registeredBranches = new Set(entries.map((e) => e.branch).filter((b): b is string => Boolean(b)));
-      for (const card of meta?.readyWorktrees ?? []) {
+      const latestMetaFor2b = this.store.getMetaByArchiveId(archiveId);
+      for (const card of latestMetaFor2b?.readyWorktrees ?? []) {
         if (card.status !== 'pending') continue;
         if (registeredBranches.has(card.branch)) continue;
         if (
@@ -2478,10 +3096,14 @@ export class WorktreeOrchestrator {
           continue;
         }
         const cardBase = card.baseBranch || baseBranch;
-        if (await this.isExternallyMergedIntoBaseAsync(repoRoot, card.branch, cardBase, card)) {
+        const preflight = await this.preflightMergeAsync(repoRoot, card.branch, cardBase, card);
+        if (preflight.status === 'already_merged') {
           this.store.upsertReadyWorktree(archiveId, {
             ...card,
             conflicts: 0,
+            conflictResolving: false,
+            conflictResolveSessionId: null,
+            conflictResolveStartedAt: null,
             status: 'merged',
             updatedAt: new Date().toISOString()
           });
@@ -2496,56 +3118,79 @@ export class WorktreeOrchestrator {
             },
             prefs.pmRollover
           );
-          await this.cleanupMergedWorktree(repoRoot, card.worktreePath, card.branch).catch(() => undefined);
+          await this.cleanupMergedWorktree(
+            repoRoot,
+            card.worktreePath,
+            card.branch,
+            preflight.mergedVia === 'patch_equivalent'
+          ).catch(() => undefined);
           for (const [sid, binding] of this.boundWorktrees.entries()) {
             if (binding.branch === card.branch) this.boundWorktrees.delete(sid);
+          }
+        } else if (preflight.status === 'branch_missing' || preflight.status === 'zero_diff') {
+          if (this.store.removeReadyWorktree(archiveId, card.branch)) {
+            prunedStalePending.push(card.branch);
+            for (const [sid, binding] of this.boundWorktrees.entries()) {
+              if (binding.branch === card.branch) this.boundWorktrees.delete(sid);
+            }
           }
         }
       }
 
       // 3. Scan unregistered orphan directories under .agents/worktrees/pm/
-      try {
-        const dirEntries = fs.readdirSync(pmPoolDir, { withFileTypes: true });
-        for (const dirent of dirEntries) {
-          if (!dirent.isDirectory()) continue;
-          const fullDir = path.join(pmPoolDir, dirent.name);
-          const normDir = normalizeFsPath(fullDir);
-          if (registeredDirNames.has(normDir)) continue;
-          if (anyBusyPathOccupies(busy.paths, fullDir) || opts?.excludePaths?.has(normDir)) {
-            continue;
-          }
-          let children: string[] = [];
-          try {
-            children = fs.readdirSync(fullDir);
-          } catch {
-            continue;
-          }
-          const nonNodeModules = children.filter((c) => c !== 'node_modules');
-          if (nonNodeModules.length === 0) {
-            try {
-              await fs.promises.rm(fullDir, {
-                recursive: true,
-                force: true,
-                maxRetries: 3,
-                retryDelay: 150
-              });
-              if (!fs.existsSync(fullDir)) {
-                cleanedOrphans.push(dirent.name);
-              }
-            } catch {
-              deferredRetry.push(`orphan:${dirent.name}`);
+      if (pmPoolExists) {
+        try {
+          const dirEntries = fs.readdirSync(pmPoolDir, { withFileTypes: true });
+          for (const dirent of dirEntries) {
+            if (!dirent.isDirectory()) continue;
+            const fullDir = path.join(pmPoolDir, dirent.name);
+            const normDir = normalizeFsPath(fullDir);
+            if (registeredDirNames.has(normDir)) continue;
+            if (anyBusyPathOccupies(busy.paths, fullDir) || opts?.excludePaths?.has(normDir)) {
+              continue;
             }
-          } else {
-            // Unregistered dir still containing source/user files: protect, never delete!
-            protectedDirty.push(`orphan:${dirent.name}`);
+            let children: string[] = [];
+            try {
+              children = fs.readdirSync(fullDir);
+            } catch {
+              continue;
+            }
+            const nonNodeModules = children.filter((c) => c !== 'node_modules');
+            if (nonNodeModules.length === 0) {
+              try {
+                await fs.promises.rm(fullDir, {
+                  recursive: true,
+                  force: true,
+                  maxRetries: 3,
+                  retryDelay: 150
+                });
+                if (!fs.existsSync(fullDir)) {
+                  cleanedOrphans.push(dirent.name);
+                }
+              } catch {
+                deferredRetry.push(`orphan:${dirent.name}`);
+              }
+            } else {
+              // Unregistered dir still containing source/user files: protect, never delete!
+              protectedDirty.push(`orphan:${dirent.name}`);
+            }
           }
+        } catch {
+          // ignore pool scan failure
         }
-      } catch {
-        // ignore pool scan failure
       }
 
-      if (cleanedMerged.length > 0 || cleanedEmpty.length > 0 || cleanedOrphans.length > 0 || retried.length > 0) {
-        await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
+      if (
+        cleanedMerged.length > 0 ||
+        cleanedEmpty.length > 0 ||
+        cleanedOrphans.length > 0 ||
+        retried.length > 0 ||
+        syncedExternalMerges.length > 0 ||
+        prunedStalePending.length > 0
+      ) {
+        if (cleanedMerged.length > 0 || cleanedEmpty.length > 0 || cleanedOrphans.length > 0 || retried.length > 0) {
+          await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
+        }
         this.invalidateSessionWorktreeCache();
       }
 
@@ -2557,7 +3202,8 @@ export class WorktreeOrchestrator {
         deferredRetry,
         protectedDirty,
         protectedUnmerged,
-        syncedExternalMerges
+        syncedExternalMerges,
+        prunedStalePending
       };
     })().finally(() => {
       if (this.gcInflight.get(archiveId) === job) {

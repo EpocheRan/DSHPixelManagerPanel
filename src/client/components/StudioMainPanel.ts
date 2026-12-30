@@ -559,6 +559,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         if (res.snapshot) applySnapshot(res.snapshot);
         if (res.message) setStatusMessage(res.message);
       } catch (err) {
+        if (err && typeof err === 'object' && 'snapshot' in err) {
+          const snap = (err as { snapshot?: StudioSnapshot }).snapshot;
+          if (snap) applySnapshot(snap);
+        }
         setStatusMessage(err instanceof Error ? err.message : String(err));
       } finally {
         actionLocksRef.current.delete(lockKey);

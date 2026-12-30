@@ -23,7 +23,14 @@ async function postJson<T>(path: string, body: Record<string, unknown>): Promise
     data = null;
   }
   if (!res.ok) {
-    throw new Error(data?.error || data?.message || `Request failed (${res.status})`);
+    const err = new Error(data?.error || data?.message || `Request failed (${res.status})`) as Error & {
+      snapshot?: StudioSnapshot;
+    };
+    if (data && typeof data === 'object' && 'snapshot' in data) {
+      const snap = (data as { snapshot?: StudioSnapshot }).snapshot;
+      if (snap) err.snapshot = snap;
+    }
+    throw err;
   }
   return data as T;
 }

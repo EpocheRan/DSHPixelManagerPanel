@@ -294,7 +294,11 @@ function mergeReadyWorktrees(
   const merged = new Map<string, WorktreeAcceptanceCard>();
   for (const card of [...target, ...source]) {
     const current = merged.get(card.branch);
-    if (!current || card.updatedAt >= current.updatedAt) {
+    // Never let an older or clock-skewed pending/kept record resurrect an already-merged branch.
+    if (current?.status === 'merged' && card.status !== 'merged') {
+      continue;
+    }
+    if (!current || (card.status === 'merged' && current.status !== 'merged') || card.updatedAt >= current.updatedAt) {
       merged.set(card.branch, card);
     }
   }
@@ -1654,6 +1658,19 @@ export class PmStore {
       readyWorktrees: [card, ...rest],
       updatedAt: new Date().toISOString()
     });
+  }
+
+  public removeReadyWorktree(archiveId: string, branch: string): WorktreeAcceptanceCard | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const found = meta.readyWorktrees.find((w) => w.branch === branch) ?? null;
+    if (!found) return null;
+    this.saveMeta({
+      ...meta,
+      readyWorktrees: meta.readyWorktrees.filter((w) => w.branch !== branch),
+      updatedAt: new Date().toISOString()
+    });
+    return found;
   }
 
   public getStandingQuickQas(meta: PmMeta): QuickQaSession[] {
