@@ -1,8 +1,10 @@
 export {
+  ActiveChildRunSchema,
   ArchiveDigestItemSchema,
   ArchiveDigestSchema,
   BentoPodLayoutSchema,
   ChatMessageSchema,
+  ChildActivityStopReasonSchema,
   ContextGovernanceDecisionSchema,
   DrawerStateSchema,
   HandoffPacketSchema,
@@ -24,6 +26,7 @@ export {
   PromptBudgetEntrySchema,
   QuickQaSessionSchema,
   RepoSourceRefSchema,
+  SessionChildActivitySchema,
   StudioScalePresetSchema,
   StudioSnapshotSchema,
   StudioUiStateSchema,
@@ -34,10 +37,12 @@ export {
   WorkspaceSessionLifecycleSchema,
   WorktreeAcceptanceCardSchema,
   WorktreeInfoSchema,
+  type ActiveChildRun,
   type ArchiveDigest,
   type ArchiveDigestItem,
   type BentoPodLayout,
   type ChatMessage,
+  type ChildActivityStopReason,
   type ContextGovernanceDecision,
   type DrawerState,
   type HandoffPacket,
@@ -59,6 +64,7 @@ export {
   type PromptBudgetEntry,
   type QuickQaSession,
   type RepoSourceRef,
+  type SessionChildActivity,
   type StudioScalePreset,
   type StudioSnapshot,
   type StudioUiState,
@@ -139,6 +145,18 @@ export {
 } from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
+export {
+  ChildActivityTracker,
+  DEFAULT_LOCAL_AGENT_MISSING_GRACE_MS,
+  DEFAULT_ORPHAN_INACTIVITY_TIMEOUT_MS,
+  DEFAULT_ORPHAN_PAUSED_TIMEOUT_MS,
+  DEFAULT_POST_CHILD_WAKE_GRACE_MS,
+  DEFAULT_RECONCILE_INTERVAL_MS,
+  formatChildActivityProgress,
+  formatChildActivitySummary,
+  type ChildActivityTrackerOptions,
+  type ChildSettlementResolution
+} from './host/child-activity-tracker.js';
 export {
   AUTO_CONTINUE_PROMPT_PREFIX,
   AUTO_CONTINUE_SOURCE_KIND,

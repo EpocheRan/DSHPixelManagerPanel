@@ -40,6 +40,8 @@ import type {
   HostAuxiliaryRoute,
   HostAuxiliarySlot,
   HostContext,
+  HostJobEvent,
+  HostJobsService,
   HostLlmService,
   HostProfileContextService,
   HostSession,
@@ -50,10 +52,18 @@ import type {
   HostSessionStatusService,
   HostSessionSummary,
   HostSessionsService,
+  HostSubagentRunEndInfo,
+  HostSubagentRunInfo,
   HostWorkingDirectoryService,
   HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
+import {
+  ChildActivityTracker,
+  formatChildActivityProgress,
+  type ChildActivityTrackerOptions,
+  type ChildSettlementResolution
+} from './child-activity-tracker.js';
 import { extractTurnDeliverables } from './deliverable-engine.js';
 import {
   AUTO_CONTINUE_SOURCE_KIND,
@@ -121,6 +131,7 @@ export interface WorkerSettledPayload {
   readonly worktreeBranch?: string;
   readonly worktreeChangedFiles?: number;
   readonly deliverables?: readonly PmDeliverableItem[];
+  readonly childActivitySummary?: string;
 }
 
 function extractTextFromAssistantEvent(ev: HostSessionEvent): string {
@@ -375,7 +386,7 @@ export class RuntimeHub {
   private readonly errorSessions = new Map<string, string>();
   private readonly completedSessions = new Set<string>();
   private readonly sessionTimers = new SessionTimerTracker();
-  private readonly subagentCounts = new Map<string, number>();
+  private readonly childActivityTracker: ChildActivityTracker;
   private readonly sessionTitles = new Map<string, string>();
   private readonly currentTaskTitles = new Map<string, { readonly title: string; readonly userSeq: number }>();
   private readonly taskTitleAttemptedSeq = new Map<string, number>();
@@ -448,10 +459,19 @@ export class RuntimeHub {
     private readonly waitGuard?: PmDispatchWaitGuard,
     archiveGovernor?: WorkspaceArchiveGovernor,
     private readonly pmSessionGovernor?: PmSessionGovernor,
-    truncationGovernor?: OutputTruncationGovernor
+    truncationGovernor?: OutputTruncationGovernor,
+    childActivityOptions?: ChildActivityTrackerOptions
   ) {
     this.archiveGovernor = archiveGovernor ?? new WorkspaceArchiveGovernor(ctx, store, contextGovernor);
     this.truncationGovernor = truncationGovernor ?? new OutputTruncationGovernor(store);
+    this.childActivityTracker = new ChildActivityTracker(ctx, store, {
+      ...childActivityOptions,
+      resolveArchiveId: (sid) => this.resolveArchiveIdForSession(sid),
+      isParentRunning: (sid) => this.runningSessions.has(sid),
+      onChildActivated: (rootSid) => this.handleChildActivated(rootSid),
+      onReadyToSettle: (rootSid, resolution) => this.handlePostChildReadyToSettle(rootSid, resolution),
+      onStateChanged: () => this.scheduleBroadcast()
+    });
   }
 
   public getArchiveGovernor(): WorkspaceArchiveGovernor {
@@ -460,6 +480,147 @@ export class RuntimeHub {
 
   public getTruncationGovernor(): OutputTruncationGovernor {
     return this.truncationGovernor;
+  }
+
+  public getChildActivityTracker(): ChildActivityTracker {
+    return this.childActivityTracker;
+  }
+
+  private handleChildActivated(rootSessionId: string): void {
+    if (this.disposed || !rootSessionId) return;
+    this.cancelPendingSettle(rootSessionId);
+    this.completedSessions.delete(rootSessionId);
+    this.errorSessions.delete(rootSessionId);
+    this.clearReadFlagForSession(rootSessionId);
+    if (!this.pausedSessions.has(rootSessionId)) {
+      this.sessionTimers.onRunningObserved(rootSessionId);
+    }
+    const qaMeta = this.store.findMetaByQuickQaSessionId(rootSessionId);
+    if (qaMeta) {
+      const existingQa = this.store.getStandingQuickQas(qaMeta).find((q) => q.sessionId === rootSessionId);
+      if (existingQa && existingQa.status !== 'running') {
+        this.store.upsertQuickQa(qaMeta.archiveId, rootSessionId, {
+          ...existingQa,
+          sessionId: rootSessionId,
+          updatedAt: new Date().toISOString(),
+          status: 'running'
+        });
+      }
+    }
+    this.scheduleBroadcast();
+  }
+
+  private handlePostChildReadyToSettle(rootSessionId: string, resolution: ChildSettlementResolution): void {
+    if (this.disposed || !rootSessionId) return;
+    if (this.runningSessions.has(rootSessionId)) return;
+    if (this.truncationGovernor.isContinuing(rootSessionId)) return;
+
+    const blockedByTruncation = this.truncationGovernor.isBlockedByTruncation(rootSessionId);
+    if (blockedByTruncation) {
+      this.scheduleBroadcast();
+      return;
+    }
+
+    if (resolution.outcome === 'error') {
+      const errMsg = resolution.errorMsg ?? '子 Agent 执行异常结束';
+      this.cancelPendingSettle(rootSessionId);
+      this.completedSessions.delete(rootSessionId);
+      this.pausedSessions.delete(rootSessionId);
+      this.sessionTimers.onError(rootSessionId);
+      this.errorSessions.set(rootSessionId, errMsg);
+      void this.notifyDispatchedWorkerSettled(rootSessionId, errMsg, {
+        ...(resolution.summary ? { childActivitySummary: resolution.summary } : {})
+      });
+      this.scheduleBroadcast();
+      return;
+    }
+
+    if (this.errorSessions.has(rootSessionId)) return;
+    this.pausedSessions.delete(rootSessionId);
+    this.sessionTimers.onTurnEnd(rootSessionId);
+    this.completedSessions.add(rootSessionId);
+    this.scheduleTurnSettled(rootSessionId);
+    void this.notifyDispatchedWorkerSettled(rootSessionId, undefined, {
+      ...(resolution.summary ? { childActivitySummary: resolution.summary } : {})
+    });
+    this.scheduleBroadcast();
+  }
+
+  private handleParentIdleTransition(
+    sid: string,
+    wasRunning: boolean,
+    opts: { readonly allowNotifyWithoutWasRunning: boolean }
+  ): void {
+    // Subagent child sessions never settle as top-level workspace tasks
+    const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+    if (liveSess?.header?.origin === 'subagent') {
+      this.runningSessions.delete(sid);
+      return;
+    }
+
+    if (this.truncationGovernor.isContinuing(sid)) {
+      // Turn ended at max-tokens and automatic continuation is scheduled/in-flight:
+      // keep running visual state, never mark done or fire settled auto-feedback.
+      this.runningSessions.add(sid);
+      this.completedSessions.delete(sid);
+      this.scheduleBroadcast();
+      return;
+    }
+
+    this.runningSessions.delete(sid);
+    this.pausedSessions.delete(sid);
+
+    if (this.waitGuard) {
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (pmMeta) {
+        this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_idle');
+      }
+    }
+
+    const childEval = this.childActivityTracker.evaluateParentIdle(sid);
+    if (childEval.blockSettlement) {
+      // Active subagents/jobs or post-child wake window: keep running visual & timer state,
+      // never enter completedSessions, never schedule acceptance card, never auto-report done.
+      this.cancelPendingSettle(sid);
+      this.completedSessions.delete(sid);
+      this.scheduleBroadcast();
+      return;
+    }
+
+    // If a sibling idle event (`agent/status` vs `api-session/status`) already settled this session, do not double-settle.
+    if (!wasRunning && (this.completedSessions.has(sid) || this.errorSessions.has(sid))) {
+      this.scheduleBroadcast();
+      return;
+    }
+
+    const blockedByTruncation = this.truncationGovernor.isBlockedByTruncation(sid);
+    if (childEval.resolution?.outcome === 'error' && !this.errorSessions.has(sid) && !blockedByTruncation) {
+      const errMsg = childEval.resolution.errorMsg ?? '子 Agent 执行失败';
+      this.cancelPendingSettle(sid);
+      this.completedSessions.delete(sid);
+      this.sessionTimers.onError(sid);
+      this.errorSessions.set(sid, errMsg);
+      void this.notifyDispatchedWorkerSettled(sid, errMsg, {
+        ...(childEval.resolution.summary ? { childActivitySummary: childEval.resolution.summary } : {})
+      });
+      this.scheduleBroadcast();
+      return;
+    }
+
+    this.sessionTimers.onTurnEnd(sid);
+    const childSummary = childEval.resolution?.summary;
+    if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
+      this.completedSessions.add(sid);
+      this.scheduleTurnSettled(sid);
+    }
+    if ((wasRunning || opts.allowNotifyWithoutWasRunning) && !this.errorSessions.has(sid) && !blockedByTruncation) {
+      void this.notifyDispatchedWorkerSettled(sid, undefined, {
+        ...(childSummary ? { childActivitySummary: childSummary } : {})
+      });
+    }
+    if (wasRunning || opts.allowNotifyWithoutWasRunning) {
+      this.scheduleBroadcast();
+    }
   }
 
   public setPmRotationCheckHandler(handler: (archiveId: string) => Promise<void> | void): void {
@@ -484,7 +645,8 @@ export class RuntimeHub {
     if (
       this.runningSessions.has(sessionId) ||
       this.pausedSessions.has(sessionId) ||
-      this.truncationGovernor.isContinuing(sessionId)
+      this.truncationGovernor.isContinuing(sessionId) ||
+      this.childActivityTracker.hasBlockingActivity(sessionId)
     ) {
       return true;
     }
@@ -649,11 +811,28 @@ export class RuntimeHub {
     this.disposed = false;
     const disposers: (() => void)[] = [];
 
-    // Hydrate persisted truncation states & idempotency anchors before subscribing to live events.
+    // Hydrate persisted truncation & child-activity states before subscribing to live events.
     for (const meta of this.store.listAllMetas()) {
       if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
       this.truncationGovernor.hydrateFromMeta(meta.archiveId, meta);
+      this.childActivityTracker.hydrateFromMeta(meta);
     }
+
+    // Subscribe to DSH background jobs registry so background shell/tool jobs keep root sessions running.
+    try {
+      const jobsSvc = this.ctx.get<HostJobsService>('jobs');
+      if (typeof jobsSvc?.events?.subscribe === 'function') {
+        disposers.push(
+          jobsSvc.events.subscribe({ owners: 'all' }, (event: HostJobEvent) => {
+            this.childActivityTracker.onJobEvent(event);
+          })
+        );
+      }
+    } catch {
+      // Optional service
+    }
+
+    this.childActivityTracker.startPeriodicReconcile();
 
     try {
       const auxSvc = this.ctx.get<HostAuxiliaryModelService>('auxiliaryModel');
@@ -792,6 +971,10 @@ export class RuntimeHub {
       const ev = rawEvent as HostSessionEvent | undefined;
       if (!sess?.id || !ev) return;
 
+      // Always observe child heartbeats, durable `subagent/catalog` links, and parent recovery tool calls (O(1)).
+      this.childActivityTracker.onSessionEvent(sess.id, ev, sess.header);
+      if (sess.header?.origin === 'subagent') return;
+
       // Track PM Agent turn boundaries, user work-rounds, truncation & compaction events BEFORE skipping origin === 'side'
       if (
         ev.type === 'turn/start' ||
@@ -883,21 +1066,25 @@ export class RuntimeHub {
           this.handleSessionTurnEndTruncation(target.archiveId, sess.id, target.kind, ev, sess);
         }
 
-        if (this.waitGuard && (reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked')) {
+        if (reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked' || reasonKind === 'interrupted') {
           const isTracked =
-            this.waitGuard.hasAwaitingSession(sess.id) ||
-            Boolean(this.store.findDispatchedSession(sess.id)?.record.awaitingReport);
+            Boolean(this.waitGuard?.hasAwaitingSession(sess.id)) ||
+            Boolean(this.store.findDispatchedSession(sess.id)?.record.awaitingReport) ||
+            this.runningSessions.has(sess.id) ||
+            this.childActivityTracker.hasBlockingActivity(sess.id);
           if (isTracked) {
             const errMsg =
               typeof reasonObj?.error?.message === 'string' && reasonObj.error.message
                 ? reasonObj.error.message
-                : reasonKind === 'aborted'
+                : reasonKind === 'aborted' || reasonKind === 'interrupted'
                   ? '任务已中止'
                   : reasonKind === 'blocked'
                     ? '任务被阻断终止'
                     : '任务执行异常结束';
+            this.cancelPendingSettle(sess.id);
             this.runningSessions.delete(sess.id);
             this.pausedSessions.delete(sess.id);
+            this.completedSessions.delete(sess.id);
             this.sessionTimers.onError(sess.id, ev.time);
             this.errorSessions.set(sess.id, errMsg);
             void this.notifyDispatchedWorkerSettled(sess.id, errMsg);
@@ -926,6 +1113,7 @@ export class RuntimeHub {
         // suppress the next genuinely new result.
         const target = this.resolveTruncationTarget(sess.id);
         this.truncationGovernor.onTurnStart(target?.archiveId, sess.id);
+        this.childActivityTracker.onParentTurnStart(sess.id);
         this.cancelPendingSettle(sess.id);
         this.errorSessions.delete(sess.id);
         this.completedSessions.delete(sess.id);
@@ -941,7 +1129,12 @@ export class RuntimeHub {
           this.completedTurns.set(sess.id, Math.max(this.completedTurns.get(sess.id) ?? 0, Math.floor(turn)));
         }
         this.pausedSessions.delete(sess.id);
-        this.sessionTimers.onTurnEnd(sess.id, ev.time);
+        if (
+          !this.childActivityTracker.hasBlockingActivity(sess.id) &&
+          !this.truncationGovernor.isContinuing(sess.id)
+        ) {
+          this.sessionTimers.onTurnEnd(sess.id, ev.time);
+        }
         // Do not clear the read flag here: turn/end may be delivered just
         // after the user acknowledged this very turn. The snapshot compares
         // completedTurn against the persisted read turn instead, so only a
@@ -968,6 +1161,13 @@ export class RuntimeHub {
       const userSrcKind = typeof (ev.data?.['source'] as { readonly kind?: unknown } | undefined)?.kind === 'string'
         ? String((ev.data?.['source'] as { readonly kind?: unknown }).kind)
         : undefined;
+      if (
+        userSrcKind !== 'subagent-settled' &&
+        userSrcKind !== 'agent-message' &&
+        !isAutoContinueUserEvent(ev)
+      ) {
+        this.childActivityTracker.onNewUserTask(sess.id);
+      }
       const rawUserText = extractRawUserMessageText(ev);
       const userTarget = this.resolveTruncationTarget(sess.id);
       if (
@@ -1025,6 +1225,13 @@ export class RuntimeHub {
       const summary = raw as HostSessionSummary | undefined;
       const sid = summary?.sessionId ?? summary?.id;
       if (!sid) return;
+      if (summary?.origin === 'subagent') {
+        const parentId = summary.parentSession ?? summary.parentSessionId;
+        if (parentId) {
+          this.childActivityTracker.recordParentLink(sid, parentId);
+        }
+        return;
+      }
       this.captureSessionHistoryById(sid);
       const summaryTitle = extractTitleFromSessionSummary(summary);
       if (summaryTitle) this.recordRealSessionTitle(sid, summaryTitle);
@@ -1059,7 +1266,7 @@ export class RuntimeHub {
       this.errorSessions.delete(sid);
       this.completedSessions.delete(sid);
       this.sessionTimers.delete(sid);
-      this.subagentCounts.delete(sid);
+      this.childActivityTracker.clearSession(sid);
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
@@ -1079,10 +1286,16 @@ export class RuntimeHub {
 
     on('api-session/status', (sid, running) => {
       if (typeof sid !== 'string') return;
+      const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (liveSess?.header?.origin === 'subagent') {
+        if (!running) this.runningSessions.delete(sid);
+        return;
+      }
       const wasRunning = this.runningSessions.has(sid);
       if (running) {
         this.cancelPendingSettle(sid);
         this.runningSessions.add(sid);
+        this.childActivityTracker.onParentTurnStart(sid);
         this.captureSessionHistoryById(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
@@ -1091,28 +1304,10 @@ export class RuntimeHub {
         }
         this.clearReadFlagForSession(sid);
         void this.refreshCurrentTaskTitle(sid);
+        this.scheduleBroadcast();
       } else {
-        if (this.truncationGovernor.isContinuing(sid)) {
-          // Turn ended at max-tokens and automatic continuation is scheduled/in-flight:
-          // keep running visual state, never mark done or fire settled auto-feedback.
-          this.runningSessions.add(sid);
-          this.completedSessions.delete(sid);
-          this.scheduleBroadcast();
-          return;
-        }
-        this.runningSessions.delete(sid);
-        this.pausedSessions.delete(sid);
-        this.sessionTimers.onTurnEnd(sid);
-        const blockedByTruncation = this.truncationGovernor.isBlockedByTruncation(sid);
-        if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
-          this.completedSessions.add(sid);
-          this.scheduleTurnSettled(sid);
-        }
-        if (!this.errorSessions.has(sid) && !blockedByTruncation) {
-          void this.notifyDispatchedWorkerSettled(sid);
-        }
+        this.handleParentIdleTransition(sid, wasRunning, { allowNotifyWithoutWasRunning: true });
       }
-      this.scheduleBroadcast();
     });
 
     on('api-session/activity', (sid, updatedAt) => {
@@ -1154,11 +1349,11 @@ export class RuntimeHub {
 
     // Track workspace archive / unarchive transitions in local sets & register native DSH hooks (G-08)
     on('workspace/session-archived', (rawReq) => {
-      const sid = (rawReq as { readonly sessionId?: string } | undefined)?.sessionId;
-      if (sid) {
+      for (const sid of extractRequestSessionIds(rawReq)) {
         this.archivedSessions.add(sid);
         this.pinnedSessions.delete(sid);
         this.sessionTimers.delete(sid);
+        this.childActivityTracker.clearSession(sid);
       }
     });
     on('workspace/session-unarchiving', (rawReq) => {
@@ -1175,6 +1370,12 @@ export class RuntimeHub {
 
     on('api-session/error', (sid, message) => {
       if (typeof sid !== 'string') return;
+      const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (liveSess?.header?.origin === 'subagent') {
+        const errText = typeof message === 'string' && message ? message : '子 Agent 执行出错';
+        this.childActivityTracker.onAgentError(sid, errText);
+        return;
+      }
       this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
       this.pausedSessions.delete(sid);
@@ -1189,6 +1390,11 @@ export class RuntimeHub {
       const p = payload as { agent?: { id?: string } } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
+      if (this.childActivityTracker.onAgentPaused(sid)) {
+        return;
+      }
+      const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (liveSess?.header?.origin === 'subagent') return;
       this.pausedSessions.add(sid);
       this.sessionTimers.onPaused(sid);
       this.scheduleBroadcast();
@@ -1198,6 +1404,11 @@ export class RuntimeHub {
       const p = payload as { agent?: { id?: string } } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
+      if (this.childActivityTracker.onAgentResumed(sid)) {
+        return;
+      }
+      const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (liveSess?.header?.origin === 'subagent') return;
       this.pausedSessions.delete(sid);
       this.sessionTimers.onResumed(sid);
       this.scheduleBroadcast();
@@ -1207,11 +1418,14 @@ export class RuntimeHub {
       const p = payload as { agent?: { id?: string }; status?: string } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
+      const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (liveSess?.header?.origin === 'subagent') return;
       if (p?.status === 'running') {
         this.cancelPendingSettle(sid);
         const wasRunning = this.runningSessions.has(sid);
         const wasPaused = this.pausedSessions.delete(sid);
         this.runningSessions.add(sid);
+        this.childActivityTracker.onParentTurnStart(sid);
         this.captureSessionHistoryById(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
@@ -1226,33 +1440,8 @@ export class RuntimeHub {
         }
         this.scheduleBroadcast();
       } else if (p?.status === 'idle') {
-        if (this.truncationGovernor.isContinuing(sid)) {
-          this.runningSessions.add(sid);
-          this.completedSessions.delete(sid);
-          this.scheduleBroadcast();
-          return;
-        }
         const wasRunning = this.runningSessions.has(sid);
-        this.runningSessions.delete(sid);
-        this.pausedSessions.delete(sid);
-        this.sessionTimers.onTurnEnd(sid);
-        if (this.waitGuard) {
-          const pmMeta = this.store.findMetaByPmSessionId(sid);
-          if (pmMeta) {
-            this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_idle');
-          }
-        }
-        const blockedByTruncation = this.truncationGovernor.isBlockedByTruncation(sid);
-        if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
-          this.completedSessions.add(sid);
-          this.scheduleTurnSettled(sid);
-        }
-        if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
-          void this.notifyDispatchedWorkerSettled(sid);
-        }
-        if (wasRunning) {
-          this.scheduleBroadcast();
-        }
+        this.handleParentIdleTransition(sid, wasRunning, { allowNotifyWithoutWasRunning: false });
       }
     });
 
@@ -1260,6 +1449,12 @@ export class RuntimeHub {
       const p = payload as { agent?: { id?: string }; error?: unknown } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
+      const msg = p?.error instanceof Error ? p.error.message : String(p?.error ?? 'Agent 执行异常');
+      const liveSess = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (liveSess?.header?.origin === 'subagent') {
+        this.childActivityTracker.onAgentError(sid, msg);
+        return;
+      }
       this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
       this.pausedSessions.delete(sid);
@@ -1270,28 +1465,19 @@ export class RuntimeHub {
           this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_error');
         }
       }
-      const msg = p?.error instanceof Error ? p.error.message : String(p?.error ?? 'Agent 执行异常');
       this.errorSessions.set(sid, msg);
       void this.notifyDispatchedWorkerSettled(sid, msg);
       this.scheduleBroadcast();
     });
 
     on('subagent/start', (info) => {
-      const p = info as { parentSessionId?: string; parentId?: string } | undefined;
-      const parentId = p?.parentSessionId ?? p?.parentId;
-      if (!parentId) return;
-      this.subagentCounts.set(parentId, (this.subagentCounts.get(parentId) ?? 0) + 1);
-      this.scheduleBroadcast();
+      if (!info || typeof info !== 'object') return;
+      this.childActivityTracker.onSubagentStart(info as HostSubagentRunInfo);
     });
 
     on('subagent/end', (info) => {
-      const p = info as { parentSessionId?: string; parentId?: string } | undefined;
-      const parentId = p?.parentSessionId ?? p?.parentId;
-      if (!parentId) return;
-      const next = Math.max(0, (this.subagentCounts.get(parentId) ?? 1) - 1);
-      if (next === 0) this.subagentCounts.delete(parentId);
-      else this.subagentCounts.set(parentId, next);
-      this.scheduleBroadcast();
+      if (!info || typeof info !== 'object') return;
+      this.childActivityTracker.onSubagentEnd(info as HostSubagentRunEndInfo);
     });
 
     on('worktree/session-changed', (payload) => {
@@ -1321,6 +1507,7 @@ export class RuntimeHub {
         this.sessionTitles.delete(sid);
         this.firstHumanPrompt.delete(sid);
         this.titleQueryAttempted.delete(sid);
+        this.childActivityTracker.clearSession(sid);
         const delTarget = this.resolveTruncationTarget(sid);
         this.truncationGovernor.clearSession(delTarget?.archiveId, sid);
         this.waitGuard?.unlockSession(sid, 'session_deleted');
@@ -1396,6 +1583,7 @@ export class RuntimeHub {
       this.pendingSettleTimers.clear();
       this.sessionTimers.clear();
       this.truncationGovernor.dispose();
+      this.childActivityTracker.dispose();
       for (const dispose of disposers) {
         try {
           dispose();
@@ -1631,6 +1819,11 @@ export class RuntimeHub {
           const sid = item.sessionId ?? item.id;
           if (!sid) continue;
           summaryById.set(sid, item);
+          if (item.origin === 'subagent') {
+            const parentId = item.parentSession ?? item.parentSessionId;
+            if (parentId) this.childActivityTracker.recordParentLink(sid, parentId);
+            continue;
+          }
           const itemTitle = extractTitleFromSessionSummary(item);
           if (itemTitle) this.recordRealSessionTitle(sid, itemTitle);
           const itemPrompt = extractFirstPromptFromSessionSummary(item);
@@ -1645,9 +1838,15 @@ export class RuntimeHub {
           if (item.pinned) this.pinnedSessions.add(sid);
           if (item.blank) this.blankSessions.add(sid);
         }
+
+        // Hydrate live subagents & background jobs BEFORE deciding which dispatched desks are completed,
+        // so hot-reloads or restarts never mis-mark a parent with active children as completed.
+        this.childActivityTracker.hydrateFromLiveRuntime(list);
+
         // Restore unread seated desks from persisted dispatch records so an in-place QA promotion
         // (or any dispatched desk) survives a host/plugin restart even after runtime state is lost.
         const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+        const candidateDescendantRoots: string[] = [];
         if (wsReg) {
           for (const meta of this.store.listAllMetas()) {
             if (!meta.workspaceId || !meta.dispatchedSessions) continue;
@@ -1656,17 +1855,31 @@ export class RuntimeHub {
             const wsSids = new Set(ws.sessionIds);
             const readSet = new Set(meta.readCompletedSessionIds);
             for (const [sid, record] of Object.entries(meta.dispatchedSessions)) {
-              if (record.kind !== 'desk' || !wsSids.has(sid) || readSet.has(sid)) continue;
-              if (this.runningSessions.has(sid)) continue;
+              if (!wsSids.has(sid)) continue;
+              if (record.awaitingReport) candidateDescendantRoots.push(sid);
+              if (record.kind !== 'desk' || readSet.has(sid)) continue;
+              if (
+                this.runningSessions.has(sid) ||
+                this.childActivityTracker.hasBlockingActivity(sid) ||
+                this.truncationGovernor.isTruncated(sid)
+              ) {
+                continue;
+              }
               const summary = summaryById.get(sid);
               if (!summary || summary.blank || summary.archived) continue;
               this.completedSessions.add(sid);
             }
           }
         }
+        // Async non-blocking reconciliation against DSH `subagents.listDescendants` for external children / dead persisted entries
+        void this.childActivityTracker.reconcileRootsWithSubagentsService(candidateDescendantRoots);
       } catch {
         // Non-fatal during boot
+        this.childActivityTracker.hydrateFromLiveRuntime([]);
       }
+    } else {
+      this.childActivityTracker.hydrateFromLiveRuntime([]);
+      void this.childActivityTracker.reconcileRootsWithSubagentsService([]);
     }
 
     // Hydrate titles for historical PM sessions (previousPmSessionIds) and any currently active /
@@ -1803,7 +2016,8 @@ export class RuntimeHub {
     if (
       this.runningSessions.has(sessionId) ||
       this.pausedSessions.has(sessionId) ||
-      this.errorSessions.has(sessionId)
+      this.errorSessions.has(sessionId) ||
+      this.childActivityTracker.hasBlockingActivity(sessionId)
     ) {
       return true;
     }
@@ -1833,6 +2047,7 @@ export class RuntimeHub {
         this.runningSessions.has(sid) ||
         this.pausedSessions.has(sid) ||
         this.errorSessions.has(sid) ||
+        this.childActivityTracker.hasBlockingActivity(sid) ||
         ((liveAgent?.status === 'running' ||
           liveAgent?.status === 'confirm' ||
           liveAgent?.status === 'paused') &&
@@ -2312,11 +2527,15 @@ export class RuntimeHub {
   private async notifyDispatchedWorkerSettled(
     sessionId: string,
     errorMsg?: string,
-    options?: { readonly truncation?: OutputTruncationState }
+    options?: {
+      readonly truncation?: OutputTruncationState;
+      readonly childActivitySummary?: string;
+    }
   ): Promise<void> {
     if (this.disposed) return;
     if (this.reportingSessions.has(sessionId)) return;
     if (!options?.truncation && this.truncationGovernor.isContinuing(sessionId)) return;
+    if (!errorMsg && !options?.truncation && this.childActivityTracker.hasBlockingActivity(sessionId)) return;
     const tracked = this.store.findDispatchedSession(sessionId);
     if (!tracked || !tracked.record.awaitingReport) return;
     const { meta, record } = tracked;
@@ -2510,7 +2729,8 @@ export class RuntimeHub {
           ...(effectiveTruncation ? { truncation: effectiveTruncation } : {}),
           ...(contextRatio !== undefined ? { contextRatio } : {}),
           ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {}),
-          ...(capturedDeliverables.length > 0 ? { deliverables: capturedDeliverables } : {})
+          ...(capturedDeliverables.length > 0 ? { deliverables: capturedDeliverables } : {}),
+          ...(options?.childActivitySummary ? { childActivitySummary: options.childActivitySummary } : {})
         });
         // Rule 1 · Acknowledgment: once PM receives the completion report (and no error/truncation),
         // the result counts as delivered/acknowledged so desks enter the 20m standby window
@@ -2615,7 +2835,12 @@ export class RuntimeHub {
       if (standing.length > 0) {
         for (const item of standing) {
           const qaSid = item.sessionId ?? null;
-          if (qaSid && this.runningSessions.has(qaSid)) continue;
+          if (
+            qaSid &&
+            (this.runningSessions.has(qaSid) || this.childActivityTracker.hasBlockingActivity(qaSid))
+          ) {
+            continue;
+          }
           const updatedTs = item.updatedAt ? Date.parse(item.updatedAt) : 0;
           const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
           const lastActiveMs = Math.max(Number.isFinite(updatedTs) ? updatedTs : 0, activityTs);
@@ -2638,7 +2863,12 @@ export class RuntimeHub {
 
       // Legacy fallback: orphaned quickQaSessionId without standing card
       const qaSid = meta.quickQaSessionId ?? null;
-      if (qaSid && this.runningSessions.has(qaSid)) continue;
+      if (
+        qaSid &&
+        (this.runningSessions.has(qaSid) || this.childActivityTracker.hasBlockingActivity(qaSid))
+      ) {
+        continue;
+      }
       const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
       if (activityTs > 0 && nowMs - activityTs < idleMs) continue;
       if (qaSid) {
@@ -2775,14 +3005,18 @@ export class RuntimeHub {
       const isWtCreating = Boolean(!wtFailure && (wtState?.creation || wtState?.waiting === 'creation'));
       const error = this.errorSessions.has(sid) || wtFailure;
       const confirm = this.pausedSessions.has(sid);
+      const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sid);
       const running =
         this.runningSessions.has(sid) ||
+        hasBlockingChild ||
+        this.truncationGovernor.isContinuing(sid) ||
         (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
         isWtCreating;
       const completed =
-        this.completedSessions.has(sid) ||
-        Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt) ||
-        meta.readCompletedSessionIds.includes(sid);
+        !running &&
+        (this.completedSessions.has(sid) ||
+          Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt) ||
+          meta.readCompletedSessionIds.includes(sid));
 
       const wt = meta.lastPath
         ? this.worktreeOrchestrator.getCachedSessionWorktree(liveSession, meta.lastPath, archiveId)
@@ -2983,8 +3217,16 @@ export class RuntimeHub {
       const snapshotNowMs = Date.now();
       const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => {
         const liveTrunc = qa.sessionId ? this.truncationGovernor.getState(qa.sessionId) : undefined;
+        const qaChild = qa.sessionId ? this.childActivityTracker.getState(qa.sessionId) : undefined;
+        const qaHasChild = Boolean(
+          qa.sessionId && this.childActivityTracker.hasBlockingActivity(qa.sessionId)
+        );
+        const qaSubagents = qa.sessionId
+          ? Math.min(32, this.childActivityTracker.getActiveSubagentCount(qa.sessionId))
+          : 0;
         const qaStatus =
-          qa.sessionId && (this.runningSessions.has(qa.sessionId) || liveTrunc?.phase === 'continuing')
+          qa.sessionId &&
+          (this.runningSessions.has(qa.sessionId) || qaHasChild || liveTrunc?.phase === 'continuing')
             ? ('running' as const)
             : qa.sessionId &&
                 (this.errorSessions.has(qa.sessionId) ||
@@ -3000,6 +3242,8 @@ export class RuntimeHub {
         return {
           ...qa,
           status: qaStatus,
+          ...(qaSubagents > 0 ? { subagents: qaSubagents } : {}),
+          ...(qaChild ? { childActivity: qaChild } : {}),
           ...(qaTimer ? { timer: qaTimer } : {}),
           ...(effectiveQaTrunc ? { truncation: effectiveQaTrunc } : {})
         };
@@ -3086,14 +3330,17 @@ export class RuntimeHub {
         const isTruncBlocked = Boolean(
           truncState?.truncated && (truncState.phase === 'exhausted' || truncState.phase === 'paused')
         );
+        const childState = this.childActivityTracker.getState(sid);
+        const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sid);
+        const activeSubagentCount = Math.min(32, this.childActivityTracker.getActiveSubagentCount(sid));
 
         const isError = this.errorSessions.has(sid) || Boolean(wtFailureMsg) || isTruncBlocked;
         const isConfirm = this.pausedSessions.has(sid);
-        const isRunning =
+        const isParentRunning =
           this.runningSessions.has(sid) ||
-          isTruncContinuing ||
-          (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
-          isWtCreating;
+          (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
+        const isRunning =
+          isParentRunning || hasBlockingChild || isTruncContinuing || isWtCreating;
         const lifecycle = bundle.meta.sessionLifecycles?.[sid];
         const isDoneUnread = !isError && !isRunning && this.completedSessions.has(sid) && !readSet.has(sid);
         const isAckStandby =
@@ -3122,6 +3369,9 @@ export class RuntimeHub {
         } else if (isTruncContinuing && truncState) {
           status = 'running';
           progress = formatTruncationProgressMessage(truncState);
+        } else if (hasBlockingChild && !isParentRunning) {
+          status = 'running';
+          progress = formatChildActivityProgress(childState) ?? '子 Agent 运行中...';
         } else if (isDoneUnread) {
           status = 'done';
           progress = '已完成，待你查阅';
@@ -3176,7 +3426,7 @@ export class RuntimeHub {
           ...(lifecycle?.acknowledgedAt ? { acknowledgedAt: lifecycle.acknowledgedAt } : {}),
           ...(ctxObs?.handoffSuggested ? { handoffSuggested: true } : {}),
           ...(ctxObs ? { contextRatio: Math.min(2, Math.max(0, ctxObs.ratio)), compactionCount: ctxObs.compactionCount } : {}),
-          subagents: this.subagentCounts.get(sid) ?? 0,
+          subagents: activeSubagentCount,
           title: title.slice(0, 120),
           ...(generatedTaskTitle ? { taskTitle: generatedTaskTitle } : {}),
           ...(seatOrder !== undefined ? { seatOrder } : {}),
@@ -3187,6 +3437,7 @@ export class RuntimeHub {
           worktree: enrichedWt,
           ...(taskTimer ? { timer: taskTimer } : {}),
           ...(truncState?.truncated ? { truncation: truncState } : {}),
+          ...(childState ? { childActivity: childState } : {}),
           logs: []
         });
       }
@@ -3422,8 +3673,10 @@ export class RuntimeHub {
     const isError = this.errorSessions.has(sessionId) || Boolean(wtFailureMsg);
     const isConfirm = this.pausedSessions.has(sessionId);
     const isTruncated = this.truncationGovernor.isTruncated(sessionId);
+    const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sessionId);
     const isRunning =
       this.runningSessions.has(sessionId) ||
+      hasBlockingChild ||
       (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
       isWtCreating;
 
@@ -3451,6 +3704,15 @@ export class RuntimeHub {
         statusCode: 409,
         taskId: sessionId,
         error: '待确认任务不能标记已读，请先进入会话确认处理',
+        snapshot: this.getSnapshot()
+      };
+    }
+    if (hasBlockingChild) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '该会话仍有子 Agent 或后台任务运行中，不能标记已读，请等待全部完成后再处理',
         snapshot: this.getSnapshot()
       };
     }

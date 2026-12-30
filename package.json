@@ -72,6 +72,7 @@
     "test:worker-timer": "node scripts/build-bundle.mjs && node scripts/test-worker-task-timer.mjs",
     "test:sidebar-entry": "node scripts/build-bundle.mjs && node scripts/test-sidebar-entry-style.mjs",
     "test:output-truncation": "node scripts/build-bundle.mjs && node scripts/test-output-truncation-governance.mjs",
+    "test:subagent-completion": "node scripts/build-bundle.mjs && node scripts/test-subagent-completion-state.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

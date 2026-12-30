@@ -1005,6 +1005,7 @@ export function apply(ctx: HostContext): void {
           deliverableNames.length > 0
             ? `\n\n已自动在 PM 对话区投递 ${deliverableNames.length} 项可直接左键打开的产物卡片：${deliverableNames.slice(0, 6).join('、')}${deliverableNames.length > 6 ? ' 等' : ''}。`
             : '';
+        const childNote = report.childActivitySummary ? `（${report.childActivitySummary}）` : '';
         let summary: string;
         let messageText: string;
         if (report.truncation?.truncated) {
@@ -1026,17 +1027,17 @@ export function apply(ctx: HostContext): void {
               : '自动续写已关闭';
           const partialPreview = clipped ? `\n\n已保留的部分输出摘要：\n${clipped}` : '';
           summary = `${kindLabel}「${cleanTitle}」输出被截断、剩余未完成`;
-          messageText = `[系统自动回传·输出被截断未完成] ${kindLabel}「${report.title}」（会话 \`${shortId}\`${wtNote}）因达到输出 token 上限被截断，剩余内容未完成（${contNote}${tokenNote}${ctxNote}；判定来源：${t.source}）。${partialPreview}\n\n严禁向用户报完成！请先简明告知用户「输出被截断、已有部分已保留但尚未完成」，并据此采取行动：拆分后续子任务、通过 \`followup_desk\` 指示改用分批落盘继续，或请用户确认下一步。`;
+          messageText = `[系统自动回传·输出被截断未完成] ${kindLabel}「${report.title}」（会话 \`${shortId}\`${wtNote}）因达到输出 token 上限被截断，剩余内容未完成（${contNote}${tokenNote}${ctxNote}；判定来源：${t.source}）${childNote}。${partialPreview}\n\n严禁向用户报完成！请先简明告知用户「输出被截断、已有部分已保留但尚未完成」，并据此采取行动：拆分后续子任务、通过 \`followup_desk\` 指示改用分批落盘继续，或请用户确认下一步。`;
         } else if (report.errorMsg) {
           const kindLabel = report.kind === 'qa' ? '只读调研' : '工位任务';
           summary = `${kindLabel}「${cleanTitle}」执行异常`;
-          messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
+          messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}${childNote}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
         } else if (report.kind === 'qa') {
           summary = `只读调研「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}${deliverableNote}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若确认需改代码，优先用 promote_quick_qa 在原会话转正继续，勿新开 desk；若有长期项目事实可顺手更新 project.md / memory.md）。`;
+          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）${childNote}已输出结论：\n\n${clipped}${deliverableNote}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若确认需改代码，优先用 promote_quick_qa 在原会话转正继续，勿新开 desk；若有长期项目事实可顺手更新 project.md / memory.md）。`;
         } else {
           summary = `工位「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）已完成本轮执行：\n\n${clipped}${deliverableNote}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
+          messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）${childNote}已完成本轮执行：\n\n${clipped}${deliverableNote}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
         }
 
         // Prefer DSH native Agent.followup with a non-'user' source so the PM Agent receives full

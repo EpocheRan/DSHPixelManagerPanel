@@ -29,6 +29,7 @@ import {
   type PmToolPolicy,
   type QuickQaSession,
   type RepoSourceRef,
+  type SessionChildActivity,
   type TaskModelPreference,
   type TaskMutationClass,
   type UnboundArchiveSummary,
@@ -2750,6 +2751,46 @@ export class PmStore {
     return this.saveMeta({
       ...meta,
       sessionTruncations: nextMap,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public upsertSessionChildActivity(
+    archiveId: string,
+    sessionId: string,
+    state: SessionChildActivity
+  ): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta || !sessionId) return null;
+    const prevMap = meta.sessionChildActivities ?? {};
+    const nextEntries = Object.entries({
+      ...prevMap,
+      [sessionId]: state
+    })
+      .sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt))
+      .slice(0, 80);
+    return this.saveMeta({
+      ...meta,
+      sessionChildActivities: Object.fromEntries(nextEntries),
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public clearSessionChildActivity(archiveId: string, sessionId: string): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (
+      !meta ||
+      !sessionId ||
+      !meta.sessionChildActivities ||
+      !(sessionId in meta.sessionChildActivities)
+    ) {
+      return meta;
+    }
+    const nextMap = { ...meta.sessionChildActivities };
+    delete nextMap[sessionId];
+    return this.saveMeta({
+      ...meta,
+      sessionChildActivities: nextMap,
       updatedAt: new Date().toISOString()
     });
   }

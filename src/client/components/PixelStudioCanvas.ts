@@ -1457,16 +1457,22 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         const preview = last?.text ?? '';
         const qaStatus = matchedQa.status ?? 'done';
         const qaTrunc = matchedQa.truncation?.truncated ? matchedQa.truncation : undefined;
+        const qaChildSubagents = matchedQa.childActivity?.activeSubagents ?? matchedQa.subagents ?? 0;
+        const qaChildJobs = matchedQa.childActivity?.activeJobs ?? 0;
         const qaStatusLabel =
           qaTrunc?.phase === 'continuing'
             ? `自动续写 ${qaTrunc.continuationCount}/${qaTrunc.maxContinuations}`
             : qaTrunc
               ? '输出截断'
-              : qaStatus === 'running'
-                ? '调研中'
-                : qaStatus === 'error'
-                  ? '异常'
-                  : '已完成';
+              : qaStatus === 'running' && qaChildSubagents > 0
+                ? `子 Agent 运行中 (${qaChildSubagents})`
+                : qaStatus === 'running' && qaChildJobs > 0
+                  ? `后台任务运行中 (${qaChildJobs})`
+                  : qaStatus === 'running'
+                    ? '调研中'
+                    : qaStatus === 'error'
+                      ? '异常'
+                      : '已完成';
         const qaElapsed = computeTaskElapsedMs(
           matchedQa.timer,
           props.clockAnchor,
@@ -1569,9 +1575,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                 ? task.truncation.phase === 'continuing'
                   ? `输出截断 · 自动续写 ${task.truncation.continuationCount}/${task.truncation.maxContinuations}`
                   : '输出截断 · 未完成'
-                : task.status === 'done' && task.worktree?.waitingMerge
-                  ? '待 L3 预检合并'
-                  : sm.label
+                : task.status === 'running' && task.childActivity?.waitingForChildren
+                  ? (task.childActivity.pausedSubagents ?? 0) > 0
+                    ? '子 Agent 待确认'
+                    : (task.childActivity.activeSubagents ?? 0) > 0
+                      ? '子 Agent 运行中'
+                      : (task.childActivity.activeJobs ?? 0) > 0
+                        ? '后台任务运行中'
+                        : '等待主会话汇总'
+                  : task.status === 'done' && task.worktree?.waitingMerge
+                    ? '待 L3 预检合并'
+                    : sm.label
             ),
             renderWorktreeChip(task, true),
             task.subagents > 0
