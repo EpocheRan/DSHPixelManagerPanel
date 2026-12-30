@@ -65,6 +65,7 @@ export interface PmWorkbenchProps {
   readonly onResolveConflictBranch: (pmId: string, branch: string) => void;
   readonly onMarkTaskRead: (pmId: string, taskId: string) => void;
   readonly onRetryTask: (taskId: string) => void;
+  readonly onContinueSession?: (sessionId: string, kind?: 'pm' | 'qa' | 'desk') => void;
   readonly onRestoreArchivedSession?: (pmId: string, sessionId: string) => void;
   readonly onArchiveSuggestedSession?: (pmId: string, sessionId: string) => void;
   readonly onDismissArchiveDigest?: (pmId: string) => void;
@@ -301,6 +302,45 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               props.statusMessage
             )
           : null,
+        qa?.truncation?.truncated
+          ? h(
+              'div',
+              {
+                className: `pm-studio-truncation-banner${qa.truncation.phase === 'continuing' ? ' continuing' : ''}`,
+                role: 'status',
+                'data-qa-truncation': qa.truncation.phase
+              },
+              h(
+                'span',
+                { className: 'pm-studio-truncation-banner-text' },
+                renderIcon(
+                  React,
+                  qa.truncation.phase === 'continuing' ? 'refresh' : 'alert',
+                  13,
+                  qa.truncation.phase === 'continuing' ? '#60a5fa' : '#f59e0b'
+                ),
+                h(
+                  'span',
+                  null,
+                  qa.truncation.phase === 'continuing'
+                    ? `调研输出达上限，正在自动续写（第 ${qa.truncation.continuationCount}/${qa.truncation.maxContinuations} 次）...`
+                    : `调研输出达到 token 上限被截断（已自动续写 ${qa.truncation.continuationCount}/${qa.truncation.maxContinuations} 次），已有内容已保留。`
+                )
+              ),
+              qa.truncation.phase !== 'continuing' && targetQaSid && props.onContinueSession
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm',
+                      disabled: props.busy,
+                      onClick: () => props.onContinueSession?.(targetQaSid, 'qa')
+                    },
+                    '继续输出'
+                  )
+                : null
+            )
+          : null,
         h(NativeSessionPane, {
           sessionId: props.verifiedQaSessionId !== undefined ? props.verifiedQaSessionId : (targetQaSid ?? null),
           headline: `${leader.name} · 简单问答（只读）`,
@@ -394,7 +434,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                       className: 'pm-studio-btn sm',
                       onClick: () => props.onRetryTask(task.id)
                     },
-                    '重试'
+                    task.truncation?.truncated ? '继续输出' : '重试'
                   )
                 : null,
               task.status === 'done' && !task.read
@@ -437,6 +477,45 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 }
               },
               props.statusMessage
+            )
+          : null,
+        task.truncation?.truncated
+          ? h(
+              'div',
+              {
+                className: `pm-studio-truncation-banner${task.truncation.phase === 'continuing' ? ' continuing' : ''}`,
+                role: 'status',
+                'data-task-truncation': task.truncation.phase
+              },
+              h(
+                'span',
+                { className: 'pm-studio-truncation-banner-text' },
+                renderIcon(
+                  React,
+                  task.truncation.phase === 'continuing' ? 'refresh' : 'alert',
+                  13,
+                  task.truncation.phase === 'continuing' ? '#60a5fa' : '#f59e0b'
+                ),
+                h(
+                  'span',
+                  null,
+                  task.truncation.phase === 'continuing'
+                    ? `输出达上限，正在自动续写（第 ${task.truncation.continuationCount}/${task.truncation.maxContinuations} 次）...`
+                    : `输出达到 token 上限被截断（已自动续写 ${task.truncation.continuationCount}/${task.truncation.maxContinuations} 次），已有内容已保留。`
+                )
+              ),
+              task.truncation.phase !== 'continuing'
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm',
+                      disabled: props.busy,
+                      onClick: () => props.onRetryTask(task.id)
+                    },
+                    '继续输出'
+                  )
+                : null
             )
           : null,
         task.worktree
@@ -765,6 +844,45 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               : null
           );
         })(),
+        leader.pmTruncation?.truncated
+          ? h(
+              'div',
+              {
+                className: `pm-studio-truncation-banner${leader.pmTruncation.phase === 'continuing' ? ' continuing' : ''}`,
+                role: 'status',
+                'data-pm-truncation': leader.pmTruncation.phase
+              },
+              h(
+                'span',
+                { className: 'pm-studio-truncation-banner-text' },
+                renderIcon(
+                  React,
+                  leader.pmTruncation.phase === 'continuing' ? 'refresh' : 'alert',
+                  13,
+                  leader.pmTruncation.phase === 'continuing' ? '#60a5fa' : '#f59e0b'
+                ),
+                h(
+                  'span',
+                  null,
+                  leader.pmTruncation.phase === 'continuing'
+                    ? `PM 输出达到 token 上限，正在自动续写（第 ${leader.pmTruncation.continuationCount}/${leader.pmTruncation.maxContinuations} 次）...`
+                    : `PM 输出达到 token 上限被截断（已自动续写 ${leader.pmTruncation.continuationCount}/${leader.pmTruncation.maxContinuations} 次），已有内容已保留。`
+                )
+              ),
+              leader.pmTruncation.phase !== 'continuing' && leader.pmSessionId && props.onContinueSession
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm',
+                      disabled: props.busy,
+                      onClick: () => props.onContinueSession?.(leader.pmSessionId!, 'pm')
+                    },
+                    '继续输出'
+                  )
+                : null
+            )
+          : null,
         leader.deliverables && leader.deliverables.length > 0 && props.onOpenDeliverable
           ? h(PmDeliverableTray, {
               leaderId: leader.id,

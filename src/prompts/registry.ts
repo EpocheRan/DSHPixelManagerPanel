@@ -30,6 +30,14 @@ const RAW_PROMPT_REGISTRY: readonly PromptBudgetEntry[] = [
     maxLines: 20,
     requiredAnchors: ['当前任务名称', '纯文本'],
     forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
+  },
+  {
+    id: 'worker-batch-output',
+    file: 'prompts/system/worker-batch-output.md',
+    maxChars: 420,
+    maxLines: 14,
+    requiredAnchors: ['分批', '摘要', '文件路径'],
+    forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
   }
 ];
 
