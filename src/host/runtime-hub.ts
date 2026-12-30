@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import {
   StudioSnapshotSchema,
   type AvailableModelOption,
+  type ChatMessage,
   type OfficeTask,
+  type PmHistorySegment,
   type PmLeader,
+  type PmMeta,
+  type PmSessionHistoryOption,
   type StudioSnapshot,
   type TaskStatus
 } from '../contracts/office-panel.schema.js';
@@ -12,6 +17,7 @@ import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
 import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
+import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import type {
   HostAgentDefaultModelService,
   HostAgentsService,
@@ -25,8 +31,10 @@ import type {
   HostSessionControllerService,
   HostSessionEvent,
   HostSessionQueryService,
+  HostSessionStatusService,
   HostSessionSummary,
   HostSessionsService,
+  HostWorkingDirectoryService,
   HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
@@ -160,6 +168,71 @@ const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; s
 ];
 
 const DEFAULT_QUICK_QA_IDLE_DISMISS_MS = 10 * 60 * 1000;
+function normalizeFsPath(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function pathTouchesWorktree(candidatePath: string, worktreePath: string): boolean {
+  const candidate = normalizeFsPath(candidatePath);
+  const worktree = normalizeFsPath(worktreePath);
+  if (candidate === worktree) return true;
+  const prefix = worktree.endsWith(path.sep) ? worktree : `${worktree}${path.sep}`;
+  return candidate.startsWith(prefix);
+}
+
+function anyPathOccupies(paths: ReadonlySet<string>, worktreePath: string | undefined): boolean {
+  if (!worktreePath) return false;
+  for (const candidate of paths) {
+    if (pathTouchesWorktree(candidate, worktreePath)) return true;
+  }
+  return false;
+}
+
+/**
+ * DSH reports a temporary worktree switch as `workspace-root/change` (no
+ * plugin:worktree/entered event). Recover the PM pool branch from the path
+ * while tolerating a cwd that points into a subdirectory of the worktree.
+ */
+function derivePmBranchFromWorktreePath(worktreePath: string | undefined): string | undefined {
+  if (!worktreePath) return undefined;
+  const resolved = path.resolve(worktreePath);
+  const normalized = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const marker = `${path.sep}.agents${path.sep}worktrees${path.sep}`;
+  const markerIndex = normalized.lastIndexOf(process.platform === 'win32' ? marker.toLowerCase() : marker);
+  if (markerIndex < 0) return undefined;
+  const relative = resolved.slice(markerIndex + marker.length);
+  const segments = relative.split(path.sep).filter(Boolean);
+  if (segments.length < 2 || segments[0] !== 'pm') return undefined;
+  return `${segments[0]}/${segments[1]}`;
+}
+
+/** Bounded tail window used only when a resumed session predates plugin attach. */
+const TITLE_TAIL_READ_EVENTS = 240;
+/** Longest message preview retained for the client's minimap fallback. */
+const SNAPSHOT_MESSAGE_PREVIEW_CHARS = 200;
+
+function previewMessage(message: ChatMessage): ChatMessage {
+  if (message.text.length <= SNAPSHOT_MESSAGE_PREVIEW_CHARS) return message;
+  return { ...message, text: message.text.slice(0, SNAPSHOT_MESSAGE_PREVIEW_CHARS) };
+}
+
+/**
+ * The PM panel renders the conversation through DSH's native chat; the client
+ * only uses `timeline` for minimap segment anchors and fallback previews. Send
+ * at most the first user message + latest message per segment (bounded) instead
+ * of duplicating the entire PM archive into every SSE snapshot.
+ */
+function projectTimelineForSnapshot(timeline: readonly PmHistorySegment[]): PmHistorySegment[] {
+  return timeline.map((segment) => {
+    const firstUser = segment.messages.find((message) => message.role === 'user');
+    const last = segment.messages[segment.messages.length - 1];
+    const picked: ChatMessage[] = [];
+    if (firstUser) picked.push(previewMessage(firstUser));
+    if (last && last !== firstUser) picked.push(previewMessage(last));
+    return { ...segment, messages: picked };
+  });
+}
 
 function resolveQuickQaIdleDismissMs(): number {
   const raw = process.env['PIXEL_PM_QA_IDLE_MS'];
@@ -185,7 +258,15 @@ function hashIndex(seed: string, mod: number): number {
 
 export type SnapshotListener = (snapshot: StudioSnapshot) => void;
 
+interface WorkspaceProjection {
+  readonly available: boolean;
+  readonly complete: boolean;
+  readonly registry: WorkspaceRegistryService | null;
+  readonly workspaces: WorkspaceDescriptor[];
+}
+
 export class RuntimeHub {
+  private readonly hostInstanceId = randomUUID();
   private revision = 0;
   private readonly listeners = new Set<SnapshotListener>();
   private readonly runningSessions = new Set<string>();
@@ -197,7 +278,31 @@ export class RuntimeHub {
   private readonly currentTaskTitles = new Map<string, { readonly title: string; readonly userSeq: number }>();
   private readonly taskTitleAttemptedSeq = new Map<string, number>();
   private readonly taskTitleInflight = new Map<string, number>();
+  /** Latest human prompt observed directly on `session/event` (never requires a log read). */
+  private readonly lastHumanPrompt = new Map<string, { readonly text: string; readonly seq: number }>();
+  private readonly previousHumanPrompt = new Map<string, string>();
+  /** Sessions whose one bounded tail scan for a title prompt already ran. */
+  private readonly titleTailReadAttempted = new Set<string>();
+  /**
+   * Worktrees a session has ever entered, keyed by path/branch. A running
+   * session can temporarily move to another worktree while still editing an
+   * older branch via absolute paths; the merge card must stay hidden while any
+   * of its historical worktrees is occupied.
+   */
+  private readonly sessionWorktreeHistory = new Map<
+    string,
+    { readonly branches: Set<string>; readonly paths: Set<string> }
+  >();
+  /**
+   * A turn settle can be followed immediately by a queued followup that flips
+   * the session back to running. Delay acceptance-card registration briefly so
+   * that transient idle window never produces an actionable merge card.
+   */
+  private readonly pendingSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Latest DSH turn/end observed per session (or hydrated from live logs). */
+  private readonly completedTurns = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
+  private readonly sessionCreatedAt = new Map<string, number>();
   private readonly reportingSessions = new Set<string>();
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
   private availableModels: AvailableModelOption[] = [];
@@ -207,19 +312,31 @@ export class RuntimeHub {
   private activityEmitTimer: ReturnType<typeof setTimeout> | null = null;
   private lastBroadcastAt = 0;
   private lastSnapshot: StudioSnapshot | null = null;
+  private snapshotDirty = true;
+  private disposed = false;
 
   constructor(
     private readonly ctx: HostContext,
     private readonly store: PmStore,
     private readonly worktreeOrchestrator: WorktreeOrchestrator,
-    private readonly contextGovernor: ContextGovernor
+    private readonly contextGovernor: ContextGovernor,
+    private readonly waitGuard?: PmDispatchWaitGuard
   ) {}
+
+  public isSessionLiveRunning(sessionId: string): boolean {
+    if (this.runningSessions.has(sessionId) || this.pausedSessions.has(sessionId)) {
+      return true;
+    }
+    const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(sessionId);
+    return liveAgent?.status === 'running' && !this.completedSessions.has(sessionId) && !this.errorSessions.has(sessionId);
+  }
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
     this.workerSettledHandler = handler;
   }
 
   public attachHostEvents(): () => void {
+    this.disposed = false;
     const disposers: (() => void)[] = [];
 
     try {
@@ -249,11 +366,113 @@ export class RuntimeHub {
       }
     };
 
+    const extractRequestSessionIds = (payload: unknown): string[] => {
+      if (!payload || typeof payload !== 'object') return [];
+      const rec = payload as { readonly sessionId?: unknown; readonly sessionIds?: unknown };
+      const out: string[] = [];
+      if (typeof rec.sessionId === 'string' && rec.sessionId) out.push(rec.sessionId);
+      if (Array.isArray(rec.sessionIds)) {
+        for (const item of rec.sessionIds) {
+          if (typeof item === 'string' && item) out.push(item);
+        }
+      }
+      return out;
+    };
+
+    const classifyPmMessageTrigger = (data: Record<string, unknown> | undefined): 'user' | 'auto_return' | 'unknown' => {
+      if (!data) return 'unknown';
+      const source = data['source'] as { readonly kind?: unknown } | undefined;
+      if (source?.kind === 'pixel-pm-worker-settled') return 'auto_return';
+      if (source?.kind === 'user') return 'user';
+      return 'unknown';
+    };
+
     on('session/event', (rawSession, rawEvent) => {
       const sess = rawSession as HostSession | undefined;
       const ev = rawEvent as HostSessionEvent | undefined;
       if (!sess?.id || !ev) return;
+
+      // Track PM Agent turn boundaries BEFORE skipping origin === 'side'
+      if (this.waitGuard && (ev.type === 'turn/start' || ev.type === 'turn/end' || ev.type === 'user/message')) {
+        const pmMeta = this.store.findMetaByPmSessionId(sess.id);
+        if (pmMeta) {
+          if (ev.type === 'turn/start') {
+            const turnId = typeof ev.data?.['turn'] === 'number' ? ev.data['turn'] : undefined;
+            this.waitGuard.onPmTurnStart(pmMeta.archiveId, sess.id, { turnId });
+          } else if (ev.type === 'turn/end') {
+            this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sess.id, 'session_turn_end');
+          } else if (ev.type === 'user/message') {
+            const trigger = classifyPmMessageTrigger(ev.data);
+            if (trigger !== 'unknown') {
+              this.waitGuard.updateActiveTurnTrigger(pmMeta.archiveId, sess.id, trigger);
+            }
+          }
+          return;
+        }
+      }
+
+      // Immediately unlock tracked worker sessions whose turn ended in error/aborted/blocked
+      if (ev.type === 'turn/end' && this.waitGuard) {
+        const reasonObj = ev.data?.['reason'] as { readonly kind?: unknown; readonly error?: { readonly message?: unknown } } | undefined;
+        const reasonKind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : '';
+        if (reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked') {
+          const isTracked =
+            this.waitGuard.hasAwaitingSession(sess.id) ||
+            Boolean(this.store.findDispatchedSession(sess.id)?.record.awaitingReport);
+          if (isTracked) {
+            const errMsg =
+              typeof reasonObj?.error?.message === 'string' && reasonObj.error.message
+                ? reasonObj.error.message
+                : reasonKind === 'aborted'
+                  ? '任务已中止'
+                  : reasonKind === 'blocked'
+                    ? '任务被阻断终止'
+                    : '任务执行异常结束';
+            this.runningSessions.delete(sess.id);
+            this.errorSessions.set(sess.id, errMsg);
+            void this.notifyDispatchedWorkerSettled(sess.id, errMsg);
+            this.scheduleBroadcast();
+          }
+        }
+      }
+
       if (sess.header?.origin === 'side' || sess.header?.origin === 'subagent') return;
+      if (ev.type === 'turn/start') {
+        // A new turn begins: old completion/read acknowledgement must not
+        // suppress the next genuinely new result.
+        this.cancelPendingSettle(sess.id);
+        this.completedSessions.delete(sess.id);
+        this.clearReadFlagForSession(sess.id);
+        this.scheduleBroadcast();
+        return;
+      }
+      if (ev.type === 'turn/end') {
+        const turn = Number(ev.data?.['turn']);
+        if (Number.isFinite(turn) && turn >= 0) {
+          this.completedTurns.set(sess.id, Math.max(this.completedTurns.get(sess.id) ?? 0, Math.floor(turn)));
+        }
+        // Do not clear the read flag here: turn/end may be delivered just
+        // after the user acknowledged this very turn. The snapshot compares
+        // completedTurn against the persisted read turn instead, so only a
+        // genuinely newer turn hides the read acknowledgement.
+        this.scheduleBroadcast();
+        return;
+      }
+      if (ev.type && (/worktree\/(entered|created)$/.test(ev.type) || ev.type === 'workspace-root/change')) {
+        const data = ev.data as
+          | { readonly path?: unknown; readonly cwd?: unknown; readonly branch?: unknown }
+          | undefined;
+        this.recordSessionWorktree(
+          sess.id,
+          typeof data?.path === 'string'
+            ? data.path
+            : typeof data?.cwd === 'string'
+              ? data.cwd
+              : undefined,
+          typeof data?.branch === 'string' ? data.branch : undefined
+        );
+        return;
+      }
       if (ev.type === 'session/title') {
         const nextTitle = typeof ev.data?.['title'] === 'string' ? ev.data['title'].trim() : '';
         if (nextTitle) {
@@ -263,8 +482,41 @@ export class RuntimeHub {
         return;
       }
       if (ev.type !== 'user/message') return;
-      if (extractTextFromUserEvent(ev)) {
-        void this.refreshCurrentTaskTitle(sess.id);
+      const text = extractTextFromUserEvent(ev);
+      if (!text) return;
+      // The event already carries the prompt text. Generate the title from it
+      // directly instead of re-reading the whole session log from a snapshot.
+      const userSeq = typeof ev.seq === 'number' ? ev.seq : 0;
+      const previous = this.lastHumanPrompt.get(sess.id)?.text;
+      this.lastHumanPrompt.set(sess.id, { text, seq: userSeq });
+      if (previous !== undefined) this.previousHumanPrompt.set(sess.id, previous);
+      void this.generateTaskTitleFromPrompt(sess.id, text, userSeq, previous);
+    });
+
+    on('agent/inbox/claimed', (payload) => {
+      if (!this.waitGuard) return;
+      const p = payload as
+        | { readonly agent?: { readonly id?: string }; readonly message?: Record<string, unknown>; readonly turn?: number }
+        | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (!pmMeta) return;
+      const trigger = classifyPmMessageTrigger(p?.message);
+      this.waitGuard.onPmTurnStart(pmMeta.archiveId, sid, {
+        ...(typeof p?.turn === 'number' ? { turnId: p.turn } : {}),
+        trigger
+      });
+    });
+
+    on('agent/disposed', (payload) => {
+      if (!this.waitGuard) return;
+      const p = payload as { readonly agent?: { readonly id?: string } } | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (pmMeta) {
+        this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_disposed');
       }
     });
 
@@ -272,14 +524,17 @@ export class RuntimeHub {
       const summary = raw as HostSessionSummary | undefined;
       const sid = summary?.sessionId ?? summary?.id;
       if (!sid) return;
+      this.captureSessionHistoryById(sid);
       if (summary?.title) this.sessionTitles.set(sid, summary.title);
       if (summary?.running) this.runningSessions.add(sid);
       if (summary?.updatedAt) this.sessionUpdatedAt.set(sid, summary.updatedAt);
+      if (summary?.createdAt) this.sessionCreatedAt.set(sid, summary.createdAt);
       this.scheduleBroadcast();
     });
 
     on('api-session/removed', (sid) => {
       if (typeof sid !== 'string') return;
+      this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
       this.pausedSessions.delete(sid);
       this.errorSessions.delete(sid);
@@ -288,6 +543,13 @@ export class RuntimeHub {
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
+      this.sessionCreatedAt.delete(sid);
+      this.lastHumanPrompt.delete(sid);
+      this.previousHumanPrompt.delete(sid);
+      this.titleTailReadAttempted.delete(sid);
+      this.sessionWorktreeHistory.delete(sid);
+      this.completedTurns.delete(sid);
+      this.waitGuard?.unlockSession(sid, 'session_removed');
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
     });
@@ -296,6 +558,8 @@ export class RuntimeHub {
       if (typeof sid !== 'string') return;
       const wasRunning = this.runningSessions.has(sid);
       if (running) {
+        this.cancelPendingSettle(sid);
+        this.captureSessionHistoryById(sid);
         this.runningSessions.add(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
@@ -305,7 +569,7 @@ export class RuntimeHub {
         this.runningSessions.delete(sid);
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
-          void this.onSessionTurnSettled(sid);
+          this.scheduleTurnSettled(sid);
         }
         if (!this.errorSessions.has(sid)) {
           void this.notifyDispatchedWorkerSettled(sid);
@@ -323,6 +587,7 @@ export class RuntimeHub {
 
     on('api-session/error', (sid, message) => {
       if (typeof sid !== 'string') return;
+      this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
       const errText = typeof message === 'string' && message ? message : '执行出错';
       this.errorSessions.set(sid, errText);
@@ -351,6 +616,8 @@ export class RuntimeHub {
       const sid = p?.agent?.id;
       if (!sid) return;
       if (p?.status === 'running') {
+        this.cancelPendingSettle(sid);
+        this.captureSessionHistoryById(sid);
         const wasRunning = this.runningSessions.has(sid);
         this.runningSessions.add(sid);
         this.errorSessions.delete(sid);
@@ -363,9 +630,15 @@ export class RuntimeHub {
       } else if (p?.status === 'idle') {
         const wasRunning = this.runningSessions.has(sid);
         this.runningSessions.delete(sid);
+        if (this.waitGuard) {
+          const pmMeta = this.store.findMetaByPmSessionId(sid);
+          if (pmMeta) {
+            this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_idle');
+          }
+        }
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
-          void this.onSessionTurnSettled(sid);
+          this.scheduleTurnSettled(sid);
         }
         if (wasRunning && !this.errorSessions.has(sid)) {
           void this.notifyDispatchedWorkerSettled(sid);
@@ -380,7 +653,14 @@ export class RuntimeHub {
       const p = payload as { agent?: { id?: string }; error?: unknown } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
+      this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
+      if (this.waitGuard) {
+        const pmMeta = this.store.findMetaByPmSessionId(sid);
+        if (pmMeta) {
+          this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_error');
+        }
+      }
       const msg = p?.error instanceof Error ? p.error.message : String(p?.error ?? 'Agent 执行异常');
       this.errorSessions.set(sid, msg);
       void this.notifyDispatchedWorkerSettled(sid, msg);
@@ -409,15 +689,55 @@ export class RuntimeHub {
       const p = payload as { sessionId?: string; session?: { id?: string } } | string | undefined;
       const sid = typeof p === 'string' ? p : p?.sessionId ?? p?.session?.id;
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
+      if (sid) {
+        const live = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+        if (live) this.captureSessionWorktreeHistory(live);
+      }
       this.scheduleBroadcast();
     });
     on('worktree/cleanup', () => {
       this.worktreeOrchestrator.invalidateSessionWorktreeCache();
       this.scheduleBroadcast();
     });
-    on('workspace/session-archived', () => this.scheduleBroadcast());
-    on('workspace/session-deleted', () => this.scheduleBroadcast());
-    on('domain/changed', () => this.scheduleBroadcast());
+    on('workspace/session-archived', (req) => {
+      if (this.waitGuard) {
+        for (const sid of extractRequestSessionIds(req)) {
+          this.waitGuard.unlockSession(sid, 'session_archived');
+        }
+      }
+      this.scheduleBroadcast();
+    });
+    on('workspace/session-deleted', (req) => {
+      if (this.waitGuard) {
+        for (const sid of extractRequestSessionIds(req)) {
+          this.waitGuard.unlockSession(sid, 'session_deleted');
+        }
+      }
+      this.scheduleBroadcast();
+    });
+    on('domain/changed', (raw) => {
+      const change = raw as
+        | {
+            readonly domain?: unknown;
+            readonly table?: unknown;
+            readonly operation?: unknown;
+            readonly key?: unknown;
+          }
+        | undefined;
+      if (
+        change?.domain === 'workspace' &&
+        change.table === 'workspaces' &&
+        change.operation === 'deleted' &&
+        typeof change.key === 'string'
+      ) {
+        try {
+          this.store.softUnbindWorkspace(change.key);
+        } catch {
+          // A failed local archive update must never break host durability event delivery.
+        }
+      }
+      this.scheduleBroadcast();
+    });
     on('llm/adapters-updated', () => {
       void this.refreshAvailableModels();
     });
@@ -430,6 +750,7 @@ export class RuntimeHub {
     void this.refreshAvailableModels();
 
     return () => {
+      this.disposed = true;
       if (this.emitTimer) {
         clearTimeout(this.emitTimer);
         this.emitTimer = null;
@@ -438,6 +759,10 @@ export class RuntimeHub {
         clearTimeout(this.activityEmitTimer);
         this.activityEmitTimer = null;
       }
+      for (const timer of this.pendingSettleTimers.values()) {
+        clearTimeout(timer);
+      }
+      this.pendingSettleTimers.clear();
       for (const dispose of disposers) {
         try {
           dispose();
@@ -470,9 +795,14 @@ export class RuntimeHub {
   }
 
   private async hydrateLiveSessions(): Promise<void> {
+    // Rebuild worktree ownership from live (in-memory) session logs before any
+    // await so the first snapshot after a hot reload already knows about a
+    // running session that switched worktrees / edits an older branch.
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    for (const liveSession of sessionsSvc?.list() ?? []) {
+      this.captureSessionWorktreeHistory(liveSession);
+    }
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
-    const sessionQuery = this.ctx.get<HostSessionQueryService>('sessionQuery');
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
 
     if (controller) {
       try {
@@ -498,9 +828,11 @@ export class RuntimeHub {
           if (item.title) this.sessionTitles.set(sid, item.title);
           if (item.running) this.runningSessions.add(sid);
           if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
+          if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
         }
         // Restore unread seated desks from persisted dispatch records so an in-place QA promotion
         // (or any dispatched desk) survives a host/plugin restart even after runtime state is lost.
+        const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
         if (wsReg) {
           for (const meta of this.store.listAllMetas()) {
             if (!meta.workspaceId || !meta.dispatchedSessions) continue;
@@ -522,12 +854,22 @@ export class RuntimeHub {
       }
     }
 
-    if (sessionQuery && wsReg) {
-      try {
-        const allIds = wsReg.list().flatMap((w) => [...w.sessionIds]);
-        if (allIds.length > 0) {
+    // Only hydrate titles for archived historical PM sessions (previousPmSessionIds) that
+    // are not already in memory; never bulk-scan workspace sessions via sessionQuery.
+    const sessionQuery = this.ctx.get<HostSessionQueryService>('sessionQuery');
+    if (sessionQuery) {
+      const archivedPmIds = [
+        ...new Set(
+          this.store
+            .listAllMetas()
+            .flatMap((meta) => meta.previousPmSessionIds ?? [])
+            .filter((sessionId): sessionId is string => Boolean(sessionId) && !this.sessionTitles.has(sessionId))
+        )
+      ];
+      if (archivedPmIds.length > 0) {
+        try {
           const ac = new AbortController();
-          const snaps = await sessionQuery.readTitleSnapshots(allIds, ac.signal);
+          const snaps = await sessionQuery.readTitleSnapshots(archivedPmIds, ac.signal);
           for (const snap of snaps) {
             const sid = snap.sessionId ?? snap.header?.id;
             const title = snap.title?.title;
@@ -535,16 +877,19 @@ export class RuntimeHub {
               this.sessionTitles.set(sid, title);
             }
           }
+        } catch {
+          // Non-fatal
         }
-      } catch {
-        // Non-fatal
       }
     }
 
+    if (this.disposed) return;
+    this.waitGuard?.reconcileFromStore((sid) => this.isSessionLiveRunning(sid));
     this.scheduleBroadcast();
   }
 
   private clearReadFlagForSession(sessionId: string): void {
+    if (this.disposed) return;
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
@@ -554,13 +899,167 @@ export class RuntimeHub {
     }
   }
 
+  private recordSessionWorktree(sessionId: string, worktreePath?: string, branch?: string): void {
+    if (!sessionId || (!worktreePath && !branch)) return;
+    let entry = this.sessionWorktreeHistory.get(sessionId);
+    if (!entry) {
+      entry = { branches: new Set<string>(), paths: new Set<string>() };
+      this.sessionWorktreeHistory.set(sessionId, entry);
+    }
+    const resolvedBranch = branch ?? derivePmBranchFromWorktreePath(worktreePath);
+    if (resolvedBranch) entry.branches.add(resolvedBranch);
+    if (worktreePath) entry.paths.add(normalizeFsPath(worktreePath));
+  }
+
+  private captureSessionHistoryById(sessionId: string): void {
+    const live = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+    if (live) this.captureSessionWorktreeHistory(live);
+  }
+
+  private captureSessionWorktreeHistory(session: HostSession): void {
+    let events: readonly HostSessionEvent[] = [];
+    try {
+      events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : [];
+    } catch {
+      return;
+    }
+    for (const ev of events) {
+      if (!ev.type) continue;
+      if (ev.type === 'turn/end') {
+        const turn = Number(ev.data?.['turn']);
+        if (Number.isFinite(turn) && turn >= 0) {
+          this.completedTurns.set(session.id, Math.max(this.completedTurns.get(session.id) ?? 0, Math.floor(turn)));
+        }
+        continue;
+      }
+      if (!/worktree\/(entered|created)$/.test(ev.type) && ev.type !== 'workspace-root/change') continue;
+      const data = ev.data as
+        | { readonly path?: unknown; readonly cwd?: unknown; readonly branch?: unknown }
+        | undefined;
+      const worktreePath =
+        typeof data?.path === 'string'
+          ? data.path
+          : typeof data?.cwd === 'string'
+            ? data.cwd
+            : undefined;
+      const branch = typeof data?.branch === 'string' ? data.branch : undefined;
+      this.recordSessionWorktree(session.id, worktreePath, branch);
+    }
+  }
+
+  private isSessionRunning(sessionId: string): boolean {
+    if (
+      this.runningSessions.has(sessionId) ||
+      this.pausedSessions.has(sessionId) ||
+      this.errorSessions.has(sessionId)
+    ) {
+      return true;
+    }
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    const status = agentsSvc?.get(sessionId)?.status;
+    return status === 'running' || status === 'confirm' || status === 'paused';
+  }
+
+  private collectRunningWorktreeScope(
+    wsEntity: { readonly sessionIds?: readonly string[] } | undefined,
+    wsPath: string,
+    archiveId: string
+  ): {
+    readonly branches: Set<string>;
+    readonly paths: Set<string>;
+    readonly sessionIds: Set<string>;
+  } {
+    const branches = new Set<string>();
+    const paths = new Set<string>();
+    const sessionIds = new Set<string>();
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    const workingDirectory = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+    for (const sid of wsEntity?.sessionIds ?? []) {
+      const liveAgent = agentsSvc?.get(sid);
+      const isRunning =
+        this.runningSessions.has(sid) ||
+        this.pausedSessions.has(sid) ||
+        this.errorSessions.has(sid) ||
+        ((liveAgent?.status === 'running' ||
+          liveAgent?.status === 'confirm' ||
+          liveAgent?.status === 'paused') &&
+          !this.completedSessions.has(sid));
+      if (!isRunning) continue;
+      sessionIds.add(sid);
+      const liveSession = sessionsSvc?.get(sid);
+      if (!liveSession) continue;
+      if (
+        liveSession.header?.parentSession ||
+        liveSession.header?.origin === 'side' ||
+        liveSession.header?.origin === 'subagent'
+      ) {
+        continue;
+      }
+      const cwd = workingDirectory?.get?.(liveSession);
+      if (cwd) paths.add(normalizeFsPath(cwd));
+      const activeWt = this.worktreeOrchestrator.getCachedSessionWorktree(
+        liveSession,
+        wsPath,
+        archiveId,
+        () => this.scheduleWorktreeRefreshBroadcast()
+      );
+      if (activeWt?.branch) branches.add(activeWt.branch);
+      if (activeWt?.path) paths.add(normalizeFsPath(activeWt.path));
+      const history = this.sessionWorktreeHistory.get(sid);
+      if (history) {
+        for (const branch of history.branches) branches.add(branch);
+        for (const worktreePath of history.paths) paths.add(worktreePath);
+      }
+    }
+    return { branches, paths, sessionIds };
+  }
+
+  /** True while a running session owns/occupies the branch or its worktree. */
+  public isBranchInProgress(workspaceId: string, branch: string): boolean {
+    const ws = this.listWorkspaces().find((candidate) => candidate.workspaceId === workspaceId);
+    if (!ws) return false;
+    const meta = this.store.findMetaByWorkspaceId(workspaceId);
+    if (!meta) return false;
+    const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(workspaceId);
+    const scope = this.collectRunningWorktreeScope(wsEntity, ws.path, meta.archiveId);
+    if (scope.branches.has(branch)) return true;
+    const card = meta.readyWorktrees.find((entry) => entry.branch === branch);
+    if (!card) return false;
+    if (anyPathOccupies(scope.paths, card.worktreePath)) return true;
+    return card.sourceSessionId !== undefined && scope.sessionIds.has(card.sourceSessionId);
+  }
+
+  private cancelPendingSettle(sessionId: string): void {
+    const timer = this.pendingSettleTimers.get(sessionId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.pendingSettleTimers.delete(sessionId);
+  }
+
+  private scheduleTurnSettled(sessionId: string): void {
+    this.cancelPendingSettle(sessionId);
+    const timer = setTimeout(() => {
+      this.pendingSettleTimers.delete(sessionId);
+      if (this.isSessionRunning(sessionId)) return;
+      void this.onSessionTurnSettled(sessionId);
+    }, 350);
+    (timer as { unref?: () => void }).unref?.();
+    this.pendingSettleTimers.set(sessionId, timer);
+  }
+
   private async onSessionTurnSettled(sessionId: string): Promise<void> {
+    if (this.disposed) return;
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessions = this.ctx.get<HostSessionsService>('sessions');
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
+    // Turn settle is not session completion: queued followups can resume the
+    // same session immediately. Never register a ready card while it is running.
+    if (this.isSessionRunning(sessionId)) return;
 
     const wsPath = this.resolveWorkspacePath(ws.defaultEnvironmentId);
+    if (!wsPath) return;
     const bundle = this.store.ensureProjectArchive({
       workspaceId: ws.id,
       name: ws.title,
@@ -575,33 +1074,39 @@ export class RuntimeHub {
       wsPath,
       bundle.meta.archiveId
     );
-    if (wt && wt.changedFiles > 0) {
-      this.worktreeOrchestrator.recordBranchReadyForAcceptance(
+    if (this.disposed || this.isSessionRunning(sessionId)) return;
+    const cleanCommitted =
+      wt !== undefined && (wt.committedFiles ?? 0) > 0 && (wt.dirtyFiles ?? 0) === 0;
+    if (wt && cleanCommitted) {
+      const card = await this.worktreeOrchestrator.recordBranchReadyForAcceptance(
         bundle.meta.archiveId,
         ws.title,
         wsPath,
         wt,
-        title
+        title,
+        sessionId,
+        () => this.isSessionRunning(sessionId) || this.isBranchInProgress(ws.id, wt.branch)
       );
-      this.scheduleBroadcast();
+      if (card) this.scheduleBroadcast();
     }
+    // Uncommitted edits mean the worktree is not accepted yet: do not let
+    // reconcile surface an older committed branch from this same session
+    // while its current worktree still has unfinished changes.
+    if (wt && (wt.dirtyFiles ?? 0) > 0) return;
     // Also reconcile any cleanly committed pm/* worktrees in this repo whose session binding was lost across restarts
-    const runningBranches = new Set<string>();
-    for (const sid of ws.sessionIds ?? []) {
-      if (sid === sessionId || !this.runningSessions.has(sid)) continue;
-      const otherWt = this.worktreeOrchestrator.getCachedSessionWorktree(
-        sessions?.get(sid),
-        wsPath,
-        bundle.meta.archiveId
-      );
-      if (otherWt?.branch) runningBranches.add(otherWt.branch);
-    }
+    const scope = this.collectRunningWorktreeScope(ws, wsPath, bundle.meta.archiveId);
     const reconciled = await this.worktreeOrchestrator.reconcileCommittedPmWorktreesAsync(
       bundle.meta.archiveId,
       ws.title,
       wsPath,
-      { force: true, excludeBranches: runningBranches }
+      {
+        force: true,
+        excludeBranches: scope.branches,
+        excludePaths: scope.paths,
+        isStillBusy: (branch) => this.isBranchInProgress(ws.id, branch)
+      }
     );
+    if (this.disposed) return;
     if (reconciled > 0) {
       this.scheduleBroadcast();
     }
@@ -655,6 +1160,7 @@ export class RuntimeHub {
   }
 
   private async refreshCurrentTaskTitle(sessionId: string): Promise<void> {
+    if (this.disposed) return;
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     const liveSession = sessionsSvc?.get(sessionId);
     if (!liveSession) return;
@@ -668,11 +1174,28 @@ export class RuntimeHub {
     if (this.store.findMetaByPmSessionId(sessionId) || this.store.findMetaByQuickQaSessionId(sessionId)) {
       return;
     }
+    const known = this.lastHumanPrompt.get(sessionId);
+    if (known) {
+      await this.generateTaskTitleFromPrompt(
+        sessionId,
+        known.text,
+        known.seq,
+        this.previousHumanPrompt.get(sessionId)
+      );
+      return;
+    }
 
+    // Fallback for sessions resumed before this plugin attached. Read only a
+    // bounded tail instead of the entire (possibly multi-megabyte) event log,
+    // and never repeat that scan for the same session turn.
+    if (this.titleTailReadAttempted.has(sessionId) || this.taskTitleAttemptedSeq.has(sessionId)) return;
+    this.titleTailReadAttempted.add(sessionId);
     let events: readonly HostSessionEvent[] = [];
     try {
       if (typeof liveSession.readEvents === 'function') {
-        events = await liveSession.readEvents();
+        const seq = typeof liveSession.seq === 'number' ? liveSession.seq : undefined;
+        const fromSeq = seq === undefined ? undefined : Math.max(0, seq - TITLE_TAIL_READ_EVENTS);
+        events = await liveSession.readEvents(fromSeq, seq);
       } else if (typeof liveSession.snapshotEvents === 'function') {
         events = liveSession.snapshotEvents();
       }
@@ -682,25 +1205,55 @@ export class RuntimeHub {
 
     const recent = extractRecentHumanPrompts(events);
     if (!recent) return;
+    this.lastHumanPrompt.set(sessionId, { text: recent.latestText, seq: recent.userSeq });
+    if (recent.previousText !== undefined) {
+      this.previousHumanPrompt.set(sessionId, recent.previousText);
+    }
+    await this.generateTaskTitleFromPrompt(
+      sessionId,
+      recent.latestText,
+      recent.userSeq,
+      recent.previousText
+    );
+  }
 
+  private async generateTaskTitleFromPrompt(
+    sessionId: string,
+    latestText: string,
+    userSeq: number,
+    previousText?: string
+  ): Promise<void> {
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const liveSession = sessionsSvc?.get(sessionId);
+    if (!liveSession) return;
+    if (
+      liveSession.header?.origin === 'side' ||
+      liveSession.header?.origin === 'subagent' ||
+      liveSession.header?.parentSession
+    ) {
+      return;
+    }
     const cached = this.currentTaskTitles.get(sessionId);
-    if (cached && cached.userSeq === recent.userSeq) return;
-    if (this.taskTitleAttemptedSeq.get(sessionId) === recent.userSeq) return;
-    if (this.taskTitleInflight.get(sessionId) === recent.userSeq) return;
+    if (cached && cached.userSeq === userSeq) return;
+    if (this.taskTitleAttemptedSeq.get(sessionId) === userSeq) return;
+    if (this.taskTitleInflight.get(sessionId) === userSeq) return;
+    if (this.store.findMetaByPmSessionId(sessionId) || this.store.findMetaByQuickQaSessionId(sessionId)) {
+      return;
+    }
 
     const llm = this.ctx.get<HostLlmService>('llm');
     if (!llm) return;
 
-    this.taskTitleAttemptedSeq.set(sessionId, recent.userSeq);
-    this.taskTitleInflight.set(sessionId, recent.userSeq);
+    this.taskTitleAttemptedSeq.set(sessionId, userSeq);
+    this.taskTitleInflight.set(sessionId, userSeq);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 12_000);
     try {
       const system = loadManagedPrompt('task-title');
-      const latestClipped = recent.latestText.slice(0, 600);
+      const latestClipped = latestText.slice(0, 600);
       const userInput =
-        recent.latestText.length < 24 && recent.previousText
-          ? `上一条上下文：${recent.previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
+        latestText.length < 24 && previousText
+          ? `上一条上下文：${previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
           : `当前最新任务输入：${latestClipped}`;
 
       let route: HostAuxiliaryRoute | undefined;
@@ -762,20 +1315,21 @@ export class RuntimeHub {
 
       const generated = sanitizeTaskTitle(acc);
       if (generated) {
-        this.currentTaskTitles.set(sessionId, { title: generated, userSeq: recent.userSeq });
+        this.currentTaskTitles.set(sessionId, { title: generated, userSeq });
         this.scheduleBroadcast();
       }
     } catch {
       // Non-fatal: hover card gracefully keeps session title fallback
     } finally {
       clearTimeout(timer);
-      if (this.taskTitleInflight.get(sessionId) === recent.userSeq) {
+      if (this.taskTitleInflight.get(sessionId) === userSeq) {
         this.taskTitleInflight.delete(sessionId);
       }
     }
   }
 
   private async notifyDispatchedWorkerSettled(sessionId: string, errorMsg?: string): Promise<void> {
+    if (this.disposed) return;
     if (this.reportingSessions.has(sessionId)) return;
     const tracked = this.store.findDispatchedSession(sessionId);
     if (!tracked || !tracked.record.awaitingReport) return;
@@ -820,10 +1374,18 @@ export class RuntimeHub {
       }
       if (!errorMsg && latestSeq !== undefined && record.lastReportedSeq === latestSeq) {
         this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
+        this.waitGuard?.unlockSession(sessionId, 'worker_already_reported', {
+          archiveId: meta.archiveId,
+          clearPersisted: false
+        });
         return;
       }
 
       this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
+      this.waitGuard?.unlockSession(sessionId, errorMsg ? 'worker_error' : 'worker_completed', {
+        archiveId: meta.archiveId,
+        clearPersisted: false
+      });
 
       // Update standing Quick Q&A status & summary logs for hover card and visual badge
       if (record.kind === 'qa' && meta.quickQaSessionId === sessionId && meta.quickQa) {
@@ -873,26 +1435,84 @@ export class RuntimeHub {
     }
   }
 
-  private resolveWorkspacePath(envId: string): string {
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+  private getWorkspaceRegistry(): WorkspaceRegistryService | null {
+    if (this.disposed) return null;
     try {
-      return wsReg?.environments.mainDirectory(envId) ?? process.cwd();
+      return this.ctx.get<WorkspaceRegistryService>('workspaceRegistry') ?? null;
     } catch {
-      return process.cwd();
+      return null;
     }
   }
 
+  private resolveWorkspacePath(envId: string): string | null {
+    const wsReg = this.getWorkspaceRegistry();
+    if (!wsReg) return null;
+    try {
+      const resolved = wsReg.environments.mainDirectory(envId);
+      return typeof resolved === 'string' && resolved.length > 0 ? resolved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readWorkspaceProjection(): WorkspaceProjection {
+    const wsReg = this.getWorkspaceRegistry();
+    if (!wsReg) {
+      return { available: false, complete: false, registry: null, workspaces: [] };
+    }
+    let entities: ReturnType<WorkspaceRegistryService['list']>;
+    try {
+      entities = wsReg.list();
+    } catch {
+      return { available: false, complete: false, registry: null, workspaces: [] };
+    }
+    if (!Array.isArray(entities)) {
+      return { available: false, complete: false, registry: null, workspaces: [] };
+    }
+    const workspaces: WorkspaceDescriptor[] = [];
+    let complete = true;
+    for (const entity of entities) {
+      const workspacePath = this.resolveWorkspacePath(entity.defaultEnvironmentId);
+      if (!workspacePath) {
+        complete = false;
+        continue;
+      }
+      workspaces.push({
+        workspaceId: entity.id,
+        name: entity.title || entity.id,
+        path: workspacePath
+      });
+    }
+    return { available: true, complete, registry: wsReg, workspaces };
+  }
+
   public listWorkspaces(): WorkspaceDescriptor[] {
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
-    if (!wsReg) return [];
-    return wsReg.list().map((w) => ({
-      workspaceId: w.id,
-      name: w.title || w.id,
-      path: this.resolveWorkspacePath(w.defaultEnvironmentId)
-    }));
+    return this.readWorkspaceProjection().workspaces;
+  }
+
+  private reconcileAuthoritativeBindings(
+    wsReg: WorkspaceRegistryService,
+    activeWorkspaceIds: ReadonlySet<string>
+  ): void {
+    const protectedIds = new Set(activeWorkspaceIds);
+    for (const meta of this.store.listAllMetas()) {
+      const workspaceId = meta.workspaceId;
+      if (!workspaceId || meta.unboundAt !== null || activeWorkspaceIds.has(workspaceId)) continue;
+      let stillRegistered = false;
+      if (typeof wsReg.get === 'function') {
+        try {
+          stillRegistered = wsReg.get(workspaceId) !== undefined;
+        } catch {
+          stillRegistered = true;
+        }
+      }
+      if (stillRegistered) protectedIds.add(workspaceId);
+    }
+    this.store.syncSoftUnbinds(protectedIds);
   }
 
   public sweepIdleQuickQa(nowMs = Date.now(), broadcastOnChange = true): boolean {
+    if (this.disposed) return false;
     const idleMs = resolveQuickQaIdleDismissMs();
     let changed = false;
     for (const meta of this.store.listAllMetas()) {
@@ -906,7 +1526,7 @@ export class RuntimeHub {
       if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
 
       if (qaSid) {
-        this.store.markSessionCompletedRead(meta.archiveId, qaSid);
+        void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
         this.completedSessions.delete(qaSid);
       }
       this.store.setQuickQa(meta.archiveId, null);
@@ -919,51 +1539,84 @@ export class RuntimeHub {
     return changed;
   }
 
-  public async reconcileCommittedWorktreesAsync(force = true): Promise<number> {
+  public async reconcileCommittedWorktreesAsync(force = false): Promise<number> {
+    if (this.disposed) return 0;
     const workspaces = this.listWorkspaces();
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
-    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
-    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
     let total = 0;
 
     for (const ws of workspaces) {
       const bundle = this.store.ensureProjectArchive(ws);
       const wsEntity = wsReg?.get(ws.workspaceId);
-      const qaHiddenSids = new Set<string>();
-      if (bundle.meta.quickQaSessionId) qaHiddenSids.add(bundle.meta.quickQaSessionId);
-      for (const [sid, record] of Object.entries(bundle.meta.dispatchedSessions ?? {})) {
-        if (record.kind === 'qa') qaHiddenSids.add(sid);
-      }
-      const runningBranches = new Set<string>();
-      for (const sid of wsEntity?.sessionIds ?? []) {
-        if (sid === bundle.meta.pmSessionId || qaHiddenSids.has(sid)) continue;
-        const liveAgent = agentsSvc?.get(sid);
-        const isRunning =
-          this.runningSessions.has(sid) || (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
-        if (!isRunning) continue;
-        const activeWt = this.worktreeOrchestrator.getCachedSessionWorktree(
-          sessionsSvc?.get(sid),
-          ws.path,
-          bundle.meta.archiveId
-        );
-        if (activeWt?.branch) runningBranches.add(activeWt.branch);
-      }
+      const scope = this.collectRunningWorktreeScope(wsEntity, ws.path, bundle.meta.archiveId);
       total += await this.worktreeOrchestrator.reconcileCommittedPmWorktreesAsync(
         bundle.meta.archiveId,
         ws.name,
         ws.path,
-        { force, excludeBranches: runningBranches }
+        {
+          force,
+          excludeBranches: scope.branches,
+          excludePaths: scope.paths,
+          isStillBusy: (branch) => this.isBranchInProgress(ws.workspaceId, branch)
+        }
       );
     }
     return total;
   }
 
-  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
-    this.sweepIdleQuickQa(Date.now(), false);
-    const workspaces = this.listWorkspaces();
-    this.store.syncSoftUnbinds(new Set(workspaces.map((w) => w.workspaceId)));
+  /**
+   * Kick a non-blocking worktree reconciliation pass. TTL/inflight guards live
+   * in the orchestrator, so repeated panel loads do not spawn a git storm.
+   */
+  public scheduleReconcileCommittedWorktrees(force = false): void {
+    void this.reconcileCommittedWorktreesAsync(force)
+      .then((count) => {
+        if (count > 0) this.scheduleBroadcast();
+      })
+      .catch(() => undefined);
+  }
 
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+  private buildPmSessionHistory(meta: PmMeta): PmSessionHistoryOption[] {
+    const sessionIds: string[] = [];
+    const seen = new Set<string>();
+    for (const sessionId of [meta.pmSessionId, ...(meta.previousPmSessionIds ?? [])]) {
+      if (!sessionId || seen.has(sessionId)) continue;
+      seen.add(sessionId);
+      sessionIds.push(sessionId);
+    }
+    return sessionIds.map((sessionId) => {
+      const title = this.sessionTitles.get(sessionId);
+      const updatedAtMs = this.sessionUpdatedAt.get(sessionId);
+      return {
+        sessionId,
+        ...(title ? { title } : {}),
+        ...(updatedAtMs ? { updatedAt: new Date(updatedAtMs).toISOString() } : {}),
+        current: sessionId === meta.pmSessionId
+      };
+    });
+  }
+
+  public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {
+    if (opts?.forceReconcile) {
+      this.scheduleReconcileCommittedWorktrees(true);
+    }
+    const projection: WorkspaceProjection = this.disposed
+      ? { available: false, complete: false, registry: null, workspaces: [] }
+      : this.readWorkspaceProjection();
+    if ((!projection.available || !projection.complete) && this.lastSnapshot) {
+      const staleSnapshot: StudioSnapshot = { ...this.lastSnapshot, revision: this.revision };
+      this.lastSnapshot = staleSnapshot;
+      return staleSnapshot;
+    }
+    if (projection.available && projection.complete) {
+      this.sweepIdleQuickQa(Date.now(), false);
+      this.reconcileAuthoritativeBindings(
+        projection.registry!,
+        new Set(projection.workspaces.map((w) => w.workspaceId))
+      );
+    }
+    const workspaces = projection.workspaces;
+    const wsReg = projection.registry;
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     const agentsSvc = this.ctx.get<HostAgentsService>('agents');
     const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
@@ -980,32 +1633,73 @@ export class RuntimeHub {
       for (const [sid, record] of Object.entries(bundle.meta.dispatchedSessions ?? {})) {
         if (record.kind === 'qa') qaHiddenSids.add(sid);
       }
-      const runningBranches = new Set<string>();
-      for (const sid of wsEntity?.sessionIds ?? []) {
-        if (sid === bundle.meta.pmSessionId || qaHiddenSids.has(sid)) continue;
-        const liveAgent = agentsSvc?.get(sid);
-        const isRunning = this.runningSessions.has(sid) || (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
-        if (!isRunning) continue;
-        const activeWt = this.worktreeOrchestrator.getCachedSessionWorktree(
-          sessionsSvc?.get(sid),
-          ws.path,
-          bundle.meta.archiveId
-        );
-        if (activeWt?.branch) runningBranches.add(activeWt.branch);
-      }
-      this.worktreeOrchestrator.scheduleReconcileCommittedPmWorktrees(
-        bundle.meta.archiveId,
-        ws.name,
-        ws.path,
-        { force: opts?.forceReconcile, excludeBranches: runningBranches },
-        () => this.scheduleBroadcast()
-      );
-      const latestReadyWorktrees = bundle.meta.readyWorktrees;
+      const wsSessionIds = new Set(wsEntity?.sessionIds ?? []);
+      const readCompletedSessionIds = bundle.meta.readCompletedSessionIds.filter((sid) => {
+        if (!wsSessionIds.has(sid)) return false;
+        // If a newer turn completed after the acknowledged turn, keep the
+        // read id out of the snapshot so clients can show the new result.
+        const readTurn = bundle.meta.readCompletedSessionTurns?.[sid];
+        const latestTurn = this.completedTurns.get(sid);
+        return readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn;
+      });
+      const runningScope = this.collectRunningWorktreeScope(wsEntity, ws.path, bundle.meta.archiveId);
+      const latestReadyWorktrees = bundle.meta.readyWorktrees.map((card) => {
+        if (card.status !== 'pending') return card;
+        const inProgress =
+          (card.sourceSessionId !== undefined && runningScope.sessionIds.has(card.sourceSessionId)) ||
+          runningScope.branches.has(card.branch) ||
+          anyPathOccupies(runningScope.paths, card.worktreePath);
+        return inProgress ? { ...card, inProgress: true } : card;
+      });
 
       const pal = LEADER_PALETTES[hashIndex(ws.workspaceId, LEADER_PALETTES.length)] ?? LEADER_PALETTES[0]!;
       const pmId = `pm-${ws.workspaceId}`;
-      const flatChat = bundle.timeline.flatMap((seg) => seg.messages);
-
+      const readSet = new Set(readCompletedSessionIds);
+      const wsSessionIdsList = wsEntity?.sessionIds ?? [];
+      const existingSeatMap = bundle.meta.deskSeatOrder ?? {};
+      const unassignedCandidates: { readonly sid: string; readonly firstSeenMs: number; readonly wsIdx: number }[] = [];
+      wsSessionIdsList.forEach((sid, wsIdx) => {
+        if (sid === bundle.meta.pmSessionId || sid === bundle.meta.quickQaSessionId) return;
+        if (sid in existingSeatMap) return;
+        const liveSession = sessionsSvc?.get(sid);
+        if (
+          liveSession?.header?.parentSession ||
+          liveSession?.header?.origin === 'subagent' ||
+          liveSession?.header?.origin === 'side'
+        ) {
+          return;
+        }
+        const liveAgent = agentsSvc?.get(sid);
+        const isActiveNow =
+          this.errorSessions.has(sid) ||
+          this.pausedSessions.has(sid) ||
+          this.runningSessions.has(sid) ||
+          liveAgent?.status === 'running' ||
+          this.completedSessions.has(sid);
+        if (!isActiveNow && readSet.has(sid)) return;
+        const dispatchedAtRaw = bundle.meta.dispatchedSessions?.[sid]?.dispatchedAt;
+        const dispatchedMs = dispatchedAtRaw ? Date.parse(dispatchedAtRaw) : NaN;
+        const createdMs = this.sessionCreatedAt.get(sid);
+        const firstSeenMs = Number.isFinite(dispatchedMs)
+          ? dispatchedMs
+          : typeof createdMs === 'number' && Number.isFinite(createdMs)
+            ? createdMs
+            : Number.MAX_SAFE_INTEGER;
+        unassignedCandidates.push({ sid, firstSeenMs, wsIdx });
+      });
+      unassignedCandidates.sort((a, b) => {
+        if (a.firstSeenMs !== b.firstSeenMs) return a.firstSeenMs - b.firstSeenMs;
+        if (a.wsIdx !== b.wsIdx) return a.wsIdx - b.wsIdx;
+        return a.sid.localeCompare(b.sid);
+      });
+      const seatOrderMap =
+        unassignedCandidates.length > 0
+          ? this.store.ensureDeskSeatOrders(
+              bundle.meta.archiveId,
+              unassignedCandidates.map((c) => c.sid),
+              wsSessionIds
+            ).deskSeatOrder
+          : existingSeatMap;
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
@@ -1028,25 +1722,30 @@ export class RuntimeHub {
                     : (bundle.meta.quickQa.status ?? 'done')
             }
           : null,
-        chat: flatChat,
-        timeline: bundle.timeline,
+        timeline: projectTimelineForSnapshot(bundle.timeline),
         projectFile: bundle.projectMd,
         memoryFile: bundle.memoryMd,
         pendingNotes: bundle.meta.pendingNotes,
         repoSources: bundle.repoSources,
         prefOverrides: bundle.prefOverrides,
         readyWorktrees: latestReadyWorktrees,
+        // Expose only ids still present in this workspace so clients can mask
+        // stale DSH unread reminders after remount/reconnect without growing
+        // every snapshot with old archive history.
+        readCompletedSessionIds,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
+        pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
         pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null,
-        quickQaSessionIds: [...qaHiddenSids]
+        quickQaSessionIds: [...qaHiddenSids],
+        deskSeatOrder: { ...seatOrderMap },
+        awaitingDispatches: this.waitGuard ? this.waitGuard.listAwaiting(bundle.meta.archiveId) : []
       });
 
-      const readSet = new Set(bundle.meta.readCompletedSessionIds);
-
-      for (const sid of wsEntity?.sessionIds ?? []) {
+      const wsTasks: OfficeTask[] = [];
+      for (const sid of wsSessionIdsList) {
         if (sid === bundle.meta.pmSessionId || qaHiddenSids.has(sid)) {
           continue;
         }
@@ -1098,23 +1797,24 @@ export class RuntimeHub {
           liveSession,
           ws.path,
           bundle.meta.archiveId,
-          () => this.scheduleBroadcast()
+          () => this.scheduleWorktreeRefreshBroadcast()
         );
         const hasPendingMerge = Boolean(
-          wt && latestReadyWorktrees.some((rw) => rw.branch === wt.branch && rw.status === 'pending')
+          wt &&
+            latestReadyWorktrees.some(
+              (rw) => rw.branch === wt.branch && rw.status === 'pending' && rw.inProgress !== true
+            )
         );
         const enrichedWt = wt ? { ...wt, waitingMerge: hasPendingMerge } : undefined;
 
         const shortId = sid.replace(/^session-/, '').slice(0, 8);
         const generatedTaskTitle = this.currentTaskTitles.get(sid)?.title;
-        if (!generatedTaskTitle && !this.taskTitleInflight.has(sid) && liveSession) {
-          void this.refreshCurrentTaskTitle(sid);
-        }
         const sessionTitle = this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
         const title = generatedTaskTitle ?? sessionTitle;
         const updatedTs = this.sessionUpdatedAt.get(sid);
+        const seatOrder = seatOrderMap[sid];
 
-        tasks.push({
+        wsTasks.push({
           id: sid,
           pmId,
           sessionId: sid,
@@ -1122,6 +1822,7 @@ export class RuntimeHub {
           subagents: this.subagentCounts.get(sid) ?? 0,
           title: title.slice(0, 120),
           ...(generatedTaskTitle ? { taskTitle: generatedTaskTitle } : {}),
+          ...(seatOrder !== undefined ? { seatOrder } : {}),
           progress,
           updatedAt: updatedTs ? new Date(updatedTs).toISOString() : undefined,
           errorMsg: isError ? resolvedErrorMsg : undefined,
@@ -1130,12 +1831,20 @@ export class RuntimeHub {
           logs: []
         });
       }
+
+      wsTasks.sort((a, b) => {
+        const sa = a.seatOrder ?? Number.MAX_SAFE_INTEGER;
+        const sb = b.seatOrder ?? Number.MAX_SAFE_INTEGER;
+        return sa !== sb ? sa - sb : a.id.localeCompare(b.id);
+      });
+      tasks.push(...wsTasks);
     }
 
     const snapshot: StudioSnapshot = assertValidContract(
       StudioSnapshotSchema,
       {
         revision: this.revision,
+        hostInstanceId: this.hostInstanceId,
         dshVersion: profileCtx?.runtimeVersion ?? '0.4.0-rc.1',
         globalPreferences: this.store.getGlobalPreferences(),
         availableModels: this.availableModels,
@@ -1147,17 +1856,19 @@ export class RuntimeHub {
     );
 
     this.lastSnapshot = snapshot;
+    this.snapshotDirty = false;
     return snapshot;
   }
 
   public getSnapshot(): StudioSnapshot {
-    if (this.lastSnapshot && !this.emitTimer) {
-      return this.lastSnapshot;
-    }
+    if (this.lastSnapshot && !this.snapshotDirty) return this.lastSnapshot;
     return this.buildSnapshot();
   }
 
   public notifyChanged(): StudioSnapshot {
+    if (this.disposed) {
+      return this.lastSnapshot ?? this.buildSnapshot();
+    }
     if (this.emitTimer) {
       clearTimeout(this.emitTimer);
       this.emitTimer = null;
@@ -1180,6 +1891,8 @@ export class RuntimeHub {
   }
 
   public scheduleBroadcast(): void {
+    if (this.disposed) return;
+    this.snapshotDirty = true;
     if (this.activityEmitTimer) {
       clearTimeout(this.activityEmitTimer);
       this.activityEmitTimer = null;
@@ -1192,6 +1905,8 @@ export class RuntimeHub {
   }
 
   private scheduleActivityBroadcast(): void {
+    if (this.disposed) return;
+    this.snapshotDirty = true;
     if (this.emitTimer || this.activityEmitTimer) return;
     const elapsed = Date.now() - this.lastBroadcastAt;
     const delayMs = elapsed >= 1500 ? 1500 : Math.max(1500 - elapsed, 120);
@@ -1201,6 +1916,16 @@ export class RuntimeHub {
     }, delayMs);
   }
 
+  /**
+   * Background worktree-cache refreshes are low priority: while an activity
+   * burst is already throttled, let the scheduled activity frame carry their
+   * result instead of upgrading it to an immediate broadcast.
+   */
+  private scheduleWorktreeRefreshBroadcast(): void {
+    if (this.activityEmitTimer) return;
+    this.scheduleBroadcast();
+  }
+
   public subscribe(listener: SnapshotListener): () => void {
     this.listeners.add(listener);
     return () => {
@@ -1208,14 +1933,179 @@ export class RuntimeHub {
     };
   }
 
-  public markTaskRead(pmId: string, sessionId: string): StudioSnapshot {
-    const wsId = pmId.replace(/^pm-/, '');
-    const meta = this.store.findMetaByWorkspaceId(wsId);
-    if (meta) {
-      this.store.markSessionCompletedRead(meta.archiveId, sessionId);
+  private async markSessionReadInternal(
+    archiveId: string,
+    sessionId: string,
+    opts?: { readonly retired?: boolean }
+  ): Promise<void> {
+    const knownTurn = this.completedTurns.get(sessionId);
+    // A live read stores the observed turn (0 if unknown) so a later observed
+    // completion can resurface. A retired Quick Q&A with no observed turn is
+    // trusted as read outright rather than being re-opened by hydration.
+    this.store.markSessionCompletedRead(archiveId, sessionId, opts?.retired ? knownTurn : (knownTurn ?? 0));
+    // The Host also owns DSH's shared reading records. A live task only clears
+    // through the latest turn this plugin actually observed; otherwise a turn
+    // that completed concurrently could be swallowed. Retiring a Quick Q&A
+    // session (closed/superseded) may clear its latest completion outright.
+    const sessionStatus = this.ctx.get<HostSessionStatusService>('sessionStatus');
+    if (sessionStatus && typeof sessionStatus.mark === 'function') {
+      const throughTurn = opts?.retired ? Number.MAX_SAFE_INTEGER : (knownTurn ?? 0);
+      await sessionStatus
+        .mark(sessionId, { type: 'read', throughTurn })
+        .catch(() => undefined);
     }
+  }
+
+  /** Public for Quick Q&A close; callers decide whether the session is retired. */
+  public async markSessionReadForArchive(
+    archiveId: string,
+    sessionId: string,
+    opts?: { readonly retired?: boolean }
+  ): Promise<void> {
+    await this.markSessionReadInternal(archiveId, sessionId, opts);
+  }
+
+  public async markTaskRead(
+    rawPmId: string,
+    rawSessionId: string
+  ): Promise<{
+    readonly ok: boolean;
+    readonly statusCode: 200 | 400 | 404 | 409;
+    readonly taskId: string;
+    readonly alreadyRead?: boolean;
+    readonly error?: string;
+    readonly snapshot: StudioSnapshot;
+  }> {
+    const pmId = rawPmId.trim();
+    const sessionId = rawSessionId.trim();
+    if (!pmId || !sessionId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        taskId: sessionId,
+        error: 'pmId 和 taskId 不能为空',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const wsId = pmId.replace(/^pm-/, '');
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    const wsEntity = wsReg?.get(wsId);
+    let meta = this.store.findMetaByWorkspaceId(wsId);
+    if (!meta && wsEntity) {
+      const wsPath = this.resolveWorkspacePath(wsEntity.defaultEnvironmentId);
+      if (wsPath) {
+        meta = this.store.ensureProjectArchive({
+          workspaceId: wsEntity.id,
+          name: wsEntity.title,
+          path: wsPath
+        }).meta;
+      }
+    }
+    if (!meta) {
+      return {
+        ok: false,
+        statusCode: 404,
+        taskId: sessionId,
+        error: '未找到对应项目工作区或档案',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    if (sessionId === meta.pmSessionId || sessionId === meta.quickQaSessionId) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: 'PM 对话或简单问答会话不支持任务已读归档',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const inWorkspace = Boolean(wsEntity?.sessionIds.includes(sessionId));
+    const knownCompleted =
+      this.completedSessions.has(sessionId) || meta.readCompletedSessionIds.includes(sessionId);
+    if (wsEntity && !inWorkspace && !knownCompleted) {
+      return {
+        ok: false,
+        statusCode: 404,
+        taskId: sessionId,
+        error: '未在当前项目工作区找到对应任务会话',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
+    const liveSession = sessionsSvc?.get(sessionId);
+    if (
+      liveSession?.header?.parentSession ||
+      liveSession?.header?.origin === 'subagent' ||
+      liveSession?.header?.origin === 'side'
+    ) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '非一级工位任务会话不支持任务已读归档',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const liveAgent = agentsSvc?.get(sessionId);
+    const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
+    const wtFailureMsg =
+      wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
+    const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
+
+    const isError = this.errorSessions.has(sessionId) || Boolean(wtFailureMsg);
+    const isConfirm = this.pausedSessions.has(sessionId);
+    const isRunning =
+      this.runningSessions.has(sessionId) ||
+      (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
+      isWtCreating;
+
+    if (isError) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '报错中的任务不能标记已读，请先重试或排障',
+        snapshot: this.getSnapshot()
+      };
+    }
+    if (isConfirm) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '待确认任务不能标记已读，请先进入会话确认处理',
+        snapshot: this.getSnapshot()
+      };
+    }
+    if (isRunning) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '运行中的任务不能标记已读，请等待任务完成',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const alreadyRead =
+      meta.readCompletedSessionIds.includes(sessionId) && !this.completedSessions.has(sessionId);
+    await this.markSessionReadInternal(meta.archiveId, sessionId);
     this.completedSessions.delete(sessionId);
-    return this.notifyChanged();
+    const snapshot = this.notifyChanged();
+    return {
+      ok: true,
+      statusCode: 200,
+      taskId: sessionId,
+      alreadyRead,
+      snapshot
+    };
   }
 
   public markPromotedSessionRunning(sessionId: string): void {

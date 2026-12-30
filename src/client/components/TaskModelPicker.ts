@@ -3,6 +3,7 @@ import type {
   TaskModelPreference
 } from '../../contracts/office-panel.schema.js';
 import { renderIcon } from '../icons.js';
+import { renderProviderIcon } from '../provider-icons.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 
 interface PmModelSelectionHint {
@@ -42,101 +43,6 @@ function groupModelsByProvider(models: readonly AvailableModelOption[]): Provide
     providerName: info.providerName,
     models: info.models
   }));
-}
-
-function renderProviderEmblem(React: ReactRuntime, providerId: string, providerName: string, size = 18): ReactElementLike {
-  const h = React.createElement;
-  const id = `${providerId} ${providerName}`.toLowerCase();
-
-  if (id.includes('deepseek')) {
-    return h(
-      'svg',
-      { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-      h('path', {
-        d: 'M4.5 13.5c1.2-3.4 4.4-5.8 8.2-5.8 3.1 0 5.3 1.4 6.8 3.6-.9.3-1.8.2-2.6-.3.3 1.5-.3 3.4-1.8 4.6-2.1 1.7-5.5 2-8.2.5-1.1-.6-1.9-1.5-2.4-2.6z',
-        fill: '#4e8ef7'
-      }),
-      h('circle', { cx: '14.5', cy: '11.2', r: '1.1', fill: '#0f172a' })
-    );
-  }
-
-  if (id.includes('antigravity') || id.includes('agy') || id.includes('gemini') || id.includes('google')) {
-    return h(
-      'svg',
-      { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-      h('path', {
-        d: 'M12 4.2L5.2 19.2h3.4l3.4-7.8 3.4 7.8h3.4L12 4.2z',
-        fill: '#60a5fa'
-      }),
-      h('path', {
-        d: 'M12 4.2l3.4 7.8 3.4 7.2h-3.4L12 11.4V4.2z',
-        fill: '#34d399',
-        opacity: '0.85'
-      })
-    );
-  }
-
-  if (id.includes('anthropic') || id.includes('claude')) {
-    return h(
-      'svg',
-      { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-      h('path', {
-        d: 'M5 12v2M8 8.5v7M11 6v12M14 8v8M17 6.5v11M20 10.5v3',
-        stroke: '#f43f5e',
-        strokeWidth: 2,
-        strokeLinecap: 'round'
-      })
-    );
-  }
-
-  if (id.includes('openai') || id.includes('gpt')) {
-    return h(
-      'svg',
-      { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-      h('circle', { cx: '12', cy: '12', r: '7.2', stroke: '#34d399', strokeWidth: 1.8 }),
-      h('path', {
-        d: 'M12 5v14M6 8.5l12 7M18 8.5l-12 7',
-        stroke: '#34d399',
-        strokeWidth: 1.4,
-        strokeLinecap: 'round'
-      })
-    );
-  }
-
-  if (id.includes('moonshot') || id.includes('kimi')) {
-    return h(
-      'svg',
-      { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-      h('path', {
-        d: 'M7 5.5v13M7 12l8.5-6.5M10.5 9.4l6 9.1',
-        stroke: '#e2e8f0',
-        strokeWidth: 2.1,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round'
-      }),
-      h('circle', { cx: '17.5', cy: '6.5', r: '1.6', fill: '#60a5fa' })
-    );
-  }
-
-  if (id.includes('alibaba') || id.includes('qwen') || id.includes('dashscope')) {
-    return h(
-      'svg',
-      { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-      h('path', {
-        d: 'M8.5 8H6a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h2.5M15.5 8H18a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2.5M9.5 12h5',
-        stroke: '#fb923c',
-        strokeWidth: 2.1,
-        strokeLinecap: 'round'
-      })
-    );
-  }
-
-  const monogram = (providerName || providerId || 'M').trim().slice(0, 1).toUpperCase();
-  return h(
-    'span',
-    { className: 'pm-studio-mp-monogram', 'aria-hidden': 'true' },
-    monogram
-  );
 }
 
 const lastCustomByPmCache = new Map<string, CustomTaskModel>();
@@ -414,7 +320,7 @@ export function createTaskModelPicker(React: ReactRuntime) {
               h(
                 'span',
                 { className: 'pm-studio-model-trigger-icon' },
-                renderProviderEmblem(React, props.value.provider, triggerProviderName, 16)
+                renderProviderIcon(React, props.value.provider, triggerProviderName, 18)
               ),
               h('span', { className: 'pm-studio-model-trigger-name' }, triggerLabel),
               triggerProviderName
@@ -493,7 +399,7 @@ export function createTaskModelPicker(React: ReactRuntime) {
                         setActiveProvider(g.provider);
                       }
                     },
-                    renderProviderEmblem(React, g.provider, g.providerName, 18),
+                    renderProviderIcon(React, g.provider, g.providerName, 24),
                     ownsSelected ? h('span', { className: 'pm-studio-mp-rail-dot', 'aria-hidden': 'true' }) : null
                   );
                 })
@@ -510,7 +416,12 @@ export function createTaskModelPicker(React: ReactRuntime) {
                         h(
                           'div',
                           { className: 'pm-studio-mp-group-head' },
-                          h('span', { className: 'pm-studio-mp-group-name' }, g.providerName),
+                          h(
+                            'span',
+                            { className: 'pm-studio-mp-group-title' },
+                            renderProviderIcon(React, g.provider, g.providerName, 16),
+                            h('span', { className: 'pm-studio-mp-group-name' }, g.providerName)
+                          ),
                           h('span', { className: 'pm-studio-mp-group-count' }, String(g.models.length))
                         ),
                         ...g.models.map((m) => {

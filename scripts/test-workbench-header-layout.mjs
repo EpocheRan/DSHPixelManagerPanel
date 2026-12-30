@@ -153,6 +153,7 @@ function makeBaseProps(overrides = {}) {
       archivePolicy: 'on_read',
       reportStyle: 'urgent',
       pmRollover: 'day_and_ctx',
+      pmToolPolicy: 'full_access',
       taskModel: { mode: 'follow_pm' }
     },
     availableModels: [],

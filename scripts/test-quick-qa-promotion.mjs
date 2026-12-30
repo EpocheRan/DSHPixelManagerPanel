@@ -121,7 +121,7 @@ function assertQaRole(meta, sessionId, label, expectedTitle) {
   );
 }
 
-function assertDeskRole(meta, sessionId, label, expectedTitle) {
+function assertDeskRole(meta, sessionId, label, expectedTitle, expectAwaiting = true) {
   assert(meta.quickQa === null, `${label}: meta.quickQa must be null, got ${fmt(meta.quickQa)}`);
   assert(
     meta.quickQaSessionId === null,
@@ -134,8 +134,8 @@ function assertDeskRole(meta, sessionId, label, expectedTitle) {
     `${label}: dispatchedSessions[${sessionId}].kind expected "desk", got ${JSON.stringify(rec.kind)}`
   );
   assert(
-    rec.awaitingReport === true,
-    `${label}: dispatchedSessions[${sessionId}].awaitingReport expected true, got ${fmt(rec.awaitingReport)}`
+    rec.awaitingReport === expectAwaiting,
+    `${label}: dispatchedSessions[${sessionId}].awaitingReport expected ${expectAwaiting}, got ${fmt(rec.awaitingReport)}`
   );
   assert(
     !meta.readCompletedSessionIds.includes(sessionId),
@@ -2093,7 +2093,9 @@ async function run() {
       );
 
       meta = h.readMeta(archiveId);
-      assertDeskRole(meta, sid, 'Scenario 9a after reload', '重启恢复调研');
+      // PmDispatchWaitGuard.reconcileFromStore unlocks non-running awaiting dispatches on restart
+      // to prevent permanent wait-locks while preserving desk role and unread status.
+      assertDeskRole(meta, sid, 'Scenario 9a after reload', '重启恢复调研', false);
       assert(h.resumeCalls.length === 1 && h.createSessionCalls.length === 1, `Scenario 9a: reload must not create/resume extra sessions; resumeCalls=${fmt(h.resumeCalls)} createSessionCalls=${fmt(h.createSessionCalls)}`);
 
       console.log('[PASS] Scenario 9a: non-live promotion agents.resume same session; reload restores it as sole unread done desk');

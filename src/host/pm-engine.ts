@@ -582,17 +582,36 @@ export class PmEngine {
       question
     ].join('\n');
 
-    const forwardedAttachments = await sendPromptWithPmAttachments(
-      this.ctx,
-      sessionController,
-      created.sessionId,
-      researchPrompt,
-      controller.signal,
-      {
-        pmSessionId: meta?.pmSessionId ?? null,
-        forwardAttachments: Boolean(options?.forwardPmAttachments)
-      }
-    );
+    let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
+    try {
+      forwardedAttachments = await sendPromptWithPmAttachments(
+        this.ctx,
+        sessionController,
+        created.sessionId,
+        researchPrompt,
+        controller.signal,
+        {
+          pmSessionId: meta?.pmSessionId ?? null,
+          forwardAttachments: Boolean(options?.forwardPmAttachments)
+        }
+      );
+    } catch (err) {
+      this.store.markDispatchedSessionReported(archiveId, created.sessionId);
+      this.store.setQuickQa(archiveId, {
+        title: cleanTitle,
+        updatedAt: new Date().toISOString(),
+        status: 'error',
+        logs: [
+          { role: 'user', text: question, timestamp: now },
+          {
+            role: 'err',
+            text: `只读调研派发失败：${err instanceof Error ? err.message : String(err)}`,
+            timestamp: new Date().toISOString()
+          }
+        ]
+      });
+      throw err;
+    }
 
     return {
       sessionId: created.sessionId,

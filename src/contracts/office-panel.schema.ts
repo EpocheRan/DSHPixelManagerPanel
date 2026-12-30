@@ -51,11 +51,30 @@ const PmDispatchedSessionRecordSchema = Type.Object({
 
 export type PmDispatchedSessionRecord = Static<typeof PmDispatchedSessionRecordSchema>;
 
+export const PmAwaitingDispatchSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  kind: Type.Union([Type.Literal('qa'), Type.Literal('desk')]),
+  action: Type.Union([
+    Type.Literal('dispatch_desk'),
+    Type.Literal('followup_desk'),
+    Type.Literal('start_quick_qa'),
+    Type.Literal('promote_quick_qa')
+  ]),
+  title: Type.String({ minLength: 1, maxLength: 120 }),
+  dispatchedAt: Type.String({ minLength: 1 })
+});
+
+export type PmAwaitingDispatch = Static<typeof PmAwaitingDispatchSchema>;
+
 export const WorktreeInfoSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   path: Type.String({ minLength: 1 }),
   baseBranch: Type.Optional(Type.String({ minLength: 1 })),
   changedFiles: Type.Integer({ minimum: 0 }),
+  /** Files changed on the branch relative to base (committed only). */
+  committedFiles: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Uncommitted/untracked entries currently present in the worktree. */
+  dirtyFiles: Type.Optional(Type.Integer({ minimum: 0 })),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
   waitingMerge: Type.Boolean()
@@ -68,9 +87,12 @@ export const OfficeTaskSchema = Type.Object({
   pmId: Type.String({ minLength: 1 }),
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   status: TaskStatusSchema,
+  /** Completed result already acknowledged as read (kept visible only while selected). */
+  read: Type.Optional(Type.Boolean()),
   subagents: Type.Integer({ minimum: 0, maximum: 32 }),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   taskTitle: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+  seatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
   progress: Type.String({ minLength: 1 }),
   updatedAt: Type.Optional(Type.String({ minLength: 1 })),
   question: Type.Optional(Type.String({ minLength: 1 })),
@@ -112,6 +134,13 @@ const AvailableModelOptionSchema = Type.Object({
 
 export type AvailableModelOption = Static<typeof AvailableModelOptionSchema>;
 
+export const PmToolPolicySchema = Type.Union([
+  Type.Literal('full_access'),
+  Type.Literal('dispatcher_only')
+]);
+
+export type PmToolPolicy = Static<typeof PmToolPolicySchema>;
+
 export const PmPreferencesSchema = Type.Object({
   isolation: Type.Union([
     Type.Literal('worktree'),
@@ -139,6 +168,7 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('day_and_ctx'),
     Type.Literal('ctx_only')
   ]),
+  pmToolPolicy: PmToolPolicySchema,
   taskModel: TaskModelPreferenceSchema
 });
 
@@ -196,6 +226,10 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   changedFiles: Type.Integer({ minimum: 0 }),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
+  /** Session that produced/owned this branch when registered from a turn settle. */
+  sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Snapshot-only flag: a related worktree session is still running. Never persisted as ready. */
+  inProgress: Type.Optional(Type.Boolean()),
   status: Type.Union([
     Type.Literal('pending'),
     Type.Literal('merged'),
@@ -221,12 +255,32 @@ export const PmMetaSchema = Type.Object({
   pendingNotes: Type.Array(PmPendingNoteSchema),
   readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
   readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
+  deskSeatOrder: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
+  ),
+  nextDeskSeatOrder: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** DSH completed-turn acknowledged per read session; lets newer completions raise unread. */
+  readCompletedSessionTurns: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 0 }))
+  ),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   dispatchedSessions: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), PmDispatchedSessionRecordSchema)
+  ),
+  mergedFromArchiveIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  previousPmSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  mergedIntoArchiveId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  mergedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  unboundBy: Type.Optional(
+    Type.Union([
+      Type.Literal('manual'),
+      Type.Literal('workspace_deleted'),
+      Type.Literal('merged'),
+      Type.Null()
+    ])
   )
 });
 
@@ -251,6 +305,15 @@ export const UnboundArchiveSummarySchema = Type.Object({
 
 export type UnboundArchiveSummary = Static<typeof UnboundArchiveSummarySchema>;
 
+export const PmSessionHistoryOptionSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  title: Type.Optional(Type.String({ minLength: 1 })),
+  updatedAt: Type.Optional(Type.String({ minLength: 1 })),
+  current: Type.Boolean()
+});
+
+export type PmSessionHistoryOption = Static<typeof PmSessionHistoryOptionSchema>;
+
 export const PmLeaderSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   workspaceId: Type.Optional(Type.String({ minLength: 1 })),
@@ -263,7 +326,7 @@ export const PmLeaderSchema = Type.Object({
   hair: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   skin: Type.Optional(Type.String({ pattern: '^#[0-9a-fA-F]{6}$' })),
   quickQa: Type.Union([QuickQaSessionSchema, Type.Null()]),
-  chat: Type.Array(ChatMessageSchema),
+  chat: Type.Optional(Type.Array(ChatMessageSchema)),
   timeline: Type.Optional(Type.Array(PmHistorySegmentSchema)),
   projectFile: Type.Optional(Type.String()),
   memoryFile: Type.Optional(Type.String()),
@@ -271,8 +334,11 @@ export const PmLeaderSchema = Type.Object({
   repoSources: Type.Optional(Type.Array(RepoSourceRefSchema)),
   prefOverrides: Type.Optional(PmPreferenceOverridesSchema),
   readyWorktrees: Type.Optional(Type.Array(WorktreeAcceptanceCardSchema)),
+  /** Session IDs whose completed result has been explicitly acknowledged as read. */
+  readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmSessionHistory: Type.Optional(Type.Array(PmSessionHistoryOptionSchema)),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelSelection: Type.Optional(
     Type.Union([
@@ -285,7 +351,11 @@ export const PmLeaderSchema = Type.Object({
     ])
   ),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
-  quickQaSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 })))
+  quickQaSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  deskSeatOrder: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
+  ),
+  awaitingDispatches: Type.Optional(Type.Array(PmAwaitingDispatchSchema))
 });
 
 export type PmLeader = Static<typeof PmLeaderSchema>;
@@ -353,6 +423,7 @@ export type ContextGovernanceDecision = Static<typeof ContextGovernanceDecisionS
 
 export const StudioSnapshotSchema = Type.Object({
   revision: Type.Integer({ minimum: 0 }),
+  hostInstanceId: Type.Optional(Type.String({ minLength: 1 })),
   dshVersion: Type.String({ minLength: 1 }),
   globalPreferences: PmPreferencesSchema,
   availableModels: Type.Optional(Type.Array(AvailableModelOptionSchema)),
@@ -362,3 +433,13 @@ export const StudioSnapshotSchema = Type.Object({
 });
 
 export type StudioSnapshot = Static<typeof StudioSnapshotSchema>;
+
+export const MarkTaskReadResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  taskId: Type.String(),
+  alreadyRead: Type.Optional(Type.Boolean()),
+  error: Type.Optional(Type.String({ minLength: 1 })),
+  snapshot: StudioSnapshotSchema
+});
+
+export type MarkTaskReadResponse = Static<typeof MarkTaskReadResponseSchema>;

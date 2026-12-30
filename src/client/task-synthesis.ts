@@ -1,0 +1,129 @@
+import type { OfficeTask, PmLeader, TaskStatus } from '../contracts/office-panel.schema.js';
+import type { CompactSessionList, CompactSessionStatusList } from './session-selectors.js';
+import type { ActiveTarget } from './types.js';
+
+interface WorkspacesSnapshotForTasks {
+  readonly phase: 'pending' | 'ready';
+  readonly items: readonly {
+    readonly workspaceId: string;
+    readonly sessionIds: readonly string[];
+  }[];
+  readonly archivedSessionIds?: readonly string[];
+}
+
+export interface SynthesizeDeskTasksInput {
+  readonly leaders: readonly PmLeader[];
+  readonly hostTasks: readonly OfficeTask[];
+  readonly workspaces: WorkspacesSnapshotForTasks;
+  readonly sessions: CompactSessionList;
+  readonly statuses: CompactSessionStatusList | null;
+  readonly locallyReadIds: readonly string[];
+  readonly activeTarget: ActiveTarget | null;
+}
+
+/**
+ * Build the seated-worker list from live DSH client hooks. A result is unread
+ * only while DSH's shared completion reminder is active and neither the local
+ * optimistic state nor the Host-persisted read set acknowledges it. Read
+ * selected desks remain mounted (so their conversation stays open) but are
+ * flagged `read`, which suppresses the green completion hand.
+ */
+export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly OfficeTask[] {
+  const { leaders, hostTasks, workspaces, sessions, statuses, locallyReadIds, activeTarget } = input;
+  const leaderByWsId = new Map(leaders.map((leader) => [leader.workspaceId, leader]));
+  const hostTaskById = new Map(hostTasks.map((task) => [task.sessionId ?? task.id, task]));
+  const archivedSet = new Set(workspaces.archivedSessionIds ?? []);
+  const readSet = new Set(locallyReadIds);
+  for (const leader of leaders) {
+    for (const sid of leader.readCompletedSessionIds ?? []) readSet.add(sid);
+  }
+  const hiddenSessions = new Set<string>();
+  for (const leader of leaders) {
+    if (leader.pmSessionId) hiddenSessions.add(leader.pmSessionId);
+    if (leader.quickQaSessionId) hiddenSessions.add(leader.quickQaSessionId);
+    for (const qaSid of leader.quickQaSessionIds ?? []) hiddenSessions.add(qaSid);
+  }
+
+  const subagentsByParent = new Map<string, number>();
+  for (const summary of Object.values(sessions.byId)) {
+    if (summary.origin === 'subagent' && summary.parentId && summary.running) {
+      subagentsByParent.set(summary.parentId, (subagentsByParent.get(summary.parentId) ?? 0) + 1);
+    }
+  }
+
+  const liveTasks: OfficeTask[] = [];
+  for (const ws of workspaces.items) {
+    const leader = leaderByWsId.get(ws.workspaceId);
+    if (!leader) continue;
+
+    for (const sid of ws.sessionIds) {
+      if (archivedSet.has(sid) || hiddenSessions.has(sid)) continue;
+      const summary = sessions.byId[sid];
+      if (!summary || summary.blank) continue;
+      if (summary.origin === 'subagent' || summary.origin === 'side') continue;
+
+      const st = statuses?.byId[sid];
+      const isError = Boolean(st?.failed);
+      const isConfirm = Boolean(st?.pending);
+      const isRunning = Boolean(st?.running ?? summary.running);
+      const isDoneUnread = Boolean(st?.unread) && !readSet.has(sid);
+      const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
+      const isReadDone = isSelectedDesk && !isError && !isConfirm && !isRunning && !isDoneUnread;
+
+      if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isReadDone) {
+        continue;
+      }
+
+      const status: TaskStatus = isError
+        ? 'error'
+        : isConfirm
+          ? 'confirm'
+          : isRunning
+            ? 'running'
+            : 'done';
+
+      const cleanTitle = (summary.displayTitle || summary.title || '').trim();
+      const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
+      const hostMatch = hostTaskById.get(sid);
+      const taskTitle = hostMatch?.taskTitle?.trim();
+      const seatOrder = leader.deskSeatOrder?.[sid] ?? hostMatch?.seatOrder;
+
+      liveTasks.push({
+        id: sid,
+        pmId: leader.id,
+        title: taskTitle || cleanTitle || fallbackTitle,
+        ...(taskTitle ? { taskTitle } : {}),
+        ...(typeof seatOrder === 'number' && Number.isFinite(seatOrder) ? { seatOrder } : {}),
+        status,
+        progress: isError
+          ? '执行出错，待重试或排障'
+          : isConfirm
+            ? '等待用户确认或审批'
+            : isRunning
+              ? '正在执行任务...'
+              : isReadDone
+                ? '已读，可继续查看会话'
+                : '任务已完成，等待查看',
+        subagents: subagentsByParent.get(sid) ?? 0,
+        logs: hostMatch?.logs ?? [],
+        sessionId: sid,
+        ...(isReadDone ? { read: true } : {}),
+        worktree: hostMatch?.worktree
+      });
+    }
+  }
+
+  // Preserve Host-persisted unread/active desks (including QA→desk promotions) when live DSH
+  // hooks have not rehydrated their completion state yet after a restart.
+  const liveTaskIds = new Set(liveTasks.map((t) => t.id));
+  for (const hostTask of hostTasks) {
+    const sid = hostTask.sessionId ?? hostTask.id;
+    if (liveTaskIds.has(sid)) continue;
+    if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
+    if (hostTask.status === 'done' && readSet.has(sid)) continue;
+    liveTaskIds.add(sid);
+    liveTasks.push({ ...hostTask });
+  }
+
+  return liveTasks;
+}

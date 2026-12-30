@@ -140,7 +140,8 @@ async function startMockDshHost() {
     llm: {
       listProviders: () => [
         { id: 'antigravity', name: 'Antigravity' },
-        { id: 'deepseek-official', name: 'DeepSeek' }
+        { id: 'deepseek-official', name: 'DeepSeek' },
+        { id: 'kimi-coding', name: 'Kimi' }
       ],
       listModels: async (provider) =>
         provider === 'deepseek-official'
@@ -148,13 +149,18 @@ async function startMockDshHost() {
               { id: 'deepseek-flash', name: 'DeepSeek Flash' },
               { id: 'deepseek-chat', name: 'DeepSeek Chat' }
             ]
+          : provider === 'kimi-coding'
+            ? [{ id: 'k3.1-pro', name: 'K3.1 Pro' }]
           : [{ id: 'gemini-4-neon', name: 'Gemini Neon' }],
       isModelInCatalog: async (provider, model) =>
         (provider === 'deepseek-official' && (model === 'deepseek-flash' || model === 'deepseek-chat')) ||
-        (provider === 'antigravity' && model === 'gemini-4-neon'),
+        (provider === 'antigravity' && model === 'gemini-4-neon') ||
+        (provider === 'kimi-coding' && model === 'k3.1-pro'),
       resolveModelInfo: async (provider, model) =>
         model === 'deepseek-chat'
           ? { provider, id: model, name: 'DeepSeek Chat' }
+          : model === 'k3.1-pro'
+            ? { provider, id: model, name: 'K3.1 Pro' }
           : {
               provider,
               id: model,
@@ -435,7 +441,13 @@ async function startMockDshHost() {
     },
     close: () => {
       server.close();
-      fs.rmSync(tmpDshHome, { recursive: true, force: true });
+      // Windows may still hold the temp directory briefly after the headless browser closes.
+      // Assertions have already run; a late EPERM must not turn a green E2E run into a failure.
+      try {
+        fs.rmSync(tmpDshHome, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`[E2E] Temp directory cleanup skipped (${error?.code ?? 'unknown'}): ${tmpDshHome}`);
+      }
     }
   };
 }
@@ -471,7 +483,7 @@ function buildHarnessHtml() {
   .mock-native-composer textarea { width: 100%; border: none; outline: none; background: transparent; color: #ececec; resize: none; font-size: 13px; }
 </style>
 </head>
-<body>
+<body data-ds-dark-theme>
 <div id="app">
   <div id="sidebar"></div>
   <div id="main"></div>
@@ -1275,9 +1287,103 @@ async function runCdpTest(baseUrl) {
       const savedTagVisible = Boolean(document.querySelector('[data-pm-pref-saved]'));
       const initialEffortLabel = document.querySelector('[data-pm-task-effort-label]')?.textContent ?? null;
 
+      // Provider icon unification: trigger, rail and group heading must all use the shared mark registry.
+      const decodeLogoSvg = (mark) => {
+        const src = mark?.querySelector('img')?.getAttribute('src') ?? '';
+        if (!src.startsWith('data:image/svg+xml;base64,')) return '';
+        try {
+          return atob(src.slice('data:image/svg+xml;base64,'.length));
+        } catch {
+          return '';
+        }
+      };
+      const describeMark = (mark) => {
+        if (!mark) return null;
+        const svg = decodeLogoSvg(mark);
+        const rect = mark.getBoundingClientRect();
+        return {
+          key: mark.getAttribute('data-pm-provider-mark'),
+          kind: mark.getAttribute('data-pm-provider-mark-kind'),
+          ariaHidden: mark.getAttribute('aria-hidden'),
+          imgCount: mark.querySelectorAll('img').length,
+          text: (mark.textContent ?? '').trim(),
+          whale: svg.includes('M23.748 4.651') && svg.includes('#5786FE'),
+          legacyFish: svg.includes('M4.5 13.5'),
+          antigravityGradient: svg.includes('id="ag-r"'),
+          size: Math.round(rect.width) + 'x' + Math.round(rect.height)
+        };
+      };
+      const initialTriggerMark = describeMark(document.querySelector('[data-pm-task-model-trigger] [data-pm-provider-mark]'));
+      const railMarkEntries = [...document.querySelectorAll('[data-pm-provider-tab]')].map((tab) => {
+        const mark = tab.querySelector('[data-pm-provider-mark]');
+        const tabRect = tab.getBoundingClientRect();
+        const markRect = mark?.getBoundingClientRect();
+        return {
+          provider: tab.getAttribute('data-pm-provider-tab'),
+          mark: describeMark(mark),
+          markCount: tab.querySelectorAll('[data-pm-provider-mark]').length,
+          insideTab: Boolean(
+            markRect &&
+              markRect.left >= tabRect.left - 1 &&
+              markRect.right <= tabRect.right + 1 &&
+              markRect.top >= tabRect.top - 1 &&
+              markRect.bottom <= tabRect.bottom + 1
+          )
+        };
+      });
+      const initialGroupHeadEntry = (() => {
+        const head = document.querySelector('.pm-studio-mp-group-head');
+        if (!head) return null;
+        const markRect = head.querySelector('[data-pm-provider-mark]')?.getBoundingClientRect();
+        const nameRect = head.querySelector('.pm-studio-mp-group-name')?.getBoundingClientRect();
+        return {
+          name: (head.querySelector('.pm-studio-mp-group-name')?.textContent ?? '').trim(),
+          mark: describeMark(head.querySelector('[data-pm-provider-mark]')),
+          markCount: head.querySelectorAll('[data-pm-provider-mark]').length,
+          iconBeforeName: Boolean(markRect && nameRect && markRect.right <= nameRect.left + 1)
+        };
+      })();
+      // Dual-artwork mark (Kimi) must swap dark/light variants with the DSH theme attribute.
+      const kimiMarkNode = [...document.querySelectorAll('[data-pm-provider-tab] [data-pm-provider-mark]')].find(
+        (mark) => mark.getAttribute('data-pm-provider-mark') === 'kimi'
+      );
+      let kimiTheme = null;
+      if (kimiMarkNode) {
+        const darkLogo = kimiMarkNode.querySelector('.pm-studio-provider-mark-logo--dark');
+        const lightLogo = kimiMarkNode.querySelector('.pm-studio-provider-mark-logo--light');
+        const snapshotTheme = () => ({
+          darkDisplay: darkLogo ? getComputedStyle(darkLogo).display : null,
+          lightDisplay: lightLogo ? getComputedStyle(lightLogo).display : null,
+          tileBackground: getComputedStyle(kimiMarkNode).backgroundColor
+        });
+        const darkTheme = snapshotTheme();
+        const hadDarkAttr = document.body.hasAttribute('data-ds-dark-theme');
+        document.body.removeAttribute('data-ds-dark-theme');
+        await wait(40);
+        const lightTheme = snapshotTheme();
+        if (hadDarkAttr) document.body.setAttribute('data-ds-dark-theme', '');
+        await wait(40);
+        kimiTheme = {
+          darkTheme,
+          lightTheme,
+          restored: document.body.hasAttribute('data-ds-dark-theme') === hadDarkAttr
+        };
+      }
+
       // Search across all providers for "gemini" -> filters to Antigravity / Gemini Neon
       const searchInput = document.querySelector('[data-pm-task-model-search]');
-      if (!searchInput) return { ok: false, reason: 'missing search input' };
+      if (!searchInput) {
+        return {
+          ok: false,
+          reason: 'missing search input',
+          hadTrigger: Boolean(triggerAfterNo),
+          hadPicker: Boolean(pickerAfterNo),
+          preselectedTriggerText,
+          initialTriggerMark,
+          railMarkEntries,
+          initialGroupHeadEntry
+        };
+      }
       searchInput.value = 'gemini';
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
       await wait(80);
@@ -1310,6 +1416,53 @@ async function runCdpTest(baseUrl) {
       const cardRect = document.querySelector('[data-pm-task-model-picker]')?.getBoundingClientRect();
       const noOverflow =
         rowRect.right <= rightRect.right + 1 && (!cardRect || cardRect.right <= rightRect.right + 1);
+      const groupHeadsNoOverflow = [...document.querySelectorAll('.pm-studio-mp-group-head')].every(
+        (head) => head.getBoundingClientRect().right <= rightRect.right + 1
+      );
+      const finalTriggerMark = describeMark(document.querySelector('[data-pm-task-model-trigger] [data-pm-provider-mark]'));
+      const finalGroupHeadMark = describeMark(document.querySelector('.pm-studio-mp-group-head [data-pm-provider-mark]'));
+
+      // Narrow right-pane regression: ~340px is the minimum supported workbench width.
+      const narrowLayout = { ok: false };
+      const rightWrap = document.querySelector('.pm-studio-right-wrap');
+      if (rightWrap) {
+        const previousWidth = rightWrap.style.width;
+        rightWrap.style.width = '340px';
+        await wait(90);
+        const narrowRightRect = document.querySelector('.pm-studio-right').getBoundingClientRect();
+        const narrowRowRect = modelRow.getBoundingClientRect();
+        const narrowCardRect = document.querySelector('[data-pm-task-model-picker]')?.getBoundingClientRect();
+        const narrowTrigger = document.querySelector('[data-pm-task-model-trigger]');
+        const narrowTriggerRect = narrowTrigger?.getBoundingClientRect();
+        const narrowGroupHeads = [...document.querySelectorAll('.pm-studio-mp-group-head')];
+        narrowLayout.noOverflow =
+          narrowRowRect.right <= narrowRightRect.right + 1 &&
+          (!narrowCardRect || narrowCardRect.right <= narrowRightRect.right + 1) &&
+          narrowGroupHeads.every((head) => head.getBoundingClientRect().right <= narrowRightRect.right + 1);
+        narrowLayout.triggerSingleRow = Boolean(
+          narrowTrigger &&
+            narrowTriggerRect &&
+            narrowTriggerRect.height <= 40 &&
+            narrowTrigger.scrollWidth <= narrowTrigger.clientWidth + 1
+        );
+        narrowLayout.groupHeadTitleFits = narrowGroupHeads.every((head) => {
+          const name = head.querySelector('.pm-studio-mp-group-name');
+          const count = head.querySelector('.pm-studio-mp-group-count');
+          if (!name || !count) return false;
+          return name.getBoundingClientRect().right <= count.getBoundingClientRect().left + 1;
+        });
+        narrowLayout.marksVisible = [...document.querySelectorAll('[data-pm-provider-tab] [data-pm-provider-mark]')].every((mark) => {
+          const rect = mark.getBoundingClientRect();
+          return rect.width >= 20 && rect.height >= 20;
+        });
+        narrowLayout.ok =
+          narrowLayout.noOverflow &&
+          narrowLayout.triggerSingleRow &&
+          narrowLayout.groupHeadTitleFits &&
+          narrowLayout.marksVisible;
+        rightWrap.style.width = previousWidth;
+        await wait(60);
+      }
 
       // Scroll the right pane to bottom so the entire open DSH-style picker + effort slider is visible in screenshot
       let scrollHost = modelRow.parentElement;
@@ -1337,10 +1490,18 @@ async function runCdpTest(baseUrl) {
         preselectedOption,
         savedTagVisible,
         initialEffortLabel,
+        initialTriggerMark,
+        railMarkEntries,
+        initialGroupHeadEntry,
+        kimiTheme,
+        finalTriggerMark,
+        finalGroupHeadMark,
         filteredOptions,
         effortAfterSlide,
         triggerEffortAfterSlide,
-        noOverflow
+        noOverflow,
+        groupHeadsNoOverflow,
+        narrowLayout
       };
     })()`);
 
@@ -1437,6 +1598,16 @@ async function runCdpTest(baseUrl) {
       await wait(160);
       const staleNote = document.querySelector('[data-pm-task-model-stale]')?.innerText ?? null;
       const staleTriggerText = document.querySelector('[data-pm-task-model-trigger]')?.innerText ?? null;
+      const staleMarkNode = document.querySelector('[data-pm-task-model-trigger] [data-pm-provider-mark]');
+      const staleMark = staleMarkNode
+        ? {
+            key: staleMarkNode.getAttribute('data-pm-provider-mark'),
+            kind: staleMarkNode.getAttribute('data-pm-provider-mark-kind'),
+            text: (staleMarkNode.textContent ?? '').trim(),
+            imgCount: staleMarkNode.querySelectorAll('img').length,
+            ariaHidden: staleMarkNode.getAttribute('aria-hidden')
+          }
+        : null;
 
       // Restore global default back to follow_pm and click 还原默认 so subsequent checks stay clean
       await fetch('/api/pixel-office-pm/prefs/set', {
@@ -1470,6 +1641,7 @@ async function runCdpTest(baseUrl) {
         chatHasEffortSlider,
         staleNote,
         staleTriggerText,
+        staleMark,
         afterResetYesActive,
         afterResetTriggerHidden
       };
@@ -1477,7 +1649,7 @@ async function runCdpTest(baseUrl) {
 
     assert(
       prefModelUiPhase1.ok &&
-        prefModelUiPhase1.rowCount === 7 &&
+        prefModelUiPhase1.rowCount === 8 &&
         prefModelUiPhase1.defaultYesActive === true &&
         prefModelUiPhase1.defaultTriggerHidden === true &&
         prefModelUiPhase1.defaultPickerHidden === true &&
@@ -1493,6 +1665,46 @@ async function runCdpTest(baseUrl) {
         prefModelUiPhase1.effortAfterSlide === '低' &&
         prefModelUiPhase1.triggerEffortAfterSlide === '低' &&
         prefModelUiPhase1.noOverflow === true &&
+        prefModelUiPhase1.groupHeadsNoOverflow === true &&
+        prefModelUiPhase1.narrowLayout?.ok === true &&
+        prefModelUiPhase1.initialTriggerMark?.key === 'deepseek' &&
+        prefModelUiPhase1.initialTriggerMark?.kind === 'brand' &&
+        prefModelUiPhase1.initialTriggerMark?.ariaHidden === 'true' &&
+        prefModelUiPhase1.initialTriggerMark?.imgCount === 1 &&
+        prefModelUiPhase1.initialTriggerMark?.whale === true &&
+        prefModelUiPhase1.initialTriggerMark?.legacyFish === false &&
+        prefModelUiPhase1.initialTriggerMark?.size === '18x18' &&
+        prefModelUiPhase1.railMarkEntries?.length >= 2 &&
+        prefModelUiPhase1.railMarkEntries?.every(
+          (entry) =>
+            entry.markCount === 1 &&
+            entry.insideTab === true &&
+            entry.mark?.ariaHidden === 'true' &&
+            entry.mark?.legacyFish === false &&
+            entry.mark?.size === '24x24'
+        ) &&
+        prefModelUiPhase1.railMarkEntries?.find((entry) => entry.provider === 'deepseek-official')?.mark?.key === 'deepseek' &&
+        prefModelUiPhase1.railMarkEntries?.find((entry) => entry.provider === 'deepseek-official')?.mark?.whale === true &&
+        prefModelUiPhase1.railMarkEntries?.find((entry) => entry.provider === 'antigravity')?.mark?.key === 'antigravity' &&
+        prefModelUiPhase1.railMarkEntries?.find((entry) => entry.provider === 'antigravity')?.mark?.antigravityGradient === true &&
+        prefModelUiPhase1.initialGroupHeadEntry?.name === 'DeepSeek' &&
+        prefModelUiPhase1.initialGroupHeadEntry?.markCount === 1 &&
+        prefModelUiPhase1.initialGroupHeadEntry?.mark?.key === 'deepseek' &&
+        prefModelUiPhase1.initialGroupHeadEntry?.mark?.whale === true &&
+        prefModelUiPhase1.initialGroupHeadEntry?.mark?.size === '16x16' &&
+        prefModelUiPhase1.initialGroupHeadEntry?.iconBeforeName === true &&
+        prefModelUiPhase1.kimiTheme?.restored === true &&
+        prefModelUiPhase1.kimiTheme?.darkTheme?.darkDisplay === 'block' &&
+        prefModelUiPhase1.kimiTheme?.darkTheme?.lightDisplay === 'none' &&
+        prefModelUiPhase1.kimiTheme?.lightTheme?.darkDisplay === 'none' &&
+        prefModelUiPhase1.kimiTheme?.lightTheme?.lightDisplay === 'block' &&
+        prefModelUiPhase1.kimiTheme?.darkTheme?.tileBackground !== 'rgba(0, 0, 0, 0)' &&
+        prefModelUiPhase1.kimiTheme?.lightTheme?.tileBackground !== 'rgba(0, 0, 0, 0)' &&
+        prefModelUiPhase1.finalTriggerMark?.key === 'antigravity' &&
+        prefModelUiPhase1.finalTriggerMark?.antigravityGradient === true &&
+        prefModelUiPhase1.finalTriggerMark?.legacyFish === false &&
+        prefModelUiPhase1.finalGroupHeadMark?.key === 'antigravity' &&
+        prefModelUiPhase1.finalGroupHeadMark?.antigravityGradient === true &&
         reloadCheck.ok &&
         reloadCheck.noActiveAfterReload === true &&
         reloadCheck.triggerTextAfterReload.includes('Gemini Neon') &&
@@ -1514,11 +1726,16 @@ async function runCdpTest(baseUrl) {
         prefModelUiPhase2.staleNote.includes('不可用') &&
         typeof prefModelUiPhase2.staleTriggerText === 'string' &&
         prefModelUiPhase2.staleTriggerText.includes('已失效') &&
+        prefModelUiPhase2.staleMark?.key === 'monogram' &&
+        prefModelUiPhase2.staleMark?.kind === 'monogram' &&
+        prefModelUiPhase2.staleMark?.text === 'R' &&
+        prefModelUiPhase2.staleMark?.imgCount === 0 &&
+        prefModelUiPhase2.staleMark?.ariaHidden === 'true' &&
         prefModelUiPhase2.afterResetYesActive === true &&
         prefModelUiPhase2.afterResetTriggerHidden === true,
       `Row 7 新任务模型偏好 DSH-style Chrome UI check failed: ${JSON.stringify({ prefModelUiPhase1, reloadCheck, prefModelUiPhase2 })}`
     );
-    console.log('[E2E] Row 7 新任务模型偏好 DSH-style Chrome UI check passed (同PM开关, 搜索, provider分组, 滑块, 刷新回显, 切页记忆恢复, 全局/覆盖, 失效回退, 零溢出).');
+    console.log('[E2E] Row 7 新任务模型偏好 DSH-style Chrome UI check passed (同PM开关, 搜索, provider分组, 统一官方图标与字母回退, 滑块, 刷新回显, 切页记忆恢复, 全局/覆盖, 失效回退, 零溢出).');
 
     // Regression guard: HTTP 409 responses returning { ok: false, message } (e.g. /worktree/merge dirtyMain)
     // MUST display the real backend message in the status banner instead of generic "Request failed (409)"!
@@ -1686,6 +1903,7 @@ async function runCdpTest(baseUrl) {
         const composer = conv && conv.querySelector('[data-conversation-composer]');
         const minimap = conv && conv.querySelector('[data-pm-minimap="true"]');
         const nativeNavSlot = conv && conv.querySelector('[data-e2e-native-turn-nav-slot]');
+        const nativeNav = conv && conv.querySelector('[data-e2e-native-turn-nav]');
         const dashes = minimap ? [...minimap.querySelectorAll('[data-pm-minimap-dash]')] : [];
         if (!root || !rightWrap || !conv || !composer || !minimap) {
           return { ok: false, reason: 'missing elements', hasMinimap: Boolean(minimap) };
@@ -1697,6 +1915,8 @@ async function runCdpTest(baseUrl) {
         const mapRect = minimap.getBoundingClientRect();
         const mapStyle = getComputedStyle(minimap);
         const nativeSlotDisplay = nativeNavSlot ? getComputedStyle(nativeNavSlot).display : null;
+        const nativeNavDisplay = nativeNav ? getComputedStyle(nativeNav).display : null;
+        const nativeSlotRect = nativeNavSlot ? nativeNavSlot.getBoundingClientRect() : null;
         return {
           ok: true,
           viewportWidth: window.innerWidth,
@@ -1722,7 +1942,10 @@ async function runCdpTest(baseUrl) {
             bottom: Math.round(convRect.bottom)
           },
           composerTop: Math.round(composerRect.top),
-          nativeSlotDisplay
+          nativeSlotDisplay,
+          nativeNavDisplay,
+          nativeSlotWidth: nativeSlotRect ? Math.round(nativeSlotRect.width) : 0,
+          nativeSlotHeight: nativeSlotRect ? Math.round(nativeSlotRect.height) : 0
         };
       })()`);
     };
@@ -1747,7 +1970,10 @@ async function runCdpTest(baseUrl) {
           m.mapRect.left >= m.convRect.left &&
           m.mapRect.top >= m.convRect.top - 1 &&
           m.mapRect.bottom <= m.composerTop + 2 &&
-          m.nativeSlotDisplay === 'none',
+          m.nativeSlotDisplay === 'none' &&
+          m.nativeNavDisplay === 'none' &&
+          m.nativeSlotWidth === 0 &&
+          m.nativeSlotHeight === 0,
         `PM minimap visibility/layout check failed for ${tc.label}: ${JSON.stringify(m)}`
       );
       if (m.convWidth < 460) {
@@ -1905,15 +2131,15 @@ try {
   // 2. Run real headless Chrome CDP E2E test
   const result = await runCdpTest(host.baseUrl);
 
-  // 3. Verify Host attached exclusive PM system prompt (complete: true) AND restricted tools to ONLY pixel_pm_studio
+  // 3. Verify Host attached exclusive PM system prompt (complete: true) with DEFAULT full tool access (zero unauthorized restrict/guard)
   const sec = host.registeredPromptSections.get(result.convSessionId);
   assert(sec && sec.name === 'pixel-pm-leader' && sec.complete === true, 'PM systemPrompt.section must be registered with complete: true!');
   const promptText = typeof sec.text === 'function' ? sec.text() : sec.text;
   assert(promptText.includes('project.md') && promptText.includes('pixel_pm_studio'), 'Injected PM prompt missing project.md / tool guidance');
   const restriction = host.registeredToolRestrictions.get(result.convSessionId);
   assert(
-    restriction && Array.isArray(restriction.allow) && restriction.allow.length === 1 && restriction.allow[0] === 'pixel_pm_studio',
-    `PM agent tools must be restricted strictly to ['pixel_pm_studio'], got: ${JSON.stringify(restriction)}`
+    restriction === undefined,
+    `PM agent must default to full tool access with ZERO plugin-level tools.restrict, got: ${JSON.stringify(restriction)}`
   );
   const agentOpts = host.registeredAgentOptions.get(result.convSessionId);
   assert(
@@ -1924,10 +2150,14 @@ try {
     `PM agent must pick fast direct LLM with native default reasoningEffort (not forced off), got: ${JSON.stringify(agentOpts)}`
   );
   const guardFn = host.registeredToolGuards.get(result.convSessionId);
-  assert(typeof guardFn === 'function', 'PM agent must register a monotonic tools.guard');
   assert(
-    typeof guardFn({ name: 'cua_run_code' }) === 'string' && guardFn({ name: 'pixel_pm_studio' }) === undefined,
-    'PM tools.guard must deny cua_run_code and allow pixel_pm_studio'
+    guardFn === undefined ||
+      (guardFn({ name: 'cua_run_code' }) === undefined &&
+        guardFn({ name: 'pwsh' }) === undefined &&
+        guardFn({ name: 'read' }) === undefined &&
+        guardFn({ name: 'write' }) === undefined &&
+        guardFn({ name: 'pixel_pm_studio' }) === undefined),
+    'Default full_access PM tools.guard must NOT block cua_run_code/pwsh/read/write/pixel_pm_studio (only post-dispatch anti-polling)'
   );
   const studioTool = host.getStudioTool();
   assert(studioTool, 'pixel_pm_studio tool must be registered on Host');
@@ -1960,7 +2190,7 @@ try {
   );
 
   // 4. Regression: if DSH auto-resumes a persisted PM session without our disposer (e.g. post-reload race),
-  // ensure-pm-session MUST preserve the exact same pmSessionId and re-attach PM prompt + tool guard in place!
+  // ensure-pm-session MUST preserve the exact same pmSessionId and re-attach PM prompt in place while preserving default full access!
   host.emitEvent('agent/disposed', { agent: { id: result.convSessionId } });
   assert(!host.registeredPromptSections.has(result.convSessionId), 'Prompt section should clear on agent/disposed');
   const adoptRes = await fetch(`${host.baseUrl}/api/pixel-office-pm/pm/ensure-session`, {
@@ -1973,9 +2203,12 @@ try {
     adoptJson.sessionId === result.convSessionId && adoptJson.created === false,
     `Existing live PM session MUST be adopted in place without creating a blank replacement! got: ${JSON.stringify(adoptJson)}`
   );
+  const adoptedGuard = host.registeredToolGuards.get(result.convSessionId);
   assert(
-    host.registeredPromptSections.has(result.convSessionId) && host.registeredToolGuards.has(result.convSessionId),
-    'Adopted PM session must immediately regain controlled prompt + tool guard'
+    host.registeredPromptSections.has(result.convSessionId) &&
+      !host.registeredToolRestrictions.has(result.convSessionId) &&
+      (adoptedGuard === undefined || adoptedGuard({ name: 'cua_run_code' }) === undefined),
+    'Adopted PM session must regain controlled prompt while keeping default full tool access (zero unauthorized tool restriction)'
   );
   // 5. Regression: read-only research creates a FRESH workspace session every time AND auto-reports back to PM on completion
   const qa1 = await studioTool.execute({

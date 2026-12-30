@@ -26,6 +26,7 @@
 ```bash
 pnpm verify
 pnpm test:promotion
+pnpm test:pm-archive
 ```
 
 `test:promotion` 覆盖桌旁只读调研原位转正为工位的专项回归：同一 `sessionId` 上下文延续、只读/可写权限切换、Worktree 隔离与验收卡、失败回滚、自动回流轮次边界以及重启恢复。
