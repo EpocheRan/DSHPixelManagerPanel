@@ -1072,10 +1072,12 @@ async function main() {
     assert(m.toggleExpanded === 'false', 'narrow: toggling menu closed by button must reset aria-expanded');
     assert(m.activeInfo?.cls.includes('pm-studio-filter-toggle'), `narrow: closing via toggle must keep focus on 筛选 button, got ${JSON.stringify(m.activeInfo)}`);
 
-    await T(`click('case-narrow', '.pm-studio-filter-toggle')`);
-    await flush();
-    await T(`clickOption('case-narrow', '报错')`);
-    await flush();
+    // Real pointer path: open via mouse, then click the 报错 option with the real mouse.
+    // The blur from the previously focused option must not close the menu before the click lands.
+    await realClick('#case-narrow .pm-studio-filter-toggle');
+    await sleep(170);
+    await realClick('#case-narrow .pm-studio-filter-option:nth-child(2)');
+    await sleep(80);
     m = await measure('case-narrow');
     assert(!m.menuVisible, 'narrow: selecting a filter must close the menu');
     assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-4']), `narrow: 报错 filter must keep only error task, got ${JSON.stringify(m.rowIds)}`);
@@ -1109,21 +1111,32 @@ async function main() {
     assert(m.toggleExpanded === 'false' && m.activeInfo?.cls.includes('pm-studio-filter-toggle'), 'narrow: Escape from toggle must close and keep focus on the toggle');
     await flush();
 
+    // Tabbing out of the filter menu (focus leaves the filter region) must close it automatically.
+    await realClick('#case-narrow .pm-studio-filter-toggle');
+    await sleep(170);
+    await pressKey('Tab');
+    m = await measure('case-narrow');
+    assert(!m.menuVisible, 'narrow: focus leaving the filter region must close the menu');
+    // 说明：本 harness 整树重绘会替换获得焦点的搜索 icon 节点，焦点目标可能落回 body；
+    // 这里只锁定菜单已关闭且焦点不再停留在已关闭的菜单项上（真实 React 复用节点，焦点会落到搜索 icon）。
+    assert(!m.activeInfo || !m.activeInfo.cls.includes('pm-studio-filter-option'), 'narrow: focus must not remain inside the closed filter menu');
+    assert(m.toggleActive && m.toggleChipVisible, 'narrow: focus-out close must keep the active filter feedback');
+
     // Outside click closes the menu without losing the active filter.
-    await T(`click('case-narrow', '.pm-studio-filter-toggle')`);
-    await flush();
-    await evalJs(`document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
-    await flush();
+    await realClick('#case-narrow .pm-studio-filter-toggle');
+    await sleep(170);
+    await realClickAt('#case-narrow .pm-studio-drawer-col-head', 300);
+    await sleep(80);
     m = await measure('case-narrow');
     assert(!m.menuVisible, 'narrow: outside mousedown must close the filter menu');
     assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-4']), 'narrow: outside click must not lose the active filter');
     assert(m.toggleActive && m.toggleChipVisible, 'narrow: outside click must keep active feedback');
 
     // Reset filter to 全部 through the menu.
-    await T(`click('case-narrow', '.pm-studio-filter-toggle')`);
-    await flush();
-    await T(`clickOption('case-narrow', '全部')`);
-    await flush();
+    await realClick('#case-narrow .pm-studio-filter-toggle');
+    await sleep(170);
+    await realClick('#case-narrow .pm-studio-filter-option');
+    await sleep(80);
     m = await measure('case-narrow');
     assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-1', 'task-2', 'task-3', 'task-4', 'task-5', 'task-6']), 'narrow: 全部 must restore all rows');
     assert(!m.toggleChipVisible && !m.toggleActive, 'narrow: 全部 must clear active feedback on 筛选 button');
@@ -1162,12 +1175,18 @@ async function main() {
     await captureCase('case-narrow', 'task-drawer-toolbar-narrow-search-overlay.png');
 
     // IME composition: Escape cancels the candidate, so it must not clear the query or collapse the overlay.
-    await evalJs(`(() => {
+    const imeBubbles = await evalJs(`(() => {
+      let bubbles = 0;
+      const onKeyDown = () => { bubbles += 1; };
+      window.addEventListener('keydown', onKeyDown);
       const input = document.querySelector('#case-narrow .pm-studio-search input');
       input.focus();
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }));
+      window.removeEventListener('keydown', onKeyDown);
+      return bubbles;
     })()`);
     await flush();
+    assert(imeBubbles === 0, `narrow search: IME composing Escape must not bubble to host-level Escape handlers, got ${imeBubbles}`);
     m = await measure('case-narrow');
     assert(m.overlay === true && m.inputValue === '修复', 'narrow search: IME composing Escape must not clear or collapse the search');
     assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-1', 'task-4']), 'narrow search: IME composing Escape must keep filtered rows');
@@ -1429,6 +1448,22 @@ async function main() {
     await flush();
     m = await measure('case-resize');
     assert(m.rowCount === 6, 'resize: reset to 全部 failed');
+
+    // Focus on the toggle itself while widening: the toggle hides, so focus must move to the visible active tab.
+    m = await resize(560);
+    await realClick('#case-resize .pm-studio-filter-toggle');
+    await sleep(170);
+    await pressKey('Tab', 8);
+    m = await measure('case-resize');
+    assert(m.menuVisible && m.activeInfo?.cls.includes('pm-studio-filter-toggle'), `resize 560: Shift+Tab must put focus on the 筛选 toggle before widening, got ${JSON.stringify(m.activeInfo)}`);
+    m = await resize(DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 0.5);
+    assert(!m.menuVisible && m.tabsVisible, 'resize 660.5 with focus on toggle: menu must close and full tabs must show');
+    assert(
+      m.activeInfo?.cls.includes('pm-studio-st-tab') && m.activeInfo.text === '全部6',
+      `resize 660.5 with focus on toggle: focus must move to the visible active tab, got ${JSON.stringify(m.activeInfo)}`
+    );
+    m = await resize(900);
+    assert(m.tabsVisible && m.activeTabText === '全部6', 'resize 900: full layout must restore before search-state checks');
 
     // Search state survives resizing; widening resets overlay mode; narrowing re-collapses to an active icon.
     await T(`focus('case-resize', '.pm-studio-search input')`);

@@ -26,6 +26,12 @@ export interface HostSessionSummary {
   readonly sessionId?: string;
   readonly id?: string;
   readonly title?: string;
+  readonly displayTitle?: string;
+  readonly projections?: {
+    readonly kind?: string;
+    readonly asOfSeq?: number;
+    readonly values?: Readonly<Record<string, unknown>>;
+  };
   readonly running?: boolean;
   readonly cwd?: string;
   readonly updatedAt?: number;
@@ -34,6 +40,7 @@ export interface HostSessionSummary {
   readonly pinned?: boolean;
   readonly blank?: boolean;
   readonly parentSession?: string;
+  readonly parentSessionId?: string;
   readonly origin?: string;
 }
 
@@ -289,6 +296,9 @@ export interface HostSessionProjectionsService {
     | {
         readonly error: unknown;
       };
+  onChanged?(
+    listener: (session: HostSession, key: string, value: unknown, seq: number) => void
+  ): () => void;
 }
 
 export interface HostWorkingDirectoryService {
