@@ -689,19 +689,21 @@ async function run() {
       const pmId = snap0.leaders[0].id;
       const repoDir = h.workspaces[0].directory;
 
-      // Set ask policy: done/idle desk should NOT block solo repo_mutation dispatch!
-      await h.callApi('POST', '/prefs/set', { pmId, overrides: { isolation: 'ask' } });
-      const soloUnderAsk = await h.tool.execute({
+      // Legacy ask migrates to V2 policy ('worktree'); shared stays in main workspace
+      const migrateRes = await h.callApi('POST', '/prefs/set', { pmId, overrides: { isolation: 'ask' } });
+      assert(migrateRes.statusCode === 200 && migrateRes.json?.snapshot?.leaders?.[0]?.prefOverrides?.isolation === 'worktree', `U-08a legacy ask must migrate to worktree: ${JSON.stringify(migrateRes)}`);
+      await h.callApi('POST', '/prefs/set', { pmId, overrides: { isolation: 'shared' } });
+      const soloUnderShared = await h.tool.execute({
         action: 'dispatch_desk',
         pmId,
-        title: 'Solo Under Ask',
-        text: 'Edit something without active conflict peer'
+        title: 'Solo Under Shared',
+        text: 'Edit something in shared main workspace'
       });
-      assert(soloUnderAsk.ok === true && soloUnderAsk.usedWorktree === false, `U-08a done/idle desk must NOT trigger ask confirmation: ${JSON.stringify(soloUnderAsk)}`);
+      assert(soloUnderShared.ok === true && soloUnderShared.usedWorktree === false, `U-08a shared policy must run in main workspace: ${JSON.stringify(soloUnderShared)}`);
 
-      // Now create a real branch conflict and verify one-click /worktree/resolve-conflict
+      // Now create a real branch conflict and verify POST /worktree/merge auto-dispatches conflict resolution
       await h.callApi('POST', '/prefs/set', { pmId, overrides: { isolation: 'worktree' } });
-      h.setStatus(soloUnderAsk.sessionId, 'idle');
+      h.setStatus(soloUnderShared.sessionId, 'idle');
 
       const d = await h.tool.execute({
         action: 'dispatch_desk',
@@ -720,7 +722,7 @@ async function run() {
       git(repoDir, ['add', 'shared.txt']);
       git(repoDir, ['commit', '-m', 'chore: conflicting main edit']);
 
-      // Attempt merge -> must reject with conflict and populate card.conflictFiles!
+      // Attempt merge -> under 'confirm' ("每次问我"), conflict automatically dispatches conflict resolution & locks card!
       await new Promise((r) => setTimeout(r, 350));
       let snapConflict = (await h.callApi('GET', '/snapshot')).json;
       for (let i = 0; i < 10; i++) {
@@ -728,23 +730,33 @@ async function run() {
         await new Promise((r) => setTimeout(r, 150));
         snapConflict = (await h.callApi('GET', '/snapshot')).json;
       }
-      const mergeFail = await h.callApi('POST', '/worktree/merge', { pmId, branch: d.worktreeBranch });
-      assert(mergeFail.statusCode === 409 && mergeFail.json?.ok === false && /shared\.txt/.test(mergeFail.json?.message ?? ''), `U-08b conflict merge must report shared.txt: ${JSON.stringify(mergeFail)}`);
+      const promptsBefore = h.promptCalls.length;
+      const mergeConflictRes = await h.callApi('POST', '/worktree/merge', { pmId, branch: d.worktreeBranch });
+      assert(
+        mergeConflictRes.statusCode === 200 &&
+          mergeConflictRes.json?.ok === true &&
+          mergeConflictRes.json?.conflictResolutionDispatched === true &&
+          mergeConflictRes.json?.sessionId === d.sessionId,
+        `U-08b conflict merge must auto-dispatch conflict resolution: ${JSON.stringify(mergeConflictRes)}`
+      );
 
       const snapWithCard = (await h.callApi('GET', '/snapshot')).json;
       const card = (snapWithCard.leaders[0].readyWorktrees ?? []).find((w) => w.branch === d.worktreeBranch);
-      assert(card && card.conflicts >= 1 && Array.isArray(card.conflictFiles) && card.conflictFiles.includes('shared.txt'), `U-08b card must expose conflictFiles=['shared.txt'], got: ${JSON.stringify(card)}`);
+      assert(
+        card &&
+          card.conflicts >= 1 &&
+          card.conflictResolving === true &&
+          Array.isArray(card.conflictFiles) &&
+          card.conflictFiles.includes('shared.txt'),
+        `U-08b card must expose conflictResolving=true & conflictFiles=['shared.txt'], got: ${JSON.stringify(card)}`
+      );
 
-      // Click one-click resolve-conflict -> dispatches to original sourceSessionId with exact conflict file & base branch!
-      const promptsBefore = h.promptCalls.length;
-      const resolveRes = await h.callApi('POST', '/worktree/resolve-conflict', { pmId, branch: d.worktreeBranch });
-      assert(resolveRes.statusCode === 200 && resolveRes.json?.ok === true, `U-08c resolve-conflict failed: ${JSON.stringify(resolveRes)}`);
-      assert(h.promptCalls.length === promptsBefore + 1, 'U-08c must send exactly one conflict-resolution prompt');
+      assert(h.promptCalls.length === promptsBefore + 1, 'U-08c must send exactly one auto conflict-resolution prompt');
       const sent = h.promptCalls[h.promptCalls.length - 1];
       assert(sent.sessionId === d.sessionId, `U-08c must reuse original sourceSessionId ${d.sessionId}, got ${sent.sessionId}`);
       assert(sent.text.includes('shared.txt') && sent.text.includes('git merge main'), `U-08c prompt must mention shared.txt & git merge main: ${sent.text}`);
 
-      console.log('[PASS] U-08 (ask policy ignores done/idle desks + conflict card exposes conflictFiles + one-click resolve-conflict dispatches to original worktree desk)');
+      console.log('[PASS] U-08 (legacy ask migrates to V2 worktree + conflict merge auto-dispatches conflict resolution & locks card)');
     } finally {
       h.cleanup();
     }

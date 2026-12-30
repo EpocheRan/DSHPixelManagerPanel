@@ -194,7 +194,6 @@ export function createTaskModelPicker(React: ReactRuntime) {
         return;
       }
       if (isCustomActive) {
-        setPickerOpen(true);
         return;
       }
       const nextCustom =
@@ -203,7 +202,7 @@ export function createTaskModelPicker(React: ReactRuntime) {
           : resolveFallbackCustomSelection();
       if (!nextCustom) return;
       setActiveProvider(nextCustom.provider);
-      setPickerOpen(true);
+      setPickerOpen(false);
       props.onChange(nextCustom);
     };
 

@@ -157,8 +157,22 @@ type WorktreeSchedulingDecision =
   | { readonly action: 'reuse_existing' }
   | { readonly action: 'shared' }
   | { readonly action: 'create_worktree' }
-  | { readonly action: 'ask_confirm' }
   | { readonly action: 'fail_non_git' };
+
+function appendAutoMergeWorktreeGuidance(
+  promptText: string,
+  usedWorktree: boolean,
+  mergePolicy: PmPreferences['mergePolicy']
+): string {
+  if (!usedWorktree || mergePolicy !== 'auto_green') {
+    return promptText;
+  }
+  return [
+    promptText,
+    '',
+    '【自动合并交付要求】当前工作区已开启「自动合并」：完成后请运行项目测试/校验；若存在仅在 git commit 时触发的门禁测试，请在当前 Worktree 分支直接执行正常 git commit（勿用 --no-verify）并确保全部通过且工作区干净，系统会在你完成后自动合回主分支。'
+  ].join('\n');
+}
 
 function decideWorktreeScheduling(params: {
   readonly gitCapability: WorkspaceGitCapability;
@@ -173,7 +187,6 @@ function decideWorktreeScheduling(params: {
     mutationClass,
     workspacePref,
     isolationOverride,
-    otherActiveCodingCount,
     hasExistingWorktree
   } = params;
 
@@ -200,11 +213,8 @@ function decideWorktreeScheduling(params: {
   if (workspacePref === 'shared') {
     return { action: 'shared' };
   }
-  if (workspacePref === 'ask') {
-    return otherActiveCodingCount > 0 ? { action: 'ask_confirm' } : { action: 'shared' };
-  }
-  // workspacePref === 'worktree': Clean Main policy — every repo_mutation task
-  // in a Git repository enters an isolated Worktree from the very first task.
+  // workspacePref === 'worktree': Universal Scheduling V2 (Clean Main) —
+  // every repo_mutation task in a Git repository enters an isolated Worktree.
   return { action: 'create_worktree' };
 }
 
@@ -405,16 +415,6 @@ export class PmEngine {
         };
       }
 
-      if (decision.action === 'ask_confirm') {
-        return {
-          ok: false,
-          code: 'ISOLATION_CONFIRMATION_REQUIRED',
-          error: `当前工作区已有 ${otherActiveCoding.length} 个活跃改码工位，且并行隔离策略为「询问（ask）」，已中止在主工作区启动新改码任务。`,
-          hint: '请向用户确认：使用独立 Git Worktree 隔离（重新派发并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
-          needsConfirmation: true
-        };
-      }
-
       const controller = new AbortController();
       const created = await sessionController.create(
         ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
@@ -487,7 +487,7 @@ export class PmEngine {
           this.ctx,
           sessionController,
           created.sessionId,
-          promptText,
+          appendAutoMergeWorktreeGuidance(promptText, usedWorktree, prefs.mergePolicy),
           controller.signal,
           {
             pmSessionId: meta?.pmSessionId ?? null,
@@ -698,16 +698,6 @@ export class PmEngine {
           code: 'WORKTREE_NOT_A_GIT_REPO',
           error: `当前工作区不是 Git 仓库（${ws.path}），无法按显式要求补建独立 Git Worktree。`,
           hint: '普通文件夹工作区请使用默认 isolationMode="auto" 或 "shared" 续接。'
-        };
-      }
-
-      if (decision.action === 'ask_confirm') {
-        return {
-          ok: false,
-          code: 'ISOLATION_CONFIRMATION_REQUIRED',
-          error: `当前工作区已有 ${otherActiveCoding.length} 个其他活跃改码工位，且并行隔离策略为「询问（ask）」，已中止向主工作区工位追加改码指令。`,
-          hint: '请向用户确认：为该工位补建独立 Git Worktree（重新续接并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
-          needsConfirmation: true
         };
       }
 
@@ -1201,15 +1191,6 @@ export class PmEngine {
         );
       }
 
-      if (decision.action === 'ask_confirm') {
-        return fail(
-          'ISOLATION_CONFIRMATION_REQUIRED',
-          `当前工作区已有 ${otherActiveCoding.length} 个其他活跃改码工位，且并行隔离策略为「询问（ask）」，已中止转正，未发送编码指令。`,
-          '请向用户确认：为该调研会话转正并补建独立 Git Worktree（重调传 isolationMode="worktree"），或显式共享主工作区（传入 isolationMode="shared"）。',
-          true
-        );
-      }
-
       if (decision.action === 'create_worktree') {
         const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
           targetSid,
@@ -1390,12 +1371,17 @@ export class PmEngine {
       const agents = this.ctx.get<HostAgentsService>('agents');
       const hasOriginal = Boolean(sessions?.get(preferredSessionId) || agents?.get(preferredSessionId));
       if (hasOriginal) {
+        this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, preferredSessionId);
         const res = await this.followupCodingSession(ws, archiveId, preferredSessionId, promptText, activeTasks, {
           title: card.titles[0] ?? title,
           isolationOverride: 'worktree',
           mutationClass: 'repo_mutation'
         });
-        if (res.ok) return res;
+        if (res.ok) {
+          this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, res.sessionId);
+          return res;
+        }
+        this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, null);
       }
     }
 
@@ -1465,6 +1451,9 @@ export class PmEngine {
       this.store.upsertReadyWorktree(archiveId, {
         ...card,
         sourceSessionId: created.sessionId,
+        conflictResolving: true,
+        conflictResolveSessionId: created.sessionId,
+        conflictResolveStartedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
       this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title, 'repo_mutation');
@@ -1477,6 +1466,30 @@ export class PmEngine {
         worktreeReused: true,
         mutationClass: 'repo_mutation'
       };
+    });
+  }
+
+  public async dispatchCommitGateFixup(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    branch: string,
+    sessionId: string,
+    commitError: string,
+    activeTasks: ActiveTasksProvider
+  ): Promise<CodingDispatchResult> {
+    const promptText = [
+      `【自动合并提交门禁未通过】分支 \`${branch}\` 在自动合并前执行 \`git commit\`（触发提交门禁测试）失败：`,
+      '',
+      '```',
+      commitError.slice(0, 1200),
+      '```',
+      '',
+      '请直接在当前 Worktree 分支修复上述测试/门禁问题，运行校验并通过正常 `git commit`（勿用 `--no-verify`）提交干净后汇报；通过后系统将自动完成合回主分支。'
+    ].join('\n');
+    return this.followupCodingSession(ws, archiveId, sessionId, promptText, activeTasks, {
+      title: `修复提交门禁：${branch.replace(/^pm\//, '').slice(0, 28)}`,
+      isolationOverride: 'worktree',
+      mutationClass: 'repo_mutation'
     });
   }
 

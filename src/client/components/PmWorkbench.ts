@@ -103,14 +103,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       }
     }, [tab]);
 
-    // Collapsible sections in 项目状态 (记忆与规范 & 历史分段 default collapsed per Spec)
+    // Collapsible sections in 项目状态 (记忆与规范、项目模型偏好 & 历史分段 default collapsed)
     const [sections, setSections] = React.useState<{
       progress: boolean;
       inbox: boolean;
       files: boolean;
       model: boolean;
       history: boolean;
-    }>({ progress: true, inbox: true, files: false, model: true, history: false });
+    }>({ progress: true, inbox: true, files: false, model: false, history: false });
     const [segDividerOpen, setSegDividerOpen] = React.useState<boolean>(false);
 
     const [openFile, setOpenFile] = React.useState<'project.md' | 'memory.md' | null>(null);
@@ -192,10 +192,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               {
                 type: 'button',
                 className: 'pm-studio-btn sm',
-                style: { flexShrink: 0 },
+                title: '返回 PM',
+                'aria-label': '返回 PM',
+                style: { flexShrink: 0, gap: '3px' },
                 onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
               },
-              '返回 PM'
+              renderIcon(React, 'chevLeft', 12),
+              '返回'
             ),
             h(
               'div',
@@ -340,10 +343,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               {
                 type: 'button',
                 className: 'pm-studio-btn sm',
-                style: { flexShrink: 0 },
+                title: '返回 PM',
+                'aria-label': '返回 PM',
+                style: { flexShrink: 0, gap: '3px' },
                 onClick: () => props.onSelectTarget({ type: 'leader', pmId: leader.id })
               },
-              '返回 PM'
+              renderIcon(React, 'chevLeft', 12),
+              '返回'
             ),
             h(
               'div',
@@ -399,10 +405,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 {
                   type: 'button',
                   className: 'pm-studio-btn sm primary',
+                  title: '跳转至原生会话',
                   onClick: () => props.onOpenNativeSession(taskSessionId)
                 },
                 renderIcon(React, 'external', 12, '#ffffff'),
-                '全屏打开'
+                '跳转至会话'
               )
             )
           )
@@ -469,9 +476,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const pendingMerges = (leader.readyWorktrees ?? []).filter(
       (w) =>
         w.status === 'pending' &&
-        w.inProgress !== true &&
-        !busyBranches.has(w.branch) &&
-        !(w.sourceSessionId !== undefined && busySessionIds.has(w.sourceSessionId))
+        (w.conflictResolving === true ||
+          (w.inProgress !== true &&
+            !busyBranches.has(w.branch) &&
+            !(w.sourceSessionId !== undefined && busySessionIds.has(w.sourceSessionId))))
     );
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];
@@ -495,10 +503,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   props.pendingBranchAction.pmId === leader.id &&
                   props.pendingBranchAction.branch === card.branch;
                 const isResolvingConflict =
-                  props.pendingBranchAction?.kind === 'resolve_conflict' &&
-                  props.pendingBranchAction.pmId === leader.id &&
-                  props.pendingBranchAction.branch === card.branch;
+                  card.conflictResolving === true ||
+                  (props.pendingBranchAction?.kind === 'resolve_conflict' &&
+                    props.pendingBranchAction.pmId === leader.id &&
+                    props.pendingBranchAction.branch === card.branch);
                 const isPending = isMerging || isKeeping || isResolvingConflict;
+                const isButtonsDisabled = props.busy || isPending;
+                const loadingCls = isPending ? ' is-loading' : '';
                 const conflictFiles = card.conflictFiles ?? [];
                 const conflictPreview =
                   conflictFiles.length > 0
@@ -510,6 +521,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     key: card.branch,
                     id: cardDomId,
                     className: 'pm-studio-merge-card',
+                    'data-pm-conflict-resolving': isResolvingConflict ? 'true' : undefined,
                     style:
                       flashDomId === cardDomId
                         ? { marginTop: 0, outline: '2px solid var(--dsw-alias-state-business-primary, #4e8ef7)' }
@@ -527,7 +539,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     h(
                       'span',
                       { style: { fontSize: '11px', opacity: 0.72 } },
-                      `${card.changedFiles} 文件 · ${card.conflicts === 0 ? '零冲突' : `${card.conflicts} 冲突`}`
+                      `${card.changedFiles} 文件 · ${
+                        isResolvingConflict
+                          ? '正在解冲突…'
+                          : card.conflicts === 0
+                            ? '零冲突'
+                            : `${card.conflicts} 冲突`
+                      }`
                     )
                   ),
                   h(
@@ -538,38 +556,45 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           'button',
                           {
                             type: 'button',
-                            className: 'pm-studio-btn sm primary',
-                            disabled: props.busy,
-                            'aria-busy': isResolvingConflict ? 'true' : undefined,
+                            className: `pm-studio-btn sm primary${loadingCls}`,
+                            disabled: isButtonsDisabled,
+                            'aria-busy': isPending ? 'true' : undefined,
                             'data-pm-resolve-conflict': 'true',
                             onClick: () => props.onResolveConflictBranch(leader.id, card.branch)
                           },
-                          isResolvingConflict ? '派发中…' : `同步 ${card.baseBranch} 并解冲突`
+                          isPending ? h('span', { className: 'pm-studio-merge-spinner', 'aria-hidden': 'true' }) : null,
+                          isResolvingConflict ? '自动解冲突中…' : `同步 ${card.baseBranch} 并解冲突`
                         )
                       : null,
                     h(
                       'button',
                       {
                         type: 'button',
-                        className: card.conflicts > 0 ? 'pm-studio-btn sm' : 'pm-studio-btn sm primary',
-                        disabled: props.busy,
-                        'aria-busy': isMerging ? 'true' : undefined,
-                        'data-pm-merge-pending': isMerging ? 'true' : undefined,
+                        className: `${card.conflicts > 0 ? 'pm-studio-btn sm' : 'pm-studio-btn sm primary'}${loadingCls}`,
+                        disabled: isButtonsDisabled,
+                        'aria-busy': isPending ? 'true' : undefined,
+                        'data-pm-merge-pending': isMerging || isResolvingConflict ? 'true' : undefined,
                         onClick: () => props.onMergeBranch(leader.id, card.branch)
                       },
-                      isMerging ? '合并中…' : `合并到 ${card.baseBranch}`
+                      isPending ? h('span', { className: 'pm-studio-merge-spinner', 'aria-hidden': 'true' }) : null,
+                      isResolvingConflict
+                        ? '冲突处理中…'
+                        : isMerging
+                          ? '合并中…'
+                          : `合并到 ${card.baseBranch}`
                     ),
                     h(
                       'button',
                       {
                         type: 'button',
-                        className: 'pm-studio-btn sm',
-                        disabled: props.busy,
-                        'aria-busy': isKeeping ? 'true' : undefined,
+                        className: `pm-studio-btn sm${loadingCls}`,
+                        disabled: isButtonsDisabled,
+                        'aria-busy': isPending ? 'true' : undefined,
                         'data-pm-keep-pending': isKeeping ? 'true' : undefined,
                         onClick: () => props.onKeepBranch(leader.id, card.branch)
                       },
-                      isKeeping ? '处理中…' : '暂不合并'
+                      isPending ? h('span', { className: 'pm-studio-merge-spinner', 'aria-hidden': 'true' }) : null,
+                      isResolvingConflict ? '冲突处理中…' : isKeeping ? '处理中…' : '暂不合并'
                     )
                   ),
                   card.conflicts > 0 && !isPending
@@ -577,8 +602,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         'div',
                         { className: 'pm-studio-merge-conflict-hint', 'data-pm-merge-conflict': 'true' },
                         conflictPreview
-                          ? `检测到 ${card.conflicts} 处冲突（${conflictPreview}）：点击「同步 ${card.baseBranch} 并解冲突」可回派工位自动对齐并校验。`
-                          : `检测到 ${card.conflicts} 处冲突：点击「同步 ${card.baseBranch} 并解冲突」可回派工位自动对齐并校验。`
+                          ? `检测到 ${card.conflicts} 处冲突（${conflictPreview}）：点击合并或「同步 ${card.baseBranch} 并解冲突」将由 PM 自动派发工位处理。`
+                          : `检测到 ${card.conflicts} 处冲突：点击合并或「同步 ${card.baseBranch} 并解冲突」将由 PM 自动派发工位处理。`
                       )
                     : null,
                   isPending
@@ -589,10 +614,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         h(
                           'span',
                           null,
-                          isMerging
-                            ? '正在预检冲突并合并到目标分支，请稍候…'
-                            : isResolvingConflict
-                              ? `正在派发至工位同步 ${card.baseBranch} 并解冲突，请稍候…`
+                          isResolvingConflict
+                            ? `检测到合并冲突，PM 已自动派发工位同步 ${card.baseBranch} 并解冲突，请稍候…`
+                            : isMerging
+                              ? '正在预检冲突并合并到目标分支，请稍候…'
                               : '正在暂缓合并并保留 Worktree…'
                         )
                       )

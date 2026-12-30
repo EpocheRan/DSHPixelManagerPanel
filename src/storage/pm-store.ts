@@ -58,6 +58,13 @@ export function sanitizeArchivePolicy(raw: unknown): PmPreferences['archivePolic
   return undefined;
 }
 
+function sanitizeIsolationPreference(raw: unknown): PmPreferences['isolation'] | undefined {
+  if (raw === 'worktree' || raw === 'shared') return raw;
+  // Migrate removed legacy 'ask' mode transparently to Universal Scheduling V2 ('worktree').
+  if (raw === 'ask') return 'worktree';
+  return undefined;
+}
+
 function sanitizeBoundedInt(raw: unknown, min: number, max: number): number | undefined {
   const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
   if (!Number.isFinite(num)) return undefined;
@@ -572,6 +579,7 @@ export class PmStore {
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
       const migratedToolPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']) ?? 'full_access';
       const migratedArchivePolicy = sanitizeArchivePolicy(raw['archivePolicy']) ?? 'rounds';
+      const migratedIsolation = sanitizeIsolationPreference(raw['isolation']) ?? 'worktree';
       const deskIdleOffMinutes = sanitizeBoundedInt(raw['deskIdleOffMinutes'], 1, 240) ?? 20;
       const workRoundGapHours = sanitizeBoundedInt(raw['workRoundGapHours'], 1, 48) ?? 5;
       const roundSweepGraceMinutes = sanitizeBoundedInt(raw['roundSweepGraceMinutes'], 5, 240) ?? 30;
@@ -584,6 +592,7 @@ export class PmStore {
         {
           ...DEFAULT_GLOBAL_PREFERENCES,
           ...raw,
+          isolation: migratedIsolation,
           archivePolicy: migratedArchivePolicy,
           deskIdleOffMinutes,
           workRoundGapHours,
@@ -606,7 +615,11 @@ export class PmStore {
   }
 
   public saveGlobalPreferences(prefs: PmPreferences): PmPreferences {
-    const validated = assertValidContract(PmPreferencesSchema, prefs, 'GlobalPreferences');
+    const normalized: PmPreferences = {
+      ...prefs,
+      isolation: sanitizeIsolationPreference((prefs as Record<string, unknown>)['isolation']) ?? 'worktree'
+    };
+    const validated = assertValidContract(PmPreferencesSchema, normalized, 'GlobalPreferences');
     fs.mkdirSync(this.rootDir, { recursive: true });
     this.writeFileAtomic(this.globalPrefsFile, JSON.stringify(validated, null, 2));
     this.invalidateReadCaches();
@@ -1432,6 +1445,11 @@ export class PmStore {
         if (sanitizedPolicy) raw['pmToolPolicy'] = sanitizedPolicy;
         else delete raw['pmToolPolicy'];
       }
+      if ('isolation' in raw) {
+        const sanitizedIso = sanitizeIsolationPreference(raw['isolation']);
+        if (sanitizedIso) raw['isolation'] = sanitizedIso;
+        else delete raw['isolation'];
+      }
       if ('archivePolicy' in raw) {
         const sanitizedArchive = sanitizeArchivePolicy(raw['archivePolicy']);
         if (sanitizedArchive) raw['archivePolicy'] = sanitizedArchive;
@@ -1478,7 +1496,13 @@ export class PmStore {
   }
 
   public writePrefOverrides(archiveId: string, overrides: PmPreferenceOverrides): PmPreferenceOverrides {
-    const validated = assertValidContract(PmPreferenceOverridesSchema, overrides, `PmPrefOverrides(${archiveId})`);
+    const raw = { ...(overrides as Record<string, unknown>) };
+    if ('isolation' in raw) {
+      const sanitizedIso = sanitizeIsolationPreference(raw['isolation']);
+      if (sanitizedIso) raw['isolation'] = sanitizedIso;
+      else delete raw['isolation'];
+    }
+    const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
     const dir = this.findArchiveDir(archiveId);
     fs.mkdirSync(dir, { recursive: true });
     this.writeFileAtomic(path.join(dir, 'preferences.json'), JSON.stringify(validated, null, 2));

@@ -601,55 +601,26 @@ async function run() {
         `Scenario 5 (followup shared) failed: ${JSON.stringify(sharedFollowup)}`
       );
 
-      // Switch to ask
+      // Legacy ask migrates transparently to V2 policy ('worktree')
       const askPrefRes = await h.callApi('POST', '/prefs/set', { pmId, overrides: { isolation: 'ask' } });
-      assert(askPrefRes.statusCode === 200, `Failed to set ask pref: ${JSON.stringify(askPrefRes)}`);
-      const promptsBeforeAsk = h.promptCalls.length;
-      const createsBeforeAsk = h.createSessionCalls.length;
-      const askDispatch = await h.tool.execute({
+      assert(askPrefRes.statusCode === 200, `Failed to migrate legacy ask pref: ${JSON.stringify(askPrefRes)}`);
+      assert(
+        askPrefRes.json.snapshot.leaders[0].prefOverrides.isolation === 'worktree',
+        `Scenario 6a: legacy ask must migrate to worktree, got ${JSON.stringify(askPrefRes.json.snapshot.leaders[0].prefOverrides)}`
+      );
+      const v2Dispatch = await h.tool.execute({
         action: 'dispatch_desk',
         pmId,
-        title: 'Ask Blocked Task',
-        text: 'Should ask before deciding'
+        title: 'V2 Policy Task',
+        text: 'Implement feature under migrated V2 policy'
       });
       assert(
-        askDispatch.ok === false &&
-          askDispatch.needsConfirmation === true &&
-          askDispatch.code === 'ISOLATION_CONFIRMATION_REQUIRED' &&
-          h.promptCalls.length === promptsBeforeAsk &&
-          h.createSessionCalls.length === createsBeforeAsk,
-        `Scenario 6a (ask dispatch block) failed: ${JSON.stringify(askDispatch)}`
+        v2Dispatch.ok === true && v2Dispatch.usedWorktree === true && v2Dispatch.worktreeBranch?.startsWith('pm/'),
+        `Scenario 6b (migrated V2 policy creates worktree) failed: ${JSON.stringify(v2Dispatch)}`
       );
 
-      const askFollowup = await h.tool.execute({
-        action: 'followup_desk',
-        pmId,
-        sessionId: 'desk-policy-old',
-        text: 'Should ask before followup'
-      });
-      assert(
-        askFollowup.ok === false &&
-          askFollowup.needsConfirmation === true &&
-          askFollowup.code === 'ISOLATION_CONFIRMATION_REQUIRED' &&
-          h.promptCalls.length === promptsBeforeAsk,
-        `Scenario 6b (ask followup block) failed: ${JSON.stringify(askFollowup)}`
-      );
-
-      // Explicit confirmation -> worktree
-      const askConfirmedWt = await h.tool.execute({
-        action: 'dispatch_desk',
-        pmId,
-        title: 'Ask Confirmed WT',
-        text: 'User confirmed worktree',
-        isolationMode: 'worktree'
-      });
-      assert(
-        askConfirmedWt.ok === true && askConfirmedWt.usedWorktree === true && askConfirmedWt.worktreeBranch?.startsWith('pm/'),
-        `Scenario 6c (ask confirm worktree) failed: ${JSON.stringify(askConfirmedWt)}`
-      );
-
-      // Explicit confirmation -> shared
-      const askConfirmedShared = await h.tool.execute({
+      // Explicit override -> shared still works even when workspace policy is worktree
+      const explicitShared = await h.tool.execute({
         action: 'followup_desk',
         pmId,
         sessionId: 'desk-policy-old',
@@ -657,11 +628,11 @@ async function run() {
         isolationMode: 'shared'
       });
       assert(
-        askConfirmedShared.ok === true && askConfirmedShared.usedWorktree === false,
-        `Scenario 6d (ask confirm shared) failed: ${JSON.stringify(askConfirmedShared)}`
+        explicitShared.ok === true && explicitShared.usedWorktree === false,
+        `Scenario 6c (explicit shared override) failed: ${JSON.stringify(explicitShared)}`
       );
 
-      console.log('[PASS] Scenarios 5 & 6 (shared untouched + ask fail-closed & explicit confirmation)');
+      console.log('[PASS] Scenarios 5 & 6 (shared untouched + legacy ask migrates to V2 worktree & explicit shared override)');
     } finally {
       h.cleanup();
     }

@@ -170,12 +170,6 @@ export function updateGlobalPmPreferences(
   return postJson('/prefs/global', { preferences, clearProjectOverrides });
 }
 
-export function resetGlobalPmPreferences(
-  clearProjectOverrides = true
-): Promise<{ ok: boolean; globalPreferences: PmPreferences; snapshot: StudioSnapshot }> {
-  return postJson('/prefs/global', { resetToDefaults: true, clearProjectOverrides });
-}
-
 export async function fetchAvailableModels(): Promise<{
   ok: boolean;
   models: AvailableModelOption[];

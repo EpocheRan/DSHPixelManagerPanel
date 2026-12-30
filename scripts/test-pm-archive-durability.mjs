@@ -669,7 +669,7 @@ async function testMigrateBlankReplacementRestoresLegacy(imports, tmpRoot) {
   assert(bundle.meta.createdAt === oldCreated, 'legacy createdAt was not preserved');
   assert(bundle.projectMd.includes('旧主线真实内容'), 'legacy project.md was lost');
   assert(bundle.memoryMd.includes('旧口径'), 'legacy memory.md was lost');
-  assert(bundle.prefOverrides.isolation === 'ask', 'legacy preferences were lost');
+  assert(bundle.prefOverrides.isolation === 'worktree', `legacy isolation=ask should migrate transparently to worktree, got ${bundle.prefOverrides.isolation}`);
   const messages = bundle.timeline.flatMap((segment) => segment.messages);
   assert(messages.some((message) => message.id === 'msg-legacy-user') && messages.some((message) => message.id === 'msg-legacy-ai'), 'legacy timeline was lost');
   assert(bundle.suggestedRecovery === null, 'blank replacement migration still suggested recovery');
