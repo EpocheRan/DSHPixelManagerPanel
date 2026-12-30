@@ -49,11 +49,115 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshot> {
   return (await res.json()) as StudioSnapshot;
 }
 
+export const SSE_RETRY_STATUS_MESSAGE = 'SSE 连接重试中';
+
+const SSE_ERROR_DEBOUNCE_MS = 1_800;
+const SSE_RECONNECT_BASE_MS = 1_000;
+const SSE_RECONNECT_MAX_MS = 15_000;
+
 let sharedEventSource: EventSource | null = null;
 let latestSharedSnapshot: StudioSnapshot | null = null;
 let resyncInflight: Promise<void> | null = null;
+let errorDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempts = 0;
+let sseErrorNotified = false;
+let needsRecoveryResync = false;
 const snapshotSubscribers = new Set<(snap: StudioSnapshot) => void>();
 const errorSubscribers = new Set<(err: string) => void>();
+const recoverSubscribers = new Set<() => void>();
+
+function clearErrorDebounceTimer(): void {
+  if (errorDebounceTimer !== null) {
+    clearTimeout(errorDebounceTimer);
+    errorDebounceTimer = null;
+  }
+}
+
+function clearReconnectTimer(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function isEventSourceClosed(es: EventSource): boolean {
+  const closedState =
+    typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2;
+  return es.readyState === closedState;
+}
+
+function isEventSourceOpen(es: EventSource): boolean {
+  const openState =
+    typeof EventSource !== 'undefined' && typeof EventSource.OPEN === 'number' ? EventSource.OPEN : 1;
+  return es.readyState === openState;
+}
+
+function closeSharedEventSource(): void {
+  if (!sharedEventSource) return;
+  const old = sharedEventSource;
+  sharedEventSource = null;
+  old.onopen = null;
+  old.onerror = null;
+  try {
+    old.close();
+  } catch {
+    // ignore close errors on already-closed instances
+  }
+}
+
+function notifySseError(): void {
+  if (snapshotSubscribers.size === 0) return;
+  sseErrorNotified = true;
+  for (const listener of errorSubscribers) {
+    try {
+      listener(SSE_RETRY_STATUS_MESSAGE);
+    } catch {
+      // isolate subscriber error
+    }
+  }
+}
+
+function notifySseRecovered(): void {
+  clearErrorDebounceTimer();
+  reconnectAttempts = 0;
+  if (!sseErrorNotified) return;
+  sseErrorNotified = false;
+  for (const listener of recoverSubscribers) {
+    try {
+      listener();
+    } catch {
+      // isolate subscriber error
+    }
+  }
+}
+
+function scheduleErrorNotice(): void {
+  if (sseErrorNotified || errorDebounceTimer !== null || snapshotSubscribers.size === 0) return;
+  errorDebounceTimer = setTimeout(() => {
+    errorDebounceTimer = null;
+    if (snapshotSubscribers.size === 0) return;
+    if (sharedEventSource && isEventSourceClosed(sharedEventSource)) {
+      closeSharedEventSource();
+      scheduleReconnect();
+    }
+    if (sharedEventSource && isEventSourceOpen(sharedEventSource) && !needsRecoveryResync) {
+      return;
+    }
+    notifySseError();
+  }, SSE_ERROR_DEBOUNCE_MS);
+}
+
+function scheduleReconnect(): void {
+  if (reconnectTimer !== null || snapshotSubscribers.size === 0) return;
+  const delayMs = Math.min(SSE_RECONNECT_MAX_MS, SSE_RECONNECT_BASE_MS * Math.pow(2, reconnectAttempts));
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (snapshotSubscribers.size === 0) return;
+    ensureSharedEventSource();
+  }, delayMs);
+}
 
 function notifySnapshotSubscribers(snap: StudioSnapshot): void {
   if (
@@ -91,19 +195,43 @@ function triggerDeltaResync(): void {
 }
 
 function ensureSharedEventSource(): void {
-  if (sharedEventSource || typeof EventSource === 'undefined') return;
+  if (typeof EventSource === 'undefined' || snapshotSubscribers.size === 0) return;
+  if (sharedEventSource) {
+    if (!isEventSourceClosed(sharedEventSource)) return;
+    closeSharedEventSource();
+  }
+  clearReconnectTimer();
   const es = new EventSource(`${API_BASE}/events?delta=1`, { withCredentials: true });
+  sharedEventSource = es;
+
+  es.onopen = () => {
+    if (sharedEventSource !== es) return;
+    const shouldResync = needsRecoveryResync;
+    needsRecoveryResync = false;
+    notifySseRecovered();
+    if (shouldResync) {
+      triggerDeltaResync();
+    }
+  };
+
   es.addEventListener('snapshot', (ev) => {
+    if (sharedEventSource !== es) return;
     try {
       const parsed = JSON.parse((ev as MessageEvent<string>).data) as StudioSnapshot;
+      needsRecoveryResync = false;
+      notifySseRecovered();
       notifySnapshotSubscribers(parsed);
     } catch {
       // ignore malformed frame
     }
   });
+
   es.addEventListener('snapshot_delta', (ev) => {
+    if (sharedEventSource !== es) return;
     try {
       const delta = JSON.parse((ev as MessageEvent<string>).data) as StudioSnapshotDelta;
+      needsRecoveryResync = false;
+      notifySseRecovered();
       const merged = applyStudioSnapshotDelta(latestSharedSnapshot, delta);
       if (merged) {
         notifySnapshotSubscribers(merged);
@@ -114,27 +242,51 @@ function ensureSharedEventSource(): void {
       triggerDeltaResync();
     }
   });
+
   es.onerror = () => {
-    for (const listener of errorSubscribers) {
-      try {
-        listener('SSE 连接重试中');
-      } catch {
-        // isolate subscriber error
-      }
+    if (sharedEventSource !== es) return;
+    needsRecoveryResync = true;
+    scheduleErrorNotice();
+    if (isEventSourceClosed(es)) {
+      closeSharedEventSource();
+      scheduleReconnect();
     }
   };
-  sharedEventSource = es;
+}
+
+export async function reconnectStudioSnapshot(): Promise<void> {
+  clearReconnectTimer();
+  clearErrorDebounceTimer();
+  reconnectAttempts = 0;
+  closeSharedEventSource();
+  if (snapshotSubscribers.size > 0) {
+    needsRecoveryResync = false;
+    ensureSharedEventSource();
+  }
+  try {
+    const snap = await fetchStudioSnapshot();
+    if (snapshotSubscribers.size > 0) {
+      notifySnapshotSubscribers(snap);
+    }
+  } catch {
+    if (snapshotSubscribers.size > 0 && !sharedEventSource && reconnectTimer === null) {
+      scheduleErrorNotice();
+      scheduleReconnect();
+    }
+  }
 }
 
 export function subscribeStudioSnapshot(
   onSnapshot: (snap: StudioSnapshot) => void,
-  onError?: (err: string) => void
+  onError?: (err: string) => void,
+  onRecover?: () => void
 ): () => void {
   if (typeof EventSource === 'undefined') {
     return () => undefined;
   }
   snapshotSubscribers.add(onSnapshot);
   if (onError) errorSubscribers.add(onError);
+  if (onRecover) recoverSubscribers.add(onRecover);
   ensureSharedEventSource();
   if (latestSharedSnapshot) {
     try {
@@ -146,10 +298,15 @@ export function subscribeStudioSnapshot(
   return () => {
     snapshotSubscribers.delete(onSnapshot);
     if (onError) errorSubscribers.delete(onError);
-    if (snapshotSubscribers.size === 0 && sharedEventSource) {
-      sharedEventSource.close();
-      sharedEventSource = null;
+    if (onRecover) recoverSubscribers.delete(onRecover);
+    if (snapshotSubscribers.size === 0) {
+      clearErrorDebounceTimer();
+      clearReconnectTimer();
+      closeSharedEventSource();
       latestSharedSnapshot = null;
+      reconnectAttempts = 0;
+      sseErrorNotified = false;
+      needsRecoveryResync = false;
     }
   };
 }

@@ -5,10 +5,9 @@ import {
   type PendingNoteTarget,
   type PmPreferenceOverrides,
   type PmPreferences,
-  type StudioSnapshot,
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
-import { computeStudioSnapshotDelta, stripDuplicateLeaderChat } from '../contracts/snapshot-delta.js';
+import { stripDuplicateLeaderChat } from '../contracts/snapshot-delta.js';
 import { assertValidContract } from '../contracts/validator.js';
 import {
   cleanRealSessionTitle,
@@ -42,6 +41,7 @@ import {
 } from './pm-engine.js';
 import { PmSessionGovernor } from './pm-session-governor.js';
 import { RuntimeHub } from './runtime-hub.js';
+import { SseBroker } from './sse-broker.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
 import { WorkspaceArchiveGovernor } from './workspace-archive-governor.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
@@ -131,13 +131,7 @@ export function apply(ctx: HostContext): void {
   );
   const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor);
 
-  interface SseClientState {
-    readonly delta: boolean;
-    lastRevision: number;
-    hostInstanceId?: string;
-  }
-  const sseClients = new Map<ServerResponse, SseClientState>();
-  let lastBroadcastSnapshot: StudioSnapshot | null = null;
+  const sseBroker = new SseBroker();
   const pmAgentHandles = new Map<string, { dispose(): Promise<void> }>();
   const agentPromptBindings = new Map<
     string,
@@ -1161,50 +1155,8 @@ export function apply(ctx: HostContext): void {
   ctx.effect(() => {
     const detachEvents = runtimeHub.attachHostEvents();
     const unsubscribeSse = runtimeHub.subscribe((rawSnapshot) => {
-      if (sseClients.size === 0) return;
-      const snapshot = stripDuplicateLeaderChat(rawSnapshot);
-      const prevSnapshot = lastBroadcastSnapshot;
-      let hasDeltaCandidate = false;
-      if (prevSnapshot) {
-        for (const state of sseClients.values()) {
-          if (
-            state.delta &&
-            state.lastRevision === prevSnapshot.revision &&
-            state.hostInstanceId === prevSnapshot.hostInstanceId
-          ) {
-            hasDeltaCandidate = true;
-            break;
-          }
-        }
-      }
-      const delta =
-        hasDeltaCandidate && prevSnapshot
-          ? computeStudioSnapshotDelta(prevSnapshot, snapshot)
-          : null;
-      const deltaFrame = delta ? `event: snapshot_delta\ndata: ${JSON.stringify(delta)}\n\n` : null;
-      let fullFrame: string | null = null;
-      const getFullFrame = () => {
-        if (fullFrame === null) {
-          fullFrame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
-        }
-        return fullFrame;
-      };
-      for (const [client, state] of sseClients.entries()) {
-        const useDelta =
-          state.delta &&
-          deltaFrame !== null &&
-          prevSnapshot !== null &&
-          state.lastRevision === prevSnapshot.revision &&
-          state.hostInstanceId === prevSnapshot.hostInstanceId;
-        try {
-          client.write(useDelta ? deltaFrame : getFullFrame());
-          state.lastRevision = snapshot.revision;
-          state.hostInstanceId = snapshot.hostInstanceId;
-        } catch {
-          sseClients.delete(client);
-        }
-      }
-      lastBroadcastSnapshot = snapshot;
+      if (sseBroker.clientCount === 0) return;
+      sseBroker.broadcast(stripDuplicateLeaderChat(rawSnapshot));
     });
 
     let legacyMigrationBooted = false;
@@ -1279,13 +1231,6 @@ export function apply(ctx: HostContext): void {
       } catch {
         // non-fatal idle cleanup
       }
-      for (const client of sseClients.keys()) {
-        try {
-          client.write(': ping\n\n');
-        } catch {
-          sseClients.delete(client);
-        }
-      }
     }, 20_000);
     keepAliveTimer.unref?.();
 
@@ -1304,15 +1249,7 @@ export function apply(ctx: HostContext): void {
       clearInterval(governanceSweepTimer);
       store.flushDeferredWrites();
       pmSessionGovernor.dispose();
-      for (const client of sseClients.keys()) {
-        try {
-          client.end();
-        } catch {
-          // ignore
-        }
-      }
-      sseClients.clear();
-      lastBroadcastSnapshot = null;
+      sseBroker.dispose();
       unsubscribeSse();
       detachEvents();
     };
@@ -1321,7 +1258,7 @@ export function apply(ctx: HostContext): void {
   ctx.effect(() => {
     const webServer = ctx.get<HostWebServerService>('webServer');
     if (!webServer) return;
-    return webServer.register({
+    const unregisterHttp = webServer.register({
       kind: 'prefix',
       path: '/api/pixel-office-pm',
       auth: 'required',
@@ -1379,28 +1316,8 @@ export function apply(ctx: HostContext): void {
 
           if (method === 'GET' && subPath === '/events') {
             const wantsDelta = url.searchParams.get('delta') === '1';
-            res.writeHead(200, {
-              'Content-Type': 'text/event-stream; charset=utf-8',
-              'Cache-Control': 'no-cache, no-transform',
-              Connection: 'keep-alive'
-            });
             const initialSnapshot = stripDuplicateLeaderChat(runtimeHub.getSnapshot());
-            sseClients.set(res, {
-              delta: wantsDelta,
-              lastRevision: initialSnapshot.revision,
-              hostInstanceId: initialSnapshot.hostInstanceId
-            });
-            if (
-              !lastBroadcastSnapshot ||
-              lastBroadcastSnapshot.hostInstanceId !== initialSnapshot.hostInstanceId ||
-              initialSnapshot.revision >= lastBroadcastSnapshot.revision
-            ) {
-              lastBroadcastSnapshot = initialSnapshot;
-            }
-            res.write(`event: snapshot\ndata: ${JSON.stringify(initialSnapshot)}\n\n`);
-            req.on('close', () => {
-              sseClients.delete(res);
-            });
+            sseBroker.connect(req, res, initialSnapshot, { delta: wantsDelta });
             return;
           }
 
@@ -2135,6 +2052,10 @@ export function apply(ctx: HostContext): void {
         }
       }
     });
+    return () => {
+      sseBroker.dispose();
+      unregisterHttp?.();
+    };
   }, 'dsh-pixel-manager-panel-http');
 
   // Expose non-authority application operations as an Agent tool (user-only merge stays UI-only!)

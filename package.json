@@ -81,6 +81,7 @@
     "test:subagent-completion": "node scripts/build-bundle.mjs && node scripts/test-subagent-completion-state.mjs",
     "test:stale-retry": "node scripts/build-bundle.mjs && node scripts/test-stale-retry-button.mjs",
     "test:status-record-tables": "node scripts/build-bundle.mjs && node scripts/test-status-record-tables.mjs",
+    "test:sse-self-healing": "node scripts/build-bundle.mjs && node scripts/test-sse-self-healing-and-status-banner.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
