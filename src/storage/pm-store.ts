@@ -20,6 +20,7 @@ import {
   type QuickQaSession,
   type RepoSourceRef,
   type TaskModelPreference,
+  type TaskMutationClass,
   type UnboundArchiveSummary,
   type WorktreeAcceptanceCard
 } from '../contracts/office-panel.schema.js';
@@ -1546,12 +1547,14 @@ export class PmStore {
     archiveId: string,
     sessionId: string,
     kind: 'qa' | 'desk',
-    title: string
+    title: string,
+    mutationClass?: TaskMutationClass
   ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
     const existingMap = meta.dispatchedSessions ?? {};
     const prev = existingMap[sessionId];
+    const resolvedMutationClass = mutationClass ?? prev?.mutationClass;
     const now = new Date().toISOString();
     const nextEntries = Object.entries({
       ...existingMap,
@@ -1559,6 +1562,7 @@ export class PmStore {
         kind,
         title: title.slice(0, 120) || (kind === 'qa' ? '只读调研' : '开发任务'),
         awaitingReport: true,
+        ...(resolvedMutationClass ? { mutationClass: resolvedMutationClass } : {}),
         ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
         ...(prev?.reportAfterUserSeq !== undefined
           ? { reportAfterUserSeq: prev.reportAfterUserSeq }
@@ -1627,6 +1631,7 @@ export class PmStore {
       kind: cur?.kind ?? (meta.quickQaSessionId === sessionId ? 'qa' : 'desk'),
       title: cur?.title ?? meta.quickQa?.title ?? '任务',
       awaitingReport: false,
+      ...(cur?.mutationClass ? { mutationClass: cur.mutationClass } : {}),
       ...(lastReportedSeq !== undefined
         ? { lastReportedSeq }
         : cur?.lastReportedSeq !== undefined
@@ -1656,6 +1661,7 @@ export class PmStore {
     options?: {
       readonly title?: string;
       readonly reportAfterUserSeq?: number;
+      readonly mutationClass?: TaskMutationClass;
     }
   ): QuickQaPromotionTransition {
     const meta = this.getMetaByArchiveId(archiveId);
@@ -1678,6 +1684,7 @@ export class PmStore {
       kind: 'desk',
       title,
       awaitingReport: true,
+      ...(options?.mutationClass ? { mutationClass: options.mutationClass } : {}),
       ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
       ...(options?.reportAfterUserSeq !== undefined
         ? { reportAfterUserSeq: Math.max(0, Math.trunc(options.reportAfterUserSeq)) }

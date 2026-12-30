@@ -196,3 +196,10 @@ export function mergeWorktreeBranch(pmId: string, branch: string): Promise<{ ok:
 export function keepWorktreeBranch(pmId: string, branch: string): Promise<{ ok: boolean; message?: string; snapshot: StudioSnapshot }> {
   return postJson('/worktree/keep', { pmId, branch });
 }
+
+export function resolveWorktreeConflict(
+  pmId: string,
+  branch: string
+): Promise<{ ok: boolean; message?: string; sessionId?: string; snapshot: StudioSnapshot }> {
+  return postJson('/worktree/resolve-conflict', { pmId, branch });
+}

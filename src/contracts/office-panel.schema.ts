@@ -40,10 +40,35 @@ export const QuickQaSessionSchema = Type.Object({
 
 export type QuickQaSession = Static<typeof QuickQaSessionSchema>;
 
+const WorkspaceGitCapabilitySchema = Type.Union([
+  Type.Literal('git_ready'),
+  Type.Literal('git_empty'),
+  Type.Literal('non_git')
+]);
+
+export type WorkspaceGitCapability = Static<typeof WorkspaceGitCapabilitySchema>;
+
+const TaskMutationClassSchema = Type.Union([
+  Type.Literal('readonly'),
+  Type.Literal('independent_artifact'),
+  Type.Literal('repo_mutation')
+]);
+
+export type TaskMutationClass = Static<typeof TaskMutationClassSchema>;
+
+const IsolationModeSchema = Type.Union([
+  Type.Literal('auto'),
+  Type.Literal('shared'),
+  Type.Literal('worktree')
+]);
+
+export type IsolationMode = Static<typeof IsolationModeSchema>;
+
 const PmDispatchedSessionRecordSchema = Type.Object({
   kind: Type.Union([Type.Literal('qa'), Type.Literal('desk')]),
   title: Type.String({ minLength: 1, maxLength: 120 }),
   awaitingReport: Type.Boolean(),
+  mutationClass: Type.Optional(TaskMutationClassSchema),
   lastReportedSeq: Type.Optional(Type.Integer({ minimum: -1 })),
   reportAfterUserSeq: Type.Optional(Type.Integer({ minimum: 0 })),
   dispatchedAt: Type.String({ minLength: 1 })
@@ -225,6 +250,10 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   titles: Type.Array(Type.String({ minLength: 1 })),
   changedFiles: Type.Integer({ minimum: 0 }),
   conflicts: Type.Integer({ minimum: 0 }),
+  /** Exact conflicting repository-relative file paths detected during preflight. */
+  conflictFiles: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  /** Exact main-workspace paths blocking merge (tracked dirty or intersecting untracked). */
+  dirtyBlockers: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   testsPassed: Type.Boolean(),
   /** Session that produced/owned this branch when registered from a turn settle. */
   sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
@@ -318,6 +347,7 @@ export const PmLeaderSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   workspaceId: Type.Optional(Type.String({ minLength: 1 })),
   workspacePath: Type.Optional(Type.String({ minLength: 1 })),
+  gitCapability: Type.Optional(WorkspaceGitCapabilitySchema),
   archiveId: Type.Optional(Type.String({ minLength: 1 })),
   name: Type.String({ minLength: 1 }),
   short: Type.String({ minLength: 1, maxLength: 16 }),

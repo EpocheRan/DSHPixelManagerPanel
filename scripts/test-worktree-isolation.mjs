@@ -691,12 +691,15 @@ async function run() {
         h.tool.execute({ action: 'dispatch_desk', pmId, title: 'Burst Two', text: 'Second burst task' })
       ]);
       assert(
-        first.ok === true && first.usedWorktree === false,
-        `Scenario 7 first solo dispatch expected main workspace: ${JSON.stringify(first)}`
+        first.ok === true && first.usedWorktree === true && first.worktreeBranch?.startsWith('pm/'),
+        `Scenario 7 first repo_mutation dispatch under Clean Main expected isolated worktree: ${JSON.stringify(first)}`
       );
       assert(
-        second.ok === true && second.usedWorktree === true && second.worktreeBranch?.startsWith('pm/'),
-        `Scenario 7 second concurrent dispatch MUST isolate in worktree: ${JSON.stringify(second)}`
+        second.ok === true &&
+          second.usedWorktree === true &&
+          second.worktreeBranch?.startsWith('pm/') &&
+          second.worktreeBranch !== first.worktreeBranch,
+        `Scenario 7 second concurrent dispatch MUST isolate in distinct worktree: ${JSON.stringify(second)}`
       );
 
       console.log('[PASS] Scenario 7 (concurrent back-to-back dispatch serialization & isolation)');

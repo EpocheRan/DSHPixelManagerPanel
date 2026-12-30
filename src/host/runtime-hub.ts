@@ -310,6 +310,8 @@ export class RuntimeHub {
   private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private activityEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  private gcStartupTimer: ReturnType<typeof setTimeout> | null = null;
+  private gcPeriodicTimer: ReturnType<typeof setInterval> | null = null;
   private lastBroadcastAt = 0;
   private lastSnapshot: StudioSnapshot | null = null;
   private snapshotDirty = true;
@@ -749,6 +751,17 @@ export class RuntimeHub {
     void this.hydrateLiveSessions();
     void this.refreshAvailableModels();
 
+    // WorktreeGC background lifecycle: delayed startup sweep + low-frequency idle sweep
+    this.gcStartupTimer = setTimeout(() => {
+      this.gcStartupTimer = null;
+      this.scheduleWorktreeGc(false);
+    }, 8_000);
+    this.gcStartupTimer.unref?.();
+    this.gcPeriodicTimer = setInterval(() => {
+      this.scheduleWorktreeGc(false);
+    }, 5 * 60_000);
+    this.gcPeriodicTimer.unref?.();
+
     return () => {
       this.disposed = true;
       if (this.emitTimer) {
@@ -758,6 +771,14 @@ export class RuntimeHub {
       if (this.activityEmitTimer) {
         clearTimeout(this.activityEmitTimer);
         this.activityEmitTimer = null;
+      }
+      if (this.gcStartupTimer) {
+        clearTimeout(this.gcStartupTimer);
+        this.gcStartupTimer = null;
+      }
+      if (this.gcPeriodicTimer) {
+        clearInterval(this.gcPeriodicTimer);
+        this.gcPeriodicTimer = null;
       }
       for (const timer of this.pendingSettleTimers.values()) {
         clearTimeout(timer);
@@ -1574,6 +1595,45 @@ export class RuntimeHub {
         if (count > 0) this.scheduleBroadcast();
       })
       .catch(() => undefined);
+    this.scheduleWorktreeGc(false);
+  }
+
+  public async runWorktreeGcAsync(force = false): Promise<number> {
+    if (this.disposed) return 0;
+    const workspaces = this.listWorkspaces();
+    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+    let changed = 0;
+
+    for (const ws of workspaces) {
+      const bundle = this.store.ensureProjectArchive(ws);
+      const wsEntity = wsReg?.get(ws.workspaceId);
+      const scope = this.collectRunningWorktreeScope(wsEntity, ws.path, bundle.meta.archiveId);
+      const report = await this.worktreeOrchestrator.runWorktreeGcAsync(
+        bundle.meta.archiveId,
+        ws.name,
+        ws.path,
+        {
+          force,
+          excludeBranches: scope.branches,
+          excludePaths: scope.paths
+        }
+      );
+      changed +=
+        report.cleanedMerged.length +
+        report.cleanedEmpty.length +
+        report.cleanedOrphans.length +
+        report.retried.length +
+        report.syncedExternalMerges.length;
+    }
+    return changed;
+  }
+
+  public scheduleWorktreeGc(force = false): void {
+    void this.runWorktreeGcAsync(force)
+      .then((changed) => {
+        if (changed > 0) this.scheduleBroadcast();
+      })
+      .catch(() => undefined);
   }
 
   private buildPmSessionHistory(meta: PmMeta): PmSessionHistoryOption[] {
@@ -1700,10 +1760,14 @@ export class RuntimeHub {
               wsSessionIds
             ).deskSeatOrder
           : existingSeatMap;
+      const gitCapability = this.worktreeOrchestrator.getCachedWorkspaceGitCapability(ws.path, () => {
+        this.scheduleBroadcast();
+      });
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
         workspacePath: ws.path,
+        ...(gitCapability ? { gitCapability } : {}),
         archiveId: bundle.meta.archiveId,
         name: ws.name,
         short: shortenName(ws.name),

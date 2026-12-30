@@ -4,7 +4,8 @@ import {
   MarkTaskReadResponseSchema,
   type PendingNoteTarget,
   type PmPreferenceOverrides,
-  type PmPreferences
+  type PmPreferences,
+  type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
@@ -1226,8 +1227,10 @@ export function apply(ctx: HostContext): void {
             const snapshot = result.ok || result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             if (result.ok) {
               // A merge advances the base branch; re-check every other pending
-              // card so a previously zero-conflict snapshot cannot stay stale.
+              // card so a previously zero-conflict snapshot cannot stay stale,
+              // and kick WorktreeGC to drain any deferred cleanup entries.
               runtimeHub.scheduleReconcileCommittedWorktrees(true);
+              runtimeHub.scheduleWorktreeGc(true);
             }
             sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
             return;
@@ -1248,6 +1251,38 @@ export function apply(ctx: HostContext): void {
             const result = worktreeOrchestrator.keepBranchUnmerged(archiveId, ws.name, branch);
             const snapshot = result.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 404, { ...result, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/worktree/resolve-conflict') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+            const branch = String(body['branch'] ?? '');
+            if (runtimeHub.isBranchInProgress(ws.workspaceId, branch)) {
+              sendJson(res, 409, {
+                ok: false,
+                message: `分支 ${branch} 对应的工位仍在运行，请等待当前轮次结束再发起解冲突`,
+                snapshot: runtimeHub.getSnapshot()
+              });
+              return;
+            }
+            const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
+            const dispatched = await pmEngine.dispatchConflictResolution(
+              ws,
+              archiveId,
+              branch,
+              getLatestWorkspaceTasks
+            );
+            const snapshot = dispatched.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
+            sendJson(res, dispatched.ok ? 200 : 409, {
+              ok: dispatched.ok,
+              message: dispatched.ok
+                ? `已回派工位 \`${dispatched.sessionId.slice(0, 8)}\` 同步基线并解决分支 ${branch} 冲突`
+                : `${dispatched.error} ${dispatched.hint}`,
+              ...(dispatched.ok ? { sessionId: dispatched.sessionId } : { code: dispatched.code }),
+              snapshot
+            });
             return;
           }
 
@@ -1294,7 +1329,8 @@ export function apply(ctx: HostContext): void {
           title: { type: 'string' },
           target: { type: 'string', enum: ['memory.md', 'project.md', 'change_task'] },
           archiveId: { type: 'string' },
-          isolationMode: { type: 'string', enum: ['worktree', 'shared'] },
+          isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
+          mutationClass: { type: 'string', enum: ['readonly', 'independent_artifact', 'repo_mutation'] },
           forwardAttachments: { type: 'boolean' }
         },
         required: ['action'],
@@ -1399,8 +1435,16 @@ export function apply(ctx: HostContext): void {
         }
         const { ws, archiveId, tasks } = findWorkspaceAndLeader(pmId);
         const isolationOverride: IsolationOverride | undefined =
-          args['isolationMode'] === 'worktree' || args['isolationMode'] === 'shared'
+          args['isolationMode'] === 'auto' ||
+          args['isolationMode'] === 'worktree' ||
+          args['isolationMode'] === 'shared'
             ? args['isolationMode']
+            : undefined;
+        const mutationClass: TaskMutationClass | undefined =
+          args['mutationClass'] === 'readonly' ||
+          args['mutationClass'] === 'independent_artifact' ||
+          args['mutationClass'] === 'repo_mutation'
+            ? args['mutationClass']
             : undefined;
         const forwardPmAttachments = args['forwardAttachments'] !== false;
         const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
@@ -1413,7 +1457,7 @@ export function apply(ctx: HostContext): void {
             title,
             promptText,
             getLatestWorkspaceTasks,
-            { isolationOverride, forwardPmAttachments }
+            { isolationOverride, mutationClass, forwardPmAttachments }
           );
           if (!dispatched.ok) {
             runtimeHub.notifyChanged();
@@ -1464,6 +1508,8 @@ export function apply(ctx: HostContext): void {
               awaitingSessions,
               usedWorktree: dispatched.usedWorktree,
               worktreeBranch: dispatched.worktreeBranch ?? null,
+              ...(dispatched.gitCapability ? { gitCapability: dispatched.gitCapability } : {}),
+              ...(dispatched.mutationClass ? { mutationClass: dispatched.mutationClass } : {}),
               appliedModel: dispatched.appliedModel ?? null,
               modelSource: dispatched.modelSource ?? null,
               ...(dispatched.modelWarning ? { modelWarning: dispatched.modelWarning } : {}),
@@ -1492,6 +1538,7 @@ export function apply(ctx: HostContext): void {
             {
               title: taskTitle,
               isolationOverride,
+              mutationClass,
               forwardPmAttachments,
               quickQaHooks: makeQuickQaGuardHooks(archiveId)
             }
@@ -1548,6 +1595,8 @@ export function apply(ctx: HostContext): void {
               usedWorktree: followed.usedWorktree,
               worktreeReused: Boolean(followed.worktreeReused),
               worktreeBranch: followed.worktreeBranch ?? null,
+              ...(followed.gitCapability ? { gitCapability: followed.gitCapability } : {}),
+              ...(followed.mutationClass ? { mutationClass: followed.mutationClass } : {}),
               ...(followed.forwardedAttachments ? { forwardedAttachments: followed.forwardedAttachments } : {}),
               nextStep: followupAttachmentWarning
                 ? `指令已异步追加至原工位但触发附件提醒（${followupAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户续接结果与提醒，禁止轮询 snapshot。`
@@ -1570,6 +1619,7 @@ export function apply(ctx: HostContext): void {
               ...(instruction ? { text: instruction } : {}),
               ...(requestedTitle ? { title: requestedTitle } : {}),
               isolationOverride,
+              mutationClass,
               forwardPmAttachments,
               ...makeQuickQaGuardHooks(archiveId)
             }

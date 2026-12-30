@@ -1077,7 +1077,7 @@ async function run() {
       );
       assert(promoted.sessionId === sid, `Scenario 1: promote must reuse sessionId ${sid}, got ${fmt(promoted.sessionId)}`);
       assert(promoted.title === '只读调研·转正', `Scenario 1: promoted title expected QA title, got ${fmt(promoted.title)}`);
-      assert(promoted.usedWorktree === false, `Scenario 1: no other desk means shared workspace, got usedWorktree=${fmt(promoted.usedWorktree)}`);
+      assert(promoted.usedWorktree === true, `Scenario 1: Clean Main isolates repo_mutation promotion in git repo, got usedWorktree=${fmt(promoted.usedWorktree)}`);
 
       assert(h.promptCalls.length === 2, `Scenario 1: expected 2 prompts (QA + promotion), got ${h.promptCalls.length}`);
       assertPromptCall(
@@ -1193,8 +1193,8 @@ async function run() {
         res.json.promoted?.title === 'HTTP转正调研',
         `Scenario 2: HTTP promoted.title expected "HTTP转正调研", got ${fmt(res.json.promoted)}`
       );
-      assert(res.json.promoted?.usedWorktree === false, `Scenario 2: HTTP promote should not use worktree, got ${fmt(res.json.promoted)}`);
-      assert(res.json.promoted?.worktreeBranch === null, `Scenario 2: HTTP promote worktreeBranch expected null, got ${fmt(res.json.promoted)}`);
+      assert(res.json.promoted?.usedWorktree === true, `Scenario 2: Clean Main HTTP promote should isolate in git repo, got ${fmt(res.json.promoted)}`);
+      assert(typeof res.json.promoted?.worktreeBranch === 'string' && res.json.promoted.worktreeBranch.startsWith('pm/'), `Scenario 2: HTTP promote worktreeBranch expected pm/*, got ${fmt(res.json.promoted)}`);
 
       assert(h.promptCalls.length === 2, `Scenario 2: expected 2 prompts, got ${h.promptCalls.length}`);
       assertPromptCall(
@@ -1273,7 +1273,7 @@ async function run() {
         `Scenario 3: followup_desk on active QA must auto-promote, got ${fmt(followed)}`
       );
       assert(followed.sessionId === sid, `Scenario 3: followup must reuse the QA session ${sid}, got ${fmt(followed.sessionId)}`);
-      assert(followed.usedWorktree === false, `Scenario 3: no other desk means shared workspace, got usedWorktree=${fmt(followed.usedWorktree)}`);
+      assert(followed.usedWorktree === true, `Scenario 3: Clean Main isolates repo_mutation followup promotion in git repo, got usedWorktree=${fmt(followed.usedWorktree)}`);
       assert(
         typeof followed.nextStep === 'string' && followed.nextStep.includes('原位转正'),
         `Scenario 3: nextStep should explain in-place promotion, got ${fmt(followed.nextStep)}`
@@ -1783,7 +1783,7 @@ async function run() {
         text: '请修复支付回调验签'
       });
       assert(retried.ok === true && retried.promotedFromQa === true && retried.sessionId === sid, `Scenario 7a: retry must succeed on the same session, got ${fmt(retried)}`);
-      assert(retried.usedWorktree === false, `Scenario 7a: retry without other desks should stay in shared workspace, got ${fmt(retried.usedWorktree)}`);
+      assert(retried.usedWorktree === true, `Scenario 7a: Clean Main retry should reuse/use isolated worktree in git repo, got ${fmt(retried.usedWorktree)}`);
       assert(h.promptCalls.length === 3, `Scenario 7a: expected QA + failed + successful prompts, got ${h.promptCalls.length}`);
       assertPromptCall(
         h,
@@ -2026,7 +2026,7 @@ async function run() {
         text: '请在原会话实现重启恢复'
       });
       assert(promoted.ok === true && promoted.promotedFromQa === true && promoted.sessionId === sid, `Scenario 9a: non-live promotion failed: ${fmt(promoted)}`);
-      assert(promoted.usedWorktree === false, `Scenario 9a: no other desks means shared workspace, got ${fmt(promoted.usedWorktree)}`);
+      assert(promoted.usedWorktree === true, `Scenario 9a: Clean Main isolates repo_mutation promotion in git repo, got ${fmt(promoted.usedWorktree)}`);
 
       assert(h.resumeCalls.length === 1 && h.resumeCalls[0].resumeSessionId === sid, `Scenario 9a: promotion must agents.resume the same session once, got ${fmt(h.resumeCalls)}`);
       assert(h.agentCreateCalls.length === 0, `Scenario 9a: promotion must not agents.create a replacement, got ${fmt(h.agentCreateCalls)}`);
@@ -2200,7 +2200,7 @@ async function run() {
         `Scenario 9b: promoting historical QA failed: ${fmt(promoted)}`
       );
       assert(promoted.title === '历史调研一', `Scenario 9b: historical QA should keep its own title, got ${fmt(promoted.title)}`);
-      assert(promoted.usedWorktree === false, `Scenario 9b: no other visible desk means no worktree, got ${fmt(promoted.usedWorktree)}`);
+      assert(promoted.usedWorktree === true, `Scenario 9b: Clean Main isolates historical QA promotion in git repo, got ${fmt(promoted.usedWorktree)}`);
 
       assert(h.promptCalls.length === 3, `Scenario 9b: expected 3 prompts (two QA + one coding), got ${h.promptCalls.length}`);
       assertPromptCall(

@@ -33,7 +33,7 @@ export interface PmWorkbenchProps {
   readonly pendingBranchAction?: {
     readonly pmId: string;
     readonly branch: string;
-    readonly kind: 'merge' | 'keep';
+    readonly kind: 'merge' | 'keep' | 'resolve_conflict';
   } | null;
   readonly verifiedPmSessionId?: string | null;
   readonly verifiedQaSessionId?: string | null;
@@ -61,6 +61,7 @@ export interface PmWorkbenchProps {
   readonly onRebindArchive: (pmId: string, archiveId: string) => void;
   readonly onMergeBranch: (pmId: string, branch: string) => void;
   readonly onKeepBranch: (pmId: string, branch: string) => void;
+  readonly onResolveConflictBranch: (pmId: string, branch: string) => void;
   readonly onMarkTaskRead: (pmId: string, taskId: string) => void;
   readonly onRetryTask: (taskId: string) => void;
 }
@@ -497,7 +498,16 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   props.pendingBranchAction?.kind === 'keep' &&
                   props.pendingBranchAction.pmId === leader.id &&
                   props.pendingBranchAction.branch === card.branch;
-                const isPending = isMerging || isKeeping;
+                const isResolvingConflict =
+                  props.pendingBranchAction?.kind === 'resolve_conflict' &&
+                  props.pendingBranchAction.pmId === leader.id &&
+                  props.pendingBranchAction.branch === card.branch;
+                const isPending = isMerging || isKeeping || isResolvingConflict;
+                const conflictFiles = card.conflictFiles ?? [];
+                const conflictPreview =
+                  conflictFiles.length > 0
+                    ? `${conflictFiles.slice(0, 4).join('、')}${conflictFiles.length > 4 ? ` 等 ${conflictFiles.length} 个文件` : ''}`
+                    : '';
                 return h(
                   'div',
                   {
@@ -526,12 +536,26 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   ),
                   h(
                     'div',
-                    { style: { display: 'flex', gap: '8px' } },
+                    { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                    card.conflicts > 0
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm primary',
+                            disabled: props.busy,
+                            'aria-busy': isResolvingConflict ? 'true' : undefined,
+                            'data-pm-resolve-conflict': 'true',
+                            onClick: () => props.onResolveConflictBranch(leader.id, card.branch)
+                          },
+                          isResolvingConflict ? '派发中…' : `同步 ${card.baseBranch} 并解冲突`
+                        )
+                      : null,
                     h(
                       'button',
                       {
                         type: 'button',
-                        className: 'pm-studio-btn sm primary',
+                        className: card.conflicts > 0 ? 'pm-studio-btn sm' : 'pm-studio-btn sm primary',
                         disabled: props.busy,
                         'aria-busy': isMerging ? 'true' : undefined,
                         'data-pm-merge-pending': isMerging ? 'true' : undefined,
@@ -556,7 +580,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     ? h(
                         'div',
                         { className: 'pm-studio-merge-conflict-hint', 'data-pm-merge-conflict': 'true' },
-                        `检测到 ${card.conflicts} 处冲突：合并预检会拒绝，请先在工位解决冲突。`
+                        conflictPreview
+                          ? `检测到 ${card.conflicts} 处冲突（${conflictPreview}）：点击「同步 ${card.baseBranch} 并解冲突」可回派工位自动对齐并校验。`
+                          : `检测到 ${card.conflicts} 处冲突：点击「同步 ${card.baseBranch} 并解冲突」可回派工位自动对齐并校验。`
                       )
                     : null,
                   isPending
@@ -569,7 +595,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           null,
                           isMerging
                             ? '正在预检冲突并合并到目标分支，请稍候…'
-                            : '正在暂缓合并并保留 Worktree…'
+                            : isResolvingConflict
+                              ? `正在派发至工位同步 ${card.baseBranch} 并解冲突，请稍候…`
+                              : '正在暂缓合并并保留 Worktree…'
                         )
                       )
                     : null

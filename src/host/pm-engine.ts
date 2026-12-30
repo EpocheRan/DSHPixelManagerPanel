@@ -1,9 +1,13 @@
 import type {
   ChatMessage,
+  IsolationMode,
   OfficeTask,
   PendingNoteTarget,
   PmLeader,
-  PmMeta
+  PmMeta,
+  PmPreferences,
+  TaskMutationClass,
+  WorkspaceGitCapability
 } from '../contracts/office-panel.schema.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
@@ -35,7 +39,7 @@ export interface RouteDecision {
   readonly suggestedTitle: string;
 }
 
-export type IsolationOverride = 'worktree' | 'shared';
+export type IsolationOverride = IsolationMode;
 
 export interface QuickQaGuardHooks {
   readonly ensureReadOnlySessionLive?: (sessionId: string) => Promise<boolean>;
@@ -51,6 +55,8 @@ export type CodingDispatchResult =
       readonly usedWorktree: boolean;
       readonly worktreeBranch?: string;
       readonly worktreeReused?: boolean;
+      readonly gitCapability?: WorkspaceGitCapability;
+      readonly mutationClass?: TaskMutationClass;
       readonly appliedModel?: ResolvedModelSelection;
       readonly modelSource?: 'follow_pm' | 'custom' | 'fallback_pm';
       readonly modelWarning?: string;
@@ -66,35 +72,72 @@ export type CodingDispatchResult =
 
 type ActiveTasksProvider = readonly OfficeTask[] | (() => readonly OfficeTask[]);
 
-const OCCUPIED_DESK_STATUSES = new Set<OfficeTask['status']>(['running', 'confirm', 'done', 'error']);
+const ACTIVE_CODING_DESK_STATUSES = new Set<OfficeTask['status']>(['running', 'confirm']);
+const SETTLED_DESK_STATUSES = new Set<OfficeTask['status']>(['done', 'error']);
 const INFLIGHT_DISPATCH_WINDOW_MS = 10 * 60_000;
+const EXPLICIT_NO_CODE_MUTATION_RE =
+  /(不改代码|不修改代码|不改产品代码|不修改任何代码|不改动产品源码|仅写报告|纯报告|仅产出.{0,12}报告|只产出.{0,12}报告|纯可视化报告|只读分析|纯只读)/i;
+const EXPLICIT_CODE_OVERRIDE_RE =
+  /(改产品代码|修改源码|改代码|代码改造|实现|开发|重构|修复|修\s*bug|提交\s*git|合并分支|implement|refactor|\bfix\b)/i;
+const ARTIFACT_OUTPUT_RE = /(写|产出|生成|输出|落盘|制作|绘制|html|报告|文档|清单|表格|ppt)/i;
+
+function resolveTaskMutationClass(
+  explicit: TaskMutationClass | undefined,
+  promptText: string
+): TaskMutationClass {
+  if (explicit === 'readonly' || explicit === 'independent_artifact' || explicit === 'repo_mutation') {
+    return explicit;
+  }
+  const text = promptText.trim();
+  if (text && EXPLICIT_NO_CODE_MUTATION_RE.test(text)) {
+    const stripped = text.replace(new RegExp(EXPLICIT_NO_CODE_MUTATION_RE.source, 'gi'), '');
+    if (!EXPLICIT_CODE_OVERRIDE_RE.test(stripped)) {
+      return ARTIFACT_OUTPUT_RE.test(text) ? 'independent_artifact' : 'readonly';
+    }
+  }
+  return 'repo_mutation';
+}
+
+function isRepoMutationSession(meta: PmMeta | null, sessionId: string): boolean {
+  const mc = meta?.dispatchedSessions?.[sessionId]?.mutationClass;
+  return mc !== 'readonly' && mc !== 'independent_artifact';
+}
 
 function resolveActiveTasks(source: ActiveTasksProvider): readonly OfficeTask[] {
   return typeof source === 'function' ? source() : source;
 }
 
-function collectOtherOccupiedDeskIds(
+function collectOtherActiveCodingDeskIds(
   activeTasks: readonly OfficeTask[],
   meta: PmMeta | null,
   wsSessionIds: readonly string[] | undefined,
   excludeSessionId?: string
 ): readonly string[] {
   const occupied = new Set<string>();
+  const settled = new Set<string>();
   for (const task of activeTasks) {
-    if (!OCCUPIED_DESK_STATUSES.has(task.status)) continue;
     const sid = task.sessionId ?? task.id;
-    if (!sid || sid === excludeSessionId) continue;
+    if (!sid) continue;
+    if (SETTLED_DESK_STATUSES.has(task.status)) {
+      settled.add(sid);
+      continue;
+    }
+    if (!ACTIVE_CODING_DESK_STATUSES.has(task.status)) continue;
+    if (sid === excludeSessionId) continue;
+    if (!isRepoMutationSession(meta, sid)) continue;
     occupied.add(sid);
   }
 
-  // Also cover freshly dispatched coding desks during the brief window before DSH emits api-session/status
+  // Also cover freshly dispatched repo_mutation coding desks during the brief
+  // window before DSH emits api-session/status.
   if (meta?.dispatchedSessions) {
     const readSet = new Set(meta.readCompletedSessionIds);
     const liveWsSet = wsSessionIds ? new Set(wsSessionIds) : null;
     const now = Date.now();
     for (const [sid, rec] of Object.entries(meta.dispatchedSessions)) {
       if (rec.kind !== 'desk' || !rec.awaitingReport) continue;
-      if (sid === excludeSessionId || readSet.has(sid)) continue;
+      if (sid === excludeSessionId || readSet.has(sid) || settled.has(sid)) continue;
+      if (rec.mutationClass === 'readonly' || rec.mutationClass === 'independent_artifact') continue;
       if (liveWsSet && !liveWsSet.has(sid)) continue;
       const ts = Date.parse(rec.dispatchedAt);
       if (Number.isFinite(ts) && now - ts > INFLIGHT_DISPATCH_WINDOW_MS) continue;
@@ -103,6 +146,61 @@ function collectOtherOccupiedDeskIds(
   }
 
   return [...occupied];
+}
+
+type WorktreeSchedulingDecision =
+  | { readonly action: 'reuse_existing' }
+  | { readonly action: 'shared' }
+  | { readonly action: 'create_worktree' }
+  | { readonly action: 'ask_confirm' }
+  | { readonly action: 'fail_non_git' };
+
+function decideWorktreeScheduling(params: {
+  readonly gitCapability: WorkspaceGitCapability;
+  readonly mutationClass: TaskMutationClass;
+  readonly workspacePref: PmPreferences['isolation'];
+  readonly isolationOverride?: IsolationOverride;
+  readonly otherActiveCodingCount: number;
+  readonly hasExistingWorktree: boolean;
+}): WorktreeSchedulingDecision {
+  const {
+    gitCapability,
+    mutationClass,
+    workspacePref,
+    isolationOverride,
+    otherActiveCodingCount,
+    hasExistingWorktree
+  } = params;
+
+  if (hasExistingWorktree) {
+    return { action: 'reuse_existing' };
+  }
+  if (isolationOverride === 'shared') {
+    return { action: 'shared' };
+  }
+  if (isolationOverride === 'worktree') {
+    if (gitCapability === 'non_git') {
+      return { action: 'fail_non_git' };
+    }
+    return { action: 'create_worktree' };
+  }
+
+  // isolationOverride is undefined or 'auto':
+  if (gitCapability === 'non_git') {
+    return { action: 'shared' };
+  }
+  if (mutationClass === 'readonly' || mutationClass === 'independent_artifact') {
+    return { action: 'shared' };
+  }
+  if (workspacePref === 'shared') {
+    return { action: 'shared' };
+  }
+  if (workspacePref === 'ask') {
+    return otherActiveCodingCount > 0 ? { action: 'ask_confirm' } : { action: 'shared' };
+  }
+  // workspacePref === 'worktree': Clean Main policy — every repo_mutation task
+  // in a Git repository enters an isolated Worktree from the very first task.
+  return { action: 'create_worktree' };
 }
 
 const CODING_INTENT_RE =
@@ -260,6 +358,7 @@ export class PmEngine {
     activeTasks: ActiveTasksProvider,
     options?: {
       readonly isolationOverride?: IsolationOverride;
+      readonly mutationClass?: TaskMutationClass;
       readonly forwardPmAttachments?: boolean;
     }
   ): Promise<CodingDispatchResult> {
@@ -275,17 +374,36 @@ export class PmEngine {
       }
 
       const prefs = this.store.resolveEffectivePreferences(archiveId);
-      const effectivePolicy = options?.isolationOverride ?? prefs.isolation;
+      const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
+      const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
       const resolvedTasks = resolveActiveTasks(activeTasks);
       const meta = this.store.getMetaByArchiveId(archiveId);
       const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
-      const otherOccupied = collectOtherOccupiedDeskIds(resolvedTasks, meta, wsEntity?.sessionIds);
+      const otherActiveCoding = collectOtherActiveCodingDeskIds(resolvedTasks, meta, wsEntity?.sessionIds);
 
-      if (otherOccupied.length > 0 && effectivePolicy === 'ask') {
+      const decision = decideWorktreeScheduling({
+        gitCapability,
+        mutationClass,
+        workspacePref: prefs.isolation,
+        isolationOverride: options?.isolationOverride,
+        otherActiveCodingCount: otherActiveCoding.length,
+        hasExistingWorktree: false
+      });
+
+      if (decision.action === 'fail_non_git') {
+        return {
+          ok: false,
+          code: 'WORKTREE_NOT_A_GIT_REPO',
+          error: `当前工作区不是 Git 仓库（${ws.path}），无法按显式要求创建独立 Git Worktree。`,
+          hint: '普通文件夹工作区请使用默认 isolationMode="auto" 或 "shared" 直接执行。'
+        };
+      }
+
+      if (decision.action === 'ask_confirm') {
         return {
           ok: false,
           code: 'ISOLATION_CONFIRMATION_REQUIRED',
-          error: `当前工作区已有 ${otherOccupied.length} 个在岗或待查阅工位，且并行隔离策略为「询问（ask）」，已中止在主工作区启动新任务。`,
+          error: `当前工作区已有 ${otherActiveCoding.length} 个活跃改码工位，且并行隔离策略为「询问（ask）」，已中止在主工作区启动新改码任务。`,
           hint: '请向用户确认：使用独立 Git Worktree 隔离（重新派发并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
           needsConfirmation: true
         };
@@ -307,7 +425,7 @@ export class PmEngine {
       let worktreeBranch: string | undefined;
       let worktreeReused: boolean | undefined;
 
-      if (otherOccupied.length > 0 && effectivePolicy === 'worktree') {
+      if (decision.action === 'create_worktree') {
         const sessions = this.ctx.get<HostSessionsService>('sessions');
         const liveSession = sessions?.get(created.sessionId);
         const wtRes: WorktreeIsolationResult =
@@ -380,11 +498,13 @@ export class PmEngine {
         };
       }
 
-      this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title);
+      this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title, mutationClass);
       return {
         ok: true,
         sessionId: created.sessionId,
         usedWorktree,
+        gitCapability,
+        mutationClass,
         ...(worktreeBranch ? { worktreeBranch } : {}),
         ...(worktreeReused !== undefined ? { worktreeReused } : {}),
         ...(appliedModel ? { appliedModel } : {}),
@@ -404,6 +524,7 @@ export class PmEngine {
     options?: {
       readonly title?: string;
       readonly isolationOverride?: IsolationOverride;
+      readonly mutationClass?: TaskMutationClass;
       readonly forwardPmAttachments?: boolean;
       readonly quickQaHooks?: QuickQaGuardHooks;
     }
@@ -415,6 +536,7 @@ export class PmEngine {
         text: promptText,
         title: options?.title,
         isolationOverride: options?.isolationOverride,
+        mutationClass: options?.mutationClass,
         forwardPmAttachments: options?.forwardPmAttachments,
         ensureReadOnlySessionLive: options?.quickQaHooks?.ensureReadOnlySessionLive,
         liftReadOnlyGuard: options?.quickQaHooks?.liftReadOnlyGuard
@@ -433,11 +555,14 @@ export class PmEngine {
       }
 
       const prefs = this.store.resolveEffectivePreferences(archiveId);
-      const effectivePolicy = options?.isolationOverride ?? prefs.isolation;
       const resolvedTasks = resolveActiveTasks(activeTasks);
       const meta = this.store.getMetaByArchiveId(archiveId);
+      const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
+      const resolvedTitle = options?.title ?? matchedTask?.title ?? promptText.slice(0, 28);
+      const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
+      const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
       const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(ws.workspaceId);
-      const otherOccupied = collectOtherOccupiedDeskIds(
+      const otherActiveCoding = collectOtherActiveCodingDeskIds(
         resolvedTasks,
         meta,
         wsEntity?.sessionIds,
@@ -456,41 +581,55 @@ export class PmEngine {
       let worktreeBranch = existingWt?.branch;
       let worktreeReused = Boolean(existingWt);
 
-      const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
-      const resolvedTitle = options?.title ?? matchedTask?.title ?? promptText.slice(0, 28);
       const controller = new AbortController();
+      const decision = decideWorktreeScheduling({
+        gitCapability,
+        mutationClass,
+        workspacePref: prefs.isolation,
+        isolationOverride: options?.isolationOverride,
+        otherActiveCodingCount: otherActiveCoding.length,
+        hasExistingWorktree: Boolean(existingWt)
+      });
 
-      if (!existingWt && otherOccupied.length > 0) {
-        if (effectivePolicy === 'ask') {
+      if (decision.action === 'fail_non_git') {
+        return {
+          ok: false,
+          code: 'WORKTREE_NOT_A_GIT_REPO',
+          error: `当前工作区不是 Git 仓库（${ws.path}），无法按显式要求补建独立 Git Worktree。`,
+          hint: '普通文件夹工作区请使用默认 isolationMode="auto" 或 "shared" 续接。'
+        };
+      }
+
+      if (decision.action === 'ask_confirm') {
+        return {
+          ok: false,
+          code: 'ISOLATION_CONFIRMATION_REQUIRED',
+          error: `当前工作区已有 ${otherActiveCoding.length} 个其他活跃改码工位，且并行隔离策略为「询问（ask）」，已中止向主工作区工位追加改码指令。`,
+          hint: '请向用户确认：为该工位补建独立 Git Worktree（重新续接并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
+          needsConfirmation: true
+        };
+      }
+
+      if (decision.action === 'create_worktree') {
+        const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
+          targetSessionId,
+          liveSession,
+          resolvedTitle,
+          ws.path,
+          controller.signal,
+          archiveId
+        );
+        if (!wtRes.ok) {
           return {
             ok: false,
-            code: 'ISOLATION_CONFIRMATION_REQUIRED',
-            error: `当前工作区已有 ${otherOccupied.length} 个其他在岗或待查阅工位，且并行隔离策略为「询问（ask）」，已中止向主工作区工位追加编码指令。`,
-            hint: '请向用户确认：为该工位补建独立 Git Worktree（重新续接并指定 isolationMode="worktree"）或显式共享主工作区（指定 isolationMode="shared"）。',
-            needsConfirmation: true
+            code: wtRes.code,
+            error: wtRes.reason,
+            hint: wtRes.hint
           };
         }
-        if (effectivePolicy === 'worktree') {
-          const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
-            targetSessionId,
-            liveSession,
-            resolvedTitle,
-            ws.path,
-            controller.signal,
-            archiveId
-          );
-          if (!wtRes.ok) {
-            return {
-              ok: false,
-              code: wtRes.code,
-              error: wtRes.reason,
-              hint: wtRes.hint
-            };
-          }
-          usedWorktree = true;
-          worktreeBranch = wtRes.branch;
-          worktreeReused = wtRes.reused;
-        }
+        usedWorktree = true;
+        worktreeBranch = wtRes.branch;
+        worktreeReused = wtRes.reused;
       }
 
       let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
@@ -515,11 +654,13 @@ export class PmEngine {
         };
       }
 
-      this.store.trackDispatchedSession(archiveId, targetSessionId, 'desk', resolvedTitle);
+      this.store.trackDispatchedSession(archiveId, targetSessionId, 'desk', resolvedTitle, mutationClass);
       return {
         ok: true,
         sessionId: targetSessionId,
         usedWorktree,
+        gitCapability,
+        mutationClass,
         ...(worktreeBranch ? { worktreeBranch } : {}),
         ...(usedWorktree ? { worktreeReused } : {}),
         ...(forwardedAttachments ? { forwardedAttachments } : {})
@@ -800,6 +941,7 @@ export class PmEngine {
       readonly text?: string;
       readonly title?: string;
       readonly isolationOverride?: IsolationOverride;
+      readonly mutationClass?: TaskMutationClass;
       readonly forwardPmAttachments?: boolean;
     } & QuickQaGuardHooks
   ): Promise<CodingDispatchResult> {
@@ -911,9 +1053,10 @@ export class PmEngine {
       const baselineUserSeq = await this.readLatestHumanUserSeq(targetSid);
 
       const prefs = this.store.resolveEffectivePreferences(archiveId);
-      const effectivePolicy = options?.isolationOverride ?? prefs.isolation;
+      const mutationClass = resolveTaskMutationClass(options?.mutationClass, options?.text ?? '');
+      const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
       const resolvedTasks = resolveActiveTasks(activeTasks);
-      const otherOccupied = collectOtherOccupiedDeskIds(
+      const otherActiveCoding = collectOtherActiveCodingDeskIds(
         resolvedTasks,
         meta,
         wsEntity?.sessionIds,
@@ -929,41 +1072,58 @@ export class PmEngine {
       let worktreeReused = Boolean(existingWt);
       const controller = new AbortController();
 
-      if (!existingWt && otherOccupied.length > 0) {
-        if (effectivePolicy === 'ask') {
+      const decision = decideWorktreeScheduling({
+        gitCapability,
+        mutationClass,
+        workspacePref: prefs.isolation,
+        isolationOverride: options?.isolationOverride,
+        otherActiveCodingCount: otherActiveCoding.length,
+        hasExistingWorktree: Boolean(existingWt)
+      });
+
+      if (decision.action === 'fail_non_git') {
+        return fail(
+          'WORKTREE_NOT_A_GIT_REPO',
+          `当前工作区不是 Git 仓库（${ws.path}），无法按显式要求创建独立 Git Worktree。`,
+          '普通文件夹工作区请使用默认 isolationMode="auto" 或 "shared" 转正。 调研会话保持只读且未发送任何编码指令。'
+        );
+      }
+
+      if (decision.action === 'ask_confirm') {
+        return fail(
+          'ISOLATION_CONFIRMATION_REQUIRED',
+          `当前工作区已有 ${otherActiveCoding.length} 个其他活跃改码工位，且并行隔离策略为「询问（ask）」，已中止转正，未发送编码指令。`,
+          '请向用户确认：为该调研会话转正并补建独立 Git Worktree（重调传 isolationMode="worktree"），或显式共享主工作区（传入 isolationMode="shared"）。',
+          true
+        );
+      }
+
+      if (decision.action === 'create_worktree') {
+        const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
+          targetSid,
+          liveSession,
+          title,
+          ws.path,
+          controller.signal,
+          archiveId
+        );
+        if (!wtRes.ok) {
           return fail(
-            'ISOLATION_CONFIRMATION_REQUIRED',
-            `当前工作区已有 ${otherOccupied.length} 个其他在岗或待查阅工位，且并行隔离策略为「询问（ask）」，已中止转正，未发送编码指令。`,
-            '请向用户确认：为该调研会话转正并补建独立 Git Worktree（重调传 isolationMode="worktree"），或显式共享主工作区（传入 isolationMode="shared"）。',
-            true
+            wtRes.code,
+            wtRes.reason,
+            `${wtRes.hint} 调研会话保持只读且未发送任何编码指令。`
           );
         }
-        if (effectivePolicy === 'worktree') {
-          const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
-            targetSid,
-            liveSession,
-            title,
-            ws.path,
-            controller.signal,
-            archiveId
-          );
-          if (!wtRes.ok) {
-            return fail(
-              wtRes.code,
-              wtRes.reason,
-              `${wtRes.hint} 调研会话保持只读且未发送任何编码指令。`
-            );
-          }
-          usedWorktree = true;
-          worktreeBranch = wtRes.branch;
-          worktreeReused = wtRes.reused;
-        }
+        usedWorktree = true;
+        worktreeBranch = wtRes.branch;
+        worktreeReused = wtRes.reused;
       }
 
       let transition: ReturnType<PmStore['promoteQuickQaToDesk']>;
       try {
         transition = this.store.promoteQuickQaToDesk(archiveId, targetSid, {
           title,
+          mutationClass,
           ...(baselineUserSeq !== undefined ? { reportAfterUserSeq: baselineUserSeq } : {})
         });
       } catch (err) {
@@ -1052,9 +1212,158 @@ export class PmEngine {
         title,
         promotedFromQa: true,
         usedWorktree,
+        gitCapability,
+        mutationClass,
         ...(worktreeBranch ? { worktreeBranch } : {}),
         ...(worktreeReused !== undefined ? { worktreeReused } : {}),
         ...(forwardedAttachments ? { forwardedAttachments } : {})
+      };
+    });
+  }
+
+  /**
+   * User-authorized one-click conflict resolution dispatch (V2 Decision 4 = A):
+   * sends a targeted sync-base & conflict-resolution instruction to the original
+   * worktree desk session (or spawns a replacement desk bound to the exact same
+   * worktree if the original session is unavailable).
+   */
+  public async dispatchConflictResolution(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    branch: string,
+    activeTasks: ActiveTasksProvider
+  ): Promise<CodingDispatchResult> {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const card = meta?.readyWorktrees.find((w) => w.branch === branch);
+    if (!card) {
+      return {
+        ok: false,
+        code: 'WORKTREE_CARD_NOT_FOUND',
+        error: `未找到待验收分支 ${branch}`,
+        hint: '请刷新面板确认分支状态。'
+      };
+    }
+    const preflight = await this.worktreeOrchestrator.preflightMergeAsync(
+      ws.path,
+      branch,
+      card.baseBranch
+    );
+    const baseBranch = preflight.baseBranch || card.baseBranch;
+    const conflictFiles =
+      preflight.conflictFiles && preflight.conflictFiles.length > 0
+        ? preflight.conflictFiles
+        : (card.conflictFiles ?? []);
+    const conflictListText =
+      conflictFiles.length > 0 ? conflictFiles.map((f) => `- \`${f}\``).join('\n') : '（请以 `git merge` 实际输出为准）';
+    const promptText = [
+      `【一键同步主线解冲突】分支 \`${branch}\` 在合并回 \`${baseBranch}\` 时检测到代码冲突，请你直接在当前 Worktree 分支中完成同步与解冲突：`,
+      '',
+      `目标基线分支：\`${baseBranch}\``,
+      `已知冲突文件：`,
+      conflictListText,
+      '',
+      `执行步骤：`,
+      `1. 在当前 Worktree（分支 \`${branch}\`）执行 \`git merge ${baseBranch}\`（不要在主仓执行）；`,
+      `2. 保留 \`${baseBranch}\` 最新改动与本分支功能语义，逐一解决上述冲突；`,
+      `3. 运行项目校验/测试确保全部通过，并干净提交（确保 \`git status\` 无未提交改动）；`,
+      `4. 完成后简要汇报解决要点与验证结果。`
+    ].join('\n');
+    const title = `解冲突：${branch.replace(/^pm\//, '').slice(0, 32)}`;
+
+    // Prefer continuing in the original desk session to preserve full context.
+    const preferredSessionId =
+      card.sourceSessionId ?? this.worktreeOrchestrator.findSessionIdForBranch(branch);
+    if (preferredSessionId) {
+      const sessions = this.ctx.get<HostSessionsService>('sessions');
+      const agents = this.ctx.get<HostAgentsService>('agents');
+      const hasOriginal = Boolean(sessions?.get(preferredSessionId) || agents?.get(preferredSessionId));
+      if (hasOriginal) {
+        const res = await this.followupCodingSession(ws, archiveId, preferredSessionId, promptText, activeTasks, {
+          title: card.titles[0] ?? title,
+          isolationOverride: 'worktree',
+          mutationClass: 'repo_mutation'
+        });
+        if (res.ok) return res;
+      }
+    }
+
+    // Fallback: create a fresh desk session bound directly to the existing worktree.
+    return this.withWorkspaceLock(archiveId, async () => {
+      const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
+      if (!sessionController) {
+        return {
+          ok: false,
+          code: 'SESSION_CONTROLLER_UNAVAILABLE',
+          error: 'DSH sessionController 服务不可用，无法派发解冲突任务',
+          hint: '请稍后重试或重新加载插件。'
+        };
+      }
+      const controller = new AbortController();
+      const created = await sessionController.create(
+        ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
+      );
+      await sessionController
+        .rename({ sessionId: created.sessionId, title: title.slice(0, 60) })
+        .catch(() => undefined);
+
+      const bindRes = await this.worktreeOrchestrator.bindExistingWorktreeToSession(
+        created.sessionId,
+        card.worktreePath,
+        branch,
+        ws.path,
+        controller.signal
+      );
+      if (!bindRes.ok) {
+        await this.archiveAbandonedSession(created.sessionId);
+        return {
+          ok: false,
+          code: bindRes.code,
+          error: bindRes.reason,
+          hint: bindRes.hint
+        };
+      }
+
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const modelResolution = await resolveTaskModelForDispatch(this.ctx, meta, prefs.taskModel);
+      if (modelResolution.selection) {
+        await applyModelSelectionToNewSession(this.ctx, created.sessionId, modelResolution.selection).catch(
+          () => undefined
+        );
+      }
+
+      try {
+        await sendPromptWithPmAttachments(
+          this.ctx,
+          sessionController,
+          created.sessionId,
+          promptText,
+          controller.signal,
+          { pmSessionId: meta?.pmSessionId ?? null, forwardAttachments: false }
+        );
+      } catch (err) {
+        await this.archiveAbandonedSession(created.sessionId);
+        return {
+          ok: false,
+          code: 'SESSION_PROMPT_FAILED',
+          error: `派发解冲突指令失败：${err instanceof Error ? err.message : String(err)}`,
+          hint: '请检查目标 Worktree 状态后重试。'
+        };
+      }
+
+      this.store.upsertReadyWorktree(archiveId, {
+        ...card,
+        sourceSessionId: created.sessionId,
+        updatedAt: new Date().toISOString()
+      });
+      this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title, 'repo_mutation');
+      return {
+        ok: true,
+        sessionId: created.sessionId,
+        title,
+        usedWorktree: true,
+        worktreeBranch: branch,
+        worktreeReused: true,
+        mutationClass: 'repo_mutation'
       };
     });
   }

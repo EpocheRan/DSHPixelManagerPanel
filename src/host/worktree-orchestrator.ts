@@ -1,7 +1,11 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WorktreeAcceptanceCard, WorktreeInfo } from '../contracts/office-panel.schema.js';
+import type {
+  WorktreeAcceptanceCard,
+  WorktreeInfo,
+  WorkspaceGitCapability
+} from '../contracts/office-panel.schema.js';
 import type { PmStore } from '../storage/pm-store.js';
 import type {
   HostAgentsService,
@@ -18,10 +22,23 @@ export interface MergePreflightResult {
   readonly baseBranch: string;
   readonly branch: string;
   readonly changedFiles: number;
+  readonly aheadCommits?: number;
   readonly conflicts: number;
   readonly conflictFiles?: readonly string[];
   readonly dirtyMain: boolean;
+  readonly dirtyBlockers?: readonly string[];
   readonly message: string;
+}
+
+export interface WorktreeGcReport {
+  readonly cleanedMerged: readonly string[];
+  readonly cleanedEmpty: readonly string[];
+  readonly cleanedOrphans: readonly string[];
+  readonly retried: readonly string[];
+  readonly deferredRetry: readonly string[];
+  readonly protectedDirty: readonly string[];
+  readonly protectedUnmerged: readonly string[];
+  readonly syncedExternalMerges: readonly string[];
 }
 
 export type WorktreeIsolationResult =
@@ -179,6 +196,9 @@ interface GitExecResult {
 const DEFAULT_BASE_BRANCH_CACHE = new Map<string, { readonly branch: string; readonly at: number }>();
 const DEFAULT_BASE_BRANCH_TTL_MS = 60_000;
 const WORKTREE_INSPECT_TTL_MS = 5_000;
+const GIT_CAPABILITY_TTL_MS = 15_000;
+const DEFAULT_EMPTY_WORKTREE_COOLDOWN_MS = 5 * 60_000;
+const WORKTREE_GC_TTL_MS = 30_000;
 
 function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
   return new Promise((resolve) => {
@@ -208,6 +228,85 @@ function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise
       }
     );
   });
+}
+
+function runGitRawAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        windowsHide: true,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
+      },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve({ ok: true, stdout: String(stdout ?? ''), stderr: '' });
+          return;
+        }
+        const e = err as { message?: string };
+        resolve({
+          ok: false,
+          stdout: String(stdout ?? ''),
+          stderr: String(stderr || e.message || 'git failed').trim()
+        });
+      }
+    );
+  });
+}
+
+function normalizeGitRelPath(relPath: string): string {
+  const unified = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  return process.platform === 'win32' ? unified.toLowerCase() : unified;
+}
+
+interface ParsedPorcelainStatus {
+  readonly trackedDirty: readonly string[];
+  readonly untrackedFiles: readonly string[];
+}
+
+function parsePorcelainStatusZ(rawStdout: string): ParsedPorcelainStatus {
+  const trackedDirty: string[] = [];
+  const untrackedFiles: string[] = [];
+  if (!rawStdout) return { trackedDirty, untrackedFiles };
+  const tokens = rawStdout.split('\0');
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 3) continue;
+    const xy = token.slice(0, 2);
+    const filePath = token.slice(3);
+    if (!filePath) continue;
+    if (xy === '!!') continue;
+    if (xy === '??') {
+      untrackedFiles.push(filePath);
+      continue;
+    }
+    trackedDirty.push(filePath);
+    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+      // Rename/copy entries emit a second NUL-delimited source path token.
+      i += 1;
+    }
+  }
+  return { trackedDirty, untrackedFiles };
+}
+
+function hasGitMarkerInAncestors(startDir: string): boolean {
+  let cur = path.resolve(startDir);
+  while (true) {
+    if (fs.existsSync(path.join(cur, '.git'))) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function formatPathPreview(paths: readonly string[], maxShow = 5): string {
+  if (paths.length === 0) return '';
+  const shown = paths.slice(0, maxShow).join('、');
+  return paths.length > maxShow ? `${shown} 等共 ${paths.length} 个文件` : shown;
 }
 
 /** Extract conflicted paths from `git merge-tree --write-tree` output. */
@@ -319,6 +418,14 @@ function anyBusyPathOccupies(paths: ReadonlySet<string>, worktreePath: string | 
 
 const RECONCILE_TTL_MS = 4000;
 
+interface PendingWorktreeCleanupEntry {
+  readonly repoRoot: string;
+  readonly worktreePath?: string;
+  readonly branch: string;
+  readonly enqueuedAt: number;
+  attempts: number;
+}
+
 export class WorktreeOrchestrator {
   private readonly boundWorktrees = new Map<string, ActiveWorktreeBinding>();
   private readonly lastReconcileAt = new Map<string, number>();
@@ -326,13 +433,181 @@ export class WorktreeOrchestrator {
   private readonly snapshotWorktreeCache = new Map<string, SnapshotWorktreeCacheEntry>();
   private readonly snapshotRefreshInflight = new Map<string, Promise<WorktreeInfo | undefined>>();
   private readonly snapshotCacheGen = new Map<string, number>();
-  private readonly mergeInflight = new Set<string>();
+  private readonly gitCapabilityCache = new Map<string, { capability: WorkspaceGitCapability; at: number }>();
+  private readonly gitCapabilityInflight = new Map<string, Promise<WorkspaceGitCapability>>();
+  private readonly mergeInflightBranches = new Map<string, Set<string>>();
+  private readonly mergeQueues = new Map<string, Promise<unknown>>();
+  private readonly pendingCleanupQueue = new Map<string, PendingWorktreeCleanupEntry>();
+  private readonly gcInflight = new Map<string, Promise<WorktreeGcReport>>();
+  private readonly lastGcAt = new Map<string, number>();
   private globalCacheGen = 0;
 
   constructor(
     private readonly ctx: HostContext,
     private readonly store: PmStore
   ) {}
+
+  public async probeWorkspaceGitCapabilityAsync(
+    workspacePath: string,
+    opts?: { readonly force?: boolean }
+  ): Promise<WorkspaceGitCapability> {
+    if (!workspacePath || !fs.existsSync(workspacePath)) return 'non_git';
+    const key = normalizeFsPath(workspacePath);
+    const cached = this.gitCapabilityCache.get(key);
+    const now = Date.now();
+    if (!opts?.force && cached && now - cached.at < GIT_CAPABILITY_TTL_MS) {
+      return cached.capability;
+    }
+    const inflight = this.gitCapabilityInflight.get(key);
+    if (inflight) return inflight;
+
+    const job = (async (): Promise<WorkspaceGitCapability> => {
+      if (!hasGitMarkerInAncestors(workspacePath)) {
+        this.gitCapabilityCache.set(key, { capability: 'non_git', at: Date.now() });
+        return 'non_git';
+      }
+      const insideRes = await runGitSafeAsync(workspacePath, ['rev-parse', '--is-inside-work-tree'], 3000);
+      if (!insideRes.ok || insideRes.stdout !== 'true') {
+        this.gitCapabilityCache.set(key, { capability: 'non_git', at: Date.now() });
+        return 'non_git';
+      }
+      const headRes = await runGitSafeAsync(
+        workspacePath,
+        ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'],
+        3000
+      );
+      const capability: WorkspaceGitCapability = headRes.ok && headRes.stdout ? 'git_ready' : 'git_empty';
+      this.gitCapabilityCache.set(key, { capability, at: Date.now() });
+      return capability;
+    })().finally(() => {
+      if (this.gitCapabilityInflight.get(key) === job) {
+        this.gitCapabilityInflight.delete(key);
+      }
+    });
+
+    this.gitCapabilityInflight.set(key, job);
+    return job;
+  }
+
+  public getCachedWorkspaceGitCapability(
+    workspacePath: string,
+    onRefreshed?: () => void
+  ): WorkspaceGitCapability | undefined {
+    if (!workspacePath) return 'non_git';
+    const key = normalizeFsPath(workspacePath);
+    const cached = this.gitCapabilityCache.get(key);
+    if (cached && Date.now() - cached.at < GIT_CAPABILITY_TTL_MS) {
+      return cached.capability;
+    }
+    if (!fs.existsSync(workspacePath) || !hasGitMarkerInAncestors(workspacePath)) {
+      this.gitCapabilityCache.set(key, { capability: 'non_git', at: Date.now() });
+      return 'non_git';
+    }
+    if (!this.gitCapabilityInflight.has(key)) {
+      const prev = cached?.capability;
+      void this.probeWorkspaceGitCapabilityAsync(workspacePath)
+        .then((next) => {
+          if (next !== prev) onRefreshed?.();
+        })
+        .catch(() => undefined);
+    }
+    return cached?.capability;
+  }
+
+  public findSessionIdForBranch(branch: string): string | undefined {
+    if (!branch) return undefined;
+    for (const [sid, binding] of this.boundWorktrees.entries()) {
+      if (binding.branch === branch) return sid;
+    }
+    const agents = this.ctx.get<HostAgentsService>('agents');
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    if (agents && typeof agents.list === 'function' && worktrees?.sessionState) {
+      try {
+        for (const agent of agents.list() ?? []) {
+          const sid = agent?.session?.id;
+          if (!sid) continue;
+          const st = worktrees.sessionState(agent.session);
+          const b = st?.entered?.branch ?? st?.created?.branch;
+          if (b === branch) return sid;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return undefined;
+  }
+
+  public async bindExistingWorktreeToSession(
+    sessionId: string,
+    worktreePath: string,
+    branch: string,
+    repoRoot: string,
+    signal: AbortSignal
+  ): Promise<WorktreeIsolationResult> {
+    if (!worktreePath || !fs.existsSync(worktreePath)) {
+      return {
+        ok: false,
+        code: 'WORKTREE_PATH_MISSING',
+        reason: `目标 Worktree 目录不存在：${worktreePath}`,
+        hint: '请检查分支状态后重试或手动在主仓库处理冲突。'
+      };
+    }
+    const agents = this.ctx.get<HostAgentsService>('agents');
+    const liveAgent = agents?.get?.(sessionId);
+    if (!liveAgent) {
+      return {
+        ok: false,
+        code: 'WORKTREE_AGENT_UNAVAILABLE',
+        reason: `无法解析会话 ${sessionId} 的活跃实例，无法绑定既有 Worktree`,
+        hint: '请重试或手动打开对应 Worktree 会话处理冲突。'
+      };
+    }
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    let enteredPath: string | null = null;
+    let enteredBranch = branch;
+    if (worktrees && typeof worktrees.enter === 'function') {
+      try {
+        const entered = await worktrees.enter(liveAgent, { name: branch }, signal);
+        if (entered?.path) {
+          enteredPath = entered.path;
+          enteredBranch = entered.branch || branch;
+        }
+      } catch {
+        // Fall back to workingDirectory.set below.
+      }
+    }
+    if (!enteredPath) {
+      const wdSvc = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+      if (wdSvc && typeof wdSvc.set === 'function') {
+        try {
+          const moved = await wdSvc.set(liveAgent, worktreePath, signal);
+          if (moved) enteredPath = moved;
+        } catch {
+          // handled below
+        }
+      }
+    }
+    if (!enteredPath) {
+      return {
+        ok: false,
+        code: 'WORKTREE_ENTER_FAILED',
+        reason: `无法将解冲突会话切入 Worktree（${worktreePath}）`,
+        hint: '请重载插件后重试，或在原工位会话中直接执行解冲突。'
+      };
+    }
+    this.boundWorktrees.set(sessionId, {
+      path: enteredPath,
+      branch: enteredBranch,
+      repositoryRoot: repoRoot
+    });
+    this.invalidateSessionWorktreeCache(sessionId);
+    return {
+      ok: true,
+      reused: true,
+      branch: enteredBranch,
+      path: enteredPath
+    };
+  }
 
   private getSessionCacheVersion(sessionId: string): string {
     return `${this.globalCacheGen}:${this.snapshotCacheGen.get(sessionId) ?? 0}`;
@@ -1133,6 +1408,12 @@ export class WorktreeOrchestrator {
       titles,
       changedFiles: preflight.changedFiles || worktree.changedFiles,
       conflicts: preflight.conflicts,
+      ...(preflight.conflictFiles && preflight.conflictFiles.length > 0
+        ? { conflictFiles: [...preflight.conflictFiles] }
+        : {}),
+      ...(preflight.dirtyBlockers && preflight.dirtyBlockers.length > 0
+        ? { dirtyBlockers: [...preflight.dirtyBlockers] }
+        : {}),
       testsPassed: worktree.testsPassed,
       ...(existing?.sourceSessionId ?? sourceSessionId
         ? { sourceSessionId: existing?.sourceSessionId ?? sourceSessionId }
@@ -1200,39 +1481,66 @@ export class WorktreeOrchestrator {
   ): Promise<MergePreflightResult> {
     const targetBase = baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
     const [statusMain, branchExists] = await Promise.all([
-      runGitSafeAsync(repoRoot, ['status', '--porcelain'], 3000),
+      runGitRawAsync(repoRoot, ['status', '--porcelain=v1', '-z', '-uall'], 3000),
       runGitSafeAsync(repoRoot, ['rev-parse', '--verify', branch], 3000)
     ]);
-    const dirtyMain = Boolean(statusMain.ok && statusMain.stdout.length > 0);
+    const parsedMainStatus = statusMain.ok
+      ? parsePorcelainStatusZ(statusMain.stdout)
+      : { trackedDirty: [] as readonly string[], untrackedFiles: [] as readonly string[] };
+
     if (!branchExists.ok) {
+      const dirtyBlockers = parsedMainStatus.trackedDirty;
       return {
         ok: false,
         baseBranch: targetBase,
         branch,
         changedFiles: 0,
+        aheadCommits: 0,
         conflicts: 0,
-        dirtyMain,
+        dirtyMain: dirtyBlockers.length > 0,
+        ...(dirtyBlockers.length > 0 ? { dirtyBlockers } : {}),
         message: `未找到特性分支 ${branch}`
       };
     }
 
-    const [diffNames, probe] = await Promise.all([
-      runGitSafeAsync(repoRoot, ['diff', '--name-only', `${targetBase}...${branch}`], 3000),
+    const [aheadRes, diffNames, probe] = await Promise.all([
+      runGitSafeAsync(repoRoot, ['rev-list', '--count', `${targetBase}..${branch}`], 3000),
+      runGitRawAsync(repoRoot, ['diff', '--name-only', '-z', `${targetBase}...${branch}`], 3000),
       runGitSafeAsync(repoRoot, ['merge-tree', '--write-tree', targetBase, branch], 4000)
     ]);
-    const changedFiles =
-      diffNames.ok && diffNames.stdout ? diffNames.stdout.split(/\r?\n/).filter(Boolean).length : 0;
-    if (changedFiles === 0) {
+    const aheadCommits = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) || 0 : 0;
+    const branchFiles =
+      diffNames.ok && diffNames.stdout
+        ? diffNames.stdout.split('\0').filter((entry) => entry.length > 0)
+        : [];
+    const changedFiles = branchFiles.length;
+
+    // Path-intersection dirtyMain check:
+    // 1. Any modified/staged tracked file in main blocks merge.
+    // 2. Untracked files (`??`) block merge ONLY if their path intersects the
+    //    target branch's changed files; unrelated untracked files (reports,
+    //    notes, exports, screenshots in any directory) never block merge.
+    const branchFileSet = new Set(branchFiles.map(normalizeGitRelPath));
+    const blockingUntracked = parsedMainStatus.untrackedFiles.filter((filePath) =>
+      branchFileSet.has(normalizeGitRelPath(filePath))
+    );
+    const dirtyBlockers = [...new Set([...parsedMainStatus.trackedDirty, ...blockingUntracked])];
+    const dirtyMain = dirtyBlockers.length > 0;
+
+    if (aheadCommits <= 0 || changedFiles === 0) {
       return {
         ok: false,
         baseBranch: targetBase,
         branch,
         changedFiles: 0,
+        aheadCommits,
         conflicts: 0,
         dirtyMain,
+        ...(dirtyBlockers.length > 0 ? { dirtyBlockers } : {}),
         message: `分支 ${branch} 相对 ${targetBase} 没有可合并的提交变更；请先提交工位改动后再合并`
       };
     }
+
     const hasConflicts = !probe.ok && /CONFLICT/i.test(`${probe.stdout}\n${probe.stderr}`);
     const conflictFiles = hasConflicts
       ? extractConflictFiles(`${probe.stdout}\n${probe.stderr}`)
@@ -1240,27 +1548,34 @@ export class WorktreeOrchestrator {
     const conflicts = hasConflicts ? Math.max(1, conflictFiles.length) : 0;
 
     if (dirtyMain) {
+      const preview = formatPathPreview(dirtyBlockers);
       return {
         ok: false,
         baseBranch: targetBase,
         branch,
         changedFiles,
+        aheadCommits,
         conflicts,
         ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
         dirtyMain: true,
-        message: `主工作区存在未提交改动，请先提交或暂存后再合并 ${branch} 到 ${targetBase}`
+        dirtyBlockers,
+        message: `主工作区存在会阻断合并的未提交改动（${preview}），请先提交或暂存后再合并 ${branch} 到 ${targetBase}`
       };
     }
     if (hasConflicts) {
+      const conflictPreview = formatPathPreview(conflictFiles);
       return {
         ok: false,
         baseBranch: targetBase,
         branch,
         changedFiles,
+        aheadCommits,
         conflicts,
         ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
         dirtyMain: false,
-        message: `预检发现 ${branch} 与 ${targetBase} 存在合并冲突（${conflicts} 个文件），已中止自动合并`
+        message: conflictPreview
+          ? `预检发现 ${branch} 与 ${targetBase} 存在合并冲突（${conflicts} 个文件：${conflictPreview}），已中止自动合并`
+          : `预检发现 ${branch} 与 ${targetBase} 存在合并冲突（${conflicts} 个文件），已中止自动合并`
       };
     }
     return {
@@ -1268,6 +1583,7 @@ export class WorktreeOrchestrator {
       baseBranch: targetBase,
       branch,
       changedFiles,
+      aheadCommits,
       conflicts: 0,
       dirtyMain: false,
       message: `预检通过：${changedFiles} 个文件变更，零冲突`
@@ -1366,6 +1682,7 @@ export class WorktreeOrchestrator {
           existing.status === 'pending' &&
           existing.changedFiles === preflight.changedFiles &&
           existing.conflicts === preflight.conflicts &&
+          JSON.stringify(existing.conflictFiles ?? []) === JSON.stringify(preflight.conflictFiles ?? []) &&
           existing.baseBranch === preflight.baseBranch &&
           path.resolve(existing.worktreePath) === entry.path
         ) {
@@ -1410,126 +1727,231 @@ export class WorktreeOrchestrator {
     repoRoot: string,
     branch: string
   ): Promise<{ ok: boolean; message: string; card?: WorktreeAcceptanceCard }> {
-    if (this.mergeInflight.has(archiveId)) {
+    let inflightSet = this.mergeInflightBranches.get(archiveId);
+    if (!inflightSet) {
+      inflightSet = new Set<string>();
+      this.mergeInflightBranches.set(archiveId, inflightSet);
+    }
+    // Reject duplicate concurrent clicks on the same branch; serialize merges
+    // across distinct branches in the same workspace so multi-branch merges queue cleanly.
+    if (inflightSet.has(branch)) {
       return { ok: false, message: '当前工作区已有合并在执行，请稍候再试' };
     }
-    this.mergeInflight.add(archiveId);
+    inflightSet.add(branch);
+
+    const prevQueue = this.mergeQueues.get(archiveId) ?? Promise.resolve();
+    const runTask = prevQueue
+      .catch(() => undefined)
+      .then(() => this.executeSerializedMerge(archiveId, workspaceName, repoRoot, branch));
+    const tail = runTask.then(
+      () => undefined,
+      () => undefined
+    );
+    this.mergeQueues.set(archiveId, tail);
+
     try {
-      const meta = this.store.getMetaByArchiveId(archiveId);
-      const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
-      const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
-      if (
-        busy.branches.has(branch) ||
-        anyBusyPathOccupies(busy.paths, existing?.worktreePath) ||
-        (existing?.sourceSessionId !== undefined && busy.sessionIds.has(existing.sourceSessionId))
-      ) {
-        return {
-          ok: false,
-          message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
-        };
-      }
-      // A pending card can become dirty after it was registered (e.g. a
-      // follow-up edit or an interrupted repair). Never merge that branch:
-      // `worktree remove` would otherwise discard uncommitted work.
-      if (
-        existing?.worktreePath &&
-        fs.existsSync(existing.worktreePath) &&
-        normalizeFsPath(existing.worktreePath) !== normalizeFsPath(repoRoot)
-      ) {
-        const statusRes = await runGitSafeAsync(existing.worktreePath, ['status', '--porcelain'], 3000);
-        if (!statusRes.ok || statusRes.stdout.trim().length > 0) {
-          return {
-            ok: false,
-            message: `分支 ${branch} 的工位仍有未提交修改，请先在工位提交或清理后再合并`
-          };
-        }
-      }
-      const baseBranch = existing?.baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
-      // Async preflight: git status/rev-parse/diff/merge-tree run in parallel
-      // child processes, so the Host event loop (history follow, SSE, other
-      // sessions) keeps responding while a 15-file merge is being checked.
-      const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
-
-      if (!preflight.ok) {
-        let updatedCard: WorktreeAcceptanceCard | undefined;
-        if (existing && existing.conflicts !== preflight.conflicts) {
-          updatedCard = {
-            ...existing,
-            conflicts: preflight.conflicts,
-            updatedAt: new Date().toISOString()
-          };
-          this.store.upsertReadyWorktree(archiveId, updatedCard);
-          this.invalidateSessionWorktreeCache();
-        }
-        return {
-          ok: false,
-          message: preflight.message,
-          ...(updatedCard ? { card: updatedCard } : {})
-        };
-      }
-
-      const checkout = await runGitSafeAsync(repoRoot, ['checkout', baseBranch], 5000);
-      if (!checkout.ok) {
-        return { ok: false, message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
-      }
-
-      const merge = await runGitSafeAsync(
-        repoRoot,
-        ['merge', '--no-ff', branch, '-m', `merge: ${branch}`],
-        30_000
-      );
-      if (!merge.ok) {
-        await runGitSafeAsync(repoRoot, ['merge', '--abort'], 5000);
-        return { ok: false, message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}` };
-      }
-
-      // The merge is already committed. Clean the worktree directory and
-      // branch in the background so the HTTP response does not wait for
-      // Windows directory removal (measured ~0.8s on the real repo).
-      void this.cleanupMergedWorktree(repoRoot, existing?.worktreePath, branch).catch(() => undefined);
-
-      for (const [sid, binding] of this.boundWorktrees.entries()) {
-        if (binding.branch === branch) {
-          this.boundWorktrees.delete(sid);
-        }
-      }
-
-      const updated: WorktreeAcceptanceCard = {
-        branch,
-        worktreePath: existing?.worktreePath ?? repoRoot,
-        baseBranch,
-        titles: existing?.titles ?? [branch],
-        changedFiles: preflight.changedFiles,
-        conflicts: 0,
-        testsPassed: true,
-        ...(existing?.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
-        status: 'merged',
-        updatedAt: new Date().toISOString()
-      };
-
-      this.store.upsertReadyWorktree(archiveId, updated);
-      this.lastReconcileAt.delete(archiveId);
-      this.invalidateSessionWorktreeCache();
-      const prefs = this.store.resolveEffectivePreferences(archiveId);
-      this.store.appendPmMessage(
-        archiveId,
-        workspaceName,
-        {
-          role: 'sys',
-          text: `已将 \`${branch}\` 合并至 \`${baseBranch}\` 并清理对应 Worktree。`
-        },
-        prefs.pmRollover
-      );
-      this.store.appendToManagedFile(
-        archiveId,
-        'project.md',
-        '近期交付',
-        `已合并 \`${branch}\` → \`${baseBranch}\`（${updated.titles.join(' / ')}）`
-      );
-
-      return { ok: true, message: `已成功合并 ${branch} 到 ${baseBranch}`, card: updated };
+      return await runTask;
     } finally {
-      this.mergeInflight.delete(archiveId);
+      inflightSet.delete(branch);
+      if (inflightSet.size === 0) {
+        this.mergeInflightBranches.delete(archiveId);
+      }
+      if (this.mergeQueues.get(archiveId) === tail) {
+        this.mergeQueues.delete(archiveId);
+      }
+    }
+  }
+
+  private async executeSerializedMerge(
+    archiveId: string,
+    workspaceName: string,
+    repoRoot: string,
+    branch: string
+  ): Promise<{ ok: boolean; message: string; card?: WorktreeAcceptanceCard }> {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+    const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
+    if (
+      busy.branches.has(branch) ||
+      anyBusyPathOccupies(busy.paths, existing?.worktreePath) ||
+      (existing?.sourceSessionId !== undefined && busy.sessionIds.has(existing.sourceSessionId))
+    ) {
+      return {
+        ok: false,
+        message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
+      };
+    }
+    // A pending card can become dirty after it was registered (e.g. a
+    // follow-up edit or an interrupted repair). Never merge that branch:
+    // `worktree remove` would otherwise discard uncommitted work.
+    if (
+      existing?.worktreePath &&
+      fs.existsSync(existing.worktreePath) &&
+      normalizeFsPath(existing.worktreePath) !== normalizeFsPath(repoRoot)
+    ) {
+      const statusRes = await runGitRawAsync(existing.worktreePath, ['status', '--porcelain=v1', '-z'], 3000);
+      if (!statusRes.ok || statusRes.stdout.length > 0) {
+        return {
+          ok: false,
+          message: `分支 ${branch} 的工位仍有未提交修改，请先在工位提交或清理后再合并`
+        };
+      }
+    }
+    const baseBranch = existing?.baseBranch ?? (await detectDefaultBaseBranchAsync(repoRoot));
+    // Async preflight: git status/rev-parse/diff/merge-tree run in parallel
+    // child processes, so the Host event loop keeps responding while checking.
+    const preflight = await this.preflightMergeAsync(repoRoot, branch, baseBranch);
+
+    if (!preflight.ok) {
+      let updatedCard: WorktreeAcceptanceCard | undefined;
+      const nextConflictFiles = preflight.conflictFiles ?? [];
+      const nextDirtyBlockers = preflight.dirtyBlockers ?? [];
+      const prevConflictSig = JSON.stringify(existing?.conflictFiles ?? []);
+      const prevBlockerSig = JSON.stringify(existing?.dirtyBlockers ?? []);
+      if (
+        existing &&
+        (existing.conflicts !== preflight.conflicts ||
+          prevConflictSig !== JSON.stringify(nextConflictFiles) ||
+          prevBlockerSig !== JSON.stringify(nextDirtyBlockers))
+      ) {
+        const nextCard: WorktreeAcceptanceCard = {
+          branch: existing.branch,
+          worktreePath: existing.worktreePath,
+          baseBranch: existing.baseBranch,
+          titles: existing.titles,
+          changedFiles: preflight.changedFiles || existing.changedFiles,
+          conflicts: preflight.conflicts,
+          ...(nextConflictFiles.length > 0 ? { conflictFiles: [...nextConflictFiles] } : {}),
+          ...(nextDirtyBlockers.length > 0 ? { dirtyBlockers: [...nextDirtyBlockers] } : {}),
+          testsPassed: existing.testsPassed,
+          ...(existing.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
+          status: existing.status,
+          updatedAt: new Date().toISOString()
+        };
+        updatedCard = nextCard;
+        this.store.upsertReadyWorktree(archiveId, nextCard);
+        this.invalidateSessionWorktreeCache();
+      }
+      return {
+        ok: false,
+        message: preflight.message,
+        ...(updatedCard ? { card: updatedCard } : {})
+      };
+    }
+
+    // Hard anti-fake-merge assertion: require real committed delta before merge.
+    if ((preflight.aheadCommits ?? 0) <= 0 || preflight.changedFiles <= 0) {
+      return {
+        ok: false,
+        message: `分支 ${branch} 没有可合入的新增提交变更，已拒绝空合并`
+      };
+    }
+
+    const checkout = await runGitSafeAsync(repoRoot, ['checkout', baseBranch], 5000);
+    if (!checkout.ok) {
+      return { ok: false, message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
+    }
+
+    const merge = await runGitSafeAsync(
+      repoRoot,
+      ['merge', '--no-ff', branch, '-m', `merge: ${branch}`],
+      30_000
+    );
+    if (!merge.ok) {
+      await runGitSafeAsync(repoRoot, ['merge', '--abort'], 5000);
+      return { ok: false, message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}` };
+    }
+
+    // The merge is already committed. Clean the worktree directory and
+    // branch in the background (releasing Windows session directory handles first,
+    // and enqueueing into WorktreeGC retry queue if a transient handle lock remains).
+    void this.cleanupMergedWorktree(repoRoot, existing?.worktreePath, branch).catch(() => undefined);
+
+    for (const [sid, binding] of this.boundWorktrees.entries()) {
+      if (binding.branch === branch) {
+        this.boundWorktrees.delete(sid);
+      }
+    }
+
+    const updated: WorktreeAcceptanceCard = {
+      branch,
+      worktreePath: existing?.worktreePath ?? repoRoot,
+      baseBranch,
+      titles: existing?.titles ?? [branch],
+      changedFiles: preflight.changedFiles,
+      conflicts: 0,
+      testsPassed: true,
+      ...(existing?.sourceSessionId ? { sourceSessionId: existing.sourceSessionId } : {}),
+      status: 'merged',
+      updatedAt: new Date().toISOString()
+    };
+
+    this.store.upsertReadyWorktree(archiveId, updated);
+    this.lastReconcileAt.delete(archiveId);
+    this.invalidateSessionWorktreeCache();
+    const prefs = this.store.resolveEffectivePreferences(archiveId);
+    this.store.appendPmMessage(
+      archiveId,
+      workspaceName,
+      {
+        role: 'sys',
+        text: `已将 \`${branch}\` 合并至 \`${baseBranch}\` 并清理对应 Worktree。`
+      },
+      prefs.pmRollover
+    );
+    this.store.appendToManagedFile(
+      archiveId,
+      'project.md',
+      '近期交付',
+      `已合并 \`${branch}\` → \`${baseBranch}\`（${updated.titles.join(' / ')}）`
+    );
+
+    return { ok: true, message: `已成功合并 ${branch} 到 ${baseBranch}`, card: updated };
+  }
+
+  private async releaseSessionLocksForWorktree(worktreePath: string, repoRoot: string): Promise<void> {
+    if (!worktreePath) return;
+    const agents = this.ctx.get<HostAgentsService>('agents');
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    const workingDirectory = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+    if (!agents || typeof agents.list !== 'function') return;
+
+    let list: ReturnType<HostAgentsService['list']> = [];
+    try {
+      list = agents.list() ?? [];
+    } catch {
+      return;
+    }
+
+    const controller = new AbortController();
+    for (const agent of list) {
+      if (!agent?.session?.id) continue;
+      if (agent.status === 'running' || agent.status === 'confirm' || agent.status === 'paused') {
+        continue;
+      }
+      const cwd = workingDirectory?.get?.(agent.session);
+      const wtState = worktrees?.sessionState?.(agent.session);
+      const boundPath = wtState?.entered?.path ?? wtState?.created?.path;
+      const touches =
+        (cwd !== undefined && pathTouchesWorktree(cwd, worktreePath)) ||
+        (boundPath !== undefined && pathTouchesWorktree(boundPath, worktreePath));
+      if (!touches) continue;
+
+      if (worktrees && typeof worktrees.exit === 'function') {
+        try {
+          await worktrees.exit(agent, controller.signal);
+        } catch {
+          // fall through to workingDirectory.set
+        }
+      }
+      if (workingDirectory && typeof workingDirectory.set === 'function') {
+        try {
+          await workingDirectory.set(agent, repoRoot, controller.signal);
+        } catch {
+          // best effort
+        }
+      }
+      this.invalidateSessionWorktreeCache(agent.session.id);
     }
   }
 
@@ -1537,21 +1959,342 @@ export class WorktreeOrchestrator {
     repoRoot: string,
     worktreePath: string | undefined,
     branch: string
-  ): Promise<void> {
-    if (worktreePath && fs.existsSync(worktreePath)) {
-      const removed = await runGitSafeAsync(repoRoot, ['worktree', 'remove', worktreePath], 10_000);
-      if (!removed.ok && fs.existsSync(worktreePath)) {
-        // Windows can leave locked/empty worktree directories behind; fall
-        // back to a recursive delete and prune git's worktree metadata.
-        try {
-          await fs.promises.rm(worktreePath, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
-        } catch {
-          // Best effort: the branch deletion below still runs.
+  ): Promise<boolean> {
+    const cleanKey = `${normalizeFsPath(repoRoot)}::${branch}`;
+    const hasDistinctPath =
+      Boolean(worktreePath) && normalizeFsPath(worktreePath!) !== normalizeFsPath(repoRoot);
+
+    if (hasDistinctPath && worktreePath) {
+      await this.releaseSessionLocksForWorktree(worktreePath, repoRoot);
+      if (fs.existsSync(worktreePath)) {
+        const removed = await runGitSafeAsync(repoRoot, ['worktree', 'remove', worktreePath], 10_000);
+        if (!removed.ok && fs.existsSync(worktreePath)) {
+          // Windows can hit Filename too long (node_modules) or transient handle
+          // locks; fall back to Node recursive rm + git worktree prune.
+          try {
+            await fs.promises.rm(worktreePath, {
+              recursive: true,
+              force: true,
+              maxRetries: 3,
+              retryDelay: 150
+            });
+          } catch {
+            // Handled by pendingCleanupQueue retry below.
+          }
+          await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
         }
-        await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
       }
     }
-    await runGitSafeAsync(repoRoot, ['branch', '-d', branch], 5000);
+
+    const dirStillExists = Boolean(hasDistinctPath && worktreePath && fs.existsSync(worktreePath));
+    const branchCheck = await runGitSafeAsync(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], 3000);
+    let branchDeleted = !branchCheck.ok;
+    if (branchCheck.ok) {
+      const delRes = await runGitSafeAsync(repoRoot, ['branch', '-d', branch], 5000);
+      branchDeleted = delRes.ok;
+    }
+
+    if (dirStillExists || !branchDeleted) {
+      const prev = this.pendingCleanupQueue.get(cleanKey);
+      this.pendingCleanupQueue.set(cleanKey, {
+        repoRoot,
+        ...(worktreePath ? { worktreePath } : {}),
+        branch,
+        enqueuedAt: prev?.enqueuedAt ?? Date.now(),
+        attempts: (prev?.attempts ?? 0) + 1
+      });
+      return false;
+    }
+
+    this.pendingCleanupQueue.delete(cleanKey);
+    return true;
+  }
+
+  /**
+   * Background garbage collector (WorktreeGC):
+   * - Drains failed Windows cleanup retry queue after releasing session locks.
+   * - Auto-cleans: (1) merged + clean worktrees (syncing cards if merged via external CLI),
+   *   (2) 0-commit + 0-dirty empty shells past cooldown, (3) unregistered empty/node_modules-only orphan dirs.
+   * - Strictly protects any dirty, unmerged, active/busy, or user-kept worktree.
+   */
+  public async runWorktreeGcAsync(
+    archiveId: string,
+    workspaceName: string,
+    repoRoot: string,
+    opts?: {
+      readonly force?: boolean;
+      readonly emptyCooldownMs?: number;
+      readonly excludeBranches?: ReadonlySet<string>;
+      readonly excludePaths?: ReadonlySet<string>;
+    }
+  ): Promise<WorktreeGcReport> {
+    const emptyReport: WorktreeGcReport = {
+      cleanedMerged: [],
+      cleanedEmpty: [],
+      cleanedOrphans: [],
+      retried: [],
+      deferredRetry: [],
+      protectedDirty: [],
+      protectedUnmerged: [],
+      syncedExternalMerges: []
+    };
+    if (!repoRoot || !fs.existsSync(repoRoot)) return emptyReport;
+
+    const existing = this.gcInflight.get(archiveId);
+    if (existing) return existing;
+
+    const now = Date.now();
+    if (!opts?.force && now - (this.lastGcAt.get(archiveId) ?? 0) < WORKTREE_GC_TTL_MS) {
+      return emptyReport;
+    }
+    this.lastGcAt.set(archiveId, now);
+
+    const job = (async (): Promise<WorktreeGcReport> => {
+      const capability = await this.probeWorkspaceGitCapabilityAsync(repoRoot);
+      if (capability !== 'git_ready') return emptyReport;
+
+      const cleanedMerged: string[] = [];
+      const cleanedEmpty: string[] = [];
+      const cleanedOrphans: string[] = [];
+      const retried: string[] = [];
+      const deferredRetry: string[] = [];
+      const protectedDirty: string[] = [];
+      const protectedUnmerged: string[] = [];
+      const syncedExternalMerges: string[] = [];
+
+      const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
+      const normRoot = normalizeFsPath(repoRoot);
+      const emptyCooldownMs = opts?.emptyCooldownMs ?? DEFAULT_EMPTY_WORKTREE_COOLDOWN_MS;
+
+      // 1. Drain retry queue for this repo first
+      for (const [key, entry] of [...this.pendingCleanupQueue.entries()]) {
+        if (normalizeFsPath(entry.repoRoot) !== normRoot) continue;
+        if (
+          busy.branches.has(entry.branch) ||
+          opts?.excludeBranches?.has(entry.branch) ||
+          anyBusyPathOccupies(busy.paths, entry.worktreePath) ||
+          (entry.worktreePath && opts?.excludePaths?.has(normalizeFsPath(entry.worktreePath)))
+        ) {
+          continue;
+        }
+        // Re-verify safety before retry: never delete if dirty files appeared
+        if (entry.worktreePath && fs.existsSync(entry.worktreePath)) {
+          const st = await runGitRawAsync(entry.worktreePath, ['status', '--porcelain=v1', '-z'], 2500);
+          if (st.ok && st.stdout.length > 0) {
+            this.pendingCleanupQueue.delete(key);
+            protectedDirty.push(entry.branch);
+            continue;
+          }
+        }
+        const ok = await this.cleanupMergedWorktree(entry.repoRoot, entry.worktreePath, entry.branch);
+        if (ok) retried.push(entry.branch);
+        else deferredRetry.push(entry.branch);
+      }
+
+      const pmPoolDir = path.resolve(repoRoot, '.agents', 'worktrees', 'pm');
+      if (!fs.existsSync(pmPoolDir)) {
+        return {
+          cleanedMerged,
+          cleanedEmpty,
+          cleanedOrphans,
+          retried,
+          deferredRetry,
+          protectedDirty,
+          protectedUnmerged,
+          syncedExternalMerges
+        };
+      }
+
+      const wtListRes = await runGitSafeAsync(repoRoot, ['worktree', 'list', '--porcelain'], 3000);
+      if (!wtListRes.ok) {
+        return {
+          cleanedMerged,
+          cleanedEmpty,
+          cleanedOrphans,
+          retried,
+          deferredRetry,
+          protectedDirty,
+          protectedUnmerged,
+          syncedExternalMerges
+        };
+      }
+
+      const baseBranch = await detectDefaultBaseBranchAsync(repoRoot);
+      const baseHeadRes = await runGitSafeAsync(repoRoot, ['rev-parse', '--verify', baseBranch], 2500);
+      const baseHead = baseHeadRes.ok ? baseHeadRes.stdout.trim() : '';
+      const entries = parseGitWorktreeList(wtListRes.stdout);
+      const registeredDirNames = new Set<string>();
+      const meta = this.store.getMetaByArchiveId(archiveId);
+
+      // 2. Inspect registered PM worktrees
+      for (const entry of entries) {
+        if (!isInsideDir(entry.path, pmPoolDir)) continue;
+        registeredDirNames.add(normalizeFsPath(entry.path));
+        const branch = entry.branch;
+        if (!branch || branch === baseBranch || !branch.startsWith('pm/')) continue;
+        if (
+          busy.branches.has(branch) ||
+          opts?.excludeBranches?.has(branch) ||
+          anyBusyPathOccupies(busy.paths, entry.path) ||
+          opts?.excludePaths?.has(normalizeFsPath(entry.path))
+        ) {
+          continue;
+        }
+        const existingCard = meta?.readyWorktrees.find((w) => w.branch === branch);
+        if (existingCard?.status === 'kept') continue;
+        if (existingCard?.sourceSessionId && busy.sessionIds.has(existingCard.sourceSessionId)) {
+          continue;
+        }
+
+        const [aheadRes, statusRes, branchHeadRes] = await Promise.all([
+          runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
+          fs.existsSync(entry.path)
+            ? runGitRawAsync(entry.path, ['status', '--porcelain=v1', '-z'], 2500)
+            : Promise.resolve({ ok: true, stdout: '', stderr: '' }),
+          runGitSafeAsync(repoRoot, ['rev-parse', '--verify', branch], 2500)
+        ]);
+
+        // Strict dirty protection: never touch if dirty or git status unreadable
+        if (!statusRes.ok || statusRes.stdout.length > 0) {
+          protectedDirty.push(branch);
+          continue;
+        }
+        const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout.trim(), 10) : -1;
+        if (!Number.isFinite(aheadCount) || aheadCount < 0) {
+          protectedUnmerged.push(branch);
+          continue;
+        }
+        if (aheadCount > 0) {
+          protectedUnmerged.push(branch);
+          continue;
+        }
+
+        // Here: aheadCount === 0 && dirty === 0.
+        // Case A: Already merged (either recorded as 'merged', or previously 'pending' and
+        // now merged externally via git CLI, or strict ancestor of baseBranch).
+        const branchHead = branchHeadRes.ok ? branchHeadRes.stdout.trim() : '';
+        const isPendingExternallyMerged = existingCard?.status === 'pending';
+        const isKnownMerged = existingCard?.status === 'merged';
+        const isStrictMergedAncestor = Boolean(baseHead && branchHead && branchHead !== baseHead);
+
+        if (isPendingExternallyMerged && existingCard) {
+          this.store.upsertReadyWorktree(archiveId, {
+            ...existingCard,
+            conflicts: 0,
+            status: 'merged',
+            updatedAt: new Date().toISOString()
+          });
+          syncedExternalMerges.push(branch);
+          const prefs = this.store.resolveEffectivePreferences(archiveId);
+          this.store.appendPmMessage(
+            archiveId,
+            workspaceName,
+            {
+              role: 'sys',
+              text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，已同步状态并自动回收对应 Worktree。`
+            },
+            prefs.pmRollover
+          );
+        }
+
+        if (isKnownMerged || isPendingExternallyMerged || isStrictMergedAncestor) {
+          const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch);
+          if (cleaned) {
+            cleanedMerged.push(branch);
+            for (const [sid, binding] of this.boundWorktrees.entries()) {
+              if (binding.branch === branch) this.boundWorktrees.delete(sid);
+            }
+          } else {
+            deferredRetry.push(branch);
+          }
+          continue;
+        }
+
+        // Case B: Empty shell (0 commits ahead, 0 dirty, sitting at baseBranch tip).
+        // Auto-recycle only after emptyCooldownMs has elapsed since last touch.
+        let dirMtimeMs = 0;
+        try {
+          dirMtimeMs = fs.statSync(entry.path).mtimeMs;
+        } catch {
+          dirMtimeMs = 0;
+        }
+        if (Date.now() - dirMtimeMs >= emptyCooldownMs) {
+          const cleaned = await this.cleanupMergedWorktree(repoRoot, entry.path, branch);
+          if (cleaned) {
+            cleanedEmpty.push(branch);
+            for (const [sid, binding] of this.boundWorktrees.entries()) {
+              if (binding.branch === branch) this.boundWorktrees.delete(sid);
+            }
+          } else {
+            deferredRetry.push(branch);
+          }
+        }
+      }
+
+      // 3. Scan unregistered orphan directories under .agents/worktrees/pm/
+      try {
+        const dirEntries = fs.readdirSync(pmPoolDir, { withFileTypes: true });
+        for (const dirent of dirEntries) {
+          if (!dirent.isDirectory()) continue;
+          const fullDir = path.join(pmPoolDir, dirent.name);
+          const normDir = normalizeFsPath(fullDir);
+          if (registeredDirNames.has(normDir)) continue;
+          if (anyBusyPathOccupies(busy.paths, fullDir) || opts?.excludePaths?.has(normDir)) {
+            continue;
+          }
+          let children: string[] = [];
+          try {
+            children = fs.readdirSync(fullDir);
+          } catch {
+            continue;
+          }
+          const nonNodeModules = children.filter((c) => c !== 'node_modules');
+          if (nonNodeModules.length === 0) {
+            try {
+              await fs.promises.rm(fullDir, {
+                recursive: true,
+                force: true,
+                maxRetries: 3,
+                retryDelay: 150
+              });
+              if (!fs.existsSync(fullDir)) {
+                cleanedOrphans.push(dirent.name);
+              }
+            } catch {
+              deferredRetry.push(`orphan:${dirent.name}`);
+            }
+          } else {
+            // Unregistered dir still containing source/user files: protect, never delete!
+            protectedDirty.push(`orphan:${dirent.name}`);
+          }
+        }
+      } catch {
+        // ignore pool scan failure
+      }
+
+      if (cleanedMerged.length > 0 || cleanedEmpty.length > 0 || cleanedOrphans.length > 0 || retried.length > 0) {
+        await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
+        this.invalidateSessionWorktreeCache();
+      }
+
+      return {
+        cleanedMerged,
+        cleanedEmpty,
+        cleanedOrphans,
+        retried,
+        deferredRetry,
+        protectedDirty,
+        protectedUnmerged,
+        syncedExternalMerges
+      };
+    })().finally(() => {
+      if (this.gcInflight.get(archiveId) === job) {
+        this.gcInflight.delete(archiveId);
+      }
+    });
+
+    this.gcInflight.set(archiveId, job);
+    return job;
   }
 
   public keepBranchUnmerged(

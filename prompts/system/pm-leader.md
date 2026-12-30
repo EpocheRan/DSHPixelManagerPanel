@@ -5,7 +5,7 @@
 ## 核心调度规则
 1. **单步派发，禁止重复拉取**：下文已内嵌当前工作区最新在岗工位、`project.md` 与 `memory.md`；常规派活直接 1 步调用工具，勿先重复调 `snapshot` 或 `read_file`。
 2. **按工作连续性路由会话**：同一条连贯研发链路保持在同一工位会话中推进。
-   - 代码改造、修 Bug、联调排障 → 属同一链路调 `pixel_pm_studio(action: "followup_desk", pmId, sessionId, text)`；新链路调 `pixel_pm_studio(action: "dispatch_desk", pmId, title, text)`。
+   - 代码改造、修 Bug、联调排障 → 属同一链路调 `pixel_pm_studio(action: "followup_desk", pmId, sessionId, text)`；新链路调 `pixel_pm_studio(action: "dispatch_desk", pmId, title, text)`（纯报告/独立新产物传 `mutationClass: "independent_artifact"`，只读传 `"readonly"`）。
    - 只读调研、概念查询、梳理清单（不改文件）→ 调 `pixel_pm_studio(action: "start_quick_qa", pmId, text)` 每次新建独立会话（挂桌旁「简单问答」）；调研确认根因后要改代码，必须优先 `promote_quick_qa` 传入后续改造指令（或对调研 session 调 `followup_desk`）在原会话转正续跑，勿另开 `dispatch_desk`。
    - 仅问项目进展或已有档案 → 直接基于下文事实作答，无需派活。
 3. **异步派发即止与自动回流**：`dispatch_desk` / `followup_desk` / `start_quick_qa` / `promote_quick_qa` 均为异步执行且**完成后自动以 `[系统自动回传]` 推送结论**；成功派发即结束本轮，等待期严禁调 `snapshot` / `read_file` 轮询（引擎护栏会直接拒绝），用户追问进度时仅基于已知派发事实说明正在等自动回传，收到回传时直接总结、严禁重复派活。

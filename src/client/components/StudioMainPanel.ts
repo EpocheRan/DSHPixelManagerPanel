@@ -93,7 +93,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [pendingBranchAction, setPendingBranchAction] = React.useState<{
       readonly pmId: string;
       readonly branch: string;
-      readonly kind: 'merge' | 'keep';
+      readonly kind: 'merge' | 'keep' | 'resolve_conflict';
     } | null>(null);
     const [locallyReadIds, setLocallyReadIds] = React.useState<readonly string[]>([]);
     const [markingReadIds, setMarkingReadIds] = React.useState<readonly string[]>([]);
@@ -522,7 +522,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     const runAction = async (
       fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>,
-      pending?: { readonly pmId: string; readonly branch: string; readonly kind: 'merge' | 'keep' } | null
+      pending?: {
+        readonly pmId: string;
+        readonly branch: string;
+        readonly kind: 'merge' | 'keep' | 'resolve_conflict';
+      } | null
     ) => {
       // A React state update is async; a ref blocks double-clicks in the same
       // tick before the disabled button paints.
@@ -871,6 +875,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                     pmId,
                     branch,
                     kind: 'keep'
+                  });
+                },
+                onResolveConflictBranch: (pmId, branch) => {
+                  void runAction(() => api.resolveWorktreeConflict(pmId, branch), {
+                    pmId,
+                    branch,
+                    kind: 'resolve_conflict'
                   });
                 },
                 onMarkTaskRead: handleMarkTaskRead,
