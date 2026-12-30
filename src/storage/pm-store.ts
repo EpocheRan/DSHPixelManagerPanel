@@ -7,6 +7,7 @@ import { cleanRealSessionTitle } from '../contracts/session-title.js';
 import { buildGitSubprocessEnv } from '../host/git-env.js';
 import {
   ArchiveDigestSchema,
+  PmAttachmentBatchSchema,
   PmGovernanceStateSchema,
   PmHistorySegmentSchema,
   PmMetaSchema,
@@ -18,6 +19,7 @@ import {
   type ChatMessage,
   type OutputTruncationState,
   type PendingNoteTarget,
+  type PmAttachmentBatch,
   type PmDeliverableItem,
   type PmDispatchedSessionRecord,
   type PmGovernanceState,
@@ -188,6 +190,26 @@ function shortHash(seed: string): string {
 
 const STABLE_ARCHIVE_ID_NAMESPACE = 'pixel-pm-workspace-v2';
 
+function mergeReadCompletedSessionTurns(
+  primary: Readonly<Record<string, number>> | undefined,
+  secondary: Readonly<Record<string, number>> | undefined,
+  allowedIds: readonly string[]
+): Record<string, number> | undefined {
+  if (!primary && !secondary) return undefined;
+  const allowed = new Set(allowedIds);
+  const merged: Record<string, number> = {};
+  for (const source of [primary, secondary]) {
+    if (!source) continue;
+    for (const [sid, turn] of Object.entries(source)) {
+      if (!allowed.has(sid)) continue;
+      if (typeof turn !== 'number' || !Number.isFinite(turn) || turn < 0) continue;
+      const floored = Math.floor(turn);
+      merged[sid] = merged[sid] === undefined ? floored : Math.max(merged[sid]!, floored);
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function stableArchiveIdFor(workspaceId: string, workspaceName: string): string {
   return `${sanitizeSlug(workspaceName)}--${shortHash(`${STABLE_ARCHIVE_ID_NAMESPACE}:${workspaceId}`)}`;
 }
@@ -307,6 +329,96 @@ function mergeDispatchedSessions(
   }
   if (merged.size === 0) return undefined;
   return Object.fromEntries(trimDispatchedSessionEntries([...merged.entries()]));
+}
+
+const MAX_PERSISTED_PM_ATTACHMENT_BATCHES = 8;
+const MAX_PM_ROTATION_PARENTS = 8;
+
+function areAttachmentBatchesEquivalent(a: PmAttachmentBatch, b: PmAttachmentBatch): boolean {
+  if (
+    a.sourceSessionId !== b.sourceSessionId ||
+    a.sourceTurn !== b.sourceTurn ||
+    a.sourceSeq !== b.sourceSeq ||
+    a.images.length !== b.images.length ||
+    a.files.length !== b.files.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.images.length; i += 1) {
+    if (a.images[i]?.attachmentId !== b.images[i]?.attachmentId) return false;
+  }
+  for (let i = 0; i < a.files.length; i += 1) {
+    if (a.files[i]?.attachmentId !== b.files[i]?.attachmentId) return false;
+  }
+  return true;
+}
+
+function isIncomingBatchNewer(existing: PmAttachmentBatch, incoming: PmAttachmentBatch): boolean {
+  if (existing.sourceSessionId === incoming.sourceSessionId) {
+    if (typeof existing.sourceSeq === 'number' && typeof incoming.sourceSeq === 'number') {
+      if (incoming.sourceSeq !== existing.sourceSeq) {
+        return incoming.sourceSeq > existing.sourceSeq;
+      }
+      return !areAttachmentBatchesEquivalent(existing, incoming);
+    }
+  }
+  if (incoming.capturedAt !== existing.capturedAt) {
+    return incoming.capturedAt > existing.capturedAt;
+  }
+  return !areAttachmentBatchesEquivalent(existing, incoming);
+}
+
+function prunePmAttachmentBatches(
+  batches: Readonly<Record<string, PmAttachmentBatch>>,
+  keepSessionIds: readonly (string | null | undefined)[] = []
+): Record<string, PmAttachmentBatch> {
+  const entries = Object.entries(batches);
+  if (entries.length <= MAX_PERSISTED_PM_ATTACHMENT_BATCHES) {
+    return { ...batches };
+  }
+  const pinned = new Set(keepSessionIds.filter((id): id is string => Boolean(id)));
+  const sorted = entries.sort((a, b) => {
+    const aPin = pinned.has(a[0]) ? 1 : 0;
+    const bPin = pinned.has(b[0]) ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    return b[1].capturedAt.localeCompare(a[1].capturedAt);
+  });
+  return Object.fromEntries(sorted.slice(0, MAX_PERSISTED_PM_ATTACHMENT_BATCHES));
+}
+
+function mergePmAttachmentBatches(
+  target: PmMeta['pmAttachmentBatches'],
+  source: PmMeta['pmAttachmentBatches'],
+  keepSessionId: string | null
+): Record<string, PmAttachmentBatch> | undefined {
+  const merged: Record<string, PmAttachmentBatch> = { ...(target ?? {}) };
+  for (const [sid, incoming] of Object.entries(source ?? {})) {
+    const current = merged[sid];
+    if (!current || isIncomingBatchNewer(current, incoming)) {
+      merged[sid] = incoming;
+    }
+  }
+  if (Object.keys(merged).length === 0) return undefined;
+  return prunePmAttachmentBatches(merged, [keepSessionId]);
+}
+
+function mergeRotationParents(
+  target: Readonly<Record<string, string>> | undefined,
+  source: Readonly<Record<string, string>> | undefined
+): Record<string, string> | undefined {
+  const entries: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const [child, parent] of [...Object.entries(source ?? {}), ...Object.entries(target ?? {})]) {
+    if (!child || !parent || child === parent) continue;
+    if (seen.has(child)) {
+      const idx = entries.findIndex(([k]) => k === child);
+      if (idx >= 0) entries.splice(idx, 1);
+    }
+    seen.add(child);
+    entries.push([child, parent]);
+  }
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries.slice(-MAX_PM_ROTATION_PARENTS));
 }
 
 function mergeReadyWorktrees(
@@ -558,6 +670,7 @@ export class PmStore {
   private readonly prefOverrideCache = new Map<string, PmPreferenceOverrides>();
   private readonly repoSourcesCache = new Map<string, RepoSourceRef[]>();
   private readonly deferredMetaWrites = new Map<string, PmMeta>();
+  private readonly metaWriteSeq = new Map<string, number>();
   private deferredFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private deferredFlushInFlight: Promise<void> | null = null;
   private cacheEpoch = -1;
@@ -682,14 +795,26 @@ export class PmStore {
     this.deferredFlushTimer.unref?.();
   }
 
-  private async writeFileAtomicAsync(filePath: string, content: string): Promise<void> {
+  private bumpMetaWriteSeq(archiveId: string): number {
+    const next = (this.metaWriteSeq.get(archiveId) ?? 0) + 1;
+    this.metaWriteSeq.set(archiveId, next);
+    return next;
+  }
+
+  private async writeFileAtomicAsync(
+    filePath: string,
+    content: string,
+    shouldCommit?: () => boolean
+  ): Promise<boolean> {
     const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (shouldCommit && !shouldCommit()) return false;
         try {
           await fs.promises.writeFile(tempPath, content, 'utf8');
+          if (shouldCommit && !shouldCommit()) return false;
           await fs.promises.rename(tempPath, filePath);
-          return;
+          return true;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code ?? '';
           if (attempt === 4 || !['EACCES', 'EBUSY', 'EPERM'].includes(code)) {
@@ -701,6 +826,7 @@ export class PmStore {
           });
         }
       }
+      return false;
     } finally {
       try {
         await fs.promises.rm(tempPath, { force: true });
@@ -719,11 +845,29 @@ export class PmStore {
       while (this.deferredMetaWrites.size > 0) {
         const batch = [...this.deferredMetaWrites.entries()];
         for (const [archiveId, pending] of batch) {
+          const seqBefore = this.metaWriteSeq.get(archiveId) ?? 0;
           const dir = this.findArchiveDir(archiveId);
           const metaPath = path.join(dir, 'meta.json');
           try {
             await fs.promises.mkdir(dir, { recursive: true });
-            await this.writeFileAtomicAsync(metaPath, JSON.stringify(pending, null, 2));
+            const committed = await this.writeFileAtomicAsync(
+              metaPath,
+              JSON.stringify(pending, null, 2),
+              () => (this.metaWriteSeq.get(archiveId) ?? 0) === seqBefore
+            );
+            if ((this.metaWriteSeq.get(archiveId) ?? 0) !== seqBefore) {
+              // A newer synchronous saveMeta or deferred write happened while this async
+              // flush was in flight. If rename already committed stale content, immediately
+              // restore the latest authoritative in-memory meta onto disk so read flags
+              // and other critical updates can never be rolled back.
+              if (committed) {
+                const latest = this.getMetaByArchiveId(archiveId);
+                if (latest) {
+                  this.writeFileAtomic(metaPath, JSON.stringify(latest, null, 2));
+                }
+              }
+              continue;
+            }
             if (this.deferredMetaWrites.get(archiveId) === pending) {
               this.deferredMetaWrites.delete(archiveId);
             }
@@ -767,6 +911,7 @@ export class PmStore {
 
   private saveMetaDeferred(meta: PmMeta): PmMeta {
     const validated = assertValidContract(PmMetaSchema, meta, `PmMeta(${meta.archiveId})`);
+    this.bumpMetaWriteSeq(validated.archiveId);
     this.deferredMetaWrites.set(validated.archiveId, validated);
     this.upsertMetaInCache(validated);
     this.scheduleDeferredFlush();
@@ -884,6 +1029,7 @@ export class PmStore {
       }
     }
     fs.mkdirSync(dir, { recursive: true });
+    this.bumpMetaWriteSeq(validated.archiveId);
     this.writeFileAtomic(metaPath, JSON.stringify(validated, null, 2));
     this.deferredMetaWrites.delete(validated.archiveId);
     this.upsertMetaInCache(validated);
@@ -1239,6 +1385,25 @@ export class PmStore {
       }
     }
 
+    const mergedAttachmentBatches = mergePmAttachmentBatches(
+      targetMeta.pmAttachmentBatches,
+      sourceMeta.pmAttachmentBatches,
+      chosenPm
+    );
+    const mergedRotationParents = mergeRotationParents(
+      targetMeta.pmGovernance?.rotationParents,
+      sourceMeta.pmGovernance?.rotationParents
+    );
+    const baseGovernance = targetMeta.pmGovernance ?? sourceMeta.pmGovernance;
+    const mergedGovernance = baseGovernance
+      ? {
+          ...baseGovernance,
+          ...(mergedRotationParents ? { rotationParents: mergedRotationParents } : {})
+        }
+      : mergedRotationParents
+        ? { rotationParents: mergedRotationParents }
+        : undefined;
+
     const mergedTarget: PmMeta = {
       ...targetMeta,
       archiveId: targetMeta.archiveId,
@@ -1263,6 +1428,18 @@ export class PmStore {
         ...targetMeta.readCompletedSessionIds,
         ...sourceMeta.readCompletedSessionIds
       ]).slice(-500),
+      ...(() => {
+        const mergedIds = uniqueStrings([
+          ...targetMeta.readCompletedSessionIds,
+          ...sourceMeta.readCompletedSessionIds
+        ]).slice(-500);
+        const mergedTurns = mergeReadCompletedSessionTurns(
+          targetMeta.readCompletedSessionTurns,
+          sourceMeta.readCompletedSessionTurns,
+          mergedIds
+        );
+        return mergedTurns ? { readCompletedSessionTurns: mergedTurns } : {};
+      })(),
       ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
       ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
         ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
@@ -1276,9 +1453,8 @@ export class PmStore {
       ...(mergedDispatchedSessionIds.length > 0 ? { dispatchedSessionIds: mergedDispatchedSessionIds } : {}),
       ...(archivedPmSessions.length > 0 ? { archivedPmSessions } : {}),
       ...(Object.keys(mergedLifecycles).length > 0 ? { sessionLifecycles: mergedLifecycles } : {}),
-      ...(targetMeta.pmGovernance ?? sourceMeta.pmGovernance
-        ? { pmGovernance: targetMeta.pmGovernance ?? sourceMeta.pmGovernance }
-        : {}),
+      ...(mergedGovernance ? { pmGovernance: mergedGovernance } : {}),
+      ...(mergedAttachmentBatches ? { pmAttachmentBatches: mergedAttachmentBatches } : {}),
       ...(targetMeta.workRound ?? sourceMeta.workRound
         ? { workRound: targetMeta.workRound ?? sourceMeta.workRound }
         : {}),
@@ -1504,8 +1680,13 @@ export class PmStore {
     }
     const anchors = readGitAnchor(ws.path);
     const mergedReadIds = current && current.archiveId !== archiveId
-      ? uniqueStrings([...target.readCompletedSessionIds, ...current.readCompletedSessionIds])
+      ? uniqueStrings([...target.readCompletedSessionIds, ...current.readCompletedSessionIds]).slice(-500)
       : target.readCompletedSessionIds;
+    const mergedReadTurns = mergeReadCompletedSessionTurns(
+      target.readCompletedSessionTurns,
+      current && current.archiveId !== archiveId ? current.readCompletedSessionTurns : undefined,
+      mergedReadIds
+    );
     const mergedSeatOrder = current && current.archiveId !== archiveId
       ? mergeDeskSeatOrders(
           target.deskSeatOrder,
@@ -1525,6 +1706,7 @@ export class PmStore {
       gitRemoteUrl: anchors.gitRemoteUrl ?? target.gitRemoteUrl,
       repoRootCommit: anchors.repoRootCommit ?? target.repoRootCommit,
       readCompletedSessionIds: mergedReadIds,
+      ...(mergedReadTurns ? { readCompletedSessionTurns: mergedReadTurns } : {}),
       ...(mergedSeatOrder.deskSeatOrder ? { deskSeatOrder: mergedSeatOrder.deskSeatOrder } : {}),
       ...(mergedSeatOrder.nextDeskSeatOrder !== undefined
         ? { nextDeskSeatOrder: mergedSeatOrder.nextDeskSeatOrder }
@@ -2098,6 +2280,47 @@ export class PmStore {
     });
   }
 
+  public recordPmAttachmentBatch(
+    archiveId: string,
+    pmSessionId: string,
+    batch: PmAttachmentBatch
+  ): PmMeta | null {
+    const cleanSid = pmSessionId.trim();
+    if (!cleanSid) return null;
+    if (batch.images.length === 0 && batch.files.length === 0) return null;
+    const valid = assertValidContract(
+      PmAttachmentBatchSchema,
+      batch,
+      `PmAttachmentBatch(${archiveId}:${cleanSid})`
+    );
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const prev = meta.pmAttachmentBatches?.[cleanSid];
+    if (prev) {
+      if (prev.sourceSessionId === valid.sourceSessionId) {
+        if (typeof prev.sourceSeq === 'number' && typeof valid.sourceSeq === 'number') {
+          if (valid.sourceSeq < prev.sourceSeq) {
+            return meta;
+          }
+          if (valid.sourceSeq === prev.sourceSeq && areAttachmentBatchesEquivalent(prev, valid)) {
+            return meta;
+          }
+        } else if (areAttachmentBatchesEquivalent(prev, valid)) {
+          return meta;
+        }
+      }
+    }
+    const nextBatches = prunePmAttachmentBatches(
+      { ...(meta.pmAttachmentBatches ?? {}), [cleanSid]: valid },
+      [cleanSid, meta.pmSessionId]
+    );
+    return this.saveMeta({
+      ...meta,
+      pmAttachmentBatches: nextBatches,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
   public commitPmRotation(
     archiveId: string,
     input: {
@@ -2109,6 +2332,7 @@ export class PmStore {
       readonly handoffBrief: string;
       readonly segmentSummary: string;
       readonly rolloverReasonText: string;
+      readonly inheritedAttachmentBatch?: PmAttachmentBatch | null;
       readonly nowIso?: string;
     }
   ): PmMeta {
@@ -2123,6 +2347,12 @@ export class PmStore {
     const previousPmSessionIds = (meta.previousPmSessionIds ?? []).filter(
       (id) => id !== input.newSessionId && !archivedPmSessions.includes(id)
     );
+    const rotationParents = mergeRotationParents(
+      input.oldSessionId && input.oldSessionId !== input.newSessionId
+        ? { [input.newSessionId]: input.oldSessionId }
+        : undefined,
+      meta.pmGovernance?.rotationParents
+    );
     const nextGov: PmGovernanceState = assertValidContract(
       PmGovernanceStateSchema,
       {
@@ -2131,10 +2361,34 @@ export class PmStore {
         rotationReason: input.reason,
         consecutiveFailures: 0,
         inflightTargetSessionId: null,
-        handoffBrief: input.handoffBrief
+        handoffBrief: input.handoffBrief,
+        ...(rotationParents ? { rotationParents } : {})
       },
       `PmGovernance(${archiveId})`
     );
+    const candidateBatch =
+      input.inheritedAttachmentBatch ??
+      (input.oldSessionId ? meta.pmAttachmentBatches?.[input.oldSessionId] : undefined);
+    const validInheritedBatch =
+      candidateBatch && (candidateBatch.images.length > 0 || candidateBatch.files.length > 0)
+        ? assertValidContract(
+            PmAttachmentBatchSchema,
+            candidateBatch,
+            `PmAttachmentBatch(${archiveId}:${input.newSessionId})`
+          )
+        : undefined;
+    const nextAttachmentBatches = validInheritedBatch
+      ? prunePmAttachmentBatches(
+          {
+            ...(meta.pmAttachmentBatches ?? {}),
+            ...(input.oldSessionId && !meta.pmAttachmentBatches?.[input.oldSessionId]
+              ? { [input.oldSessionId]: validInheritedBatch }
+              : {}),
+            [input.newSessionId]: validInheritedBatch
+          },
+          [input.newSessionId, input.oldSessionId]
+        )
+      : meta.pmAttachmentBatches;
 
     const saved = this.saveMeta({
       ...meta,
@@ -2143,6 +2397,7 @@ export class PmStore {
       previousPmSessionIds,
       archivedPmSessions,
       pmGovernance: nextGov,
+      ...(nextAttachmentBatches ? { pmAttachmentBatches: nextAttachmentBatches } : {}),
       updatedAt: nowIso
     });
 

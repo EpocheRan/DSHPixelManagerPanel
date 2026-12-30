@@ -47,6 +47,7 @@ import type {
   HostSessionEvent,
   HostSessionProjectionsService,
   HostSessionQueryService,
+  HostSessionReadState,
   HostSessionStatusService,
   HostSessionSummary,
   HostSessionsService,
@@ -54,6 +55,10 @@ import type {
   HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
+import {
+  eventHasHumanAttachmentPart,
+  extractLatestHumanAttachmentBatch
+} from './attachment-forwarder.js';
 import { extractTurnDeliverables } from './deliverable-engine.js';
 import {
   AUTO_CONTINUE_SOURCE_KIND,
@@ -407,6 +412,12 @@ export class RuntimeHub {
   private readonly pendingSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Latest DSH turn/end observed per session (or hydrated from live logs). */
   private readonly completedTurns = new Map<string, number>();
+  /** Authoritative reading records streamed from DSH `sessionStatus.follow(signal)`. */
+  private readonly dshReadStates = new Map<string, HostSessionReadState>();
+  private dshReadBaselineReceived = false;
+  private dshReadBaselineReady: Promise<void> = Promise.resolve();
+  /** Dedup map so best-effort DSH read-sync repair never loops on rejection. */
+  private readonly dshSyncRepairAttempted = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
   private readonly sessionCreatedAt = new Map<string, number>();
   private readonly archivedSessions = new Set<string>();
@@ -850,6 +861,18 @@ export class RuntimeHub {
               const nowMs = Date.now();
               this.pmSessionGovernor?.recordUserMessage(pmMeta.archiveId, nowMs);
               this.archiveGovernor.recordUserMessage(pmMeta.archiveId, nowMs);
+              if (eventHasHumanAttachmentPart(ev)) {
+                try {
+                  const snapshot = typeof sess.snapshotEvents === 'function' ? sess.snapshotEvents() : [];
+                  const sourceEvents = snapshot.length > 0 ? snapshot : [ev];
+                  const batch = extractLatestHumanAttachmentBatch(sourceEvents, sess.id);
+                  if (batch) {
+                    this.store.recordPmAttachmentBatch(pmMeta.archiveId, sess.id, batch);
+                  }
+                } catch {
+                  // Best-effort incremental attachment cache update
+                }
+              }
             }
           } else if (ev.type === 'compaction/end') {
             const data = ev.data ?? {};
@@ -1081,6 +1104,8 @@ export class RuntimeHub {
       this.titleQueryInflight.delete(sid);
       this.sessionWorktreeHistory.delete(sid);
       this.completedTurns.delete(sid);
+      this.dshReadStates.delete(sid);
+      this.dshSyncRepairAttempted.delete(sid);
       this.archivedSessions.delete(sid);
       this.pinnedSessions.delete(sid);
       this.blankSessions.delete(sid);
@@ -1375,6 +1400,13 @@ export class RuntimeHub {
       void this.refreshAvailableModels();
     });
 
+    // Subscribe to DSH Host `sessionStatus.follow(signal)` BEFORE initial hydration so
+    // already-read sessions (read natively or in workbench) are reconciled immediately
+    // and never resurrected as unread green checkmarks on restart or hot reload.
+    const dshReadAbort = new AbortController();
+    disposers.push(() => dshReadAbort.abort());
+    this.startDshSessionStatusFollow(dshReadAbort.signal);
+
     // Initial hydration from live sessions & live DSH model catalog
     void this.hydrateLiveSessions();
     void this.refreshAvailableModels();
@@ -1617,7 +1649,178 @@ export class RuntimeHub {
     });
   }
 
+  private isNonDeskSessionInMeta(meta: PmMeta, sessionId: string): boolean {
+    if (sessionId === meta.pmSessionId) return true;
+    if (this.store.isQuickQaSession(meta, sessionId)) return true;
+    if ((meta.previousPmSessionIds ?? []).includes(sessionId)) return true;
+    if ((meta.archivedPmSessions ?? []).includes(sessionId)) return true;
+    const live = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+    if (
+      live?.header?.parentSession ||
+      live?.header?.origin === 'subagent' ||
+      live?.header?.origin === 'side'
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private reconcileDshReadState(state: HostSessionReadState, isBaseline: boolean): boolean {
+    const sid = state.sessionId;
+    if (!sid) return false;
+    const prevState = this.dshReadStates.get(sid);
+    this.dshReadStates.set(sid, state);
+
+    const completedTurn =
+      typeof state.completedTurn === 'number' && Number.isFinite(state.completedTurn) && state.completedTurn >= 0
+        ? Math.floor(state.completedTurn)
+        : 0;
+    const readTurn =
+      typeof state.readTurn === 'number' && Number.isFinite(state.readTurn) && state.readTurn >= 0
+        ? Math.floor(state.readTurn)
+        : 0;
+
+    if (completedTurn > 0) {
+      this.completedTurns.set(sid, Math.max(this.completedTurns.get(sid) ?? 0, completedTurn));
+    }
+
+    const archiveId = this.resolveArchiveIdForSession(sid);
+    if (!archiveId) return false;
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (!meta || this.isNonDeskSessionInMeta(meta, sid)) return false;
+
+    const isSessionBusy =
+      this.runningSessions.has(sid) ||
+      this.pausedSessions.has(sid) ||
+      this.truncationGovernor.isContinuing(sid);
+    if (isSessionBusy) return false;
+
+    const isDshRead = completedTurn > 0 && readTurn >= completedTurn && !state.manualUnread;
+    if (isDshRead) {
+      const wasCompleted = this.completedSessions.delete(sid);
+      const wasDshUnread =
+        prevState !== undefined && (prevState.completedTurn > prevState.readTurn || prevState.manualUnread);
+      const ackTurn = Math.max(completedTurn, readTurn);
+      const prevReadTurn = meta.readCompletedSessionTurns?.[sid];
+      const alreadyInRead = meta.readCompletedSessionIds.includes(sid);
+      let changed = wasCompleted;
+      if (!alreadyInRead || prevReadTurn === undefined || prevReadTurn < ackTurn) {
+        this.store.markSessionCompletedRead(archiveId, sid, ackTurn);
+        changed = true;
+      }
+      // On live transitions from unread -> read (e.g., user viewed the session in workbench
+      // or native DSH), record acknowledgedAt so the desk stays quietly seated for 20m.
+      // Never touch acknowledgedAt during startup baseline so already-exited historical desks
+      // do not re-enter the canvas.
+      if (!isBaseline && (wasCompleted || (wasDshUnread && !alreadyInRead))) {
+        this.archiveGovernor.recordSessionAcknowledged(archiveId, sid);
+        changed = true;
+      }
+      return changed;
+    }
+
+    const isDshUnread = completedTurn > readTurn || state.manualUnread;
+    if (!isDshUnread) return false;
+
+    const inPersistedRead = meta.readCompletedSessionIds.includes(sid);
+    const persistedReadTurn = meta.readCompletedSessionTurns?.[sid];
+    if (inPersistedRead) {
+      if (persistedReadTurn !== undefined && completedTurn > persistedReadTurn) {
+        // A genuinely newer turn completed after the acknowledged turn.
+        this.store.clearSessionCompletedRead(archiveId, sid);
+        if (
+          !this.errorSessions.has(sid) &&
+          !this.archivedSessions.has(sid) &&
+          !this.blankSessions.has(sid)
+        ) {
+          this.completedSessions.add(sid);
+        }
+        return true;
+      }
+      // Plugin persisted read is authoritative for this turn (e.g., DSH mark previously failed
+      // or baseline lagged). Never resurrect unread; best-effort repair DSH once per turn.
+      this.completedSessions.delete(sid);
+      if (completedTurn > 0 && this.dshSyncRepairAttempted.get(sid) !== completedTurn) {
+        this.dshSyncRepairAttempted.set(sid, completedTurn);
+        const sessionStatus = this.ctx.get<HostSessionStatusService>('sessionStatus');
+        if (sessionStatus && typeof sessionStatus.mark === 'function') {
+          void sessionStatus
+            .mark(sid, { type: 'read', throughTurn: completedTurn })
+            .catch(() => undefined);
+        }
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  private startDshSessionStatusFollow(signal: AbortSignal): void {
+    const sessionStatus = this.ctx.get<HostSessionStatusService>('sessionStatus');
+    if (!sessionStatus || typeof sessionStatus.follow !== 'function') {
+      this.dshReadBaselineReceived = false;
+      this.dshReadBaselineReady = Promise.resolve();
+      return;
+    }
+    this.dshReadBaselineReceived = false;
+    let resolveBaseline!: () => void;
+    let resolved = false;
+    const finishBaseline = (): void => {
+      if (resolved) return;
+      resolved = true;
+      resolveBaseline();
+    };
+    this.dshReadBaselineReady = new Promise<void>((resolve) => {
+      resolveBaseline = resolve;
+    });
+    const baselineTimeout = setTimeout(finishBaseline, 500);
+    baselineTimeout.unref?.();
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(baselineTimeout);
+        finishBaseline();
+      },
+      { once: true }
+    );
+
+    void (async () => {
+      try {
+        for await (const frame of sessionStatus.follow!(signal)) {
+          if (this.disposed || signal.aborted) break;
+          if (!frame || typeof frame !== 'object') continue;
+          if (frame.type === 'baseline') {
+            this.dshReadBaselineReceived = true;
+            let changed = false;
+            for (const item of frame.items ?? []) {
+              if (this.reconcileDshReadState(item, true)) {
+                changed = true;
+              }
+            }
+            clearTimeout(baselineTimeout);
+            finishBaseline();
+            if (changed) this.scheduleBroadcast();
+          } else if (frame.type === 'changed' && frame.state) {
+            if (this.reconcileDshReadState(frame.state, false)) {
+              this.scheduleBroadcast();
+            }
+          }
+        }
+      } catch {
+        // Stream ended or aborted during plugin reload / shutdown.
+      } finally {
+        clearTimeout(baselineTimeout);
+        finishBaseline();
+      }
+    })();
+  }
+
   private async hydrateLiveSessions(): Promise<void> {
+    // Wait briefly for DSH's authoritative reading baseline so already-read desks
+    // are reconciled before dispatchedSessions recovery runs.
+    await this.dshReadBaselineReady;
+    if (this.disposed) return;
+
     // Rebuild worktree ownership & titles from live (in-memory) session logs before any
     // await so the first snapshot after a hot reload already knows about a
     // running session that switched worktrees / edits an older branch or has a live title.
@@ -1674,10 +1877,40 @@ export class RuntimeHub {
             const wsSids = new Set(ws.sessionIds);
             const readSet = new Set(meta.readCompletedSessionIds);
             for (const [sid, record] of Object.entries(meta.dispatchedSessions)) {
-              if (record.kind !== 'desk' || !wsSids.has(sid) || readSet.has(sid)) continue;
+              if (record.kind !== 'desk' || !wsSids.has(sid)) continue;
               if (this.runningSessions.has(sid)) continue;
               const summary = summaryById.get(sid);
               if (!summary || summary.blank || summary.archived) continue;
+              const dshState = this.dshReadStates.get(sid);
+              const persistedReadTurn = meta.readCompletedSessionTurns?.[sid];
+              const isPersistedRead =
+                readSet.has(sid) &&
+                (persistedReadTurn === undefined ||
+                  !dshState ||
+                  dshState.completedTurn <= persistedReadTurn);
+              if (isPersistedRead) continue;
+              if (
+                dshState &&
+                dshState.completedTurn > 0 &&
+                dshState.readTurn >= dshState.completedTurn &&
+                !dshState.manualUnread
+              ) {
+                // DSH's authoritative reading state already marks this session as read:
+                // persist into plugin meta and never resurrect as unread.
+                this.store.markSessionCompletedRead(
+                  meta.archiveId,
+                  sid,
+                  Math.max(Math.floor(dshState.completedTurn), Math.floor(dshState.readTurn))
+                );
+                continue;
+              }
+              if (this.dshReadBaselineReceived && !dshState) {
+                // Complete DSH baseline has no unread record for this session; never resurrect
+                // already-settled or previously acknowledged desks as unread.
+                if (record.awaitingReport === false || Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt)) {
+                  continue;
+                }
+              }
               this.completedSessions.add(sid);
             }
           }
@@ -1720,6 +1953,7 @@ export class RuntimeHub {
 
   private clearReadFlagForSession(sessionId: string): void {
     if (this.disposed) return;
+    this.dshSyncRepairAttempted.delete(sessionId);
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
@@ -3378,16 +3612,55 @@ export class RuntimeHub {
     };
   }
 
+  private async resolveObservedCompletedTurn(sessionId: string): Promise<number | undefined> {
+    let best = this.completedTurns.get(sessionId);
+    const dshTurn = this.dshReadStates.get(sessionId)?.completedTurn;
+    if (typeof dshTurn === 'number' && Number.isFinite(dshTurn) && dshTurn > 0) {
+      const floored = Math.floor(dshTurn);
+      best = best === undefined ? floored : Math.max(best, floored);
+    }
+    if (best === undefined) {
+      const liveSession = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+      if (liveSession) {
+        let events: readonly HostSessionEvent[] = [];
+        try {
+          if (typeof liveSession.snapshotEvents === 'function') {
+            events = liveSession.snapshotEvents();
+          }
+          if (events.length === 0 && typeof liveSession.readEvents === 'function') {
+            events = await this.readSettledSessionTailEvents(sessionId, liveSession);
+          }
+        } catch {
+          events = [];
+        }
+        for (const ev of events) {
+          if (ev?.type === 'turn/end') {
+            const turn = Number(ev.data?.['turn']);
+            if (Number.isFinite(turn) && turn >= 0) {
+              const floored = Math.floor(turn);
+              best = best === undefined ? floored : Math.max(best, floored);
+            }
+          }
+        }
+      }
+    }
+    if (best !== undefined) {
+      this.completedTurns.set(sessionId, Math.max(this.completedTurns.get(sessionId) ?? 0, best));
+    }
+    return best;
+  }
+
   private async markSessionReadInternal(
     archiveId: string,
     sessionId: string,
     opts?: { readonly retired?: boolean }
   ): Promise<void> {
-    const knownTurn = this.completedTurns.get(sessionId);
-    // A live read stores the observed turn (0 if unknown) so a later observed
-    // completion can resurface. A retired Quick Q&A with no observed turn is
-    // trusted as read outright rather than being re-opened by hydration.
-    this.store.markSessionCompletedRead(archiveId, sessionId, opts?.retired ? knownTurn : (knownTurn ?? 0));
+    const knownTurn = await this.resolveObservedCompletedTurn(sessionId);
+    // Persist the genuinely observed turn when known. Never fabricate a bogus `0`
+    // turn when the session's turn count could not be observed (e.g. dormant session
+    // after restart), otherwise later historical `turn/end` hydration (turn > 0) would
+    // compare `latestTurn <= 0` and falsely evict the user's explicit read mark.
+    this.store.markSessionCompletedRead(archiveId, sessionId, knownTurn);
     // The Host also owns DSH's shared reading records. A live task only clears
     // through the latest turn this plugin actually observed; otherwise a turn
     // that completed concurrently could be swallowed. Retiring a Quick Q&A

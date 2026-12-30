@@ -164,6 +164,18 @@ export interface HostSessionsService {
   flush?(session: HostSession): Promise<boolean>;
 }
 
+export interface HostSessionReadState {
+  readonly sessionId: string;
+  readonly completedTurn: number;
+  readonly failed: boolean;
+  readonly readTurn: number;
+  readonly manualUnread: boolean;
+}
+
+type HostSessionReadFrame =
+  | { readonly type: 'baseline'; readonly items: readonly HostSessionReadState[] }
+  | { readonly type: 'changed'; readonly state: HostSessionReadState };
+
 export interface HostSessionStatusService {
   /** Host-owned shared reading records behind DSH's `sessionStatus` Remote. */
   mark(
@@ -173,6 +185,8 @@ export interface HostSessionStatusService {
       | { readonly type: 'unread' }
       | { readonly type: 'acknowledge'; readonly throughTurn: number }
   ): Promise<void>;
+  /** Follow accessible reading records; every connection starts with a complete baseline. */
+  follow?(signal: AbortSignal): AsyncIterable<HostSessionReadFrame>;
 }
 
 interface HostAgentFollowupMessage {
@@ -253,6 +267,12 @@ export interface HostSessionQueryService {
         readonly parentSession?: string;
       };
     }[]
+  >;
+  readSession?(sessionId: string): Promise<
+    | {
+        readonly events?: readonly HostSessionEvent[];
+      }
+    | undefined
   >;
 }
 

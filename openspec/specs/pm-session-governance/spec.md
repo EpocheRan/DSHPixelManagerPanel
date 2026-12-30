@@ -188,18 +188,26 @@ PM 主面板模型选择器（`TaskModelPicker`）的触发条、provider 图标
 - **THEN** 像素办公室中该工位恢复空闲，且 PM 对话流中的「分支验收卡」与输入框正上方的待合并轻提醒条保持可见，无需跳转或劫持其他插件的 `Git` 面板即可由用户独立决定「合并到 main」或「暂不合并」
 
 ### Requirement: PM 本轮图片与文件附件自动透传至工位会话
-当 PM 通过 `pixel_pm_studio` 执行 `dispatch_desk`、`followup_desk` 或 `start_quick_qa` 时，Host SHALL 自动从 PM 当前未结束对话轮次中用户本人发送的 `user/message`（`source.kind === 'user'`）提取图片与文件附件并透传至目标会话：图片经 `attachments.readImage` 转为 prompt 图片块，文件经 `attachments.readFileStream` 与 `fileUploads.uploadStream` 暂存为目标会话回执后随提示词送达；系统 MUST NOT 泄漏历史已完成轮次的旧附件或非用户内部事件；若目标会话模型不支持图片输入或触发图片上限校验，Host MUST 自动剥离图片并保留文本与文件附件重试送达，返回明确降级提醒而不得中止派发。
+当 PM 通过 `pixel_pm_studio` 执行 `dispatch_desk`、`followup_desk`（含自动工位交接）、`start_quick_qa` 或 `promote_quick_qa` 且 `forwardAttachments !== false` 时，Host SHALL 优先透传当前开放人类用户轮次的图片与文件附件；若当前人类轮无新附件，MUST 沿同一 PM 对话历史及轮换血缘/持久化批次跨多轮回溯最近一次人类用户单批附件。后续新附件 MUST 整批替换旧批次而不混合；MUST 忽略非人类消息、系统自动回传唤醒轮次与 `forwardAttachments === false`，严禁跨工作区或跨无关历史 PM 会话泄漏；路径缺失/不可读/越界或模型不支持图片时 MUST 安全跳过或降级并如实回报 `forwardedAttachments` 计数与溯源。
 
-#### Scenario: PM 本轮附带图片与文件派发或续接工位时自动透传
-- **WHEN** 用户在 PM 对话中附带图片或文件发送需求，PM 调用 `dispatch_desk`、`followup_desk` 或 `start_quick_qa`
-- **THEN** Host 从 PM 本轮用户消息提取对应图片与文件附件，自动透传至目标工位或只读调研会话，并在工具结果中回传已透传的图片与文件数量
+#### Scenario: 多轮纯文本派发沿同一 PM 对话历史继承最近一次用户附件批次
+- **WHEN** 用户在第 1 轮向 PM 发送图片或文件附件并完成对话（产生 `turn/end`），随后在第 2 轮或间隔多轮后以纯文本要求 PM 调用 `dispatch_desk`、`followup_desk`（含自动工位交接）、`start_quick_qa` 或 `promote_quick_qa`
+- **THEN** Host 检测到当前人类用户轮次无新附件，沿同一 PM 历史回溯并透传第 1 轮的单个用户附件批次至目标会话，并在 `forwardedAttachments` 中如实回报数量与 `source: 'prior_turn'`、来源会话/轮次/序号及偏移
 
-#### Scenario: 仅透传当前轮次用户附件且不泄漏历史轮次旧附件
-- **WHEN** PM 上一已完成轮次曾附带图片，当前新轮次用户仅发送纯文本（或 PM 仅被系统自动回传唤醒），随后 PM 派发或续接任务
-- **THEN** Host 跳过 `time-context` 与自动回传等非用户事件且不跨过 `turn/end` 回溯历史轮次，目标会话仅收到纯文本而不被误塞旧附件
+#### Scenario: 后续轮次上传新附件时以最新批次替换旧批次且不混合
+- **WHEN** 第 1 轮用户曾上传旧附件批次，第 3 轮用户上传新附件批次，随后在第 3 轮或第 4 轮纯文本派发任务
+- **THEN** Host 仅透传第 3 轮的新附件批次，严禁将第 1 轮旧附件混入或重复转发
+
+#### Scenario: 忽略非人类事件、自动回传唤醒与显式关闭转发且不跨会话泄漏
+- **WHEN** 当前开放轮次仅由 `pixel-pm-worker-settled` 等系统自动回传唤醒（无人类消息），或历史中夹杂 `assistant/message`、`tool/result`、`time-context` 与伪造附件，或显式传 `forwardAttachments: false`，或切换到另一工作区/无关历史 PM 会话
+- **THEN** 自动回传轮次与 `forwardAttachments: false` 严格仅发纯文本；非人类事件附件被彻底忽略；跨工作区及手动切换至无关历史 PM 会话绝不泄漏其它会话的附件
+
+#### Scenario: 重启重载切段轮换与路径缺失时可靠恢复或安全跳过
+- **WHEN** PM 会话发生切段轮换（`commitPmRotation`）、Host 重启/插件热重载或归档软解绑后重绑，或宿主附件底层文件缺失、不可读或路径越界
+- **THEN** 切段轮换、重启重载与归档恢复后仍可经冷会话日志或持久化批次恢复最近用户附件并标注 `source: 'prior_segment'` 或 `'prior_turn'`；底层文件缺失、不可读或超出 DSH 受信任目录时安全跳过、计入 `skippedImages`/`skippedFiles` 并附明确 `warning`，绝不编造附件或中断任务派发
 
 #### Scenario: 目标模型不支持图片输入时安全降级为文本加文件
-- **WHEN** PM 本轮附带图片向工位派发任务，但目标工位模型不支持图片输入（`MODEL_DOES_NOT_SUPPORT_IMAGES`）或触发图片附件限制
+- **WHEN** PM 附带图片（本轮或继承自前序轮次）向工位派发任务，但目标工位模型不支持图片输入（`MODEL_DOES_NOT_SUPPORT_IMAGES`）或触发图片附件限制
 - **THEN** Host 自动剥离图片块并保留文本与已暂存文件附件重新送达目标会话，派发正常成功且不归档新会话，并在工具返回中附带明确的附件降级提醒
 
 ### Requirement: PM 异步派发即止与等待期轮询硬护栏

@@ -1907,7 +1907,7 @@ export function apply(ctx: HostContext): void {
               sendJson(res, 400, { error: 'sessionId 不能为空' });
               return;
             }
-            archiveGovernor.recordSessionAcknowledged(archiveId, sessionId);
+            archiveGovernor.recordSessionTouch(archiveId, sessionId);
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
@@ -2082,7 +2082,11 @@ export function apply(ctx: HostContext): void {
           archiveId: { type: 'string' },
           isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
           mutationClass: { type: 'string', enum: ['readonly', 'independent_artifact', 'repo_mutation'] },
-          forwardAttachments: { type: 'boolean' }
+          forwardAttachments: {
+            type: 'boolean',
+            description:
+              'Defaults to true. Automatically forwards images/files from the current user turn, or falls back to the latest user-uploaded attachment batch in this PM conversation when the current turn has none. Pass false to send text-only.'
+          }
         },
         required: ['action'],
         additionalProperties: false

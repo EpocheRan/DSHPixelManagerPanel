@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  ForwardedAttachmentsSummary,
   IsolationMode,
   OfficeTask,
   PendingNoteTarget,
@@ -12,10 +13,7 @@ import type {
 import { cleanRealSessionTitle, summarizePromptAsTempTitle } from '../contracts/session-title.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
-import {
-  sendPromptWithPmAttachments,
-  type ForwardedAttachmentsSummary
-} from './attachment-forwarder.js';
+import { sendPromptWithPmAttachments } from './attachment-forwarder.js';
 import type { ContextGovernor } from './context-governor.js';
 import type {
   HostAgentsService,
@@ -439,6 +437,8 @@ export class PmEngine {
           controller.signal,
           {
             pmSessionId: meta?.pmSessionId ?? null,
+            archiveId,
+            store: this.store,
             forwardAttachments: Boolean(options?.forwardPmAttachments)
           }
         );
@@ -608,6 +608,8 @@ export class PmEngine {
             followupPrompt: promptText,
             mutationClass,
             worktreeOrchestrator: this.worktreeOrchestrator,
+            pmSessionId: meta?.pmSessionId ?? null,
+            forwardPmAttachments: Boolean(options?.forwardPmAttachments),
             signal: controller.signal
           });
           if (handoff.ok && handoff.newSessionId) {
@@ -623,7 +625,8 @@ export class PmEngine {
               gitCapability,
               mutationClass,
               ...(handoff.worktreeBranch ? { worktreeBranch: handoff.worktreeBranch } : {}),
-              worktreeReused: Boolean(handoff.usedWorktree)
+              worktreeReused: Boolean(handoff.usedWorktree),
+              ...(handoff.forwardedAttachments ? { forwardedAttachments: handoff.forwardedAttachments } : {})
             };
           }
         }
@@ -678,6 +681,8 @@ export class PmEngine {
           controller.signal,
           {
             pmSessionId: meta?.pmSessionId ?? null,
+            archiveId,
+            store: this.store,
             forwardAttachments: Boolean(options?.forwardPmAttachments)
           }
         );
@@ -773,6 +778,8 @@ export class PmEngine {
         controller.signal,
         {
           pmSessionId: meta?.pmSessionId ?? null,
+          archiveId,
+          store: this.store,
           forwardAttachments: Boolean(options?.forwardPmAttachments)
         }
       );
@@ -1206,6 +1213,8 @@ export class PmEngine {
           controller.signal,
           {
             pmSessionId: meta.pmSessionId ?? null,
+            archiveId,
+            store: this.store,
             forwardAttachments: Boolean(options?.forwardPmAttachments)
           }
         );

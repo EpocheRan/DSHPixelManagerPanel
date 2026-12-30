@@ -8,6 +8,7 @@ import type {
   TaskModelPreference
 } from '../contracts/office-panel.schema.js';
 import { applyStudioSnapshotDelta } from '../contracts/snapshot-delta.js';
+import { shouldAcceptSnapshotRevision } from './desk-lifecycle.js';
 
 const API_BASE = '/api/pixel-office-pm';
 
@@ -55,6 +56,15 @@ const snapshotSubscribers = new Set<(snap: StudioSnapshot) => void>();
 const errorSubscribers = new Set<(err: string) => void>();
 
 function notifySnapshotSubscribers(snap: StudioSnapshot): void {
+  if (
+    latestSharedSnapshot &&
+    !shouldAcceptSnapshotRevision(
+      { hostInstanceId: latestSharedSnapshot.hostInstanceId, revision: latestSharedSnapshot.revision },
+      snap
+    )
+  ) {
+    return;
+  }
   latestSharedSnapshot = snap;
   for (const listener of snapshotSubscribers) {
     try {
