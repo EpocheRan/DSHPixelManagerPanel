@@ -1861,8 +1861,6 @@ export const STUDIO_CSS = `
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.05);
   flex-shrink: 0;
 }
 
@@ -2014,8 +2012,8 @@ export const STUDIO_CSS = `
 
 .pm-studio-mp-rail-dot {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 3px;
+  right: 3px;
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -2023,18 +2021,55 @@ export const STUDIO_CSS = `
   box-shadow: 0 0 6px rgba(96, 165, 250, 0.85);
 }
 
-.pm-studio-mp-monogram {
+.pm-studio-provider-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: rgba(148, 163, 184, 0.16);
-  color: #cbd5e1;
-  font-size: 10.5px;
-  font-weight: 700;
+  flex: none;
+  box-sizing: border-box;
+  overflow: hidden;
+  vertical-align: middle;
   line-height: 1;
+  background: rgba(148, 163, 184, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.14);
+  color: var(--dsw-alias-label-primary, #cbd5e1);
+}
+
+.pm-studio-provider-mark img {
+  display: block;
+  width: 74%;
+  height: 74%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+body[data-ds-dark-theme] .pm-studio-provider-mark--dark-ink img {
+  filter: invert(0.92) brightness(1.06);
+}
+
+body:not([data-ds-dark-theme]) .pm-studio-provider-mark--light-ink img {
+  filter: invert(0.86);
+}
+
+.pm-studio-provider-mark .pm-studio-provider-mark-logo--dark {
+  display: none;
+}
+
+.pm-studio-provider-mark .pm-studio-provider-mark-logo--light {
+  display: block;
+}
+
+body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo--dark {
+  display: block;
+}
+
+body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo--light {
+  display: none;
+}
+
+.pm-studio-mp-monogram {
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 .pm-studio-mp-list {
@@ -2068,7 +2103,16 @@ export const STUDIO_CSS = `
   padding: 2px 6px 3px;
 }
 
+.pm-studio-mp-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
 .pm-studio-mp-group-name {
+  min-width: 0;
   font-size: 11px;
   font-weight: 600;
   color: var(--dsw-alias-label-secondary, #8d92a5);
