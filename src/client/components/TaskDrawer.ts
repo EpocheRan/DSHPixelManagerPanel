@@ -96,6 +96,7 @@ export function createTaskDrawer(React: ReactRuntime) {
   return function TaskDrawer(props: TaskDrawerProps): ReactElementLike {
     const drawerRef = React.useRef<HTMLDivElement>(null);
     const searchInputRef = React.useRef<HTMLInputElement>(null);
+    const searchShellRef = React.useRef<HTMLDivElement>(null);
     const searchIconRef = React.useRef<HTMLButtonElement>(null);
     const filterToggleRef = React.useRef<HTMLButtonElement>(null);
     const filterMenuRef = React.useRef<HTMLDivElement>(null);
@@ -128,8 +129,18 @@ export function createTaskDrawer(React: ReactRuntime) {
       // 观察持久存在的父容器，拖拽分栏 / 窗口缩放时都能可靠收到回调。
       const observed = el.parentElement ?? el;
       const observer = new ResizeObserver(() => {
-        const width = drawerRef.current?.clientWidth || observed.clientWidth;
-        if (width > DRAWER_FILTERS_COLLAPSE_MAX_WIDTH) setFiltersOpen(false);
+        // 用浮点宽度与 CSS 容器查询的 used width 对齐，避免 0.x 像素断点带上 JS/CSS 判断不一致。
+        const width =
+          drawerRef.current?.getBoundingClientRect().width ?? observed.getBoundingClientRect().width;
+        if (width > DRAWER_FILTERS_COLLAPSE_MAX_WIDTH) {
+          const active = document.activeElement as Node | null;
+          const menu = filterMenuRef.current;
+          setFiltersOpen(false);
+          // 拉宽后面板菜单消失；若焦点仍在菜单内，交给当前可见的选中筛选标签，避免焦点掉到 body。
+          if (menu && active && menu.contains(active)) {
+            drawerRef.current?.querySelector<HTMLButtonElement>('.pm-studio-st-tab.active')?.focus();
+          }
+        }
         if (width > DRAWER_SEARCH_ICON_MAX_WIDTH) setSearchOpen(false);
       });
       observer.observe(observed);
@@ -293,7 +304,7 @@ export function createTaskDrawer(React: ReactRuntime) {
       statusFilter === 'all' ? '筛选' : `筛选（当前：${activeFilterLabel}，${counts[statusFilter]} 项）`;
     // 默认展开高度 250px 下菜单向下完整容纳于抽屉内；高度低于默认值时改为向上展开，
     // 避免菜单越过抽屉底边被左侧容器裁切。
-    const filterMenuOpensUp = height < 250;
+    const filterMenuOpensUp = height < DRAWER_DEFAULT_OPEN;
 
     const trimmedSearch = search.trim();
     const trimmedSearchChars = Array.from(trimmedSearch);
@@ -301,17 +312,33 @@ export function createTaskDrawer(React: ReactRuntime) {
       ? `${trimmedSearchChars.slice(0, 18).join('')}…`
       : trimmedSearch;
     const searchIconTitle = trimmedSearch ? `搜索任务或项目（当前关键词：${searchShort}）` : '搜索任务或项目';
-    const searchIconAriaLabel = trimmedSearch ? '搜索任务或项目（已启用关键词筛选）' : '搜索任务或项目';
+    const searchIconAriaLabel = searchIconTitle;
 
     // 与 CSS 容器查询共用 task-drawer-layout.ts 的断点；事件发生时实时读取抽屉宽度。
     const isSearchIconLayout = (): boolean => {
-      const width = drawerRef.current?.clientWidth ?? 0;
+      const width = drawerRef.current?.getBoundingClientRect().width ?? 0;
       return width > 0 && width <= DRAWER_SEARCH_ICON_MAX_WIDTH;
     };
 
     const closeFilters = (restoreFocus: boolean) => {
       setFiltersOpen(false);
       if (restoreFocus) filterToggleRef.current?.focus();
+    };
+
+    // 焦点在「筛选」按钮与菜单项之间移动（Tab / Shift+Tab / 方向键）时保持菜单打开；
+    // 只有焦点真正离开整个筛选区域才关闭，避免 Shift+Tab 回到按钮后菜单残留。
+    const handleFilterRegionBlur = (ev: FocusEvent) => {
+      if (!filtersOpen) return;
+      const next = ev.relatedTarget as Node | null;
+      if (next && filterRegionRef.current?.contains(next)) return;
+      setFiltersOpen(false);
+    };
+
+    const handleFilterToggleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || !filtersOpen) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeFilters(true);
     };
 
     const selectFilter = (key: 'all' | TaskStatus) => {
@@ -340,8 +367,14 @@ export function createTaskDrawer(React: ReactRuntime) {
       items[nextIndex]?.focus();
     };
 
+    // IME 组合输入期间 Escape 用于取消候选词，不得清空查询或收起搜索浮层。
+    const isImeComposing = (ev: KeyboardEvent): boolean => {
+      const nativeEvent = (ev as KeyboardEvent & { readonly nativeEvent?: KeyboardEvent }).nativeEvent ?? ev;
+      return nativeEvent.isComposing === true || nativeEvent.keyCode === 229;
+    };
+
     const handleSearchKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return;
+      if (ev.key !== 'Escape' || isImeComposing(ev)) return;
       if (isSearchIconLayout()) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -350,7 +383,26 @@ export function createTaskDrawer(React: ReactRuntime) {
         setSearchOpen(false);
         return;
       }
-      if (search) setSearch('');
+      if (search) {
+        setSearch('');
+        searchInputRef.current?.focus();
+      }
+    };
+
+    // 焦点在搜索框与清空按钮之间移动时保持浮层展开；离开整个搜索区域才收起。
+    const handleSearchBlur = (ev: FocusEvent) => {
+      const next = ev.relatedTarget as Node | null;
+      if (next && searchShellRef.current?.contains(next)) return;
+      setSearchOpen(false);
+    };
+
+    // 点击搜索框的非输入区域（图标 / 内边距）时聚焦输入框，不让浮动输入框被误收起。
+    const handleSearchShellMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as Element | null;
+      if (!target) return;
+      if (target === searchInputRef.current || target.closest('.pm-studio-search-clear')) return;
+      ev.preventDefault();
+      searchInputRef.current?.focus();
     };
 
     const clearSearch = () => {
@@ -477,6 +529,8 @@ export function createTaskDrawer(React: ReactRuntime) {
                     'aria-haspopup': 'menu',
                     'aria-expanded': filtersOpen ? 'true' : 'false',
                     'aria-controls': 'pm-studio-filter-menu',
+                    onKeyDown: handleFilterToggleKeyDown,
+                    onBlur: handleFilterRegionBlur,
                     onClick: () => setFiltersOpen((open) => !open)
                   },
                   renderIcon(React, 'filter', 12),
@@ -536,15 +590,14 @@ export function createTaskDrawer(React: ReactRuntime) {
                             tabIndex: statusFilter === item.key ? 0 : -1,
                             className: `pm-studio-filter-option${statusFilter === item.key ? ' active' : ''}`,
                             onClick: () => selectFilter(item.key),
-                            onBlur: (ev: FocusEvent) => {
-                              const next = ev.relatedTarget as Node | null;
-                              // 点击「筛选」按钮关闭菜单时，焦点先回到同区域的按钮；
-                              // 此处不抢先关闭，交由按钮自身的 onClick 完成 toggle，避免“关了又开”。
-                              if (next === filterToggleRef.current) return;
-                              if (!filterMenuRef.current?.contains(next)) setFiltersOpen(false);
-                            }
+                            onBlur: handleFilterRegionBlur
                           },
-                          item.iconName ? renderIcon(React, item.iconName, 12, item.color) : null,
+                          item.iconName
+                            ? renderIcon(React, item.iconName, 12, item.color)
+                            : h('span', {
+                                className: 'pm-studio-filter-option-icon-spacer',
+                                'aria-hidden': 'true'
+                              }),
                           h('span', { className: 'pm-studio-filter-option-label' }, item.label),
                           h('span', { className: 'pm-studio-st-cnt' }, String(counts[item.key])),
                           h(
@@ -562,7 +615,13 @@ export function createTaskDrawer(React: ReactRuntime) {
                 { className: 'pm-studio-search-area' },
                 h(
                   'div',
-                  { className: 'pm-studio-search', role: 'search' },
+                  {
+                    className: 'pm-studio-search',
+                    role: 'search',
+                    ref: searchShellRef,
+                    onMouseDown: handleSearchShellMouseDown,
+                    onKeyDown: handleSearchKeyDown
+                  },
                   renderIcon(React, 'search', 12, '#686876'),
                   h('input', {
                     id: 'pm-studio-task-search-input',
@@ -574,8 +633,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                     autoComplete: 'off',
                     spellCheck: false,
                     onChange: (ev: { target: { value: string } }) => setSearch(ev.target.value),
-                    onKeyDown: handleSearchKeyDown,
-                    onBlur: () => setSearchOpen(false)
+                    onBlur: handleSearchBlur
                   }),
                   search
                     ? h(
@@ -586,6 +644,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                           title: '清空搜索',
                           'aria-label': '清空搜索',
                           onMouseDown: (ev: MouseEvent) => ev.preventDefault(),
+                          onBlur: handleSearchBlur,
                           onClick: clearSearch
                         },
                         renderIcon(React, 'close', 11)
@@ -597,7 +656,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                   {
                     type: 'button',
                     ref: searchIconRef,
-                    className: `pm-studio-search-icon${search ? ' active' : ''}`,
+                    className: `pm-studio-search-icon${trimmedSearch ? ' active' : ''}`,
                     title: searchIconTitle,
                     'aria-label': searchIconAriaLabel,
                     'aria-expanded': searchOpen ? 'true' : 'false',
@@ -605,7 +664,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                     onClick: () => setSearchOpen(true)
                   },
                   renderIcon(React, 'search', 13),
-                  search
+                  trimmedSearch
                     ? h('span', { className: 'pm-studio-search-icon-dot', 'aria-hidden': 'true' })
                     : null
                 )
