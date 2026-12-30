@@ -270,14 +270,19 @@ async function runHostPersistenceSuite() {
       `Previously dismissed 14 manual sessions MUST NOT resurface on new work round! Got: ${JSON.stringify(sweep1.suggestedSessionIds)}`
     );
     assert(sweep1.archivedSessionIds.includes(qaDoneSid), 'qa_done session should still auto-archive normally');
+    assert(!sweep1.digestCreated, 'After dismissing an auto-archive receipt, qa_done must archive silently without re-popping digest');
     const digestAfterSweep1 = h2.store.getMetaByArchiveId(aidA)?.archiveDigest;
     assert(
-      (digestAfterSweep1?.suggestedItems?.length ?? 0) === 0,
-      'Digest overwritten by qa_done must still have 0 suggested items'
+      Boolean(digestAfterSweep1?.dismissedAt),
+      'Suppressed auto-archive sweep must keep existing digest dismissed'
+    );
+    assert(
+      h2.store.getMetaByArchiveId(aidA)?.recentAutoArchivedItems?.some((i) => i.sessionId === qaDoneSid),
+      'Silently auto-archived qa_done session must still be recorded in recentAutoArchivedItems for restore'
     );
     assert(
       h2.store.getMetaByArchiveId(aidA)?.dismissedArchiveSuggestionIds?.length === 14,
-      'Overwriting archiveDigest must preserve all 14 dismissedArchiveSuggestionIds'
+      'Silent auto-archive sweep must preserve all 14 dismissedArchiveSuggestionIds'
     );
 
     // Forced diagnose in LegacySessionMigrator must also respect dismissed suggestions

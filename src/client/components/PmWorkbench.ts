@@ -76,13 +76,19 @@ export interface PmWorkbenchProps {
   readonly onMarkTaskRead: (pmId: string, taskId: string) => void;
   readonly onRetryTask: (taskId: string) => void;
   readonly onContinueSession?: (sessionId: string, kind?: 'pm' | 'qa' | 'desk') => void;
-  readonly onRestoreArchivedSession?: (pmId: string, sessionId: string) => void;
+  readonly onRestoreArchivedSession?: (
+    pmId: string,
+    sessionId: string
+  ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
   readonly onArchiveSuggestedSession?: (
     pmId: string,
     sessionId: string
   ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
   readonly onDismissArchiveDigest?: (
     pmId: string
+  ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
+  readonly onSetAutoArchiveDigestNotice?: (
+    notice: 'show' | 'hide'
   ) => Promise<{ readonly ok: boolean; readonly error?: string } | void> | void;
   readonly onRollbackLegacyMigration?: (pmId: string, backupId?: string) => void;
   readonly onHandoffTask?: (pmId: string, sessionId: string, title?: string) => void;
@@ -130,14 +136,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       }
     }, [tab]);
 
-    // Collapsible sections in 项目状态 (记忆与规范、项目模型偏好 & 历史分段 default collapsed)
+    // Collapsible sections in 项目状态 (记忆与规范、项目模型偏好、历史分段 & 最近自动归档 default collapsed)
     const [sections, setSections] = React.useState<{
       progress: boolean;
       inbox: boolean;
       files: boolean;
       model: boolean;
       history: boolean;
-    }>({ progress: true, inbox: true, files: false, model: false, history: false });
+      autoArchive: boolean;
+    }>({ progress: true, inbox: true, files: false, model: false, history: false, autoArchive: false });
     const [segDividerOpen, setSegDividerOpen] = React.useState<boolean>(false);
     const [uncontrolledHistoryBannerDismissed, setUncontrolledHistoryBannerDismissed] =
       React.useState<boolean>(() => Boolean(loadStudioUiState().pmHistorySegmentBannerDismissed));
@@ -180,6 +187,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [digestPendingSessionId, setDigestPendingSessionId] = React.useState<string | null>(null);
     const [digestDismissing, setDigestDismissing] = React.useState<boolean>(false);
     const [digestError, setDigestError] = React.useState<string | null>(null);
+    const [historyRestoringSessionId, setHistoryRestoringSessionId] = React.useState<string | null>(null);
+    const [autoArchiveNoticeUpdating, setAutoArchiveNoticeUpdating] = React.useState<boolean>(false);
 
     const leader = props.leader;
     const target = props.activeTarget;
@@ -195,6 +204,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setSelectedRepoId(null);
       setShowRecovery(false);
       setSegDividerOpen(false);
+      setHistoryRestoringSessionId(null);
     }, [leader?.id]);
 
     const jumpToDomId = (domId: string) => {
@@ -789,7 +799,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         (() => {
           const digest = leader.archiveDigest;
           if (!digest || digest.dismissedAt) return null;
-          const archivedItems = digest.archivedItems ?? [];
+          const isAutoArchiveNoticeHidden =
+            props.globalPreferences?.autoArchiveDigestNotice === 'hide' ||
+            Boolean(leader.autoArchiveDigestDismissedAt);
+          const archivedItems = isAutoArchiveNoticeHidden ? [] : (digest.archivedItems ?? []);
           const suggestedItems = digest.suggestedItems ?? [];
           const debtItems = digest.debtItems ?? [];
           if (archivedItems.length === 0 && suggestedItems.length === 0 && debtItems.length === 0) {
@@ -804,6 +817,12 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 : suggestedItems.length > 0
                   ? `有 ${suggestedItems.length} 个旧会话建议归档`
                   : `还有 ${debtItems.length} 个欠账待你处理`;
+          const dismissAriaLabel =
+            archivedItems.length > 0 && suggestedItems.length > 0
+              ? '知道了，关闭自动收纳回执提示并忽略当前归档建议'
+              : archivedItems.length > 0
+                ? '知道了，关闭自动收纳回执提示（后台仍安全归档，可在设置或项目状态中恢复查看）'
+                : '知道了，关闭当前归档建议且不再重复提示';
           const handleDismissDigestClick = () => {
             if (!props.onDismissArchiveDigest || digestActionBusy) return;
             setDigestError(null);
@@ -819,6 +838,23 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               })
               .finally(() => {
                 setDigestDismissing(false);
+              });
+          };
+          const handleRestoreArchivedClick = (sessionId: string) => {
+            if (!props.onRestoreArchivedSession || digestActionBusy) return;
+            setDigestError(null);
+            setDigestPendingSessionId(sessionId);
+            void Promise.resolve(props.onRestoreArchivedSession(leader.id, sessionId))
+              .then((res) => {
+                if (res && res.ok === false) {
+                  setDigestError(res.error || '恢复归档会话失败，请稍后重试。');
+                }
+              })
+              .catch((err: unknown) => {
+                setDigestError(err instanceof Error ? err.message : String(err));
+              })
+              .finally(() => {
+                setDigestPendingSessionId((cur) => (cur === sessionId ? null : cur));
               });
           };
           const handleApplySuggestedClick = (sessionId: string) => {
@@ -843,6 +879,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             {
               className: 'pm-studio-digest-card',
               'data-pm-archive-digest': 'true',
+              'data-pm-digest-archived-count': String(archivedItems.length),
               'data-pm-digest-suggested-count': String(suggestedItems.length)
             },
             h(
@@ -855,7 +892,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   type: 'button',
                   className: 'pm-studio-btn sm',
                   'data-pm-digest-dismiss': 'true',
-                  'aria-label': '知道了，关闭当前归档建议且不再重复提示',
+                  'aria-label': dismissAriaLabel,
                   disabled: digestActionBusy,
                   onClick: handleDismissDigestClick
                 },
@@ -877,11 +914,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             archivedItems.length > 0
               ? h(
                   'ul',
-                  { className: 'pm-studio-digest-list' },
+                  { className: 'pm-studio-digest-list', 'data-pm-digest-archived-list': 'true' },
                   ...archivedItems.slice(0, 6).map((item) =>
                     h(
                       'li',
-                      { key: `arc-${item.sessionId}`, className: 'pm-studio-digest-item' },
+                      {
+                        key: `arc-${item.sessionId}`,
+                        className: 'pm-studio-digest-item',
+                        'data-pm-digest-archived-item': item.sessionId
+                      },
                       h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title),
                       h(
                         'span',
@@ -893,10 +934,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                               {
                                 type: 'button',
                                 className: 'pm-studio-btn sm',
+                                'data-pm-digest-restore-archived': item.sessionId,
                                 disabled: digestActionBusy,
-                                onClick: () => props.onRestoreArchivedSession?.(leader.id, item.sessionId)
+                                onClick: () => handleRestoreArchivedClick(item.sessionId)
                               },
-                              '恢复'
+                              digestPendingSessionId === item.sessionId ? '恢复中…' : '恢复'
                             )
                           : null
                       )
@@ -1889,6 +1931,124 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             },
                             '重新显示提示条'
                           )
+                        )
+                      : null
+                  )
+                : null
+            );
+          })(),
+
+          // Collapsible recent auto-archived sessions history & receipt notice restore
+          (() => {
+            const recentAutoArchived = (leader.recentAutoArchivedItems ?? []).filter(
+              (item) => item.kind !== 'pm'
+            );
+            const isAutoArchiveNoticeHidden =
+              props.globalPreferences?.autoArchiveDigestNotice === 'hide' ||
+              Boolean(leader.autoArchiveDigestDismissedAt);
+            if (recentAutoArchived.length === 0 && !isAutoArchiveNoticeHidden) return null;
+            const badgeText =
+              recentAutoArchived.length > 0
+                ? `${recentAutoArchived.length} 条可恢复`
+                : '顶部提示已关闭';
+            const handleHistoryRestore = (sessionId: string) => {
+              if (!props.onRestoreArchivedSession || props.busy || historyRestoringSessionId) return;
+              setHistoryRestoringSessionId(sessionId);
+              void Promise.resolve(props.onRestoreArchivedSession(leader.id, sessionId)).finally(() => {
+                setHistoryRestoringSessionId((cur) => (cur === sessionId ? null : cur));
+              });
+            };
+            const handleEnableAutoArchiveNotice = () => {
+              if (!props.onSetAutoArchiveDigestNotice || props.busy || autoArchiveNoticeUpdating) return;
+              setAutoArchiveNoticeUpdating(true);
+              void Promise.resolve(props.onSetAutoArchiveDigestNotice('show')).finally(() => {
+                setAutoArchiveNoticeUpdating(false);
+              });
+            };
+            return h(
+              'section',
+              { className: 'pm-studio-sec', 'data-pm-auto-archive-history': 'true' },
+              h(
+                'div',
+                {
+                  className: 'pm-studio-sec-hd',
+                  onClick: () => setSections((s) => ({ ...s, autoArchive: !s.autoArchive }))
+                },
+                h(
+                  'div',
+                  { className: 'pm-studio-sec-title' },
+                  renderIcon(React, sections.autoArchive ? 'chevDown' : 'chevRight', 12),
+                  h('span', null, '最近自动归档')
+                ),
+                h('span', { className: 'pm-studio-sec-badge' }, badgeText)
+              ),
+              sections.autoArchive
+                ? h(
+                    'div',
+                    { className: 'pm-studio-sec-body' },
+                    ...(recentAutoArchived.length > 0
+                      ? recentAutoArchived.slice(0, 12).map((item) =>
+                          h(
+                            'div',
+                            {
+                              key: `hist-arc-${item.sessionId}`,
+                              className: 'pm-studio-digest-item',
+                              'data-pm-history-archived-item': item.sessionId
+                            },
+                            h(
+                              'span',
+                              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                              item.title
+                            ),
+                            h(
+                              'span',
+                              { className: 'pm-studio-digest-item-meta' },
+                              h('span', null, item.reason),
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'pm-studio-btn sm',
+                                  'data-pm-history-restore-archived': item.sessionId,
+                                  disabled: props.busy || Boolean(historyRestoringSessionId),
+                                  onClick: () => handleHistoryRestore(item.sessionId)
+                                },
+                                historyRestoringSessionId === item.sessionId ? '恢复中…' : '恢复'
+                              )
+                            )
+                          )
+                        )
+                      : [
+                          h(
+                            'div',
+                            {
+                              key: 'hist-arc-empty',
+                              style: { fontSize: '11.5px', opacity: 0.72, padding: '4px 2px' }
+                            },
+                            '暂无最近自动归档记录；后台自动收纳的旧会话会留存在此，随时可一键恢复。'
+                          )
+                        ]),
+                    isAutoArchiveNoticeHidden
+                      ? h(
+                          'div',
+                          {
+                            className: 'pm-studio-seg-restore-row',
+                            'data-pm-auto-archive-restore-row': 'true'
+                          },
+                          h('span', null, '对话顶部自动收纳回执提示已关闭（后台仍安全归档，不删除会话）'),
+                          props.onSetAutoArchiveDigestNotice
+                            ? h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'pm-studio-btn sm',
+                                  'data-pm-auto-archive-enable-notice': 'true',
+                                  disabled: props.busy || autoArchiveNoticeUpdating,
+                                  onClick: handleEnableAutoArchiveNotice
+                                },
+                                autoArchiveNoticeUpdating ? '处理中…' : '重新开启提示'
+                              )
+                            : null
                         )
                       : null
                   )

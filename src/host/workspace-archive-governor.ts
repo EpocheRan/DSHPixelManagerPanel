@@ -510,8 +510,16 @@ export class WorkspaceArchiveGovernor {
         });
       }
 
+      if (archivedItems.length > 0) {
+        this.store.recordRecentAutoArchivedItems(archiveId, archivedItems, nowIso);
+      }
+
+      const suppressAutoArchiveReceipt = this.store.isAutoArchiveDigestSuppressed(archiveId);
+      const visibleArchivedIds = suppressAutoArchiveReceipt ? [] : archivedIds;
+      const visibleArchivedItems = suppressAutoArchiveReceipt ? [] : archivedItems;
+
       let digestCreated = false;
-      if (archivedIds.length > 0 || suggestedIds.length > 0 || debtIds.length > 0) {
+      if (visibleArchivedIds.length > 0 || suggestedIds.length > 0 || debtIds.length > 0) {
         const latestMeta = this.store.getMetaByArchiveId(archiveId);
         const existingDigest = latestMeta?.archiveDigest;
         const sameRoundActiveDigest =
@@ -526,9 +534,11 @@ export class WorkspaceArchiveGovernor {
           return true;
         };
 
-        const mergedArchivedIds = sameRoundActiveDigest
-          ? [...new Set([...existingDigest.archivedSessionIds, ...archivedIds])]
-          : archivedIds;
+        const mergedArchivedIds = suppressAutoArchiveReceipt
+          ? []
+          : sameRoundActiveDigest
+            ? [...new Set([...existingDigest.archivedSessionIds, ...visibleArchivedIds])]
+            : visibleArchivedIds;
         const mergedSuggestedIds = (
           sameRoundActiveDigest
             ? [...new Set([...existingDigest.suggestedSessionIds, ...suggestedIds])]
@@ -537,14 +547,16 @@ export class WorkspaceArchiveGovernor {
         const mergedDebtIds = sameRoundActiveDigest
           ? [...new Set([...existingDigest.debtSessionIds, ...debtIds])]
           : debtIds;
-        const mergedArchivedItems = sameRoundActiveDigest
-          ? [
-              ...(existingDigest.archivedItems ?? []),
-              ...archivedItems.filter(
-                (item) => !(existingDigest.archivedItems ?? []).some((e) => e.sessionId === item.sessionId)
-              )
-            ]
-          : archivedItems;
+        const mergedArchivedItems = suppressAutoArchiveReceipt
+          ? []
+          : sameRoundActiveDigest
+            ? [
+                ...(existingDigest.archivedItems ?? []),
+                ...visibleArchivedItems.filter(
+                  (item) => !(existingDigest.archivedItems ?? []).some((e) => e.sessionId === item.sessionId)
+                )
+              ]
+            : visibleArchivedItems;
         const mergedSuggestedItems = (
           sameRoundActiveDigest
             ? [
@@ -584,6 +596,9 @@ export class WorkspaceArchiveGovernor {
           digestCreated = true;
           provider.onDigestOrArchiveChanged?.();
         }
+      } else if (archivedIds.length > 0) {
+        // Silent background archival still notifies listeners so snapshots & recentAutoArchivedItems stay current.
+        provider.onDigestOrArchiveChanged?.();
       }
 
       return {
@@ -660,24 +675,15 @@ export class WorkspaceArchiveGovernor {
     sessionId: string,
     nowMs = Date.now()
   ): Promise<{ readonly ok: boolean; readonly handoffSuggested: boolean }> {
-    const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
-    if (wsReg) {
-      await wsReg.unarchiveSession(sessionId);
-    }
-    const handoffSuggested = await this.onSessionUnarchived(archiveId, sessionId, nowMs);
-    const meta = this.store.getMetaByArchiveId(archiveId);
-    if (meta?.archiveDigest) {
-      const nextArchivedIds = meta.archiveDigest.archivedSessionIds.filter((id) => id !== sessionId);
-      const nextArchivedItems = (meta.archiveDigest.archivedItems ?? []).filter(
-        (item) => item.sessionId !== sessionId
-      );
-      this.store.setArchiveDigest(archiveId, {
-        ...meta.archiveDigest,
-        archivedSessionIds: nextArchivedIds,
-        archivedItems: nextArchivedItems
-      });
-    }
-    return { ok: true, handoffSuggested };
+    return this.withArchiveLock(archiveId, async () => {
+      this.store.flushDeferredWrites();
+      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+      if (wsReg) {
+        await wsReg.unarchiveSession(sessionId);
+      }
+      const handoffSuggested = await this.onSessionUnarchived(archiveId, sessionId, nowMs);
+      return { ok: true, handoffSuggested };
+    });
   }
 
   public async archiveSuggestedSession(
@@ -805,6 +811,7 @@ export class WorkspaceArchiveGovernor {
       lastTouchedAt: nowIso,
       ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {})
     });
+    this.store.removeArchivedSessionFromHistoryAndDigest(archiveId, sessionId, nowIso);
     if (this.contextGovernor) {
       const check = await this.contextGovernor.evaluateWorkerFollowupHandoff(sessionId);
       return check.shouldHandoff;

@@ -1810,15 +1810,25 @@ export function apply(ctx: HostContext): void {
               sendJson(res, 400, { error: 'sessionId 不能为空' });
               return;
             }
-            const restored = await archiveGovernor.restoreArchivedSession(archiveId, sessionId);
-            sendJson(res, 200, {
-              ok: true,
-              handoffSuggested: restored.handoffSuggested,
-              ...(restored.handoffSuggested
-                ? { message: '会话已恢复；该会话之前已压过且水位较高，建议点「开（续）」衔接。' }
-                : { message: '会话已从归档区无损恢复到侧栏。' }),
-              snapshot: runtimeHub.notifyChanged()
-            });
+            try {
+              const restored = await archiveGovernor.restoreArchivedSession(archiveId, sessionId);
+              sendJson(res, 200, {
+                ok: true,
+                handoffSuggested: restored.handoffSuggested,
+                ...(restored.handoffSuggested
+                  ? { message: '会话已恢复；该会话之前已压过且水位较高，建议点「开（续）」衔接。' }
+                  : { message: '会话已从归档区无损恢复到侧栏。' }),
+                snapshot: runtimeHub.notifyChanged()
+              });
+            } catch (err: unknown) {
+              const errorMsg = err instanceof Error ? err.message : '恢复归档会话失败，请稍后重试。';
+              sendJson(res, 409, {
+                ok: false,
+                error: errorMsg,
+                message: errorMsg,
+                snapshot: runtimeHub.notifyChanged()
+              });
+            }
             return;
           }
 

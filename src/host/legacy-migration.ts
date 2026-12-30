@@ -338,17 +338,25 @@ export class LegacySessionMigrator {
       };
       writeJsonAtomic(path.join(backupDir, 'migration-receipt.json'), receipt);
 
+      if (archivedItems.length > 0) {
+        this.store.recordRecentAutoArchivedItems(params.archiveId, archivedItems, nowIso);
+      }
+
       const latestMeta = this.store.getMetaByArchiveId(params.archiveId);
       if (latestMeta) {
-        const allArchivedWorkspaceIds = [...archivedEmptyShellIds, ...archivedPmDeskIds];
+        const suppressAutoArchiveReceipt = this.store.isAutoArchiveDigestSuppressed(params.archiveId);
+        const allArchivedWorkspaceIds = suppressAutoArchiveReceipt
+          ? []
+          : [...archivedEmptyShellIds, ...archivedPmDeskIds];
+        const visibleArchivedItems = suppressAutoArchiveReceipt ? [] : archivedItems;
         const digest: ArchiveDigest | null =
-          archivedItems.length > 0 || suggestedItems.length > 0 || debtItems.length > 0
+          visibleArchivedItems.length > 0 || suggestedItems.length > 0 || debtItems.length > 0
             ? {
                 roundId: latestMeta.workRound?.roundId ?? `migration-${nowMs}`,
                 archivedSessionIds: allArchivedWorkspaceIds,
                 suggestedSessionIds: [...plan.manualSuggestedIds],
                 debtSessionIds: [...plan.debtSessionIds],
-                archivedItems,
+                archivedItems: visibleArchivedItems,
                 suggestedItems,
                 debtItems,
                 backupId,
