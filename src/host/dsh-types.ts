@@ -201,6 +201,10 @@ interface HostAgent {
   readonly session?: HostSession;
   readonly status?: string;
   readonly ctx?: HostContext;
+  readonly inbox?: {
+    readonly nextTurn?: readonly unknown[];
+    readonly nextStep?: readonly unknown[];
+  };
   readonly options?: {
     readonly provider?: string;
     readonly model?: string;
@@ -211,6 +215,81 @@ interface HostAgent {
     current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined;
     select?(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }): void;
   };
+}
+
+export interface HostSubagentRunInfo {
+  readonly runId?: string;
+  readonly provider?: string;
+  readonly parentSessionId?: string;
+  readonly parentId?: string;
+  readonly id?: string;
+  readonly childId?: string;
+  readonly local?: boolean;
+}
+
+export interface HostSubagentRunEndInfo extends HostSubagentRunInfo {
+  readonly stopReason?: string;
+  readonly lastAssistantMessage?: readonly unknown[];
+}
+
+interface HostSubagentDescendantEntry {
+  readonly kind: 'child' | 'diagnostic';
+  readonly id: string;
+  readonly parentId: string;
+  readonly depth: number;
+  readonly activity?: 'running' | 'inactive';
+  readonly mode?: 'one-shot' | 'external' | 'continuable';
+  readonly label?: string;
+  readonly name?: string;
+  readonly reason?: string;
+}
+
+export interface HostSubagentsService {
+  rootOf?(caller: HostAgent): HostAgent;
+  capacityOf?(caller: HostAgent): { readonly running: number; readonly limit: number };
+  listDescendants?(rootSessionId: string, signal?: AbortSignal): Promise<readonly HostSubagentDescendantEntry[]>;
+}
+
+export interface HostJobView {
+  readonly id: string;
+  readonly kind: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly owner?: string;
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed';
+  readonly attached?: true;
+  readonly detail?: string;
+  readonly exitCode?: number;
+  readonly startedAt: number;
+  readonly finishedAt?: number;
+}
+
+export type HostJobEvent =
+  | {
+      readonly type: 'registered' | 'progress' | 'stopping' | 'detached' | 'removed';
+      readonly job: HostJobView;
+    }
+  | {
+      readonly type: 'settled';
+      readonly job: HostJobView;
+      readonly cause?: 'producer' | 'kill' | 'teardown';
+      readonly awaited?: boolean;
+    }
+  | {
+      readonly type: 'output';
+      readonly id: string;
+      readonly owner?: string;
+      readonly total: number;
+    };
+
+export interface HostJobsService {
+  readonly events?: {
+    subscribe(
+      filter: { readonly owner: string } | { readonly owners: 'all' | 'scope' },
+      listener: (event: HostJobEvent) => void
+    ): () => void;
+  };
+  list?(caller?: string): readonly HostJobView[];
 }
 
 export interface HostAgentsService {

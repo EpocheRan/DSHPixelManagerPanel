@@ -93,6 +93,74 @@ export const OutputTruncationStateSchema = Type.Object({
 
 export type OutputTruncationState = Static<typeof OutputTruncationStateSchema>;
 
+export const ChildActivityStopReasonSchema = Type.Union([
+  Type.Literal('completed'),
+  Type.Literal('aborted'),
+  Type.Literal('error'),
+  Type.Literal('max-tokens'),
+  Type.Literal('refusal'),
+  Type.Literal('killed'),
+  Type.Literal('failed'),
+  Type.Literal('orphaned')
+]);
+
+export type ChildActivityStopReason = Static<typeof ChildActivityStopReasonSchema>;
+
+export const ActiveChildRunSchema = Type.Object({
+  /** Unique run identifier (DSH SubagentRunId, JobId, or fallback childSessionId). */
+  runId: Type.String({ minLength: 1 }),
+  /** Kind of background child execution. */
+  kind: Type.Union([Type.Literal('subagent'), Type.Literal('job')]),
+  /** Child session ID (for subagents) or job ID (for background jobs). */
+  childId: Type.String({ minLength: 1 }),
+  /** Direct parent session ID (may itself be a subagent for nested trees). */
+  parentSessionId: Type.String({ minLength: 1 }),
+  /** Top-level workspace / QA / PM session ID owning this execution tree. */
+  rootSessionId: Type.String({ minLength: 1 }),
+  /** Optional provider or job kind (e.g. 'spawn', 'fork', 'acp', 'bash'). */
+  provider: Type.Optional(Type.String({ minLength: 1 })),
+  /** True for in-process local subagents backed by ctx.agents/ctx.sessions. */
+  local: Type.Optional(Type.Boolean()),
+  /** Nesting depth relative to rootSessionId (1 = direct child, 2+ = nested). */
+  depth: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** True when this child agent is currently paused awaiting user confirmation/approval. */
+  paused: Type.Optional(Type.Boolean()),
+  /** Epoch ms when this child run started. */
+  startedAtMs: Type.Integer({ minimum: 0 }),
+  /** Epoch ms of the most recent observed activity/heartbeat for orphan detection. */
+  lastActivityAtMs: Type.Integer({ minimum: 0 })
+});
+
+export type ActiveChildRun = Static<typeof ActiveChildRunSchema>;
+
+export const SessionChildActivitySchema = Type.Object({
+  /** Count of currently running/paused subagents across the entire descendant tree. */
+  activeSubagents: Type.Integer({ minimum: 0 }),
+  /** Count of currently running/stopping background jobs owned by root or descendants. */
+  activeJobs: Type.Integer({ minimum: 0 }),
+  /** Count of active subagents currently paused awaiting user confirmation/approval. */
+  pausedSubagents: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** True while parent's own turn is idle/settled and waiting for children or post-child parent wake. */
+  waitingForChildren: Type.Boolean(),
+  /** True during the brief post-child wake window while waiting for DSH to deliver child settlement to parent. */
+  awaitingParentWake: Type.Optional(Type.Boolean()),
+  /** Active child runs tracked under this root session (capped for snapshot/meta safety). */
+  activeRuns: Type.Optional(Type.Array(ActiveChildRunSchema)),
+  /** Counts of settled children in the current execution cycle. */
+  settledCompleted: Type.Optional(Type.Integer({ minimum: 0 })),
+  settledFailed: Type.Optional(Type.Integer({ minimum: 0 })),
+  settledAborted: Type.Optional(Type.Integer({ minimum: 0 })),
+  settledOrphaned: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Most recent non-completed terminal stop reason observed among children in this cycle. */
+  lastAbnormalReason: Type.Optional(ChildActivityStopReasonSchema),
+  /** Diagnostic summary of the most recent abnormal child settlement. */
+  lastAbnormalDetail: Type.Optional(Type.String({ minLength: 1 })),
+  /** ISO timestamp of the latest update. */
+  updatedAt: Type.String({ minLength: 1 })
+});
+
+export type SessionChildActivity = Static<typeof SessionChildActivitySchema>;
+
 export const QuickQaSessionSchema = Type.Object({
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   title: Type.String({ minLength: 1, maxLength: 80 }),
@@ -104,6 +172,8 @@ export const QuickQaSessionSchema = Type.Object({
       Type.Literal('error')
     ])
   ),
+  subagents: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 })),
+  childActivity: Type.Optional(SessionChildActivitySchema),
   timer: Type.Optional(TaskTimerStateSchema),
   truncation: Type.Optional(OutputTruncationStateSchema),
   logs: Type.Array(ChatMessageSchema)
@@ -205,6 +275,7 @@ export const OfficeTaskSchema = Type.Object({
   worktree: Type.Optional(WorktreeInfoSchema),
   timer: Type.Optional(TaskTimerStateSchema),
   truncation: Type.Optional(OutputTruncationStateSchema),
+  childActivity: Type.Optional(SessionChildActivitySchema),
   logs: Type.Array(ChatMessageSchema)
 });
 
@@ -604,6 +675,10 @@ export const PmMetaSchema = Type.Object({
   /** Persisted output-token truncation & idempotent continuation state per session (desk/qa/pm). */
   sessionTruncations: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), OutputTruncationStateSchema)
+  ),
+  /** Persisted active child-agent & background-job tracking state per root session for restart recovery. */
+  sessionChildActivities: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), SessionChildActivitySchema)
   ),
   /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),

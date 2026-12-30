@@ -832,6 +832,12 @@ export function createTaskDrawer(React: ReactRuntime) {
                     const wtChipClass = wtChip?.className ?? '';
                     const wtInlineStyle = wtChip?.style;
 
+                    const hasActiveChildren =
+                      task.status === 'running' &&
+                      (task.subagents > 0 ||
+                        (task.childActivity?.activeSubagents ?? 0) > 0 ||
+                        (task.childActivity?.activeJobs ?? 0) > 0 ||
+                        Boolean(task.childActivity?.awaitingParentWake));
                     const isDismissing = Boolean(dismissingMap[task.id]);
                     const isMarkingRead = Boolean(props.markingReadIds?.includes(task.id));
                     const effectiveDetailClass = isDismissing ? '' : detailClass;
@@ -842,6 +848,8 @@ export function createTaskDrawer(React: ReactRuntime) {
                       {
                         key: task.id,
                         'data-task-id': task.id,
+                        'data-task-status': task.status,
+                        'data-child-running': hasActiveChildren ? 'true' : 'false',
                         'data-seat-order': task.seatOrder !== undefined ? String(task.seatOrder) : '',
                         'data-dismissing': isDismissing ? 'true' : 'false',
                         className: `pm-studio-task-row${
@@ -926,15 +934,28 @@ export function createTaskDrawer(React: ReactRuntime) {
                           className: 'pm-studio-tl-right',
                           onClick: (ev: MouseEvent) => ev.stopPropagation()
                         },
-                        task.subagents > 0
+                        task.subagents > 0 || (task.childActivity?.activeJobs ?? 0) > 0
                           ? h(
                               'span',
                               {
                                 className: 'pm-studio-sub-pill',
-                                title: `已派生 ${task.subagents} 个子 Agent`
+                                title:
+                                  (task.childActivity?.pausedSubagents ?? 0) > 0
+                                    ? `${task.subagents} 个子 Agent 运行中（含待确认）`
+                                    : task.subagents > 0 && (task.childActivity?.activeJobs ?? 0) > 0
+                                      ? `${task.subagents} 个子 Agent 与 ${task.childActivity?.activeJobs ?? 0} 个后台任务运行中`
+                                      : task.subagents > 0
+                                        ? `${task.subagents} 个子 Agent 运行中`
+                                        : `${task.childActivity?.activeJobs ?? 0} 个后台任务运行中`
                               },
                               renderIcon(React, 'layers', 11, '#a5b4fc'),
-                              h('span', null, String(task.subagents))
+                              h(
+                                'span',
+                                null,
+                                task.subagents > 0
+                                  ? `${task.subagents} 子任务`
+                                  : `${task.childActivity?.activeJobs ?? 0} 后台`
+                              )
                             )
                           : null,
                         task.status === 'error'

@@ -2,12 +2,39 @@ import type {
   OfficeTask,
   PmLeader,
   PmPreferences,
+  SessionChildActivity,
   TaskStatus,
   TaskTimerState
 } from '../contracts/office-panel.schema.js';
 import { cleanRealSessionTitle, formatFallbackSessionTitle } from '../contracts/session-title.js';
 import type { CompactSessionList, CompactSessionStatusList } from './session-selectors.js';
 import type { ActiveTarget } from './types.js';
+
+function formatClientChildProgress(
+  activeSubagents: number,
+  activeJobs: number,
+  childActivity?: SessionChildActivity
+): string {
+  const paused = childActivity?.pausedSubagents ?? 0;
+  if (paused > 0) {
+    return activeSubagents > 1
+      ? `子 Agent 待确认（共 ${activeSubagents} 个子任务）`
+      : '子 Agent 等待人工确认或审批';
+  }
+  if (activeSubagents > 0 && activeJobs > 0) {
+    return `子 Agent（${activeSubagents}）与后台任务（${activeJobs}）运行中...`;
+  }
+  if (activeSubagents > 0) {
+    return `子 Agent 运行中（${activeSubagents} 个）...`;
+  }
+  if (activeJobs > 0) {
+    return `后台任务运行中（${activeJobs} 个）...`;
+  }
+  if (childActivity?.awaitingParentWake) {
+    return '子 Agent 已完成，等待主会话汇总...';
+  }
+  return '正在执行任务...';
+}
 
 interface WorkspacesSnapshotForTasks {
   readonly phase: 'pending' | 'ready';
@@ -69,10 +96,28 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     for (const opt of leader.pmSessionHistory ?? []) hiddenSessions.add(opt.sessionId);
   }
 
-  const subagentsByParent = new Map<string, number>();
-  for (const summary of Object.values(sessions.byId)) {
+  const resolveRootAncestor = (startId: string): string | null => {
+    let cur = sessions.byId[startId];
+    const visited = new Set<string>([startId]);
+    let steps = 0;
+    while (cur && cur.origin === 'subagent' && cur.parentId && steps < 16) {
+      const nextId = cur.parentId;
+      if (visited.has(nextId)) break;
+      visited.add(nextId);
+      const nextSummary = sessions.byId[nextId];
+      if (!nextSummary) return nextId;
+      if (nextSummary.origin !== 'subagent') return nextId;
+      cur = nextSummary;
+      steps += 1;
+    }
+    return cur?.parentId ?? null;
+  };
+
+  const subagentsByRoot = new Map<string, number>();
+  for (const [childSid, summary] of Object.entries(sessions.byId)) {
     if (summary.origin === 'subagent' && summary.parentId && summary.running) {
-      subagentsByParent.set(summary.parentId, (subagentsByParent.get(summary.parentId) ?? 0) + 1);
+      const rootId = resolveRootAncestor(childSid) ?? summary.parentId;
+      subagentsByRoot.set(rootId, (subagentsByRoot.get(rootId) ?? 0) + 1);
     }
   }
 
@@ -89,10 +134,38 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
 
       const st = statuses?.byId[sid];
       const hostMatch = hostTaskById.get(sid);
-      const isError = Boolean(st?.failed);
-      const isConfirm = Boolean(st?.pending);
-      const isRunning = Boolean(st?.running ?? summary.running);
-      const isDoneUnread = Boolean(st?.unread) && !readSet.has(sid);
+      const hostChildActivity = hostMatch?.childActivity;
+      const activeSubagents = Math.min(
+        32,
+        Math.max(
+          subagentsByRoot.get(sid) ?? 0,
+          hostChildActivity?.activeSubagents ?? 0,
+          hostMatch?.subagents ?? 0
+        )
+      );
+      const activeJobs = hostChildActivity?.activeJobs ?? 0;
+      const hasBlockingChildWork =
+        activeSubagents > 0 ||
+        activeJobs > 0 ||
+        Boolean(hostChildActivity?.awaitingParentWake);
+      const isHostTruncContinuing = Boolean(
+        hostMatch?.truncation?.truncated && hostMatch.truncation.phase === 'continuing'
+      );
+      const isHostTruncBlocked = Boolean(
+        hostMatch?.truncation?.truncated &&
+          (hostMatch.truncation.phase === 'exhausted' || hostMatch.truncation.phase === 'paused')
+      );
+      const isParentRunning = Boolean(st?.running ?? summary.running);
+      const isError =
+        Boolean(st?.failed) ||
+        isHostTruncBlocked ||
+        (!isParentRunning && !hasBlockingChildWork && hostMatch?.status === 'error');
+      const isConfirm = !isError && Boolean(st?.pending);
+      const isRunning =
+        !isError &&
+        !isConfirm &&
+        (isParentRunning || hasBlockingChildWork || isHostTruncContinuing);
+      const isDoneUnread = !isError && !isConfirm && !isRunning && Boolean(st?.unread) && !readSet.has(sid);
       const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
       const lifecycle = leader.sessionLifecycles?.[sid];
       const isHostAckStandby = Boolean(hostMatch?.read && hostMatch.acknowledgedAt);
@@ -153,6 +226,31 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
         };
       }
 
+      const effectiveChildActivity: SessionChildActivity | undefined =
+        hostChildActivity ??
+        (activeSubagents > 0
+          ? {
+              activeSubagents,
+              activeJobs: 0,
+              waitingForChildren: !isParentRunning,
+              updatedAt: new Date().toISOString()
+            }
+          : undefined);
+
+      const resolvedProgress = isError
+        ? hostMatch?.errorMsg ?? hostMatch?.progress ?? '执行出错，待重试或排障'
+        : isConfirm
+          ? '等待用户确认或审批'
+          : isRunning
+            ? !isParentRunning && hasBlockingChildWork
+              ? formatClientChildProgress(activeSubagents, activeJobs, effectiveChildActivity)
+              : isHostTruncContinuing && hostMatch?.progress
+                ? hostMatch.progress
+                : '正在执行任务...'
+            : isReadDone
+              ? '已读，在工位安静待命'
+              : '任务已完成，等待查看';
+
       liveTasks.push({
         id: sid,
         pmId: leader.id,
@@ -160,16 +258,11 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
         ...(taskTitle ? { taskTitle } : {}),
         ...(typeof seatOrder === 'number' && Number.isFinite(seatOrder) ? { seatOrder } : {}),
         status,
-        progress: isError
-          ? '执行出错，待重试或排障'
-          : isConfirm
-            ? '等待用户确认或审批'
-            : isRunning
-              ? '正在执行任务...'
-              : isReadDone
-                ? '已读，在工位安静待命'
-                : '任务已完成，等待查看',
-        subagents: subagentsByParent.get(sid) ?? 0,
+        progress: resolvedProgress,
+        ...(isError && hostMatch?.errorMsg ? { errorMsg: hostMatch.errorMsg } : {}),
+        subagents: activeSubagents,
+        ...(effectiveChildActivity ? { childActivity: effectiveChildActivity } : {}),
+        ...(hostMatch?.truncation ? { truncation: hostMatch.truncation } : {}),
         logs: hostMatch?.logs ?? [],
         sessionId: sid,
         ...(isReadDone ? { read: true } : {}),

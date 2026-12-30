@@ -378,6 +378,17 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     // also cancel active read-exit transitions if a session starts running again.
     React.useEffect(() => {
       if (!sessSnap) return;
+      const hostTaskById = new Map((snapshot?.tasks ?? []).map((t) => [t.sessionId ?? t.id, t]));
+      const hasHostBlockingChild = (sid: string): boolean => {
+        const ht = hostTaskById.get(sid);
+        if (!ht) return false;
+        return Boolean(
+          (ht.childActivity?.activeSubagents ?? 0) > 0 ||
+            (ht.childActivity?.activeJobs ?? 0) > 0 ||
+            ht.childActivity?.awaitingParentWake ||
+            ht.subagents > 0
+        );
+      };
       if (snapshot && locallyReadIds.length > 0) {
         const hostReadSet = new Set<string>();
         for (const leader of leaders) {
@@ -386,7 +397,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         const stillRead = locallyReadIds.filter((sid) => {
           const st = statusSnap?.byId[sid];
           const sum = sessSnap.byId[sid];
-          const isRunning = Boolean(st?.running ?? sum?.running);
+          const isRunning = Boolean(st?.running ?? sum?.running) || hasHostBlockingChild(sid);
           if (isRunning) return false;
           if (pendingReadIdsRef.current.has(sid)) return true;
           const clickedRevision = readClickRevisionRef.current.get(sid) ?? -1;
@@ -408,7 +419,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         const reactivated = dismissingIds.filter((sid) => {
           const st = statusSnap?.byId[sid];
           const sum = sessSnap.byId[sid];
-          return Boolean(st?.running ?? sum?.running);
+          return Boolean(st?.running ?? sum?.running) || hasHostBlockingChild(sid);
         });
         if (reactivated.length > 0) {
           for (const sid of reactivated) {
@@ -506,8 +517,16 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       const estimatedNowMs = Math.floor(estimateServerNowMs(clockAnchorRef.current));
       for (const [sid, summary] of Object.entries(sessSnap.byId)) {
         const st = statusSnap?.byId[sid];
-        const isRunning = Boolean(st?.running ?? summary.running) && !st?.pending && !st?.failed;
-        const hostTimer = hostTaskById.get(sid)?.timer;
+        const hostTask = hostTaskById.get(sid);
+        const hostChildActive = Boolean(
+          hostTask &&
+            ((hostTask.childActivity?.activeSubagents ?? 0) > 0 ||
+              (hostTask.childActivity?.activeJobs ?? 0) > 0 ||
+              hostTask.childActivity?.awaitingParentWake ||
+              hostTask.subagents > 0)
+        );
+        const isRunning = (Boolean(st?.running ?? summary.running) || hostChildActive) && !st?.pending && !st?.failed;
+        const hostTimer = hostTask?.timer;
         if (isRunning) {
           if (hostTimer && hostTimer.runningSinceMs !== undefined && !hostTimer.paused) {
             optimisticMap.delete(sid);
