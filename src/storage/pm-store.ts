@@ -696,6 +696,7 @@ function formatDateLabel(d: Date): string {
 }
 
 export class PmStore {
+  private readonly dshHomeDir: string;
   public readonly rootDir: string;
   public readonly projectsDir: string;
   private readonly globalPrefsFile: string;
@@ -713,10 +714,30 @@ export class PmStore {
 
   constructor(dshHome?: string) {
     const resolvedHome = dshHome ?? process.env['DSH_HOME'] ?? path.join(os.homedir(), '.dsh');
+    this.dshHomeDir = resolvedHome;
     this.rootDir = path.join(resolvedHome, 'plugins', 'pixel-pm');
     this.projectsDir = path.join(this.rootDir, 'projects');
     this.globalPrefsFile = path.join(this.rootDir, 'global-preferences.json');
     fs.mkdirSync(this.projectsDir, { recursive: true });
+  }
+
+  /**
+   * Read-only fallback for DSH's durable `global.archivedSessionIds` strictly under
+   * this store's configured `dshHomeDir` (never hardcodes real user home; respects isolated `DSH_HOME`).
+   */
+  public readDshArchivedSessionIdsFallback(): readonly string[] {
+    try {
+      const filePath = path.join(this.dshHomeDir, 'storages', 'workspace.json');
+      if (!fs.existsSync(filePath)) return [];
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+        readonly global?: { readonly archivedSessionIds?: readonly unknown[] };
+      };
+      const ids = raw?.global?.archivedSessionIds;
+      if (!Array.isArray(ids)) return [];
+      return ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    } catch {
+      return [];
+    }
   }
 
   /**

@@ -1767,6 +1767,10 @@ async function runStaleArchivedDigestReconciliationSuite() {
         bmwMetaAfter.archiveDigest.dismissedAt === null,
       `BMW sweepArchive must prune 3 archived and keep 4 active items, got: ${JSON.stringify(bmwMetaAfter?.archiveDigest)}`
     );
+    assert(
+      Boolean(bmwMetaAfter?.sessionLifecycles?.[bmwSids[2]]?.archivedAt),
+      'Externally archived session pruned by sweepArchive must also backfill sessionLifecycles.archivedAt'
+    );
     assert(notifyCount === 2, `BMW partial self-heal must notify listener, got ${notifyCount}`);
     await arcGov.sweepArchive(aidBmw, trackedProvider, sweepNow + 60_000);
     assert(notifyCount === 2, 'Second BMW sweep with no further changes must not re-notify');
@@ -1857,7 +1861,102 @@ async function runStaleArchivedDigestReconciliationSuite() {
       'Digest must auto-collapse after bulk archive-all clears all remaining items'
     );
 
-    console.log('[PASS] Part A2: Stale archived digest live snapshot filtering + empty-sweep self-healing + DSH-only archive & idempotent manual/bulk cleanup passed.');
+    // 4. Read-only `storages/workspace.json` fallback when `workspaceController` is unavailable
+    const fbDshHome = path.join(tmpRoot, 'dsh-fallback');
+    const fbRepo = path.join(tmpRoot, 'FallbackRepo');
+    initRepo(fbRepo);
+    const fbStore = new PmStore(fbDshHome);
+    const fbWs = { workspaceId: 'ws-fallback', name: 'FallbackProj', path: fbRepo };
+    const fbBundle = fbStore.ensureProjectArchive(fbWs);
+    const fbAid = fbBundle.meta.archiveId;
+    const fbArchivedOnlyInJson = 'session-fb-archived-json-only';
+    const fbActive = 'session-fb-still-active';
+    fbStore.saveMeta({
+      ...fbStore.getMetaByArchiveId(fbAid),
+      pmSessionId: 'pm-fb',
+      archiveDigest: {
+        roundId: 'round-fb-1',
+        archivedSessionIds: [],
+        suggestedSessionIds: [fbArchivedOnlyInJson, fbActive],
+        debtSessionIds: [],
+        archivedItems: [],
+        suggestedItems: [
+          { sessionId: fbArchivedOnlyInJson, title: '冷归档会话', reason: '你手开的旧会话 · 建议归档', kind: 'manual' },
+          { sessionId: fbActive, title: '未归档会话', reason: '你手开的旧会话 · 建议归档', kind: 'manual' }
+        ],
+        debtItems: [],
+        createdAt: '2026-12-30T03:00:00.000Z',
+        dismissedAt: null
+      }
+    });
+    fs.mkdirSync(path.join(fbDshHome, 'storages'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fbDshHome, 'storages', 'workspace.json'),
+      JSON.stringify({ global: { archivedSessionIds: [fbArchivedOnlyInJson] } }),
+      'utf8'
+    );
+    const fbWsEntity = {
+      id: fbWs.workspaceId,
+      defaultEnvironmentId: 'env-fb',
+      title: fbWs.name,
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-30T00:00:00.000Z',
+      sessionIds: ['pm-fb', fbArchivedOnlyInJson, fbActive]
+    };
+    const fbCtx = {
+      get(name) {
+        if (name === 'workspaceRegistry') {
+          return {
+            environments: { mainDirectory: () => fbRepo },
+            list: () => [fbWsEntity],
+            get: (id) => (id === fbWs.workspaceId ? fbWsEntity : undefined),
+            resolveBySession: (sid) => (fbWsEntity.sessionIds.includes(sid) ? fbWsEntity : undefined),
+            archiveSession: async () => {},
+            unarchiveSession: async () => {}
+          };
+        }
+        // Intentionally NO workspaceController and NO archived field on sessionController.list()!
+        if (name === 'sessionController') {
+          return {
+            list: async () => ({
+              items: fbWsEntity.sessionIds.map((sid) => ({ sessionId: sid, running: false, blank: false }))
+            })
+          };
+        }
+        return undefined;
+      },
+      on() {
+        return () => {};
+      }
+    };
+    const fbWtOrch = new WorktreeOrchestrator(fbCtx, fbStore);
+    const fbCtxGov = new ContextGovernor(fbCtx, fbStore);
+    const fbArcGov = new WorkspaceArchiveGovernor(fbCtx, fbStore, fbCtxGov);
+    const fbHub = new RuntimeHub(fbCtx, fbStore, fbWtOrch, fbCtxGov, undefined, fbArcGov);
+    const detachFbHub = fbHub.attachHostEvents();
+    try {
+      await fbHub.waitForLiveHydration();
+      const fbSnap = fbHub.getSnapshot();
+      const fbLeader = fbSnap.leaders.find((l) => l.workspaceId === fbWs.workspaceId);
+      assert(
+        fbLeader?.archiveDigest?.suggestedItems?.length === 1 &&
+          fbLeader.archiveDigest.suggestedItems[0].sessionId === fbActive &&
+          !fbLeader.archiveDigest.dismissedAt,
+        `workspace.json fallback must filter cold archived session even without workspaceController, got: ${JSON.stringify(fbLeader?.archiveDigest)}`
+      );
+      await fbArcGov.sweepArchive(fbAid, fbHub.createWorkspaceStateProvider(), sweepNow + 200_000);
+      const fbMetaAfter = fbStore.getMetaByArchiveId(fbAid);
+      assert(
+        fbMetaAfter?.archiveDigest?.suggestedSessionIds.length === 1 &&
+          fbMetaAfter.archiveDigest.suggestedSessionIds[0] === fbActive &&
+          Boolean(fbMetaAfter.sessionLifecycles?.[fbArchivedOnlyInJson]?.archivedAt),
+        'workspace.json fallback sweepArchive must prune cold archived item and backfill archivedAt'
+      );
+    } finally {
+      detachFbHub();
+    }
+
+    console.log('[PASS] Part A2: Stale archived digest live snapshot filtering + empty-sweep self-healing + DSH-only archive & idempotent manual/bulk cleanup + workspace.json fallback passed.');
   } finally {
     if (detachHub) detachHub();
     if (prevDshHome === undefined) delete process.env.DSH_HOME;

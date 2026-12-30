@@ -726,6 +726,29 @@ export class WorkspaceArchiveGovernor {
           !hasRemainingVisible;
 
         if (changed) {
+          const externallyArchivedIds = new Set<string>();
+          for (const sid of [
+            ...existingDigest.suggestedSessionIds,
+            ...(existingDigest.suggestedItems ?? []).map((item) => item.sessionId),
+            ...existingDigest.debtSessionIds,
+            ...(existingDigest.debtItems ?? []).map((item) => item.sessionId)
+          ]) {
+            if (!sid || newlyArchivedSet.has(sid)) continue;
+            if (latestMeta?.sessionLifecycles?.[sid]?.archivedAt) continue;
+            const listedView = sessionById.get(sid);
+            const isArchivedInDsh = listedView
+              ? listedView.archived
+              : Boolean(provider.getSessionRuntimeView(archiveId, sid)?.archived);
+            if (isArchivedInDsh) {
+              externallyArchivedIds.add(sid);
+            }
+          }
+          for (const sid of externallyArchivedIds) {
+            this.store.upsertSessionLifecycle(archiveId, sid, {
+              archivedAt: nowIso,
+              archivedBy: 'user'
+            });
+          }
           const reconciled: ArchiveDigest = {
             ...existingDigest,
             archivedSessionIds: nextArchivedIds,

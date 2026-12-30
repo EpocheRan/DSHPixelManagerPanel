@@ -473,6 +473,7 @@ export class RuntimeHub {
   private readonly dshReadStates = new Map<string, HostSessionReadState>();
   private dshReadBaselineReceived = false;
   private dshReadBaselineReady: Promise<void> = Promise.resolve();
+  private dshWorkspaceBaselineReceived = false;
   private dshWorkspaceBaselineReady: Promise<void> = Promise.resolve();
   private liveHydrationReady: Promise<void> = Promise.resolve();
   private resolveLiveHydration: (() => void) | null = null;
@@ -2116,6 +2117,7 @@ export class RuntimeHub {
           if (this.disposed || signal.aborted) break;
           if (!frame || typeof frame !== 'object') continue;
           if (frame.type === 'baseline' || frame.type === 'replace') {
+            this.dshWorkspaceBaselineReceived = true;
             const val = 'value' in frame ? frame.value : undefined;
             const arcChanged = this.replaceStringSet(this.archivedSessions, val?.archivedSessionIds);
             const pinChanged = this.replaceStringSet(this.pinnedSessions, val?.pinnedSessionIds);
@@ -2125,6 +2127,7 @@ export class RuntimeHub {
               this.scheduleBroadcast();
             }
           } else if (frame.type === 'archived' && 'archivedSessionIds' in frame) {
+            this.dshWorkspaceBaselineReceived = true;
             if (this.replaceStringSet(this.archivedSessions, frame.archivedSessionIds)) {
               this.scheduleBroadcast();
             }
@@ -2141,6 +2144,21 @@ export class RuntimeHub {
         finishBaseline();
       }
     })();
+  }
+
+  private seedArchivedSessionsFromWorkspaceStorageFallback(): void {
+    const fallbackIds = this.store.readDshArchivedSessionIdsFallback();
+    if (fallbackIds.length === 0) return;
+    let added = false;
+    for (const sid of fallbackIds) {
+      if (!this.archivedSessions.has(sid)) {
+        this.archivedSessions.add(sid);
+        added = true;
+      }
+    }
+    if (added) {
+      this.scheduleBroadcast();
+    }
   }
 
   private markLiveHydrationComplete(): void {
@@ -2171,6 +2189,9 @@ export class RuntimeHub {
     try {
       await Promise.all([this.dshReadBaselineReady, this.dshWorkspaceBaselineReady]);
       if (this.disposed) return;
+      if (!this.dshWorkspaceBaselineReceived) {
+        this.seedArchivedSessionsFromWorkspaceStorageFallback();
+      }
 
       // Rebuild worktree ownership & titles from live (in-memory) session logs before any
       // await so the first snapshot after a hot reload already knows about a
