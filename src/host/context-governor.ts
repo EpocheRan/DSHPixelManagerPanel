@@ -1,16 +1,17 @@
 import { execFile } from 'node:child_process';
 import { buildGitSubprocessEnv } from './git-env.js';
-import { randomUUID } from 'node:crypto';
 import {
   ContextGovernanceDecisionSchema,
   HandoffPacketSchema,
   type ContextGovernanceDecision,
+  type ForwardedAttachmentsSummary,
   type HandoffPacket,
   type PmPreferences,
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
+import { sendPromptWithPmAttachments } from './attachment-forwarder.js';
 import type {
   HostAgentsService,
   HostContext,
@@ -71,6 +72,7 @@ export interface WorkerHandoffResult {
   readonly usedWorktree?: boolean;
   readonly worktreeBranch?: string;
   readonly packet?: HandoffPacket;
+  readonly forwardedAttachments?: ForwardedAttachmentsSummary;
   readonly error?: string;
 }
 
@@ -598,6 +600,8 @@ export class ContextGovernor {
     readonly followupPrompt?: string;
     readonly mutationClass?: TaskMutationClass;
     readonly worktreeOrchestrator?: WorktreeOrchestrator;
+    readonly pmSessionId?: string | null;
+    readonly forwardPmAttachments?: boolean;
     readonly signal?: AbortSignal;
   }): Promise<WorkerHandoffResult> {
     if (this.inFlightHandoffs.has(params.sourceSessionId)) {
@@ -673,14 +677,19 @@ export class ContextGovernor {
         worktreeBranch
       });
       const handoffText = formatHandoffPacketMarkdown(packet);
-      await sessionController.prompt(
+      const metaBeforePrompt = this.store.getMetaByArchiveId(params.archiveId);
+      const forwardedAttachments = await sendPromptWithPmAttachments(
+        this.ctx,
+        sessionController,
+        newSessionId,
+        handoffText,
+        signal,
         {
-          requestId: randomUUID(),
-          sessionId: newSessionId,
-          content: [{ type: 'text', text: handoffText }],
-          mode: 'queue'
-        },
-        signal
+          pmSessionId: params.pmSessionId ?? metaBeforePrompt?.pmSessionId ?? null,
+          archiveId: params.archiveId,
+          store: this.store,
+          forwardAttachments: Boolean(params.forwardPmAttachments)
+        }
       );
 
       // Step 4: Mark old session handed_off (enters mission-ended 30m archive path) & register new session
@@ -721,7 +730,8 @@ export class ContextGovernor {
         title: nextTitle,
         usedWorktree,
         ...(worktreeBranch ? { worktreeBranch } : {}),
-        packet
+        packet,
+        ...(forwardedAttachments ? { forwardedAttachments } : {})
       };
     } catch (err) {
       return {

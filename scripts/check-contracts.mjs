@@ -35,6 +35,33 @@ mod.assertValidContract(
   { version: 1, pixelScale: 1.75, drawerExpanded: false, drawerExpandedHeight: 250 },
   'StudioUiState'
 );
+mod.assertValidContract(
+  mod.PmAttachmentBatchSchema,
+  {
+    sourceSessionId: 'pm-sess-1',
+    sourceTurn: 1,
+    sourceSeq: 4,
+    capturedAt: new Date().toISOString(),
+    images: [{ attachmentId: 'img-1', mediaType: 'image/png', name: 'shot.png', bytes: 1024 }],
+    files: [{ attachmentId: 'file-1', name: 'spec.txt', bytes: 128 }]
+  },
+  'PmAttachmentBatch'
+);
+mod.assertValidContract(
+  mod.ForwardedAttachmentsSummarySchema,
+  {
+    images: 1,
+    files: 1,
+    skippedImages: 0,
+    skippedFiles: 0,
+    source: 'prior_turn',
+    sourceSessionId: 'pm-sess-1',
+    sourceTurn: 1,
+    sourceSeq: 4,
+    turnsAgo: 1
+  },
+  'ForwardedAttachmentsSummary'
+);
 
 const res = mod.computeBentoPodLayouts(sampleLeaders, sampleTasks, {
   podW: 132,
