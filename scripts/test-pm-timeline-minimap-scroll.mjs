@@ -35,9 +35,49 @@ const harnessHtml = `<!doctype html>
   <meta charset="utf-8" />
   <title>PM Timeline Minimap Scroll Sync Regression</title>
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #171717; color: #ececec; font-family: "Segoe UI", sans-serif; }
+    /* Authentic DSH light & dark theme token pairs (from @deepseek-ai/dsh-client-ui-theme design-platform.css) */
+    body {
+      --dsw-alias-bg-base: rgb(255, 255, 255);
+      --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+      --dsw-alias-bg-layer-2: rgb(255, 255, 255);
+      --dsw-alias-bg-overlay: rgb(233, 236, 242);
+      --dsw-specific-sidebar-fill: rgb(249, 250, 251);
+      --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+      --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+      --dsw-alias-border-l4: rgba(0, 0, 0, 0.16);
+      --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+      --dsw-alias-label-primary: rgb(15, 17, 21);
+      --dsw-alias-label-secondary: rgb(97, 102, 107);
+      --dsw-alias-label-tertiary: rgb(129, 133, 140);
+      --dsw-alias-state-business-primary: rgb(65, 118, 230);
+      --dsw-alias-state-warn-primary: rgb(245, 158, 11);
+      --dsw-alias-state-warn-secondary: rgb(247, 173, 49);
+      --dsw-alias-scrollbar-bg-l2: rgb(229, 229, 229);
+      --dsw-alias-scrollbar-hover-l2: rgb(212, 212, 212);
+      --dsw-shadow-lv3: 0 0 1px 0 rgba(0, 0, 0, 0.2), 0 0 4px 0 rgba(0, 0, 0, 0.02), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
+    }
+    body[data-ds-dark-theme] {
+      --dsw-alias-bg-base: rgb(21, 21, 23);
+      --dsw-alias-bg-layer-1: rgb(35, 35, 36);
+      --dsw-alias-bg-layer-2: rgb(44, 44, 46);
+      --dsw-alias-bg-overlay: rgb(97, 102, 107);
+      --dsw-specific-sidebar-fill: rgb(27, 27, 28);
+      --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+      --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+      --dsw-alias-border-l4: rgba(255, 255, 255, 0.2);
+      --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+      --dsw-alias-label-primary: rgb(249, 250, 251);
+      --dsw-alias-label-secondary: rgb(207, 211, 214);
+      --dsw-alias-label-tertiary: rgb(173, 178, 184);
+      --dsw-alias-state-business-primary: rgb(122, 170, 255);
+      --dsw-alias-state-warn-primary: rgb(245, 158, 11);
+      --dsw-alias-state-warn-secondary: rgb(247, 173, 49);
+      --dsw-alias-scrollbar-bg-l2: rgb(84, 85, 87);
+      --dsw-alias-scrollbar-hover-l2: rgb(101, 103, 107);
+    }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-family: "Segoe UI", sans-serif; }
     .host-grid { display: flex; gap: 16px; width: 100%; height: 100%; box-sizing: border-box; padding: 12px; }
-    .pane { width: 820px; height: 760px; border: 1px solid #2e303a; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #17181d; flex-shrink: 0; }
+    .pane { width: 820px; height: 760px; border: 1px solid var(--dsw-alias-border-l2); display: flex; flex-direction: column; position: relative; overflow: hidden; background: var(--dsw-alias-bg-base); flex-shrink: 0; }
     .pane.desk { width: 420px; }
     .pm-studio-native-conv { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; position: relative; }
     [data-conversation-content] { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; position: relative; }
@@ -48,15 +88,16 @@ const harnessHtml = `<!doctype html>
     .dsh-turn-marks { position: relative; height: 320px; }
     .dsh-turn-mark { position: absolute; left: 0; right: 0; height: 10px; border: 0; padding: 0; background: #888; }
     [data-chat-flow] { display: flex; flex-direction: column; gap: 14px; max-width: 680px; margin: 0 auto; }
-    [data-chat-flow-kind="user"] { align-self: flex-end; max-width: 78%; min-height: 54px; padding: 12px 16px; border-radius: 12px; background: #2c2d36; color: #f0f1f5; font-size: 14px; line-height: 1.5; box-sizing: border-box; }
-    [data-chat-flow-kind="assistant"] { min-height: 196px; padding: 14px 12px; border-radius: 8px; background: #1c1d24; border-bottom: 1px solid #292b35; color: #d7d9e3; font-size: 14px; line-height: 1.6; box-sizing: border-box; }
-    [data-chat-flow-kind="compaction"] { min-height: 44px; padding: 8px 12px; border-radius: 8px; background: rgba(250, 204, 21, 0.12); color: #facc15; font-size: 12px; }
-    [data-chat-flow-kind="turn-trigger"], [data-chat-flow-kind="context"] { min-height: 40px; padding: 8px 12px; background: #222; }
-    [data-conversation-composer] { height: 98px; flex-shrink: 0; background: #1f2027; border-top: 1px solid #2d2f3a; padding: 12px 16px; box-sizing: border-box; color: #8c8f9f; font-size: 13px; }
-    .inner-code-scroll { max-height: 44px; overflow-y: auto; background: #13141a; padding: 6px; font-family: monospace; font-size: 11px; }
+    [data-chat-flow-kind="user"] { align-self: flex-end; max-width: 78%; min-height: 54px; padding: 12px 16px; border-radius: 12px; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-layer-1)); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.5; box-sizing: border-box; }
+    [data-chat-flow-kind="assistant"] { min-height: 196px; padding: 14px 12px; border-radius: 8px; background: var(--dsw-alias-bg-base); border-bottom: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.6; box-sizing: border-box; }
+    [data-chat-flow-kind="process-group"] { min-height: 32px; padding: 6px 10px; border-radius: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+    [data-chat-flow-kind="compaction"] { min-height: 44px; padding: 8px 12px; border-radius: 8px; background: rgba(250, 204, 21, 0.12); color: #d97706; font-size: 12px; }
+    [data-chat-flow-kind="turn-trigger"], [data-chat-flow-kind="context"] { min-height: 28px; padding: 6px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+    [data-conversation-composer] { height: 98px; flex-shrink: 0; background: var(--dsw-specific-sidebar-fill); border-top: 1px solid var(--dsw-alias-border-l2); padding: 12px 16px; box-sizing: border-box; color: var(--dsw-alias-label-secondary); font-size: 13px; }
+    .inner-code-scroll { max-height: 44px; overflow-y: auto; background: var(--dsw-specific-sidebar-fill); padding: 6px; font-family: monospace; font-size: 11px; }
   </style>
 </head>
-<body>
+<body data-ds-dark-theme="">
   <div class="host-grid">
     <div id="pm-mount" class="pane"></div>
     <div id="desk-mount" class="pane desk"></div>
@@ -271,8 +312,13 @@ const harnessHtml = `<!doctype html>
           return renderNode(out, pathKey + '.c', existingDom);
         }
 
+        const isSvgTag = vnode.type === 'svg' || vnode.type === 'path' || vnode.type === 'polygon' || vnode.type === 'polyline' || vnode.type === 'rect' || vnode.type === 'circle' || vnode.type === 'line';
         const reuse = existingDom && existingDom.nodeType === 1 && existingDom.tagName.toLowerCase() === vnode.type;
-        const dom = reuse ? existingDom : document.createElement(vnode.type);
+        const dom = reuse
+          ? existingDom
+          : isSvgTag
+            ? document.createElementNS('http://www.w3.org/2000/svg', vnode.type)
+            : document.createElement(vnode.type);
         applyProps(dom, vnode.props);
 
         if (vnode.props['data-preserve-children'] !== 'true') {
@@ -535,6 +581,31 @@ async function run() {
             flow.appendChild(histUser);
             continue;
           }
+          if (item.kind === 'time-context-noise') {
+            const ctxRow = document.createElement('div');
+            ctxRow.setAttribute('data-chat-flow-kind', 'context');
+            const label = document.createElement('span');
+            label.textContent = '上下文注入 ';
+            const src = document.createElement('span');
+            src.setAttribute('data-context-source', 'time-context');
+            src.textContent = 'time-context';
+            ctxRow.appendChild(label);
+            ctxRow.appendChild(src);
+            flow.appendChild(ctxRow);
+            continue;
+          }
+          if (item.kind === 'process-dup-status') {
+            const pg = document.createElement('div');
+            pg.setAttribute('data-chat-flow-kind', 'process-group');
+            const sr = document.createElement('span');
+            sr.textContent = item.statusPrefix || '已完成';
+            const hdr = document.createElement('span');
+            hdr.textContent = item.statusText || '已完成，用时 15秒';
+            pg.appendChild(sr);
+            pg.appendChild(hdr);
+            flow.appendChild(pg);
+            continue;
+          }
           const u = document.createElement('div');
           u.setAttribute('data-chat-flow-kind', 'user');
           u.setAttribute('data-test-turn', String(item.turn));
@@ -545,20 +616,28 @@ async function run() {
           u.appendChild(b);
           flow.appendChild(u);
 
-          const a = document.createElement('div');
-          a.setAttribute('data-chat-flow-kind', 'assistant');
-          a.setAttribute('data-test-reply', String(item.turn));
-          if (item.replyHeight) a.style.minHeight = item.replyHeight + 'px';
-          const p = document.createElement('div');
-          p.textContent = item.replyText;
-          a.appendChild(p);
-          if (item.withInnerCodeScroll) {
-            const code = document.createElement('div');
-            code.className = 'inner-code-scroll';
-            code.textContent = 'line1\\nline2\\nline3\\nline4\\nline5\\nline6\\nline7';
-            a.appendChild(code);
+          if (item.replyText !== null && item.replyText !== undefined) {
+            const a = document.createElement('div');
+            a.setAttribute('data-chat-flow-kind', 'assistant');
+            a.setAttribute('data-test-reply', String(item.turn));
+            if (item.replyHeight) a.style.minHeight = item.replyHeight + 'px';
+            if (item.leadingDupStatus) {
+              const hdr = document.createElement('div');
+              hdr.textContent = item.leadingDupStatus;
+              a.appendChild(hdr);
+            }
+            const p = document.createElement('div');
+            if (item.asProseSource) p.setAttribute('data-text-interaction-source', 'true');
+            p.textContent = item.replyText;
+            a.appendChild(p);
+            if (item.withInnerCodeScroll) {
+              const code = document.createElement('div');
+              code.className = 'inner-code-scroll';
+              code.textContent = 'line1\\nline2\\nline3\\nline4\\nline5\\nline6\\nline7';
+              a.appendChild(code);
+            }
+            flow.appendChild(a);
           }
-          flow.appendChild(a);
         }
       }
 
@@ -1000,24 +1079,7 @@ async function run() {
       await new Promise((r) => setTimeout(r, 120));
       const afterSwitch = window.__H.inspectMinimap();
 
-      // Unmount both PM & Desk and verify ZERO leaked observers or listeners
-      window.__H.hostRuntime.unmount('pm');
-      window.__H.hostRuntime.unmount('desk');
-      for (const d of window.__H.disposers) d();
-      await new Promise((r) => setTimeout(r, 80));
-
-      return {
-        afterNarrowResize,
-        afterKeepAlive,
-        afterSwitch,
-        leaks: {
-          activeMutationObservers: window.__TRACK.activeMutationObservers,
-          activeResizeObservers: window.__TRACK.activeResizeObservers,
-          scrollListeners: window.__TRACK.scrollListeners.get('scroll') || 0,
-          scrollendListeners: window.__TRACK.scrollListeners.get('scrollend') || 0,
-          windowResizeListeners: window.__TRACK.windowResizeListeners
-        }
-      };
+      return { afterNarrowResize, afterKeepAlive, afterSwitch };
     })()`);
     assert(
       s5.afterNarrowResize.compact === 'true' &&
@@ -1034,16 +1096,218 @@ async function run() {
       s5.afterSwitch.dashCount === 3 && s5.afterSwitch.activeIdx === 2 && s5.afterSwitch.activeId === s5.afterSwitch.lastId,
       `Session switch back to 3-turn bottom check failed: ${JSON.stringify(s5.afterSwitch)}`
     );
+    console.log('[PASS] Scenario 5: Narrow resize + keep-alive restore + session switch.');
+
+    // -------------------------------------------------------------------------
+    // Scenario 6: Popover subtext cleaning (dedupe status/duration, strip time-context),
+    //             Dark + Light theme token adaptation, WCAG contrast >= 4.5:1, wide + narrow screenshots,
+    //             then unmount & verify zero observer/listener leaks
+    // -------------------------------------------------------------------------
+    await evalJs(`(async () => {
+      const pmMount = document.getElementById('pm-mount');
+      pmMount.style.width = '820px';
+      pmMount.style.height = '760px';
+      const uiSpec = [
+        { turn: 1, userText: '梳理像素办公室主画布与任务抽屉协同架构', replyText: '已完成主画布与抽屉契约对齐。', replyHeight: 150, asProseSource: true },
+        { turn: 2, userText: '头顶任务计时器设计没毛病，把他实施了吧', replyText: null },
+        { kind: 'process-dup-status', statusPrefix: '已完成', statusText: '已完成，用时 15秒' },
+        { turn: 3, userText: '每次点击虚拟工作室时，要记忆当前办公室缩放比例和视口平移偏移量并自动恢复到上次浏览位置', replyText: null },
+        { kind: 'process-dup-status', statusPrefix: '已完成', statusText: '已完成，用时 22秒' },
+        { turn: 4, userText: '每次有内容产出的时候，让他在 PM 的对话流里面以可直达卡片的形式展示交付路径', replyText: '已实现 PM 产物直达卡片，支持系统默认应用打开。', replyHeight: 180, leadingDupStatus: '已完成已完成，用时 27秒', asProseSource: true },
+        { turn: 5, userText: '修复滚轮已滚至底部，但是左侧提示栏未到底的问题，同时优化弹层在亮暗双主题下的可读性与层级', replyText: null },
+        { kind: 'time-context-noise' }
+      ];
+      const timeline = [
+        { id: 'prev-1', dateLabel: '12/29', title: '上一阶段归档摘要', summary: '已完成已完成，用时 18秒', messages: [{ id: 'pm-0', role: 'user', text: '旧问题' }] },
+        { id: 'cur-2', dateLabel: '12/30', title: '当前对话', messages: [{ id: 'pm-1', role: 'user', text: '新问题' }] }
+      ];
+      window.__H.mountPm({ sessionId: 'pm-ui-theme-test', spec: uiSpec, timeline });
+      await new Promise((r) => setTimeout(r, 240));
+      const scroller = window.__H.pmShell.scroll;
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new Event('scroll'));
+      await new Promise((r) => setTimeout(r, 120));
+      const minimap = document.querySelector('#pm-mount [data-pm-minimap="true"]');
+      minimap.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      await new Promise((r) => setTimeout(r, 120));
+      // Also hover item #3 so both active and hovered states are visible in screenshots
+      const items = [...document.querySelectorAll('#pm-mount [data-pm-minimap-item]')];
+      items[2]?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 80));
+    })()`);
+
+    const inspectPopoverTheme = async () =>
+      evalJs(`(() => {
+        function parseRgb(str) {
+          const m = String(str || '').match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)/);
+          if (!m) return null;
+          return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+        }
+        function composite(fg, bg) {
+          const a = fg.a;
+          return {
+            r: fg.r * a + bg.r * (1 - a),
+            g: fg.g * a + bg.g * (1 - a),
+            b: fg.b * a + bg.b * (1 - a),
+            a: 1
+          };
+        }
+        function relLum(c) {
+          const f = (v) => {
+            const s = v / 255;
+            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+          };
+          return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+        }
+        function contrast(fgStr, bgStr) {
+          const bg = parseRgb(bgStr);
+          const fgRaw = parseRgb(fgStr);
+          if (!bg || !fgRaw) return 0;
+          const fg = fgRaw.a < 1 ? composite(fgRaw, bg) : fgRaw;
+          const l1 = relLum(fg);
+          const l2 = relLum(bg);
+          return Number((((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05))).toFixed(2));
+        }
+
+        const conv = document.querySelector('#pm-mount .pm-studio-native-conv');
+        const pop = document.querySelector('#pm-mount [data-pm-minimap-pop="true"]');
+        const list = pop?.querySelector('.pm-studio-minimap-pop-list');
+        const items = pop ? [...pop.querySelectorAll('[data-pm-minimap-item]')] : [];
+        const convRect = conv.getBoundingClientRect();
+        const popRect = pop.getBoundingClientRect();
+        const popStyle = getComputedStyle(pop);
+        const firstTextEl = pop.querySelector('.pm-studio-minimap-item-text');
+        const firstSubEl = pop.querySelector('.pm-studio-minimap-item-sub');
+        const hoveredItem = pop.querySelector('.pm-studio-minimap-item.hovered');
+        const activeItem = pop.querySelector('.pm-studio-minimap-item.active');
+
+        const parsedItems = items.map((el) => ({
+          badge: el.querySelector('.pm-studio-minimap-item-badge')?.textContent ?? '',
+          title: el.querySelector('.pm-studio-minimap-item-text')?.textContent ?? '',
+          sub: el.querySelector('.pm-studio-minimap-item-sub')?.textContent ?? null,
+          active: el.getAttribute('aria-current') === 'true',
+          overflowsX: el.scrollWidth > el.clientWidth + 1
+        }));
+
+        return {
+          darkTheme: document.body.hasAttribute('data-ds-dark-theme'),
+          popBg: popStyle.backgroundColor,
+          primaryContrast: firstTextEl ? contrast(getComputedStyle(firstTextEl).color, popStyle.backgroundColor) : 0,
+          secondaryContrast: firstSubEl ? contrast(getComputedStyle(firstSubEl).color, popStyle.backgroundColor) : 0,
+          hoveredBg: hoveredItem ? getComputedStyle(hoveredItem).backgroundColor : null,
+          activeBg: activeItem ? getComputedStyle(activeItem).backgroundColor : null,
+          popInsideConv: popRect.left >= convRect.left - 1 && popRect.right <= convRect.right + 1,
+          listOverflowX: list ? list.scrollWidth > list.clientWidth + 1 : false,
+          items: parsedItems
+        };
+      })()`);
+
+    const darkWide = await inspectPopoverTheme();
+    await saveShot('03-popover-dark-wide.png');
+
+    // Switch to LIGHT theme (remove data-ds-dark-theme from body)
+    await evalJs(`(async () => {
+      document.body.removeAttribute('data-ds-dark-theme');
+      document.documentElement.dataset.dsThemeSource = 'light';
+      await new Promise((r) => setTimeout(r, 120));
+    })()`);
+    const lightWide = await inspectPopoverTheme();
+    await saveShot('04-popover-light-wide.png');
+
+    // Switch to NARROW compact width in LIGHT theme
+    await evalJs(`(async () => {
+      const pmMount = document.getElementById('pm-mount');
+      pmMount.style.width = '380px';
+      window.dispatchEvent(new Event('resize'));
+      await new Promise((r) => setTimeout(r, 160));
+    })()`);
+    const lightNarrow = await inspectPopoverTheme();
+    await saveShot('05-popover-light-narrow.png');
+
+    // Switch to NARROW compact width in DARK theme
+    await evalJs(`(async () => {
+      document.body.setAttribute('data-ds-dark-theme', '');
+      document.documentElement.dataset.dsThemeSource = 'dark';
+      await new Promise((r) => setTimeout(r, 120));
+    })()`);
+    const darkNarrow = await inspectPopoverTheme();
+    await saveShot('06-popover-dark-narrow.png');
+
+    // Verify text cleaning rules
+    const segItem = darkWide.items.find((x) => x.badge === '切段');
+    const turn2Item = darkWide.items.find((x) => x.badge === '#2');
+    const turn3Item = darkWide.items.find((x) => x.badge === '#3');
+    const turn4Item = darkWide.items.find((x) => x.badge === '#4');
+    const turn5Item = darkWide.items.find((x) => x.badge === '#5');
+    assert(segItem && segItem.sub === '已完成 · 用时 18秒', `Archived segment subtext must deduplicate: ${JSON.stringify(segItem)}`);
+    assert(turn2Item && turn2Item.sub === '已完成 · 用时 15秒', `Turn #2 subtext must deduplicate "已完成已完成，用时 15秒": ${JSON.stringify(turn2Item)}`);
+    assert(turn3Item && turn3Item.sub === '已完成 · 用时 22秒', `Turn #3 subtext must deduplicate "已完成已完成，用时 22秒": ${JSON.stringify(turn3Item)}`);
     assert(
-      s5.leaks.activeMutationObservers === 0 &&
-        s5.leaks.activeResizeObservers === 0 &&
-        s5.leaks.scrollListeners === 0 &&
-        s5.leaks.scrollendListeners === 0 &&
-        s5.leaks.windowResizeListeners === 0,
-      `Observer/listener leak detected after unmount: ${JSON.stringify(s5.leaks)}`
+      turn4Item && turn4Item.sub && turn4Item.sub.includes('已实现 PM 产物直达卡片') && !turn4Item.sub.includes('已完成已完成'),
+      `Turn #4 must prefer clean prose over duplicate status: ${JSON.stringify(turn4Item)}`
     );
-    console.log('[PASS] Scenario 5: Narrow resize + keep-alive restore + session switch + zero observer/listener leaks.');
-    console.log('\n[PASS] All PM Timeline Minimap scroll sync regression checks passed!');
+    assert(
+      turn5Item && turn5Item.active && turn5Item.sub === null,
+      `Turn #5 must filter "上下文注入 time-context" and omit empty subtext placeholder: ${JSON.stringify(turn5Item)}`
+    );
+    assert(
+      darkWide.items.every((x) => !x.overflowsX && !(x.sub ?? '').includes('上下文注入') && !(x.sub ?? '').includes('time-context') && !(x.sub ?? '').includes('已完成已完成')),
+      `No item may overflow or contain noise/duplicate status: ${JSON.stringify(darkWide.items)}`
+    );
+
+    // Verify Dark & Light theme tokens, contrast >= 4.5:1, and non-overflow in wide & narrow viewports
+    assert(
+      darkWide.darkTheme &&
+        darkWide.popBg === 'rgb(35, 35, 36)' &&
+        darkWide.primaryContrast >= 4.5 &&
+        darkWide.secondaryContrast >= 4.5 &&
+        darkWide.popInsideConv &&
+        !darkWide.listOverflowX,
+      `Dark wide popover theme/contrast/layout failed: ${JSON.stringify(darkWide)}`
+    );
+    assert(
+      !lightWide.darkTheme &&
+        lightWide.popBg === 'rgb(255, 255, 255)' &&
+        lightWide.primaryContrast >= 4.5 &&
+        lightWide.secondaryContrast >= 4.5 &&
+        lightWide.hoveredBg !== 'rgb(255, 255, 255)' &&
+        lightWide.hoveredBg !== 'rgba(0, 0, 0, 0)' &&
+        lightWide.popInsideConv &&
+        !lightWide.listOverflowX,
+      `Light wide popover theme/contrast/layout failed: ${JSON.stringify(lightWide)}`
+    );
+    assert(
+      lightNarrow.popInsideConv && !lightNarrow.listOverflowX && darkNarrow.popInsideConv && !darkNarrow.listOverflowX,
+      `Narrow popover layout overflowed: light=${JSON.stringify(lightNarrow)} dark=${JSON.stringify(darkNarrow)}`
+    );
+    console.log(
+      `[PASS] Scenario 6: Subtext dedupe/noise-filter + Dark/Light theme tokens & WCAG contrast (dark=${darkWide.primaryContrast}/${darkWide.secondaryContrast}, light=${lightWide.primaryContrast}/${lightWide.secondaryContrast}) + wide/narrow layout.`
+    );
+
+    // Unmount both PM & Desk and verify ZERO leaked observers or listeners
+    const leaks = await evalJs(`(async () => {
+      window.__H.hostRuntime.unmount('pm');
+      window.__H.hostRuntime.unmount('desk');
+      for (const d of window.__H.disposers) d();
+      await new Promise((r) => setTimeout(r, 80));
+      return {
+        activeMutationObservers: window.__TRACK.activeMutationObservers,
+        activeResizeObservers: window.__TRACK.activeResizeObservers,
+        scrollListeners: window.__TRACK.scrollListeners.get('scroll') || 0,
+        scrollendListeners: window.__TRACK.scrollListeners.get('scrollend') || 0,
+        windowResizeListeners: window.__TRACK.windowResizeListeners
+      };
+    })()`);
+    assert(
+      leaks.activeMutationObservers === 0 &&
+        leaks.activeResizeObservers === 0 &&
+        leaks.scrollListeners === 0 &&
+        leaks.scrollendListeners === 0 &&
+        leaks.windowResizeListeners === 0,
+      `Observer/listener leak detected after unmount: ${JSON.stringify(leaks)}`
+    );
+    console.log('[PASS] Cleanup: Zero leaked observers or scroll/resize listeners after unmount.');
+    console.log('\n[PASS] All PM Timeline Minimap scroll sync & UI/theme regression checks passed!');
   } finally {
     ws.close();
     chrome.kill();
