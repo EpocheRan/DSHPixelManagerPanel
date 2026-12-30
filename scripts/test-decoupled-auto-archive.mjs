@@ -342,7 +342,7 @@ async function testDeskExitZeroAndSettingsSeparation() {
     assert(settingsSrc.includes("'data-pref-group': 'pm'"), 'Settings must have dedicated pm group');
     assert(settingsSrc.includes("'data-pref-group': 'schedule'"), 'Schedule must be its own clean section');
     assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '虚拟工作室')"), 'Settings must title desk exit section cleanly as 虚拟工作室');
-    assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '旧会话自动归档')"), 'Settings must title archive section cleanly as 旧会话自动归档');
+    assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '会话管理')"), 'Settings must title archive section cleanly as 会话管理');
     assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '上班作息')"), 'Settings must title schedule section cleanly as 上班作息');
     assert(settingsSrc.includes("{ value: 0, label: '立即撤下' }"), 'Settings must offer 立即撤下 (0m) for desk exit');
     assert(settingsSrc.includes("label: '完结后多久自动归档'"), 'Settings must offer per-session post-completion auto-archive timing');

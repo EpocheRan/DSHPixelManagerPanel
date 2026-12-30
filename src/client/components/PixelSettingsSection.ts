@@ -493,14 +493,14 @@ export function createPixelSettingsSection(React: ReactRuntime) {
               ),
               h('div', { className: 'pm-settings-card' }, ...deskControls.map(renderPrefRow))
             ),
-            // 3. 旧会话自动归档
+            // 3. 会话管理
             h(
               'section',
               { className: 'pm-settings-section', 'data-pref-group': 'archive' },
               h(
                 'div',
                 { className: 'pm-settings-sec-hd' },
-                h('span', { className: 'pm-settings-sec-title' }, '旧会话自动归档'),
+                h('span', { className: 'pm-settings-sec-title' }, '会话管理'),
                 h('span', { className: 'pm-settings-sec-sub' }, '按单条会话独立计时，把 PM 派出且已完成无欠账的旧会话自动收进 DSH 归档')
               ),
               h('div', { className: 'pm-settings-card' }, ...archiveControls.map(renderPrefRow))
