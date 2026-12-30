@@ -84,6 +84,7 @@ function findScrollContainer(root: HTMLElement): HTMLElement {
     const el = candidates[i];
     if (!(el instanceof HTMLElement)) continue;
     if (el.closest('[data-pm-minimap="true"]')) continue;
+    if (el.closest('[data-chat-flow-kind]')) continue;
     if (el.scrollHeight > el.clientHeight + 4) {
       const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
       const oy = style?.overflowY ?? '';
@@ -269,13 +270,42 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
 
 function detectActiveNodeId(nodes: readonly MinimapNode[], root: HTMLElement): string | null {
   if (nodes.length === 0) return null;
+  if (nodes.length === 1) return nodes[0]?.id ?? null;
+
   const scrollEl = findScrollContainer(root);
-  const viewRect = scrollEl.getBoundingClientRect();
+  const clientHeight = scrollEl.clientHeight;
   const rootRect = root.getBoundingClientRect();
+
+  // Hidden container (e.g. keep-alive display:none): keep previous active state until visible
+  if (clientHeight <= 0 && rootRect.height <= 0) {
+    return null;
+  }
+
+  const maxScroll = Math.max(0, scrollEl.scrollHeight - clientHeight);
+  if (clientHeight > 0) {
+    // Non-overflowing conversation: entire chat fits in viewport -> bottom/latest node is active
+    if (maxScroll <= 1) {
+      return nodes[nodes.length - 1]?.id ?? null;
+    }
+    const scrollTop = Math.max(0, scrollEl.scrollTop);
+    const remainingBottom = maxScroll - scrollTop;
+    const bottomThreshold = Math.min(16, Math.max(2, maxScroll * 0.2));
+    if (scrollTop > 0 && remainingBottom <= bottomThreshold) {
+      return nodes[nodes.length - 1]?.id ?? null;
+    }
+    const topThreshold = Math.min(8, Math.max(2, maxScroll * 0.1));
+    if (scrollTop <= topThreshold) {
+      return nodes[0]?.id ?? null;
+    }
+  }
+
+  const viewRect = scrollEl.getBoundingClientRect();
   const composerH = measureComposerHeight(root, rootRect);
-  const visibleBottom = Math.min(viewRect.bottom || rootRect.bottom, rootRect.bottom - composerH);
-  const visibleTop = Math.max(viewRect.top || rootRect.top, rootRect.top);
-  const focalY = visibleTop + Math.max(24, (visibleBottom - visibleTop) * 0.35);
+  const visibleTop = viewRect.height > 0 ? Math.max(viewRect.top, rootRect.top) : rootRect.top;
+  const rawBottom =
+    viewRect.height > 0 ? Math.min(viewRect.bottom, rootRect.bottom - composerH) : rootRect.bottom - composerH;
+  const visibleBottom = Math.max(visibleTop + 48, rawBottom);
+  const focalY = visibleTop + Math.max(24, (visibleBottom - visibleTop) * 0.32);
 
   let bestId: string | null = null;
   let bestAboveDist = Number.POSITIVE_INFINITY;
@@ -293,8 +323,8 @@ function detectActiveNodeId(nodes: readonly MinimapNode[], root: HTMLElement): s
       fallbackClosestDist = absDist;
       fallbackClosestId = node.id;
     }
-    if (r.top <= focalY + 28) {
-      const dist = focalY + 28 - r.top;
+    if (r.top <= focalY + 16) {
+      const dist = focalY + 16 - r.top;
       if (dist <= bestAboveDist) {
         bestAboveDist = dist;
         bestId = node.id;
@@ -302,7 +332,52 @@ function detectActiveNodeId(nodes: readonly MinimapNode[], root: HTMLElement): s
     }
   }
 
-  return bestId ?? fallbackClosestId ?? nodes[nodes.length - 1]?.id ?? null;
+  if (bestId) return bestId;
+  if (fallbackClosestId) return fallbackClosestId;
+
+  // Fallback by scroll ratio when nodes have no connected DOM elements (e.g. unloaded/timeline-only)
+  if (maxScroll > 1) {
+    const ratio = Math.max(0, Math.min(1, scrollEl.scrollTop / maxScroll));
+    let ratioBestId: string | null = null;
+    let ratioBestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node) continue;
+      const d = Math.abs(node.ratioFallback - ratio);
+      if (d <= ratioBestDist) {
+        ratioBestDist = d;
+        ratioBestId = node.id;
+      }
+    }
+    if (ratioBestId) return ratioBestId;
+  }
+
+  return nodes[nodes.length - 1]?.id ?? null;
+}
+
+function alignActiveInScrollBox(
+  box: HTMLElement,
+  activeEl: HTMLElement,
+  activeIndex: number,
+  totalCount: number
+): void {
+  const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
+  if (maxScroll <= 0) return;
+  let targetTop: number;
+  if (activeIndex <= 0) {
+    targetTop = 0;
+  } else if (activeIndex >= totalCount - 1) {
+    targetTop = maxScroll;
+  } else {
+    const elTop =
+      activeEl.offsetParent === box
+        ? activeEl.offsetTop
+        : activeEl.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    targetTop = Math.max(0, Math.min(maxScroll, elTop - box.clientHeight / 2 + activeEl.offsetHeight / 2));
+  }
+  if (Math.abs(box.scrollTop - targetTop) > 1) {
+    box.scrollTop = targetTop;
+  }
 }
 
 function sameMinimapNodes(a: readonly MinimapNode[], b: readonly MinimapNode[]): boolean {
@@ -343,6 +418,10 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
 
     const nodesRef = React.useRef<readonly MinimapNode[]>([]);
     nodesRef.current = nodes;
+    const activeIdRef = React.useRef<string | null>(null);
+    activeIdRef.current = activeId;
+    const expandedRef = React.useRef<boolean>(false);
+    expandedRef.current = expanded;
     const timelineRef = React.useRef<readonly PmHistorySegment[]>(props.timeline ?? []);
     timelineRef.current = props.timeline ?? [];
 
@@ -452,8 +531,10 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
     // Sync nodes, layout geometry, scroll listener, MutationObserver & ResizeObserver
     React.useEffect(() => {
       let currentScrollEl: HTMLElement | null = null;
+      let observedFlowEl: HTMLElement | null = null;
       let mutationObserver: MutationObserver | null = null;
       let resizeObserver: ResizeObserver | null = null;
+      let contentResizeObserver: ResizeObserver | null = null;
 
       const updateActiveOnScroll = () => {
         if (rafScrollRef.current !== null) return;
@@ -461,11 +542,18 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
           rafScrollRef.current = null;
           const root = props.containerRef.current;
           if (!root) return;
-          const liveNodes =
-            nodesRef.current.length > 0 && nodesRef.current.some((n) => n.domEl?.isConnected)
-              ? nodesRef.current
-              : collectMinimapNodes(root, timelineRef.current);
-          nodesRef.current = liveNodes;
+          const hasStaleNode =
+            nodesRef.current.length === 0 ||
+            nodesRef.current.some((n) => n.domEl !== null && !n.domEl.isConnected);
+          let liveNodes = nodesRef.current;
+          if (hasStaleNode) {
+            liveNodes = collectMinimapNodes(root, timelineRef.current);
+            const changed = !sameMinimapNodes(nodesRef.current, liveNodes);
+            nodesRef.current = liveNodes;
+            if (changed) {
+              setNodes(liveNodes);
+            }
+          }
           const nextActive = detectActiveNodeId(liveNodes, root);
           if (nextActive) {
             setActiveId((prev) => (prev === nextActive ? prev : nextActive));
@@ -473,14 +561,41 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         });
       };
 
+      const bindFlowResizeTarget = (root: HTMLElement) => {
+        if (typeof ResizeObserver === 'undefined') return;
+        const flowEl = root.querySelector('[data-chat-flow]');
+        const nextFlow = flowEl instanceof HTMLElement ? flowEl : null;
+        if (nextFlow === observedFlowEl) return;
+        if (observedFlowEl && contentResizeObserver) {
+          contentResizeObserver.unobserve(observedFlowEl);
+        }
+        observedFlowEl = nextFlow;
+        if (!nextFlow) return;
+        if (!contentResizeObserver) {
+          contentResizeObserver = new ResizeObserver(() => {
+            updateActiveOnScroll();
+          });
+        }
+        contentResizeObserver.observe(nextFlow);
+      };
+
       const bindScrollTarget = (root: HTMLElement) => {
         const nextScroll = findScrollContainer(root);
+        bindFlowResizeTarget(root);
         if (nextScroll === currentScrollEl) return;
         if (currentScrollEl) {
           currentScrollEl.removeEventListener('scroll', updateActiveOnScroll);
+          currentScrollEl.removeEventListener('scrollend', updateActiveOnScroll);
+          if (currentScrollEl !== root && resizeObserver) {
+            resizeObserver.unobserve(currentScrollEl);
+          }
         }
         currentScrollEl = nextScroll;
         currentScrollEl.addEventListener('scroll', updateActiveOnScroll, { passive: true });
+        currentScrollEl.addEventListener('scrollend', updateActiveOnScroll, { passive: true });
+        if (currentScrollEl !== root && resizeObserver) {
+          resizeObserver.observe(currentScrollEl);
+        }
       };
 
       const attachObservers = (root: HTMLDivElement) => {
@@ -488,6 +603,8 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         observedRootRef.current = root;
         mutationObserver?.disconnect();
         resizeObserver?.disconnect();
+        contentResizeObserver?.disconnect();
+        observedFlowEl = null;
         if (typeof MutationObserver !== 'undefined') {
           mutationObserver = new MutationObserver((records) => {
             let requiresSync = false;
@@ -567,11 +684,23 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         }
         bindScrollTarget(root);
         const detected = detectActiveNodeId(nextNodes, root);
-        setActiveId((prev) => {
-          if (detected) return detected;
-          if (prev && nextNodes.some((n) => n.id === prev)) return prev;
-          return nextNodes[nextNodes.length - 1]?.id ?? null;
-        });
+        const resolvedActive =
+          detected ??
+          (activeIdRef.current && nextNodes.some((n) => n.id === activeIdRef.current)
+            ? activeIdRef.current
+            : nextNodes[nextNodes.length - 1]?.id ?? null);
+        activeIdRef.current = resolvedActive;
+        setActiveId((prev) => (prev === resolvedActive ? prev : resolvedActive));
+
+        // Re-align scrollable rail on resize / keep-alive visibility restore even if activeId did not change
+        const rail = railRef.current;
+        if (rail && resolvedActive && !expandedRef.current && rail.clientHeight > 0) {
+          const activeBtn = rail.querySelector('[aria-current="true"]');
+          if (activeBtn instanceof HTMLElement) {
+            const activeIndex = nextNodes.findIndex((n) => n.id === resolvedActive);
+            alignActiveInScrollBox(rail, activeBtn, activeIndex, nextNodes.length);
+          }
+        }
       };
 
       const scheduleSync = () => {
@@ -583,10 +712,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
       };
 
       rebindRef.current = () => {
-        const root = props.containerRef.current;
-        if (!root) return;
-        attachObservers(root);
-        bindScrollTarget(root);
+        syncNow();
       };
 
       syncNow();
@@ -598,6 +724,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
       return () => {
         rebindRef.current = null;
         observedRootRef.current = null;
+        observedFlowEl = null;
         clearTimeout(delayedTimer);
         if (rafSyncRef.current !== null) {
           cancelAnimationFrame(rafSyncRef.current);
@@ -609,9 +736,11 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         }
         mutationObserver?.disconnect();
         resizeObserver?.disconnect();
+        contentResizeObserver?.disconnect();
         window.removeEventListener('resize', onWinResize);
         if (currentScrollEl) {
           currentScrollEl.removeEventListener('scroll', updateActiveOnScroll);
+          currentScrollEl.removeEventListener('scrollend', updateActiveOnScroll);
         }
       };
     }, [props.sessionId, timelineKey]);
@@ -631,28 +760,26 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
 
     const currentActiveId = activeId ?? nodes[nodes.length - 1]?.id ?? null;
 
-    // Keep the active dash centered inside long scrollable rails (e.g. 40+ turns)
+    // Keep the active dash aligned inside long scrollable rails (e.g. 30+ turns), snapping cleanly at top/bottom
     React.useEffect(() => {
       const rail = railRef.current;
       if (!rail || !currentActiveId || expanded) return;
       const activeBtn = rail.querySelector('[aria-current="true"]');
       if (!(activeBtn instanceof HTMLElement)) return;
-      const targetTop = Math.max(0, activeBtn.offsetTop - rail.clientHeight / 2 + activeBtn.offsetHeight / 2);
-      if (Math.abs(rail.scrollTop - targetTop) > 12) {
-        rail.scrollTop = targetTop;
-      }
-    }, [currentActiveId, nodes.length, expanded]);
+      const activeIndex = nodes.findIndex((n) => n.id === currentActiveId);
+      alignActiveInScrollBox(rail, activeBtn, activeIndex, nodes.length);
+    }, [currentActiveId, nodes, expanded, layout.bandMaxHeightPx, layout.compact]);
 
-    // When opening the popover on a long conversation, center the current active item in view
+    // When opening the popover on a long conversation, align the current active item cleanly in view
     React.useEffect(() => {
       if (!expanded || !currentActiveId) return;
       const list = popListRef.current;
       if (!list) return;
       const activeItem = list.querySelector('[aria-current="true"]');
       if (!(activeItem instanceof HTMLElement)) return;
-      const targetTop = Math.max(0, activeItem.offsetTop - list.clientHeight / 2 + activeItem.offsetHeight / 2);
-      list.scrollTop = targetTop;
-    }, [expanded, currentActiveId]);
+      const activeIndex = nodes.findIndex((n) => n.id === currentActiveId);
+      alignActiveInScrollBox(list, activeItem, activeIndex, nodes.length);
+    }, [expanded, currentActiveId, nodes, layout.bandMaxHeightPx, layout.compact]);
 
     if (nodes.length === 0) return null;
 

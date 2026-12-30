@@ -1867,6 +1867,7 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-minimap-rail {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -1994,6 +1995,7 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-minimap-pop-list {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
