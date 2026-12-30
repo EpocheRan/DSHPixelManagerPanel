@@ -2009,6 +2009,8 @@ async function runCdpTest(baseUrl) {
       scroller = conv.querySelector('[data-conversation-scroll]');
       const minimap = conv.querySelector('[data-pm-minimap="true"]');
       const bottomScrollTop = scroller.scrollTop;
+      const dashesAtBottom = [...minimap.querySelectorAll('[data-pm-minimap-dash]')];
+      const lastDashId = dashesAtBottom[dashesAtBottom.length - 1]?.getAttribute('data-pm-minimap-dash') ?? null;
       const activeAtBottom = minimap.querySelector('[data-pm-minimap-dash][aria-current="true"]')?.getAttribute('data-pm-minimap-dash') ?? null;
 
       // Hover over minimap rail to expand popover
@@ -2022,6 +2024,7 @@ async function runCdpTest(baseUrl) {
       const popText = pop ? pop.innerText : '';
       return {
         bottomScrollTop,
+        lastDashId,
         activeAtBottom,
         hasPop: Boolean(pop),
         popItemCount: popItems.length,
@@ -2032,6 +2035,8 @@ async function runCdpTest(baseUrl) {
     })()`);
     assert(
       interactionCheck.bottomScrollTop > 50 &&
+        interactionCheck.lastDashId &&
+        interactionCheck.activeAtBottom === interactionCheck.lastDashId &&
         interactionCheck.hasPop &&
         interactionCheck.popItemCount === 3 &&
         interactionCheck.popInsideConv &&
