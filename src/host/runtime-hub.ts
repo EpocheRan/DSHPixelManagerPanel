@@ -1160,6 +1160,20 @@ export class RuntimeHub {
     return { branches, paths, sessionIds };
   }
 
+  /** True while a running session directly occupies the branch or its worktree path. */
+  public isBranchDirectlyOccupied(workspaceId: string, branch: string): boolean {
+    const ws = this.listWorkspaces().find((candidate) => candidate.workspaceId === workspaceId);
+    if (!ws) return false;
+    const meta = this.store.findMetaByWorkspaceId(workspaceId);
+    if (!meta) return false;
+    const wsEntity = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry')?.get(workspaceId);
+    const scope = this.collectRunningWorktreeScope(wsEntity, ws.path, meta.archiveId);
+    if (scope.branches.has(branch)) return true;
+    const card = meta.readyWorktrees.find((entry) => entry.branch === branch);
+    if (!card) return false;
+    return anyPathOccupies(scope.paths, card.worktreePath);
+  }
+
   /** True while a running session owns/occupies the branch or its worktree. */
   public isBranchInProgress(workspaceId: string, branch: string): boolean {
     const ws = this.listWorkspaces().find((candidate) => candidate.workspaceId === workspaceId);
@@ -1861,7 +1875,8 @@ export class RuntimeHub {
         report.cleanedEmpty.length +
         report.cleanedOrphans.length +
         report.retried.length +
-        report.syncedExternalMerges.length;
+        report.syncedExternalMerges.length +
+        (report.prunedStalePending?.length ?? 0);
     }
     return changed;
   }
