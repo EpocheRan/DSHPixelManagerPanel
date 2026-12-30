@@ -29,6 +29,7 @@ import {
   saveLegacyDrawerHeight,
   saveStudioUiState
 } from '../dist/client/studio-ui-state.js';
+import { STUDIO_CSS } from '../dist/client/styles.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CHROME_CANDIDATES = [
@@ -198,7 +199,24 @@ function runUnitTests() {
     `Throwing storage must fall back to in-memory state, got ${JSON.stringify(memFallback)}`
   );
 
-  console.log('[PASS] Unit & contract tests: defaults, legacy migration, corruption fallback, viewport clamp & throwing storage.');
+  // 9. Zoom segmented control CSS uses sans-serif UI stack & theme tokens (no monospace/SimSun fallback)
+  const segMatch = STUDIO_CSS.match(/\.pm-studio-seg\s*\{[^}]*\}/);
+  const segBtnMatch = STUDIO_CSS.match(/\.pm-studio-seg-btn\s*\{[^}]*\}/);
+  const segActiveMatch = STUDIO_CSS.match(/\.pm-studio-seg-btn\.active\s*\{[^}]*\}/);
+  assert(segMatch && segBtnMatch && segActiveMatch, 'STUDIO_CSS must define .pm-studio-seg / .pm-studio-seg-btn / .active rules');
+  assert(
+    segBtnMatch[0].includes('var(--dsw-font-sans,') &&
+      segBtnMatch[0].includes('sans-serif') &&
+      !/monospace|consolas|menlo|sfmono|simsun|nsimsun|songti/i.test(segBtnMatch[0]) &&
+      !/(^|[^-])serif\b/i.test(segBtnMatch[0]),
+    `Zoom toggle button CSS must use sans-serif font stack without monospace/serif: ${segBtnMatch[0]}`
+  );
+  assert(
+    segMatch[0].includes('var(--dsw-') && segActiveMatch[0].includes('var(--dsw-'),
+    `Zoom toggle container & active state must use DSH theme tokens: ${segMatch[0]} / ${segActiveMatch[0]}`
+  );
+
+  console.log('[PASS] Unit & contract tests: defaults, legacy migration, corruption fallback, viewport clamp, throwing storage & zoom font CSS.');
 }
 
 const MINI_REACT_SOURCE = `
@@ -785,12 +803,14 @@ async function runBrowserTests(screenshotDir) {
     const { ws, send, evalJs } = await openCdp(cdpPort);
     await send('Page.enable');
     await send('Runtime.enable');
+    await send('DOM.enable');
+    await send('CSS.enable');
 
-    const setViewport = async (width, height) => {
+    const setViewport = async (width, height, deviceScaleFactor = 1) => {
       await send('Emulation.setDeviceMetricsOverride', {
         width,
         height,
-        deviceScaleFactor: 1,
+        deviceScaleFactor,
         mobile: false
       });
       await sleep(120);
@@ -813,10 +833,11 @@ async function runBrowserTests(screenshotDir) {
       await waitBoot();
     };
 
-    const snapShot = async (name) => {
+    const snapShot = async (name, clip = undefined) => {
       if (!screenshotDir) return;
       fs.mkdirSync(screenshotDir, { recursive: true });
-      const res = await send('Page.captureScreenshot', { format: 'png' });
+      const params = clip ? { format: 'png', clip } : { format: 'png' };
+      const res = await send('Page.captureScreenshot', params);
       fs.writeFileSync(path.join(screenshotDir, name), Buffer.from(res.data, 'base64'));
     };
 
@@ -1007,6 +1028,211 @@ async function runBrowserTests(screenshotDir) {
     );
     await snapShot('05-restored-tall-viewport-420.png');
     console.log('[PASS] Browser 7: Short viewport clamp keeps canvas visible without clobbering 420px preference, and restores 420px when viewport grows.');
+
+    // 8. Zoom segmented control (小/中/大): sans-serif font (no SimSun/serif/monospace fallback),
+    // vertical alignment, single-line non-overflow, and Dark + Light theme × Wide + Narrow verification.
+    await evalJs(`(() => {
+      let themeStyle = document.getElementById('dsh-theme-tokens');
+      if (!themeStyle) {
+        themeStyle = document.createElement('style');
+        themeStyle.id = 'dsh-theme-tokens';
+        document.head.appendChild(themeStyle);
+      }
+      themeStyle.textContent = \`
+        body[data-dsh-theme="light"] {
+          --dsw-alias-bg-base: rgb(255, 255, 255);
+          --dsw-alias-bg-layer-1: rgb(255, 255, 255);
+          --dsw-alias-bg-layer-2: rgb(255, 255, 255);
+          --dsw-specific-sidebar-fill: rgb(249, 250, 251);
+          --dsw-specific-sidebar-nav-item-active: rgb(235, 238, 242);
+          --dsw-alias-interactive-bg-active: rgba(38, 49, 72, 0.1);
+          --dsw-alias-border-l1: rgba(0, 0, 0, 0.04);
+          --dsw-alias-border-l2: rgba(0, 0, 0, 0.1);
+          --dsw-alias-label-primary: rgb(15, 17, 21);
+          --dsw-alias-label-secondary: rgb(97, 102, 107);
+          --dsw-alias-state-business-primary: rgb(65, 118, 230);
+          background: var(--dsw-alias-bg-base);
+          color: var(--dsw-alias-label-primary);
+        }
+        body[data-dsh-theme="dark"] {
+          --dsw-alias-bg-base: rgb(21, 21, 23);
+          --dsw-alias-bg-layer-1: rgb(35, 35, 36);
+          --dsw-alias-bg-layer-2: rgb(44, 44, 46);
+          --dsw-specific-sidebar-fill: rgb(27, 27, 28);
+          --dsw-specific-sidebar-nav-item-active: rgb(67, 69, 74);
+          --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.14);
+          --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+          --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+          --dsw-alias-label-primary: rgb(249, 250, 251);
+          --dsw-alias-label-secondary: rgb(207, 211, 214);
+          --dsw-alias-state-business-primary: rgb(122, 170, 255);
+          background: var(--dsw-alias-bg-base);
+          color: var(--dsw-alias-label-primary);
+        }
+      \`;
+    })()`);
+
+    const parseRgba = (css) => {
+      const m = String(css || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+    };
+    const composite = (fg, bg) => ({
+      r: fg.r * fg.a + bg.r * (1 - fg.a),
+      g: fg.g * fg.a + bg.g * (1 - fg.a),
+      b: fg.b * fg.a + bg.b * (1 - fg.a),
+      a: 1
+    });
+    const relLum = ({ r, g, b }) => {
+      const ch = (v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+    };
+    const contrastRatio = (c1, c2) => {
+      const l1 = relLum(c1);
+      const l2 = relLum(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const fontMatrix = [
+      { theme: 'dark', width: 1280, height: 720, showWorkbench: true, scale: '小', file: '06-zoom-seg-dark-wide.png' },
+      { theme: 'dark', width: 380, height: 680, showWorkbench: false, scale: '中', file: '07-zoom-seg-dark-narrow.png' },
+      { theme: 'light', width: 1280, height: 720, showWorkbench: true, scale: '小', file: '08-zoom-seg-light-wide.png' },
+      { theme: 'light', width: 380, height: 680, showWorkbench: false, scale: '大', file: '09-zoom-seg-light-narrow.png' }
+    ];
+    const observedPlatformFonts = new Set();
+
+    for (const tc of fontMatrix) {
+      await setViewport(tc.width, tc.height, 2);
+      await evalJs(`(() => {
+        document.body.setAttribute('data-dsh-theme', ${JSON.stringify(tc.theme)});
+        if (${JSON.stringify(tc.theme)} === 'dark') {
+          document.body.setAttribute('data-ds-dark-theme', '');
+        } else {
+          document.body.removeAttribute('data-ds-dark-theme');
+        }
+        const hasWorkbench = Boolean(document.querySelector('.pm-studio-right'));
+        if (hasWorkbench !== ${JSON.stringify(tc.showWorkbench)}) {
+          const toggleBtn = [...document.querySelectorAll('.pm-studio-header-right > button')].find((b) =>
+            (b.getAttribute('title') || '').includes('工作台')
+          );
+          if (toggleBtn) toggleBtn.click();
+        }
+        window.__E2E__.clickScale(${JSON.stringify(tc.scale)});
+      })()`);
+      await sleep(140);
+
+      const metrics = await evalJs(`(() => {
+        const header = document.querySelector('.pm-studio-header');
+        const seg = document.querySelector('.pm-studio-seg');
+        const btns = [...document.querySelectorAll('.pm-studio-seg-btn')];
+        const headerRect = header.getBoundingClientRect();
+        const segRect = seg.getBoundingClientRect();
+        const headerBg = getComputedStyle(header).backgroundColor;
+        const segBg = getComputedStyle(seg).backgroundColor;
+        return {
+          headerBg,
+          segBg,
+          headerRect: { left: headerRect.left, top: headerRect.top, width: headerRect.width, height: headerRect.height, right: headerRect.right },
+          segRect: { left: segRect.left, top: segRect.top, width: segRect.width, height: segRect.height, right: segRect.right },
+          buttons: btns.map((btn) => {
+            const cs = getComputedStyle(btn);
+            const r = btn.getBoundingClientRect();
+            return {
+              label: btn.textContent.trim(),
+              active: btn.classList.contains('active'),
+              fontFamily: cs.fontFamily,
+              fontSize: cs.fontSize,
+              fontWeight: Number(cs.fontWeight) || 400,
+              color: cs.color,
+              backgroundColor: cs.backgroundColor,
+              whiteSpace: cs.whiteSpace,
+              scrollWidth: btn.scrollWidth,
+              clientWidth: btn.clientWidth,
+              rect: { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right }
+            };
+          })
+        };
+      })()`);
+
+      assert(metrics.buttons.length === 3, `${tc.theme}/${tc.width}: expected 3 zoom buttons`);
+      assert(
+        metrics.buttons.map((b) => b.label).join(',') === '小,中,大',
+        `${tc.theme}/${tc.width}: unexpected zoom labels ${JSON.stringify(metrics.buttons.map((b) => b.label))}`
+      );
+      assert(
+        metrics.segRect.height <= 26 && metrics.segRect.right <= metrics.headerRect.right + 1,
+        `${tc.theme}/${tc.width}: zoom control overflowed or grew too tall: ${JSON.stringify(metrics.segRect)} vs ${JSON.stringify(metrics.headerRect)}`
+      );
+
+      const headerRgb = parseRgba(metrics.headerBg);
+      const segRgb = composite(parseRgba(metrics.segBg), headerRgb);
+      const segCenterY = metrics.segRect.top + metrics.segRect.height / 2;
+
+      for (const b of metrics.buttons) {
+        assert(
+          b.fontFamily.toLowerCase().includes('sans-serif') &&
+            !/monospace|consolas|menlo|sfmono|simsun|nsimsun|songti|mingliu|times/i.test(b.fontFamily) &&
+            !/(^|[^-])serif\b/i.test(b.fontFamily),
+          `${tc.theme}/${tc.width} [${b.label}]: computed fontFamily fell back to serif/monospace: ${b.fontFamily}`
+        );
+        assert(
+          b.whiteSpace === 'nowrap' && b.scrollWidth <= b.clientWidth + 1 && b.rect.height <= 22,
+          `${tc.theme}/${tc.width} [${b.label}]: wrapped or overflowed: ${JSON.stringify(b)}`
+        );
+        const btnCenterY = b.rect.top + b.rect.height / 2;
+        assert(
+          Math.abs(btnCenterY - segCenterY) <= 1.5,
+          `${tc.theme}/${tc.width} [${b.label}]: vertical alignment off (${btnCenterY} vs ${segCenterY})`
+        );
+        const bgRgb = b.active ? composite(parseRgba(b.backgroundColor), segRgb) : segRgb;
+        const fgRgb = composite(parseRgba(b.color), bgRgb);
+        const ratio = contrastRatio(fgRgb, bgRgb);
+        assert(
+          ratio >= 4.5,
+          `${tc.theme}/${tc.width} [${b.label}] (${b.active ? 'active' : 'inactive'}): contrast ${ratio.toFixed(2)} < 4.5`
+        );
+        if (b.active) {
+          assert(b.label === tc.scale, `${tc.theme}/${tc.width}: active label mismatch (${b.label} !== ${tc.scale})`);
+          assert(b.fontWeight >= 600, `${tc.theme}/${tc.width}: active fontWeight too light (${b.fontWeight})`);
+        }
+      }
+
+      // Inspect actual OS platform fonts rendered by Chromium for 小/中/大
+      const { root } = await send('DOM.getDocument', { depth: 1 });
+      const { nodeIds } = await send('DOM.querySelectorAll', {
+        nodeId: root.nodeId,
+        selector: '.pm-studio-seg-btn'
+      });
+      assert(nodeIds.length === 3, `${tc.theme}/${tc.width}: CDP querySelectorAll expected 3 zoom buttons`);
+      for (let i = 0; i < nodeIds.length; i++) {
+        const { fonts } = await send('CSS.getPlatformFontsForNode', { nodeId: nodeIds[i] });
+        assert(fonts && fonts.length > 0, `${tc.theme}/${tc.width}: no platform fonts reported for button #${i}`);
+        for (const f of fonts) {
+          observedPlatformFonts.add(f.familyName);
+          assert(
+            !/simsun|nsimsun|songti|mingliu|pmingliu|fangsong|kaiti|times|georgia|consolas|courier|menlo|serif/i.test(
+              f.familyName
+            ),
+            `${tc.theme}/${tc.width} button #${i}: rendered serif/monospace platform font "${f.familyName}"`
+          );
+        }
+      }
+
+      // Capture high-DPI header + zoom segmented control strip for visual inspection
+      const clipX = Math.max(0, Math.floor(metrics.headerRect.left));
+      const clipY = Math.max(0, Math.floor(metrics.headerRect.top));
+      const clipW = Math.min(tc.width, Math.ceil(metrics.headerRect.width));
+      const clipH = Math.ceil(metrics.headerRect.height + 24);
+      await snapShot(tc.file, { x: clipX, y: clipY, width: clipW, height: clipH, scale: 1 });
+    }
+
+    await setViewport(1280, 820, 1);
+    console.log(
+      `[PASS] Browser 8: Zoom segmented control (小/中/大) verified sans-serif across Dark/Light × Wide/Narrow (platform fonts: ${[...observedPlatformFonts].join(', ')}).`
+    );
 
     const allErrors = await evalJs('window.__E2E__.getErrors()');
     assert(allErrors.length === 0, `Unexpected browser runtime errors: ${JSON.stringify(allErrors)}`);
