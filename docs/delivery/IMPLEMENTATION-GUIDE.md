@@ -37,6 +37,7 @@
      - `ask`：未获显式确认前 fail-closed 返回待确认提示，不静默切主工作区也不静默强建。
    - 凡需隔离但 Worktree 申请/创建失败（如无初始提交、非 Git 仓库、服务不可用等），一律 **fail-closed**：严禁向主工作区下发/追加编码提示，清理未启动空白会话并向 PM 与用户返回明确原因与可操作建议；合并回 `main` 等高风险操作默认经由 PM `对话` 流内的「分支验收卡」+ 输入框正上方轻提醒条由用户拍板，完成后清理 Worktree。
    - **合并验收卡真实 Git 单一事实源对账与幂等语义**：预检、合并、启动预热、刷新快照与 `WorktreeGC` 均以真实 Git 状态（分支存在性、提交与 diff、Worktree 脏状态、祖先/合并父提交/`headCommit`/reflog 及 `merge-tree`/`git cherry` patch 等价性）为准：已合入（含重复点击、CLI、FF、squash/cherry-pick）幂等同步为 `merged` 并回收干净 Worktree/分支（刷新与重启不复活）；未合入的分支缺失与零差异自动清理过期 `pending` 卡并给出准确原因（绝不误导「请先提交工位改动」或假合并），其他活跃/脏/未合入工位受严密保护。
+   - **Git 子进程 Node PATH 注入与 MERGE_HEAD 真实核验回滚**：所有 Git 子进程统一通过 `src/host/git-env.ts` 归一化 `PATH` 并补充经校验的 Node 运行时目录（不跳过 `--no-verify`、不修改用户 hook），确保 `#!/usr/bin/env node` 仓库 hook 在无全局 Node 的 Windows/DSH 环境下正常执行；合并失败时二次核验 `MERGE_HEAD` 与 `git merge --abort` 结果，安全保留无关改动并给出可读中文诊断，绝不误报「已自动回滚」。
 4. **双层活状态数据防漂移**：
    - 底层会话增删、状态、水位与 Git Worktree 拓扑由运行时事件事实层自动同步，确保用户绕过 PM 直接操作工位会话时状态不漂移。
 

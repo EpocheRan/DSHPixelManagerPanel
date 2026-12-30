@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanRealSessionTitle } from '../contracts/session-title.js';
+import { buildGitSubprocessEnv } from '../host/git-env.js';
 import {
   ArchiveDigestSchema,
   PmGovernanceStateSchema,
@@ -359,7 +360,8 @@ function runGitAnchorAsync(cwd: string, args: string[]): Promise<string | null> 
         cwd,
         encoding: 'utf8',
         timeout: 1500,
-        windowsHide: true
+        windowsHide: true,
+        env: buildGitSubprocessEnv({ optionalLocks: true })
       },
       (err, stdout) => {
         if (err) {
