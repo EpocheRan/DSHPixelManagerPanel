@@ -559,40 +559,78 @@ export class WorkspaceArchiveGovernor {
       const visibleArchivedIds = suppressAutoArchiveReceipt ? [] : archivedIds;
       const visibleArchivedItems = suppressAutoArchiveReceipt ? [] : archivedItems;
 
+      const latestMeta = this.store.getMetaByArchiveId(archiveId);
+      const existingDigest = latestMeta?.archiveDigest ?? null;
+      const sessionById = new Map<string, WorkspaceSessionRuntimeView>(
+        sessions.map((view) => [view.sessionId, view])
+      );
+      const newlyArchivedSet = new Set<string>(archivedIds);
+      const isWorkspaceRegistered =
+        !wsReg ||
+        typeof wsReg.get !== 'function' ||
+        !meta.workspaceId ||
+        Boolean(wsReg.get(meta.workspaceId));
+
+      const isSessionArchivedOrMissing = (sid: string): boolean => {
+        if (newlyArchivedSet.has(sid)) return true;
+        if (latestMeta?.sessionLifecycles?.[sid]?.archivedAt) return true;
+        const listedView = sessionById.get(sid);
+        if (listedView) return listedView.archived;
+        const directView = provider.getSessionRuntimeView(archiveId, sid);
+        if (directView?.archived) return true;
+        if (isWorkspaceRegistered) return true;
+        return false;
+      };
+      const isStillSuggestible = (sid: string): boolean => {
+        if (this.store.isArchiveSuggestionDismissed(latestMeta, sid)) return false;
+        if (isSessionArchivedOrMissing(sid)) return false;
+        return true;
+      };
+      const isStillDebt = (sid: string): boolean => !isSessionArchivedOrMissing(sid);
+      const isVisibleExistingArchived = (sid: string): boolean => {
+        if (suppressAutoArchiveReceipt) return false;
+        const lc = latestMeta?.sessionLifecycles?.[sid];
+        const listedView = sessionById.get(sid);
+        if (lc && lc.archivedAt === null && !listedView?.archived) return false;
+        return true;
+      };
+
       let digestCreated = false;
+      let digestReconciled = false;
       if (visibleArchivedIds.length > 0 || suggestedIds.length > 0 || debtIds.length > 0) {
-        const latestMeta = this.store.getMetaByArchiveId(archiveId);
-        const existingDigest = latestMeta?.archiveDigest;
         const sameRoundActiveDigest =
           existingDigest &&
           !existingDigest.dismissedAt &&
           existingDigest.roundId === (round?.roundId ?? existingDigest.roundId) &&
           !roundSweepDue;
 
-        const isStillSuggestible = (sid: string): boolean => {
-          if (this.store.isArchiveSuggestionDismissed(latestMeta, sid)) return false;
-          if (latestMeta?.sessionLifecycles?.[sid]?.archivedAt) return false;
-          return true;
-        };
-
         const mergedArchivedIds = suppressAutoArchiveReceipt
           ? []
           : sameRoundActiveDigest
-            ? [...new Set([...existingDigest.archivedSessionIds, ...visibleArchivedIds])]
+            ? [
+                ...new Set([
+                  ...existingDigest.archivedSessionIds.filter(isVisibleExistingArchived),
+                  ...visibleArchivedIds
+                ])
+              ]
             : visibleArchivedIds;
         const mergedSuggestedIds = (
           sameRoundActiveDigest
             ? [...new Set([...existingDigest.suggestedSessionIds, ...suggestedIds])]
             : suggestedIds
         ).filter(isStillSuggestible);
-        const mergedDebtIds = sameRoundActiveDigest
-          ? [...new Set([...existingDigest.debtSessionIds, ...debtIds])]
-          : debtIds;
+        const mergedDebtIds = (
+          sameRoundActiveDigest
+            ? [...new Set([...existingDigest.debtSessionIds, ...debtIds])]
+            : debtIds
+        ).filter(isStillDebt);
         const mergedArchivedItems = suppressAutoArchiveReceipt
           ? []
           : sameRoundActiveDigest
             ? [
-                ...(existingDigest.archivedItems ?? []),
+                ...(existingDigest.archivedItems ?? []).filter((item) =>
+                  isVisibleExistingArchived(item.sessionId)
+                ),
                 ...visibleArchivedItems.filter(
                   (item) => !(existingDigest.archivedItems ?? []).some((e) => e.sessionId === item.sessionId)
                 )
@@ -608,14 +646,16 @@ export class WorkspaceArchiveGovernor {
               ]
             : suggestedItems
         ).filter((item) => isStillSuggestible(item.sessionId));
-        const mergedDebtItems = sameRoundActiveDigest
-          ? [
-              ...(existingDigest.debtItems ?? []),
-              ...debtItems.filter(
-                (item) => !(existingDigest.debtItems ?? []).some((e) => e.sessionId === item.sessionId)
-              )
-            ]
-          : debtItems;
+        const mergedDebtItems = (
+          sameRoundActiveDigest
+            ? [
+                ...(existingDigest.debtItems ?? []),
+                ...debtItems.filter(
+                  (item) => !(existingDigest.debtItems ?? []).some((e) => e.sessionId === item.sessionId)
+                )
+              ]
+            : debtItems
+        ).filter((item) => isStillDebt(item.sessionId));
 
         if (
           mergedArchivedIds.length > 0 ||
@@ -636,8 +676,73 @@ export class WorkspaceArchiveGovernor {
           this.store.setArchiveDigest(archiveId, digest);
           digestCreated = true;
           provider.onDigestOrArchiveChanged?.();
+        } else if (existingDigest && !existingDigest.dismissedAt) {
+          const collapsed: ArchiveDigest = {
+            ...existingDigest,
+            archivedSessionIds: [],
+            suggestedSessionIds: [],
+            debtSessionIds: [],
+            archivedItems: [],
+            suggestedItems: [],
+            debtItems: [],
+            dismissedAt: nowIso
+          };
+          this.store.setArchiveDigest(archiveId, collapsed);
+          digestReconciled = true;
+          provider.onDigestOrArchiveChanged?.();
         }
-      } else if (archivedIds.length > 0) {
+      } else if (existingDigest && !existingDigest.dismissedAt) {
+        const nextArchivedIds = existingDigest.archivedSessionIds.filter(isVisibleExistingArchived);
+        const nextArchivedItems =
+          existingDigest.archivedItems !== undefined
+            ? existingDigest.archivedItems.filter((item) => isVisibleExistingArchived(item.sessionId))
+            : undefined;
+        const nextSuggestedIds = existingDigest.suggestedSessionIds.filter(isStillSuggestible);
+        const nextSuggestedItems =
+          existingDigest.suggestedItems !== undefined
+            ? existingDigest.suggestedItems.filter((item) => isStillSuggestible(item.sessionId))
+            : undefined;
+        const nextDebtIds = existingDigest.debtSessionIds.filter(isStillDebt);
+        const nextDebtItems =
+          existingDigest.debtItems !== undefined
+            ? existingDigest.debtItems.filter((item) => isStillDebt(item.sessionId))
+            : undefined;
+
+        const hasRemainingVisible =
+          (nextArchivedItems !== undefined ? nextArchivedItems.length > 0 : nextArchivedIds.length > 0) ||
+          (nextSuggestedItems !== undefined ? nextSuggestedItems.length > 0 : nextSuggestedIds.length > 0) ||
+          (nextDebtItems !== undefined ? nextDebtItems.length > 0 : nextDebtIds.length > 0);
+
+        const changed =
+          nextArchivedIds.length !== existingDigest.archivedSessionIds.length ||
+          (nextArchivedItems !== undefined &&
+            nextArchivedItems.length !== (existingDigest.archivedItems?.length ?? 0)) ||
+          nextSuggestedIds.length !== existingDigest.suggestedSessionIds.length ||
+          (nextSuggestedItems !== undefined &&
+            nextSuggestedItems.length !== (existingDigest.suggestedItems?.length ?? 0)) ||
+          nextDebtIds.length !== existingDigest.debtSessionIds.length ||
+          (nextDebtItems !== undefined &&
+            nextDebtItems.length !== (existingDigest.debtItems?.length ?? 0)) ||
+          !hasRemainingVisible;
+
+        if (changed) {
+          const reconciled: ArchiveDigest = {
+            ...existingDigest,
+            archivedSessionIds: nextArchivedIds,
+            suggestedSessionIds: nextSuggestedIds,
+            debtSessionIds: nextDebtIds,
+            ...(nextArchivedItems !== undefined ? { archivedItems: nextArchivedItems } : {}),
+            ...(nextSuggestedItems !== undefined ? { suggestedItems: nextSuggestedItems } : {}),
+            ...(nextDebtItems !== undefined ? { debtItems: nextDebtItems } : {}),
+            dismissedAt: hasRemainingVisible ? null : nowIso
+          };
+          this.store.setArchiveDigest(archiveId, reconciled);
+          digestReconciled = true;
+          provider.onDigestOrArchiveChanged?.();
+        }
+      }
+
+      if (archivedIds.length > 0 && !digestCreated && !digestReconciled) {
         // Silent background archival still notifies listeners so snapshots & recentAutoArchivedItems stay current.
         provider.onDigestOrArchiveChanged?.();
       }
@@ -770,8 +875,14 @@ export class WorkspaceArchiveGovernor {
         };
       }
 
+      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+      const wsEntity =
+        wsReg && typeof wsReg.get === 'function' && meta.workspaceId
+          ? wsReg.get(meta.workspaceId)
+          : undefined;
+      const missingInWorkspace = Boolean(wsEntity && !wsEntity.sessionIds.includes(sessionId));
       const view = provider?.getSessionRuntimeView(archiveId, sessionId) ?? null;
-      if (view?.archived || meta.sessionLifecycles?.[sessionId]?.archivedAt) {
+      if (view?.archived || meta.sessionLifecycles?.[sessionId]?.archivedAt || missingInWorkspace) {
         this.store.pruneSuggestedSessionFromDigest(archiveId, sessionId, nowIso);
         return {
           ok: true,
@@ -805,7 +916,6 @@ export class WorkspaceArchiveGovernor {
         };
       }
 
-      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
       if (!wsReg) {
         return {
           ok: false,
@@ -925,8 +1035,13 @@ export class WorkspaceArchiveGovernor {
           continue;
         }
 
+        const wsEntity =
+          wsReg && typeof wsReg.get === 'function' && freshMeta.workspaceId
+            ? wsReg.get(freshMeta.workspaceId)
+            : undefined;
+        const missingInWorkspace = Boolean(wsEntity && !wsEntity.sessionIds.includes(sessionId));
         const view = provider?.getSessionRuntimeView(archiveId, sessionId) ?? null;
-        if (view?.archived || freshMeta.sessionLifecycles?.[sessionId]?.archivedAt) {
+        if (view?.archived || freshMeta.sessionLifecycles?.[sessionId]?.archivedAt || missingInWorkspace) {
           pruneIds.push(sessionId);
           alreadyArchivedCount += 1;
           continue;
@@ -1081,19 +1196,34 @@ export class WorkspaceArchiveGovernor {
     });
 
     register('workspace/session-archived', (rawReq: unknown) => {
-      const req = rawReq as HostSessionActivityRequest | undefined;
-      const sid = req?.sessionId;
-      if (!sid || this.internalArchivingSessions.has(sid)) return;
-      const archiveId = provider.resolveSessionArchiveId(sid);
-      if (!archiveId) return;
+      const req = rawReq as
+        | { readonly sessionId?: string; readonly sessionIds?: readonly string[] }
+        | undefined;
+      const sids: string[] = [];
+      if (typeof req?.sessionId === 'string' && req.sessionId) sids.push(req.sessionId);
+      if (Array.isArray(req?.sessionIds)) {
+        for (const id of req.sessionIds) {
+          if (typeof id === 'string' && id && !sids.includes(id)) sids.push(id);
+        }
+      }
+      if (sids.length === 0) return;
       const nowIso = new Date().toISOString();
-      this.store.markDispatchedSessionReported(archiveId, sid);
-      this.store.upsertSessionLifecycle(archiveId, sid, {
-        archivedAt: nowIso,
-        archivedBy: 'user'
-      });
-      this.store.pruneSuggestedSessionFromDigest(archiveId, sid, nowIso);
-      provider.onDigestOrArchiveChanged?.();
+      let changed = false;
+      for (const sid of sids) {
+        if (this.internalArchivingSessions.has(sid)) continue;
+        const archiveId = provider.resolveSessionArchiveId(sid);
+        if (!archiveId) continue;
+        this.store.markDispatchedSessionReported(archiveId, sid);
+        this.store.upsertSessionLifecycle(archiveId, sid, {
+          archivedAt: nowIso,
+          archivedBy: 'user'
+        });
+        this.store.pruneSuggestedSessionFromDigest(archiveId, sid, nowIso);
+        changed = true;
+      }
+      if (changed) {
+        provider.onDigestOrArchiveChanged?.();
+      }
     });
 
     return () => {

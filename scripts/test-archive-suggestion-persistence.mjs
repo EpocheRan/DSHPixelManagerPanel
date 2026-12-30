@@ -12,6 +12,9 @@ import {
 import { PmStore } from '../dist/storage/pm-store.js';
 import { WorkspaceArchiveGovernor } from '../dist/host/workspace-archive-governor.js';
 import { LegacySessionMigrator } from '../dist/host/legacy-migration.js';
+import { RuntimeHub } from '../dist/host/runtime-hub.js';
+import { WorktreeOrchestrator } from '../dist/host/worktree-orchestrator.js';
+import { ContextGovernor } from '../dist/host/context-governor.js';
 import { STUDIO_CSS } from '../dist/client/styles.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1396,6 +1399,428 @@ window.__ready = true;
   }
 }
 
+// =============================================================================
+// PART A2: Stale Archived Digest Live Snapshot Filter + Sweep Self-Healing Suite
+// =============================================================================
+async function runStaleArchivedDigestReconciliationSuite() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-stale-reconcile-'));
+  const dshHome = path.join(tmpRoot, 'dsh');
+  const repoKanghong = path.join(tmpRoot, 'Kanghong');
+  const repoBmw = path.join(tmpRoot, 'BMW-Insurance');
+  const repoExternal = path.join(tmpRoot, 'ExternalSync');
+  initRepo(repoKanghong);
+  initRepo(repoBmw);
+  initRepo(repoExternal);
+
+  const prevDshHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dshHome;
+
+  let detachHub = null;
+  try {
+    const store = new PmStore(dshHome);
+
+    const wsKanghong = { workspaceId: 'ws-kanghong', name: 'Kanghong', path: repoKanghong };
+    const wsBmw = { workspaceId: 'ws-bmw', name: 'BMW Insurance', path: repoBmw };
+    const wsExternal = { workspaceId: 'ws-external', name: 'ExternalSync', path: repoExternal };
+
+    const bKanghong = store.ensureProjectArchive(wsKanghong);
+    const bBmw = store.ensureProjectArchive(wsBmw);
+    const bExternal = store.ensureProjectArchive(wsExternal);
+
+    const aidKanghong = bKanghong.meta.archiveId;
+    const aidBmw = bBmw.meta.archiveId;
+    const aidExternal = bExternal.meta.archiveId;
+
+    const khSid = 'session-efcfa63a-d62c-4933-8307-1cff18f673c6';
+    const bmwSids = [
+      'session-bmw-archived-lc-1',
+      'session-bmw-archived-lc-2',
+      'session-bmw-archived-ext-3',
+      'session-bmw-active-4',
+      'session-bmw-active-5',
+      'session-bmw-active-6',
+      'session-bmw-active-7'
+    ];
+    const extArchivedSid = 'session-ext-archived-no-lc';
+    const extDismissedSid = 'session-ext-dismissed';
+    const extDeletedSid = 'session-ext-deleted-in-dsh';
+    const extDebtArchivedSid = 'session-ext-debt-archived-no-lc';
+    const extDebtLiveSid = 'session-ext-debt-live';
+
+    // Seed Kanghong: 1/1 suggested session already archived (both lifecycle.archivedAt and DSH archived set)
+    store.saveMeta({
+      ...store.getMetaByArchiveId(aidKanghong),
+      pmSessionId: 'pm-kanghong',
+      archiveDigest: {
+        roundId: 'migration-1798601626866',
+        archivedSessionIds: [],
+        suggestedSessionIds: [khSid],
+        debtSessionIds: [],
+        archivedItems: [],
+        suggestedItems: [
+          { sessionId: khSid, title: '会话 efcfa63a', reason: '你手开的旧会话 · 建议归档', kind: 'manual' }
+        ],
+        debtItems: [],
+        createdAt: '2026-12-30T03:33:46.866Z',
+        dismissedAt: null
+      },
+      sessionLifecycles: {
+        [khSid]: {
+          sessionId: khSid,
+          dispatchedByPm: false,
+          archivedAt: '2026-12-30T05:15:58.107Z',
+          archivedBy: 'user'
+        }
+      }
+    });
+
+    // Seed BMW-Insurance: 3/7 archived (2 with archivedAt + 1 ONLY in DSH workspace.json without archivedAt), 4 live
+    store.saveMeta({
+      ...store.getMetaByArchiveId(aidBmw),
+      pmSessionId: 'pm-bmw',
+      archiveDigest: {
+        roundId: 'migration-1798601626851',
+        archivedSessionIds: [],
+        suggestedSessionIds: [...bmwSids],
+        debtSessionIds: [],
+        archivedItems: [],
+        suggestedItems: bmwSids.map((sid) => ({
+          sessionId: sid,
+          title: `会话 ${sid.slice(-8)}`,
+          reason: '你手开的旧会话 · 建议归档',
+          kind: 'manual'
+        })),
+        debtItems: [],
+        createdAt: '2026-12-30T03:33:46.851Z',
+        dismissedAt: null
+      },
+      sessionLifecycles: {
+        [bmwSids[0]]: {
+          sessionId: bmwSids[0],
+          dispatchedByPm: false,
+          archivedAt: '2026-12-30T05:15:56.120Z',
+          archivedBy: 'user'
+        },
+        [bmwSids[1]]: {
+          sessionId: bmwSids[1],
+          dispatchedByPm: false,
+          archivedAt: '2026-12-30T05:15:56.865Z',
+          archivedBy: 'user'
+        }
+      }
+    });
+
+    // Seed ExternalSync: external archive without archivedAt, dismissed suggestion, deleted session, archived debt, live debt
+    store.saveMeta({
+      ...store.getMetaByArchiveId(aidExternal),
+      pmSessionId: 'pm-external',
+      dismissedArchiveSuggestionIds: [extDismissedSid],
+      archiveDigest: {
+        roundId: 'round-ext-1',
+        archivedSessionIds: [],
+        suggestedSessionIds: [extArchivedSid, extDismissedSid, extDeletedSid],
+        debtSessionIds: [extDebtArchivedSid, extDebtLiveSid],
+        archivedItems: [],
+        suggestedItems: [
+          { sessionId: extArchivedSid, title: '外部归档会话', reason: '你手开的旧会话 · 建议归档', kind: 'manual' },
+          { sessionId: extDismissedSid, title: '已忽略会话', reason: '你手开的旧会话 · 建议归档', kind: 'manual' },
+          { sessionId: extDeletedSid, title: 'DSH 已删除会话', reason: '你手开的旧会话 · 建议归档', kind: 'manual' }
+        ],
+        debtItems: [
+          { sessionId: extDebtArchivedSid, title: '已归档欠账会话', reason: '未合并分支', kind: 'desk' },
+          { sessionId: extDebtLiveSid, title: '仍在欠账会话', reason: '未合并分支', kind: 'desk' }
+        ],
+        createdAt: '2026-12-30T04:00:00.000Z',
+        dismissedAt: null
+      }
+    });
+
+    const dshArchivedSet = new Set([
+      khSid,
+      bmwSids[0],
+      bmwSids[1],
+      bmwSids[2], // External DSH archive with NO sessionLifecycles.archivedAt!
+      extArchivedSid,
+      extDebtArchivedSid
+    ]);
+    const archiveCalls = [];
+    const envMap = new Map([
+      ['env-kh', repoKanghong],
+      ['env-bmw', repoBmw],
+      ['env-ext', repoExternal]
+    ]);
+    const workspacesById = new Map([
+      [
+        wsKanghong.workspaceId,
+        {
+          id: wsKanghong.workspaceId,
+          defaultEnvironmentId: 'env-kh',
+          title: wsKanghong.name,
+          createdAt: '2026-12-29T00:00:00.000Z',
+          updatedAt: '2026-12-30T00:00:00.000Z',
+          sessionIds: ['pm-kanghong', khSid]
+        }
+      ],
+      [
+        wsBmw.workspaceId,
+        {
+          id: wsBmw.workspaceId,
+          defaultEnvironmentId: 'env-bmw',
+          title: wsBmw.name,
+          createdAt: '2026-12-29T00:00:00.000Z',
+          updatedAt: '2026-12-30T00:00:00.000Z',
+          sessionIds: ['pm-bmw', ...bmwSids]
+        }
+      ],
+      [
+        wsExternal.workspaceId,
+        {
+          id: wsExternal.workspaceId,
+          defaultEnvironmentId: 'env-ext',
+          title: wsExternal.name,
+          createdAt: '2026-12-29T00:00:00.000Z',
+          updatedAt: '2026-12-30T00:00:00.000Z',
+          // Note: extDeletedSid is intentionally absent from DSH workspace sessionIds
+          sessionIds: ['pm-external', extArchivedSid, extDismissedSid, extDebtArchivedSid, extDebtLiveSid]
+        }
+      ]
+    ]);
+
+    const listeners = new Map();
+    const emitEvent = (event, ...args) => {
+      for (const fn of listeners.get(event) ?? []) {
+        fn(...args);
+      }
+    };
+    const allSessionIds = () =>
+      [...workspacesById.values()].flatMap((w) => w.sessionIds);
+
+    const ctx = {
+      get(name) {
+        if (name === 'workspaceRegistry') {
+          return {
+            environments: { mainDirectory: (envId) => envMap.get(envId) ?? '' },
+            list: () => [...workspacesById.values()],
+            get: (id) => workspacesById.get(id),
+            resolveBySession: (sid) =>
+              [...workspacesById.values()].find((w) => w.sessionIds.includes(sid)),
+            archiveSession: async (sid) => {
+              archiveCalls.push(sid);
+              dshArchivedSet.add(sid);
+            },
+            unarchiveSession: async (sid) => {
+              dshArchivedSet.delete(sid);
+            }
+          };
+        }
+        if (name === 'sessionController') {
+          return {
+            list: async () => ({
+              items: allSessionIds().map((sid) => ({
+                sessionId: sid,
+                archived: dshArchivedSet.has(sid),
+                running: false,
+                blank: false
+              }))
+            })
+          };
+        }
+        return undefined;
+      },
+      on(event, fn) {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event).add(fn);
+        return () => listeners.get(event)?.delete(fn);
+      }
+    };
+
+    const wtOrch = new WorktreeOrchestrator(ctx, store);
+    const ctxGov = new ContextGovernor(ctx, store);
+    const arcGov = new WorkspaceArchiveGovernor(ctx, store, ctxGov);
+    const hub = new RuntimeHub(ctx, store, wtOrch, ctxGov, undefined, arcGov);
+    detachHub = hub.attachHostEvents();
+    await hub.waitForLiveHydration();
+
+    // 1. Live snapshot filtering BEFORE any sweepArchive runs
+    const snap1 = hub.getSnapshot();
+    const khLeader1 = snap1.leaders.find((l) => l.workspaceId === wsKanghong.workspaceId);
+    const bmwLeader1 = snap1.leaders.find((l) => l.workspaceId === wsBmw.workspaceId);
+    const extLeader1 = snap1.leaders.find((l) => l.workspaceId === wsExternal.workspaceId);
+
+    assert(khLeader1?.archiveDigest?.suggestedItems?.length === 0, 'Kanghong snapshot must filter out all archived suggestedItems');
+    assert(khLeader1?.archiveDigest?.suggestedSessionIds?.length === 0, 'Kanghong snapshot must filter out all archived suggestedSessionIds');
+    assert(Boolean(khLeader1?.archiveDigest?.dismissedAt), 'Kanghong snapshot with 0 visible items must output collapsed dismissedAt (no ghost card)');
+    assert(
+      store.getMetaByArchiveId(aidKanghong)?.archiveDigest?.dismissedAt === null,
+      'Snapshot projection must not mutate disk before sweepArchive runs'
+    );
+
+    assert(
+      bmwLeader1?.archiveDigest?.suggestedItems?.length === 4 &&
+        bmwLeader1.archiveDigest.suggestedItems.every((i) => bmwSids.slice(3).includes(i.sessionId)) &&
+        !bmwLeader1.archiveDigest.dismissedAt,
+      `BMW snapshot must retain ONLY the 4 unarchived items (filtering both archivedAt & DSH-only archived), got: ${JSON.stringify(bmwLeader1?.archiveDigest)}`
+    );
+
+    assert(
+      extLeader1?.archiveDigest?.suggestedItems?.length === 0 &&
+        extLeader1.archiveDigest.suggestedSessionIds.length === 0 &&
+        extLeader1.archiveDigest.debtItems?.length === 1 &&
+        extLeader1.archiveDigest.debtItems[0].sessionId === extDebtLiveSid &&
+        !extLeader1.archiveDigest.dismissedAt,
+      `ExternalSync snapshot must filter external archived, dismissed, deleted, and archived debt while retaining live debt, got: ${JSON.stringify(extLeader1?.archiveDigest)}`
+    );
+
+    // 2. Empty-sweep background/startup self-healing via sweepArchive
+    let notifyCount = 0;
+    const baseProvider = hub.createWorkspaceStateProvider();
+    const trackedProvider = {
+      ...baseProvider,
+      onDigestOrArchiveChanged: () => {
+        notifyCount += 1;
+        baseProvider.onDigestOrArchiveChanged?.();
+      }
+    };
+    const sweepNow = Date.parse('2026-12-30T12:00:00.000Z');
+
+    // 2a. Kanghong (0 new items): must self-heal disk meta.json, collapse dismissedAt, notify once, and stay idempotent
+    const khSweep1 = await arcGov.sweepArchive(aidKanghong, trackedProvider, sweepNow);
+    assert(
+      khSweep1.archivedSessionIds.length === 0 && khSweep1.suggestedSessionIds.length === 0,
+      'Kanghong sweep should produce zero new sweep candidates'
+    );
+    const khMetaAfter = store.getMetaByArchiveId(aidKanghong);
+    assertValidContract(PmMetaSchema, khMetaAfter, 'kanghong-meta-after-self-heal');
+    assert(
+      khMetaAfter?.archiveDigest?.suggestedSessionIds.length === 0 &&
+        (khMetaAfter.archiveDigest.suggestedItems?.length ?? 0) === 0 &&
+        Boolean(khMetaAfter.archiveDigest.dismissedAt),
+      'Kanghong sweepArchive must self-heal disk digest to empty + dismissedAt'
+    );
+    assert(notifyCount === 1, `Kanghong self-heal must notify listener once, got ${notifyCount}`);
+    assert(
+      store.getGlobalPreferences().autoArchiveDigestNotice !== 'hide',
+      'Auto-collapsing empty stale digest must NOT flip global autoArchiveDigestNotice to hide'
+    );
+    assert(
+      !(khMetaAfter.dismissedArchiveSuggestionIds ?? []).includes(khSid),
+      'Auto-pruning archived session must NOT falsely mark it as user-dismissed'
+    );
+
+    // Second sweep on Kanghong must be a clean no-op
+    await arcGov.sweepArchive(aidKanghong, trackedProvider, sweepNow + 60_000);
+    assert(notifyCount === 1, 'Second Kanghong sweep must not re-notify after already collapsed');
+
+    // 2b. BMW-Insurance (0 new items): prunes the 3 archived items (incl. DSH-only archived without archivedAt), keeps 4 active
+    await arcGov.sweepArchive(aidBmw, trackedProvider, sweepNow);
+    const bmwMetaAfter = store.getMetaByArchiveId(aidBmw);
+    assertValidContract(PmMetaSchema, bmwMetaAfter, 'bmw-meta-after-self-heal');
+    assert(
+      bmwMetaAfter?.archiveDigest?.suggestedSessionIds.length === 4 &&
+        bmwMetaAfter.archiveDigest.suggestedItems?.length === 4 &&
+        bmwMetaAfter.archiveDigest.suggestedItems.every((i) => bmwSids.slice(3).includes(i.sessionId)) &&
+        bmwMetaAfter.archiveDigest.dismissedAt === null,
+      `BMW sweepArchive must prune 3 archived and keep 4 active items, got: ${JSON.stringify(bmwMetaAfter?.archiveDigest)}`
+    );
+    assert(notifyCount === 2, `BMW partial self-heal must notify listener, got ${notifyCount}`);
+    await arcGov.sweepArchive(aidBmw, trackedProvider, sweepNow + 60_000);
+    assert(notifyCount === 2, 'Second BMW sweep with no further changes must not re-notify');
+
+    // 2c. ExternalSync (0 new items): prunes DSH-only archived, dismissed, deleted, archived debt; keeps live debt
+    await arcGov.sweepArchive(aidExternal, trackedProvider, sweepNow);
+    const extMetaAfter1 = store.getMetaByArchiveId(aidExternal);
+    assert(
+      extMetaAfter1?.archiveDigest?.suggestedSessionIds.length === 0 &&
+        (extMetaAfter1.archiveDigest.suggestedItems?.length ?? 0) === 0 &&
+        extMetaAfter1.archiveDigest.debtSessionIds.length === 1 &&
+        extMetaAfter1.archiveDigest.debtSessionIds[0] === extDebtLiveSid &&
+        extMetaAfter1.archiveDigest.dismissedAt === null,
+      `ExternalSync first sweep must retain only live debt, got: ${JSON.stringify(extMetaAfter1?.archiveDigest)}`
+    );
+    assert(notifyCount === 3, `ExternalSync partial self-heal must notify listener, got ${notifyCount}`);
+
+    // Now archive the last remaining live debt externally via DSH summary update (no archivedAt in lifecycle!)
+    dshArchivedSet.add(extDebtLiveSid);
+    emitEvent('api-session/added', { sessionId: extDebtLiveSid, archived: true });
+    const snapExtCollapsed = hub.getSnapshot();
+    const extLeaderCollapsed = snapExtCollapsed.leaders.find((l) => l.workspaceId === wsExternal.workspaceId);
+    assert(
+      (extLeaderCollapsed?.archiveDigest?.debtItems?.length ?? 0) === 0 &&
+        Boolean(extLeaderCollapsed?.archiveDigest?.dismissedAt),
+      'External archive of last live debt must immediately collapse snapshot digest'
+    );
+    await arcGov.sweepArchive(aidExternal, trackedProvider, sweepNow + 120_000);
+    const extMetaAfter2 = store.getMetaByArchiveId(aidExternal);
+    assert(
+      extMetaAfter2?.archiveDigest?.debtSessionIds.length === 0 &&
+        (extMetaAfter2.archiveDigest.debtItems?.length ?? 0) === 0 &&
+        Boolean(extMetaAfter2.archiveDigest.dismissedAt),
+      'Sweep after last live debt archived must persist collapsed dismissedAt'
+    );
+    assert(notifyCount === 4, `ExternalSync final collapse must notify listener, got ${notifyCount}`);
+
+    // 3. Idempotent manual "归档" and "全部归档" on stale already-archived & deleted items
+    const staleSingleArchived = bmwSids[2]; // archived only in DSH, no lifecycle archivedAt
+    const staleDeleted = 'session-bmw-deleted-ghost';
+    const liveToArchive = bmwSids[3];
+    store.setArchiveDigest(aidBmw, {
+      roundId: 'round-manual-stale-check',
+      archivedSessionIds: [],
+      suggestedSessionIds: [staleSingleArchived, staleDeleted, liveToArchive],
+      debtSessionIds: [],
+      archivedItems: [],
+      suggestedItems: [
+        { sessionId: staleSingleArchived, title: '已归档残留', reason: '你手开的旧会话 · 建议归档', kind: 'manual' },
+        { sessionId: staleDeleted, title: '已删除残留', reason: '你手开的旧会话 · 建议归档', kind: 'manual' },
+        { sessionId: liveToArchive, title: '真未归档', reason: '你手开的旧会话 · 建议归档', kind: 'manual' }
+      ],
+      debtItems: [],
+      createdAt: '2026-12-30T12:10:00.000Z',
+      dismissedAt: null
+    });
+
+    const singleStaleRes = await arcGov.archiveSuggestedSession(aidBmw, staleSingleArchived, trackedProvider, sweepNow + 180_000);
+    assert(
+      singleStaleRes.ok && singleStaleRes.alreadyArchived === true && singleStaleRes.remainingSuggestedCount === 2,
+      `Manual archive on DSH-archived stale item must prune idempotently, got: ${JSON.stringify(singleStaleRes)}`
+    );
+    assert(!archiveCalls.includes(staleSingleArchived), 'Already-archived stale item must NOT re-call archiveSession');
+
+    // Second click on same already-pruned item must stay idempotent without error
+    const singleStaleRetry = await arcGov.archiveSuggestedSession(aidBmw, staleSingleArchived, trackedProvider, sweepNow + 181_000);
+    assert(
+      singleStaleRetry.ok && singleStaleRetry.alreadyArchived === true && singleStaleRetry.remainingSuggestedCount === 2,
+      'Repeated click on already-archived item must stay idempotent'
+    );
+
+    // Bulk "全部归档" on [staleDeleted (missing in DSH), liveToArchive (real active)]
+    const bulkRes = await arcGov.archiveAllSuggestedSessions(aidBmw, trackedProvider, sweepNow + 182_000);
+    assert(
+      bulkRes.ok &&
+        bulkRes.archivedCount === 1 &&
+        bulkRes.alreadyArchivedCount === 1 &&
+        bulkRes.blockedCount === 0 &&
+        bulkRes.failedCount === 0 &&
+        bulkRes.remainingSuggestedCount === 0,
+      `Bulk archive-all with deleted stale item + live item must succeed cleanly, got: ${JSON.stringify(bulkRes)}`
+    );
+    assert(!archiveCalls.includes(staleDeleted), 'Deleted stale item must NOT invoke archiveSession');
+    assert(archiveCalls.includes(liveToArchive), 'Genuine live item MUST invoke archiveSession');
+    assert(
+      Boolean(store.getMetaByArchiveId(aidBmw)?.archiveDigest?.dismissedAt),
+      'Digest must auto-collapse after bulk archive-all clears all remaining items'
+    );
+
+    console.log('[PASS] Part A2: Stale archived digest live snapshot filtering + empty-sweep self-healing + DSH-only archive & idempotent manual/bulk cleanup passed.');
+  } finally {
+    if (detachHub) detachHub();
+    if (prevDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevDshHome;
+    safeRmDir(tmpRoot);
+  }
+}
+
 await runHostPersistenceSuite();
+await runStaleArchivedDigestReconciliationSuite();
 await runBrowserE2E();
 console.log('\n[ALL PASS] Archive suggestion persistence & safe-archiving regression suite verified!');

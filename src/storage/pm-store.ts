@@ -2793,23 +2793,43 @@ export class PmStore {
     const removeSet = new Set(sessionIds);
     const hadAny =
       meta.archiveDigest.suggestedSessionIds.some((id) => removeSet.has(id)) ||
-      Boolean(meta.archiveDigest.suggestedItems?.some((item) => removeSet.has(item.sessionId)));
+      Boolean(meta.archiveDigest.suggestedItems?.some((item) => removeSet.has(item.sessionId))) ||
+      meta.archiveDigest.debtSessionIds.some((id) => removeSet.has(id)) ||
+      Boolean(meta.archiveDigest.debtItems?.some((item) => removeSet.has(item.sessionId)));
     if (!hadAny) return meta;
     const nextSuggestedIds = meta.archiveDigest.suggestedSessionIds.filter((id) => !removeSet.has(id));
     const nextSuggestedItems = (meta.archiveDigest.suggestedItems ?? []).filter(
       (item) => !removeSet.has(item.sessionId)
     );
-    const hasRemainingVisible =
-      (meta.archiveDigest.archivedItems ?? []).length > 0 ||
-      nextSuggestedItems.length > 0 ||
-      (meta.archiveDigest.debtItems ?? []).length > 0;
+    const nextDebtIds = meta.archiveDigest.debtSessionIds.filter((id) => !removeSet.has(id));
+    const nextDebtItems = (meta.archiveDigest.debtItems ?? []).filter(
+      (item) => !removeSet.has(item.sessionId)
+    );
+    const archivedVisible = this.isAutoArchiveDigestSuppressed(archiveId)
+      ? false
+      : meta.archiveDigest.archivedItems !== undefined
+        ? meta.archiveDigest.archivedItems.length > 0
+        : meta.archiveDigest.archivedSessionIds.length > 0;
+    const suggestedVisible =
+      meta.archiveDigest.suggestedItems !== undefined
+        ? nextSuggestedItems.length > 0
+        : nextSuggestedIds.length > 0;
+    const debtVisible =
+      meta.archiveDigest.debtItems !== undefined
+        ? nextDebtItems.length > 0
+        : nextDebtIds.length > 0;
+    const hasRemainingVisible = archivedVisible || suggestedVisible || debtVisible;
     return this.saveMeta({
       ...meta,
       archiveDigest: {
         ...meta.archiveDigest,
         suggestedSessionIds: nextSuggestedIds,
         suggestedItems: nextSuggestedItems,
-        dismissedAt: hasRemainingVisible ? (meta.archiveDigest.dismissedAt ?? null) : (meta.archiveDigest.dismissedAt ?? nowIso)
+        debtSessionIds: nextDebtIds,
+        debtItems: nextDebtItems,
+        dismissedAt: hasRemainingVisible
+          ? (meta.archiveDigest.dismissedAt ?? null)
+          : (meta.archiveDigest.dismissedAt ?? nowIso)
       },
       updatedAt: nowIso
     });

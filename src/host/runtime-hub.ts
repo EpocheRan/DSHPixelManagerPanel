@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   StudioSnapshotSchema,
+  type ArchiveDigest,
   type AvailableModelOption,
   type ChatMessage,
   type OfficeTask,
@@ -471,6 +472,8 @@ export class RuntimeHub {
   private readonly dshReadStates = new Map<string, HostSessionReadState>();
   private dshReadBaselineReceived = false;
   private dshReadBaselineReady: Promise<void> = Promise.resolve();
+  private liveHydrationReady: Promise<void> = Promise.resolve();
+  private resolveLiveHydration: (() => void) | null = null;
   /** Dedup map so best-effort DSH read-sync repair never loops on rejection. */
   private readonly dshSyncRepairAttempted = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
@@ -1437,12 +1440,14 @@ export class RuntimeHub {
 
     // Track workspace archive / unarchive transitions in local sets & register native DSH hooks (G-08)
     on('workspace/session-archived', (rawReq) => {
-      for (const sid of extractRequestSessionIds(rawReq)) {
+      const sids = extractRequestSessionIds(rawReq);
+      for (const sid of sids) {
         this.archivedSessions.add(sid);
         this.pinnedSessions.delete(sid);
         this.sessionTimers.delete(sid);
         this.childActivityTracker.clearSession(sid);
       }
+      if (sids.length > 0) this.scheduleBroadcast();
     });
     on('workspace/session-unarchiving', (rawReq) => {
       const sid = (rawReq as { readonly sessionId?: string } | undefined)?.sessionId;
@@ -1640,6 +1645,9 @@ export class RuntimeHub {
     this.startDshSessionStatusFollow(dshReadAbort.signal);
 
     // Initial hydration from live sessions & live DSH model catalog
+    this.liveHydrationReady = new Promise<void>((resolve) => {
+      this.resolveLiveHydration = resolve;
+    });
     void this.hydrateLiveSessions();
     void this.refreshAvailableModels();
 
@@ -1656,6 +1664,7 @@ export class RuntimeHub {
 
     return () => {
       this.disposed = true;
+      this.markLiveHydrationComplete();
       if (this.emitTimer) {
         clearTimeout(this.emitTimer);
         this.emitTimer = null;
@@ -2049,165 +2058,194 @@ export class RuntimeHub {
     })();
   }
 
+  private markLiveHydrationComplete(): void {
+    const resolve = this.resolveLiveHydration;
+    this.resolveLiveHydration = null;
+    resolve?.();
+  }
+
+  public async waitForLiveHydration(timeoutMs = 2_500): Promise<void> {
+    if (!this.resolveLiveHydration) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.liveHydrationReady,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref?.();
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private async hydrateLiveSessions(): Promise<void> {
     // Wait briefly for DSH's authoritative reading baseline so already-read desks
     // are reconciled before dispatchedSessions recovery runs.
-    await this.dshReadBaselineReady;
-    if (this.disposed) return;
+    try {
+      await this.dshReadBaselineReady;
+      if (this.disposed) return;
 
-    // Rebuild worktree ownership & titles from live (in-memory) session logs before any
-    // await so the first snapshot after a hot reload already knows about a
-    // running session that switched worktrees / edits an older branch or has a live title.
-    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
-    for (const liveSession of sessionsSvc?.list() ?? []) {
-      this.captureSessionWorktreeHistory(liveSession);
-      this.captureLiveSessionTitle(liveSession);
-    }
-    const controller = this.ctx.get<HostSessionControllerService>('sessionController');
+      // Rebuild worktree ownership & titles from live (in-memory) session logs before any
+      // await so the first snapshot after a hot reload already knows about a
+      // running session that switched worktrees / edits an older branch or has a live title.
+      const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+      for (const liveSession of sessionsSvc?.list() ?? []) {
+        this.captureSessionWorktreeHistory(liveSession);
+        this.captureLiveSessionTitle(liveSession);
+      }
+      const controller = this.ctx.get<HostSessionControllerService>('sessionController');
 
-    if (controller) {
-      try {
-        const ac = new AbortController();
-        const raw = await controller.list({}, ac.signal);
-        const list: readonly HostSessionSummary[] = Array.isArray(raw)
-          ? raw
-          : (
-              raw as
-                | {
-                    readonly items?: readonly HostSessionSummary[];
-                    readonly sessions?: readonly HostSessionSummary[];
-                  }
-                | undefined
-            )?.items ??
-            (raw as { readonly sessions?: readonly HostSessionSummary[] } | undefined)?.sessions ??
-            [];
-        const summaryById = new Map<string, HostSessionSummary>();
-        for (const item of list) {
-          const sid = item.sessionId ?? item.id;
-          if (!sid) continue;
-          summaryById.set(sid, item);
-          if (item.origin === 'subagent') {
-            const parentId = item.parentSession ?? item.parentSessionId;
-            if (parentId) this.childActivityTracker.recordParentLink(sid, parentId);
-            continue;
+      if (controller) {
+        try {
+          const ac = new AbortController();
+          const raw = await controller.list({}, ac.signal);
+          const list: readonly HostSessionSummary[] = Array.isArray(raw)
+            ? raw
+            : (
+                raw as
+                  | {
+                      readonly items?: readonly HostSessionSummary[];
+                      readonly sessions?: readonly HostSessionSummary[];
+                    }
+                  | undefined
+              )?.items ??
+              (raw as { readonly sessions?: readonly HostSessionSummary[] } | undefined)?.sessions ??
+              [];
+          const summaryById = new Map<string, HostSessionSummary>();
+          for (const item of list) {
+            const sid = item.sessionId ?? item.id;
+            if (!sid) continue;
+            summaryById.set(sid, item);
+            if (item.origin === 'subagent') {
+              const parentId = item.parentSession ?? item.parentSessionId;
+              if (parentId) this.childActivityTracker.recordParentLink(sid, parentId);
+              continue;
+            }
+            const itemTitle = extractTitleFromSessionSummary(item);
+            if (itemTitle) this.recordRealSessionTitle(sid, itemTitle);
+            const itemPrompt = extractFirstPromptFromSessionSummary(item);
+            if (itemPrompt) this.recordPromptSummary(sid, itemPrompt);
+            if (item.running) {
+              this.runningSessions.add(sid);
+              this.rehydrateSessionTimer(sid, true);
+            }
+            if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
+            if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
+            if (item.archived) this.archivedSessions.add(sid);
+            if (item.pinned) this.pinnedSessions.add(sid);
+            if (item.blank) this.blankSessions.add(sid);
           }
-          const itemTitle = extractTitleFromSessionSummary(item);
-          if (itemTitle) this.recordRealSessionTitle(sid, itemTitle);
-          const itemPrompt = extractFirstPromptFromSessionSummary(item);
-          if (itemPrompt) this.recordPromptSummary(sid, itemPrompt);
-          if (item.running) {
-            this.runningSessions.add(sid);
-            this.rehydrateSessionTimer(sid, true);
-          }
-          if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
-          if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
-          if (item.archived) this.archivedSessions.add(sid);
-          if (item.pinned) this.pinnedSessions.add(sid);
-          if (item.blank) this.blankSessions.add(sid);
-        }
+          // Archived session set is now hydrated from DSH; unblock startup archive sweeps immediately.
+          this.markLiveHydrationComplete();
 
-        // Hydrate live subagents & background jobs BEFORE deciding which dispatched desks are completed,
-        // so hot-reloads or restarts never mis-mark a parent with active children as completed.
-        this.childActivityTracker.hydrateFromLiveRuntime(list);
+          // Hydrate live subagents & background jobs BEFORE deciding which dispatched desks are completed,
+          // so hot-reloads or restarts never mis-mark a parent with active children as completed.
+          this.childActivityTracker.hydrateFromLiveRuntime(list);
 
-        // Restore unread seated desks from persisted dispatch records so an in-place QA promotion
-        // (or any dispatched desk) survives a host/plugin restart even after runtime state is lost.
-        const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
-        const candidateDescendantRoots: string[] = [];
-        if (wsReg) {
-          for (const meta of this.store.listAllMetas()) {
-            if (!meta.workspaceId || !meta.dispatchedSessions) continue;
-            const ws = wsReg.get(meta.workspaceId);
-            if (!ws) continue;
-            const wsSids = new Set(ws.sessionIds);
-            const readSet = new Set(meta.readCompletedSessionIds);
-            for (const [sid, record] of Object.entries(meta.dispatchedSessions)) {
-              if (!wsSids.has(sid)) continue;
-              if (record.awaitingReport) candidateDescendantRoots.push(sid);
-              if (record.kind !== 'desk') continue;
-              if (
-                this.runningSessions.has(sid) ||
-                this.childActivityTracker.hasBlockingActivity(sid) ||
-                this.truncationGovernor.isTruncated(sid)
-              ) {
-                continue;
-              }
-              const summary = summaryById.get(sid);
-              if (!summary || summary.blank || summary.archived) continue;
-              const dshState = this.dshReadStates.get(sid);
-              const persistedReadTurn = meta.readCompletedSessionTurns?.[sid];
-              const isPersistedRead =
-                readSet.has(sid) &&
-                (persistedReadTurn === undefined ||
-                  !dshState ||
-                  dshState.completedTurn <= persistedReadTurn);
-              if (isPersistedRead) continue;
-              if (
-                dshState &&
-                dshState.completedTurn > 0 &&
-                dshState.readTurn >= dshState.completedTurn &&
-                !dshState.manualUnread
-              ) {
-                // DSH's authoritative reading state already marks this session as read:
-                // persist into plugin meta and never resurrect as unread.
-                this.store.markSessionCompletedRead(
-                  meta.archiveId,
-                  sid,
-                  Math.max(Math.floor(dshState.completedTurn), Math.floor(dshState.readTurn))
-                );
-                continue;
-              }
-              if (this.dshReadBaselineReceived && !dshState) {
-                // Complete DSH baseline has no unread record for this session; never resurrect
-                // already-settled or previously acknowledged desks as unread.
-                if (record.awaitingReport === false || Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt)) {
+          // Restore unread seated desks from persisted dispatch records so an in-place QA promotion
+          // (or any dispatched desk) survives a host/plugin restart even after runtime state is lost.
+          const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+          const candidateDescendantRoots: string[] = [];
+          if (wsReg) {
+            for (const meta of this.store.listAllMetas()) {
+              if (!meta.workspaceId || !meta.dispatchedSessions) continue;
+              const ws = wsReg.get(meta.workspaceId);
+              if (!ws) continue;
+              const wsSids = new Set(ws.sessionIds);
+              const readSet = new Set(meta.readCompletedSessionIds);
+              for (const [sid, record] of Object.entries(meta.dispatchedSessions)) {
+                if (!wsSids.has(sid)) continue;
+                if (record.awaitingReport) candidateDescendantRoots.push(sid);
+                if (record.kind !== 'desk') continue;
+                if (
+                  this.runningSessions.has(sid) ||
+                  this.childActivityTracker.hasBlockingActivity(sid) ||
+                  this.truncationGovernor.isTruncated(sid)
+                ) {
                   continue;
                 }
+                const summary = summaryById.get(sid);
+                if (!summary || summary.blank || summary.archived) continue;
+                const dshState = this.dshReadStates.get(sid);
+                const persistedReadTurn = meta.readCompletedSessionTurns?.[sid];
+                const isPersistedRead =
+                  readSet.has(sid) &&
+                  (persistedReadTurn === undefined ||
+                    !dshState ||
+                    dshState.completedTurn <= persistedReadTurn);
+                if (isPersistedRead) continue;
+                if (
+                  dshState &&
+                  dshState.completedTurn > 0 &&
+                  dshState.readTurn >= dshState.completedTurn &&
+                  !dshState.manualUnread
+                ) {
+                  // DSH's authoritative reading state already marks this session as read:
+                  // persist into plugin meta and never resurrect as unread.
+                  this.store.markSessionCompletedRead(
+                    meta.archiveId,
+                    sid,
+                    Math.max(Math.floor(dshState.completedTurn), Math.floor(dshState.readTurn))
+                  );
+                  continue;
+                }
+                if (this.dshReadBaselineReceived && !dshState) {
+                  // Complete DSH baseline has no unread record for this session; never resurrect
+                  // already-settled or previously acknowledged desks as unread.
+                  if (record.awaitingReport === false || Boolean(meta.sessionLifecycles?.[sid]?.acknowledgedAt)) {
+                    continue;
+                  }
+                }
+                this.completedSessions.add(sid);
               }
-              this.completedSessions.add(sid);
             }
           }
+          // Async non-blocking reconciliation against DSH `subagents.listDescendants` for external children / dead persisted entries
+          void this.childActivityTracker.reconcileRootsWithSubagentsService(candidateDescendantRoots);
+        } catch {
+          // Non-fatal during boot
+          this.childActivityTracker.hydrateFromLiveRuntime([]);
         }
-        // Async non-blocking reconciliation against DSH `subagents.listDescendants` for external children / dead persisted entries
-        void this.childActivityTracker.reconcileRootsWithSubagentsService(candidateDescendantRoots);
-      } catch {
-        // Non-fatal during boot
+      } else {
         this.childActivityTracker.hydrateFromLiveRuntime([]);
+        void this.childActivityTracker.reconcileRootsWithSubagentsService([]);
       }
-    } else {
-      this.childActivityTracker.hydrateFromLiveRuntime([]);
-      void this.childActivityTracker.reconcileRootsWithSubagentsService([]);
-    }
+      this.markLiveHydrationComplete();
 
-    // Hydrate titles for historical PM sessions (previousPmSessionIds) and any currently active /
-    // seated / dispatched non-archived sessions still missing from sessionTitles (bounded set;
-    // never bulk-scans cold archived sessions).
-    const allMetas = this.store.listAllMetas();
-    const candidateTitleIds: string[] = [];
-    for (const meta of allMetas) {
-      for (const prevPm of meta.previousPmSessionIds ?? []) {
-        if (prevPm) candidateTitleIds.push(prevPm);
-      }
-      if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
-      for (const card of meta.readyWorktrees) {
-        if (card.status === 'pending' && card.sourceSessionId) {
-          candidateTitleIds.push(card.sourceSessionId);
+      // Hydrate titles for historical PM sessions (previousPmSessionIds) and any currently active /
+      // seated / dispatched non-archived sessions still missing from sessionTitles (bounded set;
+      // never bulk-scans cold archived sessions).
+      const allMetas = this.store.listAllMetas();
+      const candidateTitleIds: string[] = [];
+      for (const meta of allMetas) {
+        for (const prevPm of meta.previousPmSessionIds ?? []) {
+          if (prevPm) candidateTitleIds.push(prevPm);
+        }
+        if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
+        for (const card of meta.readyWorktrees) {
+          if (card.status === 'pending' && card.sourceSessionId) {
+            candidateTitleIds.push(card.sourceSessionId);
+          }
+        }
+        for (const [sid, lc] of Object.entries(meta.sessionLifecycles ?? {})) {
+          if (!lc.archivedAt) candidateTitleIds.push(sid);
+        }
+        for (const sid of Object.keys(meta.dispatchedSessions ?? {})) {
+          if (!this.archivedSessions.has(sid)) candidateTitleIds.push(sid);
         }
       }
-      for (const [sid, lc] of Object.entries(meta.sessionLifecycles ?? {})) {
-        if (!lc.archivedAt) candidateTitleIds.push(sid);
-      }
-      for (const sid of Object.keys(meta.dispatchedSessions ?? {})) {
-        if (!this.archivedSessions.has(sid)) candidateTitleIds.push(sid);
-      }
-    }
-    for (const sid of this.runningSessions) candidateTitleIds.push(sid);
-    for (const sid of this.completedSessions) candidateTitleIds.push(sid);
-    await this.hydrateMissingSessionTitles(candidateTitleIds);
+      for (const sid of this.runningSessions) candidateTitleIds.push(sid);
+      for (const sid of this.completedSessions) candidateTitleIds.push(sid);
+      await this.hydrateMissingSessionTitles(candidateTitleIds);
 
-    if (this.disposed) return;
-    this.waitGuard?.reconcileFromStore((sid) => this.isSessionLiveRunning(sid));
-    this.scheduleBroadcast();
+      if (this.disposed) return;
+      this.waitGuard?.reconcileFromStore((sid) => this.isSessionLiveRunning(sid));
+      this.scheduleBroadcast();
+    } finally {
+      this.markLiveHydrationComplete();
+    }
   }
 
   private clearReadFlagForSession(sessionId: string): void {
@@ -3365,6 +3403,67 @@ export class RuntimeHub {
     };
   }
 
+  private projectArchiveDigestForSnapshot(
+    meta: PmMeta,
+    wsSessionIds?: ReadonlySet<string>
+  ): ArchiveDigest | null | undefined {
+    const digest = meta.archiveDigest;
+    if (digest === undefined || digest === null) return digest;
+    if (digest.dismissedAt) return digest;
+
+    const suppressAutoArchiveReceipt = this.store.isAutoArchiveDigestSuppressed(meta.archiveId);
+    const isArchivedOrMissing = (sid: string): boolean => {
+      if (this.archivedSessions.has(sid)) return true;
+      if (meta.sessionLifecycles?.[sid]?.archivedAt) return true;
+      if (wsSessionIds && !wsSessionIds.has(sid)) return true;
+      return false;
+    };
+    const isVisibleArchived = (sid: string): boolean => {
+      if (suppressAutoArchiveReceipt) return false;
+      const lc = meta.sessionLifecycles?.[sid];
+      if (lc && lc.archivedAt === null && !this.archivedSessions.has(sid)) return false;
+      return true;
+    };
+    const isStillSuggestible = (sid: string): boolean => {
+      if (isArchivedOrMissing(sid)) return false;
+      if (this.store.isArchiveSuggestionDismissed(meta, sid)) return false;
+      return true;
+    };
+    const isStillDebt = (sid: string): boolean => !isArchivedOrMissing(sid);
+
+    const archivedSessionIds = digest.archivedSessionIds.filter(isVisibleArchived);
+    const archivedItems =
+      digest.archivedItems !== undefined
+        ? digest.archivedItems.filter((item) => isVisibleArchived(item.sessionId))
+        : undefined;
+    const suggestedSessionIds = digest.suggestedSessionIds.filter(isStillSuggestible);
+    const suggestedItems =
+      digest.suggestedItems !== undefined
+        ? digest.suggestedItems.filter((item) => isStillSuggestible(item.sessionId))
+        : undefined;
+    const debtSessionIds = digest.debtSessionIds.filter(isStillDebt);
+    const debtItems =
+      digest.debtItems !== undefined
+        ? digest.debtItems.filter((item) => isStillDebt(item.sessionId))
+        : undefined;
+
+    const hasVisibleItems =
+      (archivedItems !== undefined ? archivedItems.length > 0 : archivedSessionIds.length > 0) ||
+      (suggestedItems !== undefined ? suggestedItems.length > 0 : suggestedSessionIds.length > 0) ||
+      (debtItems !== undefined ? debtItems.length > 0 : debtSessionIds.length > 0);
+
+    return {
+      ...digest,
+      archivedSessionIds,
+      suggestedSessionIds,
+      debtSessionIds,
+      ...(archivedItems !== undefined ? { archivedItems } : {}),
+      ...(suggestedItems !== undefined ? { suggestedItems } : {}),
+      ...(debtItems !== undefined ? { debtItems } : {}),
+      dismissedAt: hasVisibleItems ? (digest.dismissedAt ?? null) : digest.createdAt
+    };
+  }
+
   private buildPmSessionHistory(meta: PmMeta): PmSessionHistoryOption[] {
     const sessionIds: string[] = [];
     const seen = new Set<string>();
@@ -3606,7 +3705,13 @@ export class RuntimeHub {
         ...(bundle.meta.archivedPmSessions && bundle.meta.archivedPmSessions.length > 0
           ? { archivedPmSessions: [...bundle.meta.archivedPmSessions] }
           : {}),
-        ...(bundle.meta.archiveDigest !== undefined ? { archiveDigest: bundle.meta.archiveDigest } : {}),
+        ...(() => {
+          const projectedDigest = this.projectArchiveDigestForSnapshot(
+            bundle.meta,
+            wsEntity ? wsSessionIds : undefined
+          );
+          return projectedDigest !== undefined ? { archiveDigest: projectedDigest } : {};
+        })(),
         ...(bundle.meta.autoArchiveDigestDismissedAt !== undefined
           ? { autoArchiveDigestDismissedAt: bundle.meta.autoArchiveDigestDismissedAt }
           : {}),

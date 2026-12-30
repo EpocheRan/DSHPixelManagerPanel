@@ -1209,6 +1209,7 @@ export function apply(ctx: HostContext): void {
 
     let legacyMigrationBooted = false;
     const runBackgroundGovernanceSweep = async (): Promise<void> => {
+      await runtimeHub.waitForLiveHydration();
       const provider = runtimeHub.createWorkspaceStateProvider();
       const workspaces = runtimeHub.listWorkspaces();
       for (const ws of workspaces) {
