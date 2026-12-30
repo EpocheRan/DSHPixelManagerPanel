@@ -10,6 +10,11 @@ import type {
 } from '../../contracts/office-panel.schema.js';
 import type { DeliverableOpenApiResponse } from '../api.js';
 import { renderIcon } from '../icons.js';
+import {
+  loadStudioUiState,
+  setPmHistorySegmentBannerDismissed,
+  subscribeStudioUiState
+} from '../studio-ui-state.js';
 import type {
   ActiveTarget,
   ClientContext,
@@ -38,6 +43,8 @@ export interface PmWorkbenchProps {
     readonly branch: string;
     readonly kind: 'merge' | 'keep' | 'resolve_conflict';
   } | null;
+  readonly historySegmentBannerDismissed?: boolean;
+  readonly onSetHistorySegmentBannerDismissed?: (dismissed: boolean) => void;
   readonly verifiedPmSessionId?: string | null;
   readonly verifiedQaSessionId?: string | null;
   readonly SessionProvider?: SessionProviderComponent;
@@ -124,6 +131,35 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       history: boolean;
     }>({ progress: true, inbox: true, files: false, model: false, history: false });
     const [segDividerOpen, setSegDividerOpen] = React.useState<boolean>(false);
+    const [uncontrolledHistoryBannerDismissed, setUncontrolledHistoryBannerDismissed] =
+      React.useState<boolean>(() => Boolean(loadStudioUiState().pmHistorySegmentBannerDismissed));
+
+    React.useEffect(() => {
+      if (props.historySegmentBannerDismissed !== undefined) return;
+      return subscribeStudioUiState((nextState) => {
+        setUncontrolledHistoryBannerDismissed(Boolean(nextState.pmHistorySegmentBannerDismissed));
+      });
+    }, [props.historySegmentBannerDismissed]);
+
+    const isHistoryBannerDismissed =
+      props.historySegmentBannerDismissed !== undefined
+        ? props.historySegmentBannerDismissed
+        : uncontrolledHistoryBannerDismissed;
+
+    const handleSetHistoryBannerDismissed = React.useCallback(
+      (dismissed: boolean) => {
+        if (dismissed) {
+          setSegDividerOpen(false);
+        }
+        if (props.onSetHistorySegmentBannerDismissed) {
+          props.onSetHistorySegmentBannerDismissed(dismissed);
+          return;
+        }
+        const saved = setPmHistorySegmentBannerDismissed(dismissed);
+        setUncontrolledHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
+      },
+      [props.onSetHistorySegmentBannerDismissed]
+    );
 
     const [openFile, setOpenFile] = React.useState<'project.md' | 'memory.md' | null>(null);
     const [fileDraft, setFileDraft] = React.useState<string>('');
@@ -141,6 +177,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setOpenFile(null);
       setSelectedRepoId(null);
       setShowRecovery(false);
+      setSegDividerOpen(false);
     }, [leader?.id]);
 
     const jumpToDomId = (domId: string) => {
@@ -894,30 +931,57 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           : null,
         (() => {
           const priorSegments = (leader.timeline ?? []).slice(0, -1);
-          if (priorSegments.length === 0) return null;
+          if (priorSegments.length === 0 || isHistoryBannerDismissed) return null;
           const latestPrior = priorSegments[priorSegments.length - 1]!;
+          const segmentTitle = `上一段对话摘要 · ${latestPrior.dateLabel} ${latestPrior.title}`;
+          const segmentHint = `对话过长自动分段，旧消息仍保留（共 ${priorSegments.length} 段）`;
           return h(
             'div',
-            { className: 'pm-studio-seg-divider', 'data-pm-segment-divider': 'true' },
+            {
+              className: 'pm-studio-seg-divider',
+              'data-pm-segment-divider': 'true',
+              role: 'region',
+              'aria-label': '历史分段衔接提示'
+            },
             h(
-              'button',
-              {
-                type: 'button',
-                className: 'pm-studio-seg-divider-btn',
-                'aria-expanded': segDividerOpen ? 'true' : 'false',
-                onClick: () => setSegDividerOpen((v) => !v)
-              },
+              'div',
+              { className: 'pm-studio-seg-divider-bar' },
               h(
-                'span',
-                null,
-                `上一段 · ${latestPrior.dateLabel} ${latestPrior.title}（共 ${priorSegments.length} 段历史已自动衔接）`
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-seg-divider-btn',
+                  'data-pm-segment-toggle': 'true',
+                  'aria-expanded': segDividerOpen ? 'true' : 'false',
+                  title:
+                    'PM 对话过长或跨时段会自动切分新段，旧对话仍保留在「项目状态 → 历史 PM 分段」与右侧时间轴中；点击展开或收起上一段摘要',
+                  onClick: () => setSegDividerOpen((v) => !v)
+                },
+                h(
+                  'span',
+                  { className: 'pm-studio-seg-divider-main' },
+                  h('span', { className: 'pm-studio-seg-divider-title' }, segmentTitle),
+                  h('span', { className: 'pm-studio-seg-divider-hint' }, segmentHint)
+                ),
+                h('span', { className: 'pm-studio-seg-divider-action' }, segDividerOpen ? '收起摘要' : '展开摘要')
               ),
-              h('span', null, segDividerOpen ? '收起摘要' : '展开摘要')
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-seg-divider-close',
+                  'data-pm-segment-dismiss': 'true',
+                  'aria-label': '关闭历史分段提示条（不再显示）',
+                  title: '关闭提示条（不再显示，历史分段仍保留；可在「设置 → 虚拟工作室」或「项目状态 → 历史 PM 分段」重新开启）',
+                  onClick: () => handleSetHistoryBannerDismissed(true)
+                },
+                renderIcon(React, 'close', 12)
+              )
             ),
             segDividerOpen
               ? h(
                   'div',
-                  { className: 'pm-studio-seg-drawer' },
+                  { className: 'pm-studio-seg-drawer', 'data-pm-segment-drawer': 'true' },
                   ...priorSegments.slice(-3).map((seg) =>
                     h(
                       'div',
@@ -1657,7 +1721,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           // Collapsible historical PM segments (replaces old top chip bar per ADR-0005 / G-03)
           (() => {
             const historyOptions = (leader.pmSessionHistory ?? []).filter((opt) => !opt.current);
-            if (historyOptions.length === 0) return null;
+            const priorSegments = (leader.timeline ?? []).slice(0, -1);
+            const segmentCount = historyOptions.length > 0 ? historyOptions.length : priorSegments.length;
+            if (segmentCount === 0) return null;
             return h(
               'section',
               { className: 'pm-studio-sec', 'data-pm-history-fold': 'true' },
@@ -1673,34 +1739,63 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   renderIcon(React, sections.history ? 'chevDown' : 'chevRight', 12),
                   h('span', null, '历史 PM 分段')
                 ),
-                h('span', { className: 'pm-studio-sec-badge' }, `${historyOptions.length} 段只读留存`)
+                h('span', { className: 'pm-studio-sec-badge' }, `${segmentCount} 段只读留存`)
               ),
               sections.history
                 ? h(
                     'div',
                     { className: 'pm-studio-sec-body' },
-                    ...historyOptions.map((option) => {
-                      const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
-                      return h(
-                        'div',
-                        { key: option.sessionId, className: 'pm-studio-digest-item' },
-                        h(
-                          'span',
-                          { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                          option.title?.trim() || `历史分段 · ${shortId}`
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'pm-studio-btn sm',
-                            disabled: props.busy,
-                            onClick: () => props.onSwitchPmSession?.(leader.id, option.sessionId)
-                          },
-                          '回看此段'
+                    ...(historyOptions.length > 0
+                      ? historyOptions.map((option) => {
+                          const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
+                          return h(
+                            'div',
+                            { key: option.sessionId, className: 'pm-studio-digest-item' },
+                            h(
+                              'span',
+                              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                              option.title?.trim() || `历史分段 · ${shortId}`
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pm-studio-btn sm',
+                                disabled: props.busy,
+                                onClick: () => props.onSwitchPmSession?.(leader.id, option.sessionId)
+                              },
+                              '回看此段'
+                            )
+                          );
+                        })
+                      : priorSegments.slice(-3).map((seg) =>
+                          h(
+                            'div',
+                            { key: seg.id, className: 'pm-studio-digest-item' },
+                            h(
+                              'span',
+                              { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                              `${seg.dateLabel} · ${seg.title} — ${seg.summary || '前文已自动衔接并只读留存。'}`
+                            )
+                          )
+                        )),
+                    isHistoryBannerDismissed
+                      ? h(
+                          'div',
+                          { className: 'pm-studio-seg-restore-row', 'data-pm-segment-restore-row': 'true' },
+                          h('span', null, '对话顶部历史分段提示条已隐藏（旧历史仍保留）'),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'pm-studio-btn sm',
+                              'data-pm-segment-restore': 'true',
+                              onClick: () => handleSetHistoryBannerDismissed(false)
+                            },
+                            '重新显示提示条'
+                          )
                         )
-                      );
-                    })
+                      : null
                   )
                 : null
             );
