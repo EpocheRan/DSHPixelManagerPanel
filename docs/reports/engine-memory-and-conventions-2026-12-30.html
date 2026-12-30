@@ -1,0 +1,1703 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>引擎里的“记忆与约定系统”长啥样？（大白话可视化图解）</title>
+<style>
+  :root {
+    --bg: #f6f7fb;
+    --bg-elevated: #ffffff;
+    --bg-subtle: #eef1f7;
+    --bg-soft-blue: #eff6ff;
+    --bg-soft-green: #ecfdf5;
+    --bg-soft-amber: #fffbeb;
+    --bg-soft-red: #fef2f2;
+    --bg-soft-violet: #f5f3ff;
+    --bg-soft-cyan: #ecfeff;
+    --ink: #0f172a;
+    --ink-secondary: #475569;
+    --ink-muted: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --green: #059669;
+    --amber: #d97706;
+    --red: #dc2626;
+    --violet: #7c3aed;
+    --cyan: #0891b2;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06);
+    --radius-sm: 8px;
+    --radius-md: 14px;
+    --radius-lg: 20px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --svg-node-bg: #ffffff;
+    --svg-node-stroke: #cbd5e1;
+    --svg-text: #0f172a;
+    --svg-sub: #64748b;
+    --svg-line: #94a3b8;
+    --code-bg: #0f172a;
+    --code-ink: #e2e8f0;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --bg-elevated: #111a2e;
+    --bg-subtle: #18233c;
+    --bg-soft-blue: rgba(37, 99, 235, 0.16);
+    --bg-soft-green: rgba(5, 150, 105, 0.16);
+    --bg-soft-amber: rgba(217, 119, 6, 0.16);
+    --bg-soft-red: rgba(220, 38, 38, 0.16);
+    --bg-soft-violet: rgba(124, 58, 237, 0.17);
+    --bg-soft-cyan: rgba(8, 145, 178, 0.16);
+    --ink: #f1f5f9;
+    --ink-secondary: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --border: #23314d;
+    --border-strong: #334155;
+    --primary: #60a5fa;
+    --primary-dark: #93c5fd;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --violet: #a78bfa;
+    --cyan: #22d3ee;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.35);
+    --svg-node-bg: #162138;
+    --svg-node-stroke: #334155;
+    --svg-text: #f1f5f9;
+    --svg-sub: #94a3b8;
+    --svg-line: #64748b;
+    --code-bg: #080d1a;
+    --code-ink: #e2e8f0;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; font-size: 16px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.65;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.87em;
+    background: var(--bg-subtle);
+    color: var(--primary-dark);
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+  }
+
+  /* Topbar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 14.5px;
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, var(--primary), var(--violet));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .nav-links a {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    text-decoration: none;
+    padding: 6px 10px;
+    border-radius: 8px;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-links a:hover {
+    background: var(--bg-subtle);
+    color: var(--ink);
+  }
+  .theme-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s;
+  }
+  .theme-btn:hover {
+    border-color: var(--primary);
+    color: var(--ink);
+  }
+
+  /* Layout */
+  .container {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 28px 20px 80px;
+  }
+
+  /* Hero */
+  .hero {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 32px 32px 28px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--primary), var(--violet), var(--green));
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--primary);
+    background: var(--bg-soft-blue);
+    padding: 4px 12px;
+    border-radius: 999px;
+    margin-bottom: 14px;
+  }
+  .hero h1 {
+    margin: 0 0 12px;
+    font-size: clamp(24px, 3vw, 34px);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .hero-lead {
+    margin: 0 0 22px;
+    font-size: 16px;
+    color: var(--ink-secondary);
+    max-width: 880px;
+  }
+  .tldr-box {
+    background: var(--bg-soft-blue);
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+    border-radius: var(--radius-md);
+    padding: 16px 20px;
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    margin-bottom: 24px;
+  }
+  .tldr-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--primary);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .tldr-text {
+    font-size: 14.5px;
+    color: var(--ink);
+  }
+  .tldr-text strong { color: var(--primary-dark); }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .kpi-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px;
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+  }
+  .kpi-val.blue { color: var(--primary); }
+  .kpi-val.green { color: var(--green); }
+  .kpi-val.amber { color: var(--amber); }
+  .kpi-val.red { color: var(--red); }
+  .kpi-label {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 4px;
+  }
+  .kpi-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+    line-height: 1.5;
+  }
+
+  /* Section */
+  section {
+    margin-top: 38px;
+    scroll-margin-top: 72px;
+  }
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .sec-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .sec-num {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .sec-head h2 {
+    margin: 0;
+    font-size: 21px;
+    letter-spacing: -0.01em;
+  }
+  .sec-desc {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+
+  .card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* 4 Notebooks grid */
+  .notebooks-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .nb-card {
+    background: var(--bg-elevated);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 18px;
+    cursor: pointer;
+    transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .nb-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-md);
+  }
+  .nb-card.active {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+  }
+  .nb-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .nb-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .nb-icon.blue { background: var(--bg-soft-blue); color: var(--primary); }
+  .nb-icon.violet { background: var(--bg-soft-violet); color: var(--violet); }
+  .nb-icon.amber { background: var(--bg-soft-amber); color: var(--amber); }
+  .nb-icon.cyan { background: var(--bg-soft-cyan); color: var(--cyan); }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .pill.blue { background: var(--bg-soft-blue); color: var(--primary); }
+  .pill.green { background: var(--bg-soft-green); color: var(--green); }
+  .pill.amber { background: var(--bg-soft-amber); color: var(--amber); }
+  .pill.red { background: var(--bg-soft-red); color: var(--red); }
+  .pill.violet { background: var(--bg-soft-violet); color: var(--violet); }
+  .pill.cyan { background: var(--bg-soft-cyan); color: var(--cyan); }
+
+  .nb-title { font-size: 15.5px; font-weight: 800; margin: 0; }
+  .nb-nick { font-size: 12.5px; font-weight: 600; color: var(--primary); margin-top: -6px; }
+  .nb-body { font-size: 13px; color: var(--ink-secondary); margin: 0; flex: 1; }
+  .nb-foot {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+
+  /* Inspector split */
+  .inspector-grid {
+    display: grid;
+    grid-template-columns: 1.05fr 1.25fr;
+    gap: 18px;
+    align-items: stretch;
+  }
+  .vault-tree {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    font-size: 13px;
+  }
+  .vault-head {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tree-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    margin-bottom: 4px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .tree-item:hover { background: var(--bg-subtle); }
+  .tree-item.active {
+    background: var(--bg-soft-blue);
+    border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  }
+  .tree-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .tree-name {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .tree-note {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .preview-pane {
+    background: var(--code-bg);
+    color: var(--code-ink);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 1px solid var(--border);
+  }
+  .preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+    padding-bottom: 10px;
+  }
+  .preview-path {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #93c5fd;
+    word-break: break-all;
+  }
+  .preview-code {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    color: #e2e8f0;
+    flex: 1;
+  }
+  .preview-explain {
+    font-size: 12.5px;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(96, 165, 250, 0.28);
+    color: #dbeafe;
+    padding: 10px 12px;
+    border-radius: 8px;
+  }
+
+  /* Recovery strip */
+  .recovery-strip {
+    margin-top: 16px;
+    background: var(--bg-soft-green);
+    border: 1px solid color-mix(in srgb, var(--green) 30%, var(--border));
+    border-radius: var(--radius-md);
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .recovery-steps {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  .anchor-chip {
+    background: var(--bg-elevated);
+    border: 1px solid color-mix(in srgb, var(--green) 35%, var(--border));
+    color: var(--ink);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+  }
+
+  /* SVG Diagram Container */
+  .diagram-wrap {
+    width: 100%;
+    overflow-x: auto;
+    padding: 8px 0;
+  }
+  .diagram-wrap svg {
+    display: block;
+    width: 100%;
+    min-width: 820px;
+    height: auto;
+  }
+
+  /* Simulator */
+  .sim-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin: 18px 0 14px;
+  }
+  .sim-btn {
+    text-align: left;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1.5px solid var(--border);
+    background: var(--bg);
+    color: var(--ink);
+    cursor: pointer;
+    transition: all 0.15s;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .sim-btn:hover { border-color: var(--primary); }
+  .sim-btn.active {
+    background: var(--bg-soft-blue);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
+  }
+  .sim-btn-tag {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--primary);
+  }
+  .sim-btn-q {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+  }
+  .sim-result {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+  }
+  .sim-flow {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 12px;
+  }
+  .sim-step {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+  }
+  .sim-step-num {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--primary);
+    margin-bottom: 4px;
+  }
+  .sim-step-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+  .sim-step-desc {
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    line-height: 1.55;
+  }
+
+  /* Matrix Table */
+  .matrix-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  .matrix-table th, .matrix-table td {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .matrix-table th {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    background: var(--bg);
+  }
+  .matrix-table tr:last-child td { border-bottom: none; }
+  .role-cell {
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .role-sub {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  /* Truncation Demo */
+  .trunc-box {
+    margin-top: 20px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+  }
+  .trunc-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .trunc-slider-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+    min-width: 240px;
+  }
+  .trunc-slider-wrap input[type="range"] {
+    flex: 1;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+  .trunc-bar-outer {
+    height: 28px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    display: flex;
+    position: relative;
+  }
+  .trunc-seen {
+    background: linear-gradient(90deg, #10b981, #059669);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: width 0.15s;
+  }
+  .trunc-blind {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(220, 38, 38, 0.85),
+      rgba(220, 38, 38, 0.85) 8px,
+      rgba(185, 28, 28, 0.85) 8px,
+      rgba(185, 28, 28, 0.85) 16px
+    );
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: width 0.15s;
+  }
+  .trunc-msg {
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--ink-secondary);
+  }
+
+  /* Two-column Handoff */
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .handoff-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .handoff-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .trigger-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .trigger-item {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  .trigger-item strong { color: var(--ink); }
+  .packet-box {
+    background: var(--bg-soft-violet);
+    border: 1px dashed color-mix(in srgb, var(--violet) 45%, var(--border));
+    border-radius: 12px;
+    padding: 14px;
+    font-size: 13px;
+  }
+  .packet-box.green {
+    background: var(--bg-soft-green);
+    border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+  }
+  .packet-title {
+    font-weight: 800;
+    font-size: 13px;
+    margin-bottom: 6px;
+  }
+  .packet-list {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--ink-secondary);
+  }
+  .packet-list li { margin-bottom: 4px; }
+
+  /* Caveats / Pitfalls */
+  .pitfall-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .pitfall-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--amber);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pitfall-card.red { border-left-color: var(--red); }
+  .pitfall-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pitfall-title {
+    font-size: 15px;
+    font-weight: 800;
+    margin: 0;
+  }
+  .pitfall-body {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--ink-secondary);
+  }
+  .pitfall-src {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  .footer {
+    margin-top: 44px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  @media (max-width: 960px) {
+    .kpi-grid, .notebooks-grid, .sim-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .inspector-grid, .two-col, .pitfall-grid, .sim-flow { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 600px) {
+    .kpi-grid, .notebooks-grid, .sim-tabs { grid-template-columns: 1fr; }
+    .hero { padding: 22px 18px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+        </svg>
+      </span>
+      <span>DSH 像素工作室 · 记忆与约定系统图解</span>
+    </a>
+    <nav class="nav-links" aria-label="章节导航">
+      <a href="#notebooks">四个小本本</a>
+      <a href="#lifecycle">约定怎么流转</a>
+      <a href="#visibility">谁能看到啥</a>
+      <a href="#handoff">换班怎么交接</a>
+      <a href="#caveats">当前 4 个真实现状</a>
+    </nav>
+    <button id="themeToggle" class="theme-btn" type="button">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+      </svg>
+      <span id="themeLabel">深色模式</span>
+    </button>
+  </div>
+</header>
+
+<main id="top" class="container">
+
+  <!-- HERO -->
+  <section class="hero" style="margin-top: 0;">
+    <div class="hero-badge">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      基于当前引擎源码实盘梳理 · 2026-12-30
+    </div>
+    <h1>现在引擎里的“记忆与约定系统”，到底是怎么运转的？</h1>
+    <p class="hero-lead">
+      不讲晦涩架构词，直接用<strong>“项目经理的办公桌”</strong>把整个记忆与约定体系拆开给你看：记在哪、怎么记、谁能看、聊久了怎么不失忆，以及代码里现在真实存在的 4 个短板。
+    </p>
+
+    <div class="tldr-box">
+      <div class="tldr-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
+        </svg>
+      </div>
+      <div class="tldr-text">
+        <strong>一句话讲透：</strong>
+        引擎把 PM 的所有记忆都锁在 <strong>DSH 自己的独立保险箱</strong>（<code>~/.dsh/plugins/pixel-pm/</code>）里，<strong>绝不往你的项目代码里拉屎</strong>。
+        它靠 <strong>“两张受管笔记本（project.md / memory.md）+ 一个待拍板草稿箱（pendingNotes）+ 一个只读规范书架（repoSources）”</strong> 管长期记忆，再靠 <strong>“两套换班交接条”</strong> 解决对话太长或下班隔夜后的衔接问题。
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val green">0 污染</div>
+        <div class="kpi-label">绝不写入项目文件夹</div>
+        <div class="kpi-sub">全部存在 DSH 插件目录；就算误删工作区，也只“软解绑”不销毁，可三锚点找回。</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">1200 / 900 字</div>
+        <div class="kpi-label">每次开聊自动喂给 PM</div>
+        <div class="kpi-sub">系统提示词自动塞入 <code>project.md</code> 前 1200 字与 <code>memory.md</code> 前 900 字（超出截断）。</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val amber">3 条合规路</div>
+        <div class="kpi-label">待定口径绝不裸改规范</div>
+        <div class="kpi-sub">拿不准的口径先进草稿箱，用户拍板后进 <code>memory.md</code>、<code>project.md</code> 或派正式变更工位。</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val red">4 处现状边界</div>
+        <div class="kpi-label">看清真实代码落地情况</div>
+        <div class="kpi-sub">正则自动抓已旁路、整文件覆盖风险、工位不自动吃 memory、书架仅 UI 预览。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: 4 NOTEBOOKS -->
+  <section id="notebooks">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">1</span>
+        <h2>PM 桌上的四个“小本本”，各自管啥？</h2>
+      </div>
+      <p class="sec-desc">点击下面任意卡片或文件树，直接看它真实存了啥</p>
+    </div>
+
+    <div class="notebooks-grid" id="nbCards">
+      <div class="nb-card active" data-file="project">
+        <div class="nb-top">
+          <div class="nb-icon blue">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          </div>
+          <span class="pill blue">客观事实</span>
+        </div>
+        <h3 class="nb-title">project.md</h3>
+        <div class="nb-nick">项目大白板</div>
+        <p class="nb-body">记客观现状：当前主线在推进啥、项目顶层目录长啥样（自动扫前 10 项）、最近交付了什么。</p>
+        <div class="nb-foot">自动注入 PM &amp; 小问答（前 1200 字）</div>
+      </div>
+
+      <div class="nb-card" data-file="memory">
+        <div class="nb-top">
+          <div class="nb-icon violet">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-7 7c0 2.38 1.19 4.47 3 5.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26c1.81-1.27 3-3.36 3-5.74a7 7 0 0 0-7-7z"/><path d="M9 21h6"/></svg>
+          </div>
+          <span class="pill violet">明确约定</span>
+        </div>
+        <h3 class="nb-title">memory.md</h3>
+        <div class="nb-nick">PM 私人备忘录</div>
+        <p class="nb-body">记磨合出来的规矩：用户明确拍板的口径、偏好、长期习惯。可在 UI 直接改，也能一键清空防污染。</p>
+        <div class="nb-foot">自动注入 PM &amp; 小问答（前 900 字）</div>
+      </div>
+
+      <div class="nb-card" data-file="pending">
+        <div class="nb-top">
+          <div class="nb-icon amber">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </div>
+          <span class="pill amber">待拍板中转</span>
+        </div>
+        <h3 class="nb-title">pendingNotes</h3>
+        <div class="nb-nick">待定口径草稿箱</div>
+        <p class="nb-body">记“拿不准、涉及需求/规范边界”的话，存在 <code>meta.json</code> 里。用户选好去向点采纳，落盘立刻从这里删掉。</p>
+        <div class="nb-foot">三向路由：memory / project / 建变更任务</div>
+      </div>
+
+      <div class="nb-card" data-file="repos">
+        <div class="nb-top">
+          <div class="nb-icon cyan">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h6"/><path d="M8 11h8"/></svg>
+          </div>
+          <span class="pill cyan">只读引用</span>
+        </div>
+        <h3 class="nb-title">repoSources</h3>
+        <div class="nb-nick">仓库规范书架</div>
+        <p class="nb-body">自动按白名单去你仓库里找 4 个官方规范（<code>AGENTS.md</code> 等），也允许你手动增删路径，但只读不改。</p>
+        <div class="nb-foot">目前仅 UI 面板预览（未注入 PM）</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="inspector-grid">
+        <div class="vault-tree">
+          <div class="vault-head">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            DSH 保险箱目录（~/.dsh/plugins/pixel-pm/）
+          </div>
+          <div class="tree-item active" data-file="project">
+            <div class="tree-left"><span class="tree-name">projects/&lt;名&gt;--&lt;hash&gt;/project.md</span></div>
+            <span class="tree-note">项目大白板</span>
+          </div>
+          <div class="tree-item" data-file="memory">
+            <div class="tree-left"><span class="tree-name">projects/&lt;名&gt;--&lt;hash&gt;/memory.md</span></div>
+            <span class="tree-note">PM 备忘录</span>
+          </div>
+          <div class="tree-item" data-file="pending">
+            <div class="tree-left"><span class="tree-name">projects/&lt;名&gt;--&lt;hash&gt;/meta.json</span></div>
+            <span class="tree-note">待定口径 + 指纹</span>
+          </div>
+          <div class="tree-item" data-file="repos">
+            <div class="tree-left"><span class="tree-name">仓库白名单只读扫描</span></div>
+            <span class="tree-note">4 个固定入口</span>
+          </div>
+          <div class="tree-item" data-file="prefs">
+            <div class="tree-left"><span class="tree-name">preferences.json / global-preferences.json</span></div>
+            <span class="tree-note">两级协作偏好</span>
+          </div>
+          <div class="tree-item" data-file="history">
+            <div class="tree-left"><span class="tree-name">projects/&lt;名&gt;--&lt;hash&gt;/history/</span></div>
+            <span class="tree-note">对话时间线分段</span>
+          </div>
+        </div>
+
+        <div class="preview-pane">
+          <div class="preview-bar">
+            <span class="preview-path" id="previewPath">~/.dsh/plugins/pixel-pm/projects/MyRepo--a1b2c3d4/project.md</span>
+            <span class="pill blue" id="previewTag">受管文件</span>
+          </div>
+          <pre class="preview-code" id="previewCode"></pre>
+          <div class="preview-explain" id="previewExplain"></div>
+        </div>
+      </div>
+
+      <div class="recovery-strip">
+        <div style="font-size: 13.5px;">
+          <strong>删了工作区记忆会丢吗？不会！</strong>
+          工作区被删时只做“软解绑”（档案完好留盘）。下次重新打开目录，引擎按三道指纹自动帮你认亲并推荐恢复：
+        </div>
+        <div class="recovery-steps">
+          <span class="anchor-chip">1. Git 仓库指纹（最准）</span>
+          <span>&gt;</span>
+          <span class="anchor-chip">2. 历史本地路径</span>
+          <span>&gt;</span>
+          <span class="anchor-chip">3. 工作区名称</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: LIFECYCLE FLOW + SIMULATOR -->
+  <section id="lifecycle">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">2</span>
+        <h2>一条约定从“聊出口”到“真正落盘”，走哪条路？</h2>
+      </div>
+      <p class="sec-desc">先看全景流转图，再点下面的场景按钮亲自试一把</p>
+    </div>
+
+    <div class="card">
+      <div class="diagram-wrap">
+        <svg viewBox="0 0 1080 390" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="记忆与约定写入与路由流程图">
+          <defs>
+            <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+            </marker>
+            <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+            </marker>
+            <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+            </marker>
+            <marker id="arrGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+            </marker>
+          </defs>
+
+          <!-- Column Labels -->
+          <text x="120" y="24" text-anchor="middle" fill="var(--svg-sub)" font-size="12" font-weight="700">入口（信息从哪来）</text>
+          <text x="440" y="24" text-anchor="middle" fill="var(--svg-sub)" font-size="12" font-weight="700">三条写入通路（引擎怎么处理）</text>
+          <text x="860" y="24" text-anchor="middle" fill="var(--svg-sub)" font-size="12" font-weight="700">落盘与合规去向</text>
+
+          <!-- Entry 1: Native Chat -->
+          <rect x="20" y="48" width="200" height="82" rx="12" fill="var(--svg-node-bg)" stroke="#2563eb" stroke-width="2"/>
+          <text x="120" y="76" text-anchor="middle" fill="var(--svg-text)" font-size="14" font-weight="700">原生 PM 对话框</text>
+          <text x="120" y="96" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5">用户平时直接和 PM 聊天</text>
+          <rect x="65" y="106" width="110" height="17" rx="8" fill="#dbeafe"/>
+          <text x="120" y="118" text-anchor="middle" fill="#1d4ed8" font-size="10.5" font-weight="700">当前实际主入口</text>
+
+          <!-- Entry 2: UI Panel -->
+          <rect x="20" y="160" width="200" height="82" rx="12" fill="var(--svg-node-bg)" stroke="#059669" stroke-width="1.8"/>
+          <text x="120" y="188" text-anchor="middle" fill="var(--svg-text)" font-size="14" font-weight="700">右侧「项目状态」UI</text>
+          <text x="120" y="208" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5">手动编辑 / 记一条 / 拍板</text>
+          <rect x="72" y="218" width="96" height="17" rx="8" fill="#d1fae5"/>
+          <text x="120" y="230" text-anchor="middle" fill="#047857" font-size="10.5" font-weight="700">人工兜底入口</text>
+
+          <!-- Entry 3: Legacy HTTP -->
+          <rect x="20" y="274" width="200" height="82" rx="12" fill="var(--svg-node-bg)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4"/>
+          <text x="120" y="302" text-anchor="middle" fill="var(--svg-sub)" font-size="13.5" font-weight="700">HTTP /pm/message</text>
+          <text x="120" y="322" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5">旧版自研对话接口</text>
+          <rect x="52" y="332" width="136" height="17" rx="8" fill="#f1f5f9"/>
+          <text x="120" y="344" text-anchor="middle" fill="#64748b" font-size="10.5" font-weight="700">前端已不调（已旁路）</text>
+
+          <!-- Path A -->
+          <rect x="295" y="42" width="290" height="94" rx="12" fill="var(--svg-node-bg)" stroke="#2563eb" stroke-width="1.8"/>
+          <text x="312" y="66" fill="#2563eb" font-size="11.5" font-weight="800">通路 A · PM 自己调用 pixel_pm_studio 工具</text>
+          <text x="312" y="88" fill="var(--svg-text)" font-size="12.5">• 明确约定 → write_file（整文件覆写）</text>
+          <text x="312" y="108" fill="var(--svg-text)" font-size="12.5">• 拿不准口径 → add_pending_note</text>
+          <text x="312" y="126" fill="var(--svg-sub)" font-size="11">提示词引导 PM 自己判断，无自动正则兜底</text>
+
+          <!-- Path B -->
+          <rect x="295" y="156" width="290" height="90" rx="12" fill="var(--svg-node-bg)" stroke="#059669" stroke-width="1.6"/>
+          <text x="312" y="180" fill="#059669" font-size="11.5" font-weight="800">通路 B · HTTP 状态管理接口</text>
+          <text x="312" y="202" fill="var(--svg-text)" font-size="12.5">• /file/save 与 /file/clear-memory</text>
+          <text x="312" y="222" fill="var(--svg-text)" font-size="12.5">• /pending-note/add | target | commit | dismiss</text>
+          <text x="312" y="238" fill="var(--svg-sub)" font-size="11">用户随时可直接改稿、清空、拍板</text>
+
+          <!-- Path C -->
+          <rect x="295" y="268" width="290" height="94" rx="12" fill="var(--svg-node-bg)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4"/>
+          <text x="312" y="292" fill="var(--svg-sub)" font-size="11.5" font-weight="800">通路 C · handlePmMessage 正则自动抓</text>
+          <text x="312" y="313" fill="var(--svg-sub)" font-size="12">• 匹配“以后/一律/必须/约定...”自动写 memory</text>
+          <text x="312" y="332" fill="var(--svg-sub)" font-size="12">• 同时含“规格/接口/spec”进待定口径</text>
+          <text x="312" y="350" fill="#dc2626" font-size="11" font-weight="700">注意：当前主对话框不走这里，实际未触发</text>
+
+          <!-- Destinations -->
+          <rect x="670" y="38" width="388" height="68" rx="12" fill="var(--svg-node-bg)" stroke="#7c3aed" stroke-width="2"/>
+          <text x="690" y="64" fill="#7c3aed" font-size="13.5" font-weight="800">memory.md（长期习惯与明确口径）</text>
+          <text x="690" y="86" fill="var(--svg-sub)" font-size="12">追加至「协作口径与长期习惯」，下轮对话自动喂给 PM</text>
+
+          <rect x="670" y="122" width="388" height="68" rx="12" fill="var(--svg-node-bg)" stroke="#2563eb" stroke-width="2"/>
+          <text x="690" y="148" fill="#2563eb" font-size="13.5" font-weight="800">project.md（当前主线与客观概况）</text>
+          <text x="690" y="170" fill="var(--svg-sub)" font-size="12">追加至「当前主线」，下轮对话 &amp; PM 换段交接自动携带</text>
+
+          <rect x="670" y="206" width="388" height="156" rx="12" fill="var(--svg-node-bg)" stroke="#d97706" stroke-width="2"/>
+          <text x="690" y="232" fill="#d97706" font-size="13.5" font-weight="800">pendingNotes（待拍板草稿箱 · 落盘即清）</text>
+          <text x="690" y="253" fill="var(--svg-sub)" font-size="12">用户在「项目状态」里选定去向后点“采纳”：</text>
+          <rect x="690" y="266" width="108" height="32" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.2"/>
+          <text x="744" y="286" text-anchor="middle" fill="#6d28d9" font-size="11.5" font-weight="700">1. → memory.md</text>
+          <rect x="808" y="266" width="108" height="32" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/>
+          <text x="862" y="286" text-anchor="middle" fill="#1d4ed8" font-size="11.5" font-weight="700">2. → project.md</text>
+          <rect x="926" y="266" width="116" height="32" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.2"/>
+          <text x="984" y="286" text-anchor="middle" fill="#047857" font-size="11.5" font-weight="700">3. 派规范变更工位</text>
+          <text x="690" y="322" fill="var(--svg-text)" font-size="11.5" font-weight="700">合规红线：绝不直接裸改仓库里的 openspec/specs/</text>
+          <text x="690" y="341" fill="var(--svg-sub)" font-size="11.5">选第 3 项会自动开一个开发工位，按 OpenSpec / ADR 流程正式提变更</text>
+
+          <!-- Arrows Left -> Mid -->
+          <path d="M 220 89 L 292 89" stroke="#2563eb" stroke-width="2.2" fill="none" marker-end="url(#arrBlue)"/>
+          <path d="M 220 201 L 292 201" stroke="#059669" stroke-width="2" fill="none" marker-end="url(#arrGreen)"/>
+          <path d="M 220 315 L 292 315" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="5 4" fill="none" marker-end="url(#arrGray)"/>
+
+          <!-- Arrows Mid -> Right -->
+          <path d="M 585 72 C 625 72, 625 72, 666 72" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+          <path d="M 585 95 C 625 95, 625 150, 666 150" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+          <path d="M 585 115 C 632 115, 632 238, 666 238" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#arrAmber)"/>
+          <path d="M 585 190 C 630 190, 630 164, 666 164" stroke="#059669" stroke-width="1.8" fill="none" marker-end="url(#arrGreen)"/>
+          <path d="M 585 215 C 630 215, 630 256, 666 256" stroke="#059669" stroke-width="1.8" fill="none" marker-end="url(#arrGreen)"/>
+          <path d="M 585 315 C 630 315, 630 285, 666 285" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="5 4" fill="none" marker-end="url(#arrGray)"/>
+        </svg>
+      </div>
+
+      <!-- Interactive Scenario Simulator -->
+      <div style="margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--border);">
+        <div style="font-size: 14px; font-weight: 800;">互动模拟：点一个常见场景，看看引擎背后到底干了啥</div>
+        <div class="sim-tabs" id="simTabs">
+          <button class="sim-btn active" type="button" data-sim="rule">
+            <span class="sim-btn-tag">场景 1 · 明确拍板</span>
+            <span class="sim-btn-q">“以后导出 Excel 空值全留白，别填 0”</span>
+          </button>
+          <button class="sim-btn" type="button" data-sim="spec">
+            <span class="sim-btn-tag">场景 2 · 拿不准边界</span>
+            <span class="sim-btn-q">“这个接口要不要加版本字段？先记一下”</span>
+          </button>
+          <button class="sim-btn" type="button" data-sim="clean">
+            <span class="sim-btn-tag">场景 3 · 防污染清理</span>
+            <span class="sim-btn-q">“PM 记歪了，我想手动改或直接清空”</span>
+          </button>
+          <button class="sim-btn" type="button" data-sim="recover">
+            <span class="sim-btn-tag">场景 4 · 误删工作区</span>
+            <span class="sim-btn-q">“不小心移除了工作区，重加后记忆还在吗？”</span>
+          </button>
+        </div>
+        <div class="sim-result">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+            <strong id="simHeadline" style="font-size:15px;"></strong>
+            <span id="simBadge" class="pill blue"></span>
+          </div>
+          <div class="sim-flow" id="simFlow"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: WHO SEES WHAT + TRUNCATION -->
+  <section id="visibility">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">3</span>
+        <h2>记下来之后，谁能看到？能看到多少？</h2>
+      </div>
+      <p class="sec-desc">不是所有 Agent 都能看到这些记忆，而且还有“字数截断线”</p>
+    </div>
+
+    <div class="card">
+      <div style="overflow-x:auto;">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>角色 / 位置</th>
+              <th><code>project.md</code></th>
+              <th><code>memory.md</code></th>
+              <th>换段交接条 <code>handoffBrief</code></th>
+              <th>仓库规范 <code>repoSources</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="role-cell">
+                PM 经理（主会话）
+                <span class="role-sub">负责统筹、调度、和你聊天</span>
+              </td>
+              <td><span class="pill green">自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">截断前 1200 字</span></td>
+              <td><span class="pill green">自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">截断前 900 字</span></td>
+              <td><span class="pill blue">自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">换新段后随提示词带上</span></td>
+              <td><span class="pill red">不自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">PM 需自己按需读文件</span></td>
+            </tr>
+            <tr>
+              <td class="role-cell">
+                桌旁简单问答（QuickQA）
+                <span class="role-sub">只读调研小助手，不改代码</span>
+              </td>
+              <td><span class="pill green">自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">截断前 1200 字</span></td>
+              <td><span class="pill green">自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">截断前 900 字</span></td>
+              <td><span class="pill amber">不注入</span><br><span style="font-size:12px; color:var(--ink-muted);">每次独立问答会话</span></td>
+              <td><span class="pill red">不自动注入</span><br><span style="font-size:12px; color:var(--ink-muted);">可自行用只读工具查</span></td>
+            </tr>
+            <tr>
+              <td class="role-cell">
+                正式开发工位（Coding Desk）
+                <span class="role-sub">真正改代码、跑测试的小哥</span>
+              </td>
+              <td><span class="pill red">默认看不到</span><br><span style="font-size:12px; color:var(--ink-muted);">不会自动塞进提示词</span></td>
+              <td><span class="pill red">默认看不到</span><br><span style="font-size:12px; color:var(--ink-muted);">全靠 PM 派活时口头转述</span></td>
+              <td><span class="pill violet">吃工位版交接包</span><br><span style="font-size:12px; color:var(--ink-muted);">含 git diff 与结论</span></td>
+              <td><span class="pill blue">走 DSH 原生加载</span><br><span style="font-size:12px; color:var(--ink-muted);">如仓库内 AGENTS.md</span></td>
+            </tr>
+            <tr>
+              <td class="role-cell">
+                人类（右侧「项目状态」面板）
+                <span class="role-sub">随时审查、编辑、拍板</span>
+              </td>
+              <td><span class="pill green">全文可见可改</span></td>
+              <td><span class="pill green">全文可见可改/清空</span></td>
+              <td><span class="pill amber">时间线分段摘要</span></td>
+              <td><span class="pill cyan">卡片只读预览</span><br><span style="font-size:12px; color:var(--ink-muted);">文件前 420 字/目录前 12 项</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Truncation Interactive Widget -->
+      <div class="trunc-box">
+        <div class="trunc-controls">
+          <div>
+            <div style="font-size:14px; font-weight:800;">拉动滑块感受一下：<code>memory.md</code> 写太长会发生什么？</div>
+            <div style="font-size:12px; color:var(--ink-muted);">代码里固定 <code>memoryMd.slice(0, 900)</code>，超过 900 字后面的内容 PM 默认每轮都“瞎”着</div>
+          </div>
+          <div class="trunc-slider-wrap">
+            <input id="memSlider" type="range" min="200" max="2000" step="50" value="1250" aria-label="模拟 memory.md 字数">
+            <span id="memLenLabel" class="pill blue" style="min-width:96px; justify-content:center;">1250 字</span>
+          </div>
+        </div>
+        <div class="trunc-bar-outer" aria-live="polite">
+          <div id="truncSeen" class="trunc-seen" style="width:72%;">PM 默认能看到（前 900 字）</div>
+          <div id="truncBlind" class="trunc-blind" style="width:28%;">截断盲区（350 字）</div>
+        </div>
+        <div id="truncMsg" class="trunc-msg"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: HANDOFF / ROTATION -->
+  <section id="handoff">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">4</span>
+        <h2>聊太久 / 隔夜下班，怎么做到“轻装上阵又不失忆”？</h2>
+      </div>
+      <p class="sec-desc">压缩交给 DSH 自己做，插件只负责在必要时“换新班 + 递交接条”</p>
+    </div>
+
+    <div class="two-col">
+      <!-- PM Rotation -->
+      <div class="handoff-card">
+        <div class="handoff-head">
+          <div class="nb-icon violet">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </div>
+          <div>
+            <h3 style="margin:0; font-size:16px;">PM 自己换新班（后台隐藏段轮转）</h3>
+            <div style="font-size:12px; color:var(--ink-muted);">源码：<code>src/host/pm-session-governor.ts</code></div>
+          </div>
+        </div>
+
+        <div style="font-size:13px; color:var(--ink-secondary);">
+          平时聊着聊着上下文涨了，DSH 会自己压缩；只有在下面 <strong>3 种情况</strong> 且 PM 空闲时，引擎才悄悄开一个干净的新 PM 会话接班：
+        </div>
+
+        <div class="trigger-list">
+          <div class="trigger-item">
+            <span class="pill red" style="margin-right:6px;">紧急</span>
+            <strong>卡死换段（stuck）</strong>：水位 ≥ 90% 且 DSH 压缩失败或压完没变小。
+          </div>
+          <div class="trigger-item">
+            <span class="pill amber" style="margin-right:6px;">高压</span>
+            <strong>压过仍高（compacted_high）</strong>：DSH 已压缩 ≥ 1 次，且水位又涨到 ≥ 80%。
+          </div>
+          <div class="trigger-item">
+            <span class="pill blue" style="margin-right:6px;">收工</span>
+            <strong>下班轻装（offwork）</strong>：聊满 4 轮后，静默满 5 小时（或在非工作时间静默满 1 小时），趁你下班后台换好，明天开机秒回。
+          </div>
+        </div>
+
+        <div class="packet-box">
+          <div class="packet-title">递给下一任 PM 的「交接简报 handoffBrief」（≤ 1200 字）</div>
+          <ul class="packet-list">
+            <li>换段原因（收工 / 压过仍高 / 紧急）</li>
+            <li><code>project.md</code> 摘要（前 420 字）</li>
+            <li>上一段对话里最近的几条关键结论</li>
+            <li>当前还有哪些待验收的 Worktree 分支</li>
+          </ul>
+          <div style="margin-top:8px; font-size:12px; color:var(--ink-muted);">
+            防撞车保护：换班前先拍 CAS 快照，如果中途你发了新消息，立刻放弃换班，绝不吞消息；成功后旧 PM 延迟 30 秒退场。
+          </div>
+        </div>
+      </div>
+
+      <!-- Worker Handoff -->
+      <div class="handoff-card">
+        <div class="handoff-head">
+          <div class="nb-icon blue" style="background:var(--bg-soft-green); color:var(--green);">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"/><path d="m15 9 6-6"/></svg>
+          </div>
+          <div>
+            <h3 style="margin:0; font-size:16px;">开发工位换新班（「原标题（续）」）</h3>
+            <div style="font-size:12px; color:var(--ink-muted);">源码：<code>src/host/context-governor.ts</code></div>
+          </div>
+        </div>
+
+        <div style="font-size:13px; color:var(--ink-secondary);">
+          防止开发小哥聊到脑子糊涂乱改代码：当 PM 准备给老工位追加新指令（<code>followup_desk</code>）前，引擎会先体检一次：
+        </div>
+
+        <div class="trigger-list">
+          <div class="trigger-item">
+            <span class="pill amber" style="margin-right:6px;">触发线</span>
+            <strong>压过且高压</strong>：该工位已被 DSH 压缩 ≥ 1 次，且当前水位仍 ≥ 80%（或工具陷入连续报错循环）。
+          </div>
+          <div class="trigger-item">
+            <span class="pill green" style="margin-right:6px;">原地接盘</span>
+            <strong>代码一字不丢</strong>：先建新会话「原标题（续）」，在发指令前通过 <code>worktrees.enter</code> 把老工位未提交的改动整块过户过来。
+          </div>
+          <div class="trigger-item">
+            <span class="pill blue" style="margin-right:6px;">自动指路</span>
+            <strong>后续追问不走丢</strong>：老工位标记 <code>handed_off</code> 并记住新会话 ID，以后再点老工位续派会自动转到新会话。
+          </div>
+        </div>
+
+        <div class="packet-box green">
+          <div class="packet-title">递给「（续）」工位的「真实交接包 HandoffPacket」（≤ 1200 字）</div>
+          <ul class="packet-list">
+            <li>任务目标与当前 Git 分支 / Commit 引用</li>
+            <li>实时跑出来的 <code>git status</code>（未提交改动清单）</li>
+            <li>实时跑出来的 <code>git diff --stat</code>（改了哪些文件）</li>
+            <li>老会话近期结论 + 本次新追加的改造指令</li>
+          </ul>
+          <div style="margin-top:8px; font-size:12px; color:var(--ink-muted);">
+            不再靠模型“瞎编回忆”，直接用真实 Git 现场交接，既省 Token 又不丢半成品。
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: 4 REAL-WORLD CAVEATS -->
+  <section id="caveats">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num" style="background: var(--red);">5</span>
+        <h2>代码实测看到的 4 个真实现状（如果后续要优化，重点看这里）</h2>
+      </div>
+      <p class="sec-desc">完全基于当前源码事实，不掺水分</p>
+    </div>
+
+    <div class="pitfall-grid">
+      <div class="pitfall-card red">
+        <div class="pitfall-head">
+          <h3 class="pitfall-title">1. 代码里的“自动正则抓约定”其实没生效</h3>
+          <span class="pill red">链路断层</span>
+        </div>
+        <p class="pitfall-body">
+          引擎里原本写好了正则（看到用户说“以后/一律/必须/约定”就自动写进 <code>memory.md</code> 或 <code>pendingNotes</code>），但那段代码只挂在旧接口 <code>/pm/message</code> 上。现在前端全换成了 DSH 原生对话框，根本不调那个接口——所以现在<strong>100% 靠 PM 模型自己自觉调工具</strong>，模型忘了调就不会记下来。
+        </p>
+        <div class="pitfall-src">src/host/pm-engine.ts:215-216, 884-891 · src/client 无 /pm/message 调用</div>
+      </div>
+
+      <div class="pitfall-card red">
+        <div class="pitfall-head">
+          <h3 class="pitfall-title">2. “整文件覆写 + 截断盲区”容易误删老规矩</h3>
+          <span class="pill red">数据风险</span>
+        </div>
+        <p class="pitfall-body">
+          PM 写记忆用的是 <code>write_file</code>（整篇覆盖，没有“追加一条”的工具），但系统提示词每次只喂 <code>memory.md</code> 的前 900 字（<code>project.md</code> 前 1200 字）。一旦记久了超过 900 字，PM 如果偷懒不先调 <code>read_file</code> 就直接 <code>write_file</code>，会把 900 字之后的旧约定直接覆盖抹掉。
+        </p>
+        <div class="pitfall-src">src/host/index.ts:254-255（截断） · src/host/index.ts:2068-2074（整写）</div>
+      </div>
+
+      <div class="pitfall-card">
+        <div class="pitfall-head">
+          <h3 class="pitfall-title">3. 真正写代码的“开发工位”默认看不到 memory.md</h3>
+          <span class="pill amber">传递断层</span>
+        </div>
+        <p class="pitfall-body">
+          只有 PM 和桌旁小问答（QuickQA）会自动吃 <code>project.md</code> 和 <code>memory.md</code>。派出去改代码的开发工位不会自动带这些记忆——如果 PM 派活时忘了把某条约定写进任务说明里，干活的小哥就会按默认方式写，导致“PM 记得、干活的不知道”。
+        </p>
+        <div class="pitfall-src">src/host/index.ts:240-293 · src/host/pm-engine.ts:484-496</div>
+      </div>
+
+      <div class="pitfall-card">
+        <div class="pitfall-head">
+          <h3 class="pitfall-title">4. 仓库规范书架（repoSources）只给人类看，没喂给 PM</h3>
+          <span class="pill amber">仅 UI 展示</span>
+        </div>
+        <p class="pitfall-body">
+          白名单扫描出来的 <code>AGENTS.md</code>、<code>CLAUDE.md</code>、<code>openspec/specs</code>、<code>docs/adr</code> 以及用户手动加的规范路径，目前只传给前端「记忆与规范」卡片做预览，并没有注入到 PM 的系统提示词或上下文摘要里；另外 PM 换段后的 <code>handoffBrief</code> 会一直留在提示词里，直到下一次换段才覆盖。
+        </p>
+        <div class="pitfall-src">src/storage/pm-store.ts:1495-1538 · src/host/runtime-hub.ts:2037</div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    DSHPixelManagerPanel · 引擎记忆与约定系统现状可视化说明（由源码实时梳理生成）
+  </footer>
+</main>
+
+<script>
+(function () {
+  // 1. Theme Toggle
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('themeToggle');
+  const themeLabel = document.getElementById('themeLabel');
+  if (themeBtn && themeLabel) {
+    themeBtn.addEventListener('click', function () {
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      themeLabel.textContent = next === 'dark' ? '浅色模式' : '深色模式';
+    });
+  }
+
+  // 2. Interactive Vault / Notebook Inspector
+  const FILES = {
+    project: {
+      path: '~/.dsh/plugins/pixel-pm/projects/MyRepo--a1b2c3d4/project.md',
+      tag: '受管文件 · 自动注入前 1200 字',
+      code: [
+        '# MyRepo',
+        '',
+        '## 当前主线',
+        '- 推进：重构导出模块并补齐单测',
+        '- 推进：修复重启后归档状态不一致问题',
+        '',
+        '## 核心模块地图',
+        '- `src/`',
+        '- `prompts/`',
+        '- `openspec/`',
+        '- `docs/`',
+        '',
+        '## 近期交付',
+        '- 12/29 完成 Worktree 隔离调度 v2'
+      ].join('\n'),
+      explain: '大白话：这就是 PM 墙上的「项目白板」。新建工作区时会自动扫顶层目录初始化；每次和 PM 聊、或者 PM 换新班交接时，都会自动带上它。'
+    },
+    memory: {
+      path: '~/.dsh/plugins/pixel-pm/projects/MyRepo--a1b2c3d4/memory.md',
+      tag: '受管文件 · 自动注入前 900 字',
+      code: [
+        '# MyRepo Memory',
+        '',
+        '## 协作口径与长期习惯',
+        '- 按工作连续性调度工作区一级会话，减少无谓上下文割裂',
+        '- Excel 导出严禁改动旧版列顺序，空单元格保持空白不要填 0',
+        '- 改完公共接口前先跑本地 pnpm verify 六道门禁'
+      ].join('\n'),
+      explain: '大白话：这就是 PM 的「私人备忘录」，只记明确拍板过的习惯与铁律。如果你觉得 PM 记歪了，在右侧面板点编辑就能手改，或者点「清空重置」一键洗白。'
+    },
+    pending: {
+      path: '~/.dsh/plugins/pixel-pm/projects/MyRepo--a1b2c3d4/meta.json (节选)',
+      tag: '结构化元数据 · 待拍板中转站',
+      code: [
+        '{',
+        '  "archiveId": "MyRepo--a1b2c3d4",',
+        '  "gitRemoteUrl": "https://github.com/org/my-repo.git",',
+        '  "repoRootCommit": "9f82c1a...",',
+        '  "pendingNotes": [',
+        '    {',
+        '      "id": "pn-1735531200-a3f1",',
+        '      "text": "导出接口是否需要新增 schemaVersion 字段",',
+        '      "source": "Agent 上报",',
+        '      "target": "change_task"',
+        '    }',
+        '  ],',
+        '  "pmGovernance": { "handoffBrief": "[上一段 PM 交接简报...]" }',
+        '}'
+      ].join('\n'),
+      explain: '大白话：拿不准的事先放这里排队，不污染正式记忆；你点「采纳」后，系统会按目标写入 memory.md / project.md，或者自动派一个开发工位走正规变更流程，同时把它从草稿箱清掉。'
+    },
+    repos: {
+      path: '工作区只读扫描（不修改仓库内任何文件）',
+      tag: '白名单 + 手动增删 · 仅预览',
+      code: [
+        '固定自动扫描白名单（4 项）：',
+        '  1. AGENTS.md',
+        '  2. CLAUDE.md',
+        '  3. openspec/specs/',
+        '  4. docs/adr/',
+        '',
+        '+ 用户在 UI 手动追加的相对路径（防 .. 越界）',
+        '- 用户在 UI 点移除的白名单项（记入 excludedRepoSources）',
+        '',
+        '预览限制：文件截取前 420 字，目录列出前 12 项'
+      ].join('\n'),
+      explain: '大白话：相当于在右侧面板摆了一个「仓库规范书架」，方便人随时点开预览。注意：它目前只是展柜，不会自动塞进 PM 的提示词里。'
+    },
+    prefs: {
+      path: '~/.dsh/plugins/pixel-pm/global-preferences.json + projects/.../preferences.json',
+      tag: '两级继承 · 全局默认 + 单项目覆盖',
+      code: [
+        '{',
+        '  "isolation": "worktree",      // 并行隔离：worktree / shared / ask',
+        '  "mergePolicy": "confirm",     // 合并确认：confirm / auto_green',
+        '  "contextPolicy": "auto",      // 工位高压：auto 自动续接 / notify 仅提醒',
+        '  "pmRollover": "day_and_ctx",  // PM 换段：下班+高压 / 仅高压',
+        '  "pmToolPolicy": "full_access",// PM 权限：完全权限 / 仅调度',
+        '  "taskModel": { "mode": "follow_pm" }',
+        '}'
+      ].join('\n'),
+      explain: '大白话：管的是“怎么配合干活的开关”。全局设一套默认值，单个项目只存跟全局不一样的那几项；改回和全局一样时会自动清理覆盖记录。'
+    },
+    history: {
+      path: '~/.dsh/plugins/pixel-pm/projects/MyRepo--a1b2c3d4/history/',
+      tag: '分段档案 · 供右侧微缩定位条跳转',
+      code: [
+        'history/',
+        '├── segments.json          // 分段索引列表',
+        '├── seg-1735440000.json    // 12/29 工作流（含换段摘要与原因）',
+        '└── seg-1735526400.json    // 12/30 新时段（关联当前 pmSessionId）'
+      ].join('\n'),
+      explain: '大白话：把 PM 的长对话按“换段 / 跨天”切成一个个干净的章节，既给人类在右侧时间线回看，也在换班时封存上一段摘要。'
+    }
+  };
+
+  const previewPath = document.getElementById('previewPath');
+  const previewTag = document.getElementById('previewTag');
+  const previewCode = document.getElementById('previewCode');
+  const previewExplain = document.getElementById('previewExplain');
+  const selectable = document.querySelectorAll('[data-file]');
+
+  function selectFile(key) {
+    const item = FILES[key];
+    if (!item) return;
+    previewPath.textContent = item.path;
+    previewTag.textContent = item.tag;
+    previewCode.textContent = item.code;
+    previewExplain.textContent = item.explain;
+    selectable.forEach(function (el) {
+      el.classList.toggle('active', el.getAttribute('data-file') === key);
+    });
+  }
+
+  selectable.forEach(function (el) {
+    el.addEventListener('click', function () {
+      selectFile(el.getAttribute('data-file'));
+    });
+  });
+  selectFile('project');
+
+  // 3. Interactive Scenario Simulator
+  const SIMS = {
+    rule: {
+      headline: '你明确拍板了一条规矩：PM 主动记进 memory.md',
+      badge: '走通路 A · PM 调工具',
+      badgeClass: 'pill blue',
+      steps: [
+        { num: '第 1 步 · PM 判断', title: '识别为明确约定', desc: '因为系统提示词里写着“明确约定写入 memory.md”，原生 PM 模型识别到这是确定习惯，决定自己落盘。' },
+        { num: '第 2 步 · 调工具写盘', title: '调用 pixel_pm_studio(write_file)', desc: '把更新后的整份内容原子写入 ~/.dsh/plugins/pixel-pm/projects/.../memory.md（注意：是整文件覆写，不是追加）。' },
+        { num: '第 3 步 · 下轮生效', title: '下轮对话自动喂给 PM', desc: '下次再聊时，引擎自动把 memory.md 前 900 字拼进 PM 和小问答的系统提示词；但派开发工位时仍需 PM 转述。' }
+      ]
+    },
+    spec: {
+      headline: '碰到拿不准的规范/接口边界：先进草稿箱，绝不乱改仓库规范',
+      badge: '合规三向路由',
+      badgeClass: 'pill amber',
+      steps: [
+        { num: '第 1 步 · 上报待定', title: '调用 add_pending_note', desc: 'PM 不擅自拍板，也不直接改 openspec/specs/，而是把这条记进 meta.json 的 pendingNotes 列表。' },
+        { num: '第 2 步 · 人类拍板', title: '在「项目状态 -> 待定口径」选去向', desc: '你看到后可以挑目标：进 memory.md、进 project.md，或者选「建变更任务」（也可以直接点丢弃）。' },
+        { num: '第 3 步 · 落盘即清', title: '自动派正规变更工位并清空草稿', desc: '若选「建变更任务」，引擎自动开一个正式开发工位，指示它先走 OpenSpec / ADR 提案再改代码，并删掉该条待定项。' }
+      ]
+    },
+    clean: {
+      headline: '发现 PM 记歪了或记太杂：人工随时接管，防提示词污染',
+      badge: '走通路 B · UI 人工兜底',
+      badgeClass: 'pill green',
+      steps: [
+        { num: '第 1 步 · 打开记忆面板', title: '展开「项目状态 -> 记忆与规范」', desc: '点 memory.md 或 project.md 右侧的「编辑」，直接在线看到完整 Markdown 原文（不受 900 字截断限制）。' },
+        { num: '第 2 步 · 修改或一键洗白', title: '调用 /file/save 或 /file/clear-memory', desc: '删掉过时规则点保存，或直接点「清空重置」把 memory.md 恢复成干净模板。' },
+        { num: '第 3 步 · 立刻刷新生效', title: '缓存作废，下一句就按新版聊', desc: 'PmStore 立刻递增缓存版本号，下一次 PM 思考时动态读取最新文件，老污染立刻消失。' }
+      ]
+    },
+    recover: {
+      headline: '工作区删了重加：档案完好无损，三锚点自动认亲',
+      badge: '零污染 + 防误删',
+      badgeClass: 'pill violet',
+      steps: [
+        { num: '第 1 步 · 软解绑保命', title: '删工作区时不物理删除文件', desc: '工作区从 DSH 移除时，引擎只把 meta.json 里的 workspaceId 置空并记下 unboundAt，档案原封不动躺盘里。' },
+        { num: '第 2 步 · 三锚点匹配', title: 'Git 指纹 > 本地路径 > 工作区名', desc: '重新打开该仓库时，引擎自动扫描所有解绑档案，按 Git remote / root commit、历史路径、名称依次找最像的一份。' },
+        { num: '第 3 步 · 一键无损恢复', title: '调用 rebindArchive 绑定回当前项目', desc: '点「恢复档案」即可把原来的 project.md、memory.md、历史分段和待定口径全部接回来；若有旧拆分档案还会自动合并去重。' }
+      ]
+    }
+  };
+
+  const simTabs = document.querySelectorAll('#simTabs .sim-btn');
+  const simHeadline = document.getElementById('simHeadline');
+  const simBadge = document.getElementById('simBadge');
+  const simFlow = document.getElementById('simFlow');
+
+  function renderSim(key) {
+    const data = SIMS[key];
+    if (!data) return;
+    simHeadline.textContent = data.headline;
+    simBadge.textContent = data.badge;
+    simBadge.className = data.badgeClass;
+    while (simFlow.firstChild) simFlow.removeChild(simFlow.firstChild);
+    data.steps.forEach(function (st) {
+      const box = document.createElement('div');
+      box.className = 'sim-step';
+      const n = document.createElement('div');
+      n.className = 'sim-step-num';
+      n.textContent = st.num;
+      const t = document.createElement('div');
+      t.className = 'sim-step-title';
+      t.textContent = st.title;
+      const d = document.createElement('div');
+      d.className = 'sim-step-desc';
+      d.textContent = st.desc;
+      box.appendChild(n);
+      box.appendChild(t);
+      box.appendChild(d);
+      simFlow.appendChild(box);
+    });
+    simTabs.forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-sim') === key);
+    });
+  }
+
+  simTabs.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      renderSim(btn.getAttribute('data-sim'));
+    });
+  });
+  renderSim('rule');
+
+  // 4. Truncation Slider Demo
+  const slider = document.getElementById('memSlider');
+  const lenLabel = document.getElementById('memLenLabel');
+  const seenBar = document.getElementById('truncSeen');
+  const blindBar = document.getElementById('truncBlind');
+  const truncMsg = document.getElementById('truncMsg');
+  const LIMIT = 900;
+
+  function updateTrunc(val) {
+    const total = Number(val);
+    lenLabel.textContent = total + ' 字';
+    if (total <= LIMIT) {
+      lenLabel.className = 'pill green';
+      seenBar.style.width = '100%';
+      seenBar.textContent = 'PM 全部都能看到（' + total + ' / 900 字）';
+      blindBar.style.width = '0%';
+      blindBar.textContent = '';
+      truncMsg.textContent = '安全区：当前 memory.md 没超过 900 字，PM 每轮对话都能完整读到所有约定，直接写也不容易漏掉后半段。';
+    } else {
+      const blind = total - LIMIT;
+      const seenPct = Math.max(15, Math.round((LIMIT / total) * 100));
+      const blindPct = 100 - seenPct;
+      lenLabel.className = 'pill red';
+      seenBar.style.width = seenPct + '%';
+      seenBar.textContent = 'PM 能看到（前 900 字）';
+      blindBar.style.width = blindPct + '%';
+      blindBar.textContent = '截断盲区（' + blind + ' 字）';
+      truncMsg.textContent = '风险区：最后 ' + blind + ' 字被系统提示词切掉了！PM 默认每轮看不到它们；如果 PM 这时没先调 read_file 就直接调 write_file，这 ' + blind + ' 字的老约定可能被一把覆盖掉。';
+    }
+  }
+
+  if (slider) {
+    slider.addEventListener('input', function () { updateTrunc(slider.value); });
+    updateTrunc(slider.value);
+  }
+})();
+</script>
+</body>
+</html>
