@@ -199,12 +199,12 @@ function runVirtualDomChecks() {
 
   // 7. Scoped CSS guards
   const sidebarCssBlock = STUDIO_CSS.slice(0, STUDIO_CSS.indexOf('.pm-studio-root'));
-  assert(!sidebarCssBlock.includes('border-color: var(--dsw-alias-state-business-primary'), 'must not use harsh blue border box on active entry');
+  assert(!sidebarCssBlock.includes('border-color: var(--dsw-alias-state-business-primary'), 'must not use harsh 100% solid blue border box on active entry');
+  assert(sidebarCssBlock.includes('border: 1px solid var(--dsw-alias-border-l2'), 'wide inactive button must keep crisp themed border');
   assert(sidebarCssBlock.includes('.pm-studio-nav-btn:focus-visible'), 'must define keyboard focus-visible ring');
   assert(sidebarCssBlock.includes('.pm-studio-nav-btn:active'), 'must define pressed active feedback');
   assert(sidebarCssBlock.includes('.pm-studio-nav-btn.active:hover'), 'must define active+hover state');
-  assert(sidebarCssBlock.includes('var(--dsw-alias-interactive-bg-hover'), 'must use DSH native hover token');
-  assert(sidebarCssBlock.includes('var(--dsw-alias-interactive-bg-active'), 'must use DSH native pressed token');
+  assert(sidebarCssBlock.includes('var(--dsw-alias-button-floating-hover'), 'must use DSH hover token for bordered button');
   assert(sidebarCssBlock.includes('var(--dsw-alias-state-business-primary'), 'must use DSH semantic accent token');
 
   console.log('[PASS] Part 1: Virtual-DOM structure, state transitions, accessibility, and CSS scope checks passed.');
@@ -829,32 +829,30 @@ async function runBrowserVerification(React, SidebarEntry) {
 
     for (const theme of ['dark', 'light']) {
       const m = metrics[theme];
-      // 1. Borderless (no harsh blue box outline)
-      assert(m.inactive.borderAlpha === 0, `${theme} inactive must have transparent border`);
-      assert(m.hover.borderAlpha === 0, `${theme} hover must have transparent border`);
-      assert(m.active.borderAlpha === 0, `${theme} active must have transparent border (no blue stroke box)`);
-      assert(m.railActive.borderAlpha === 0, `${theme} rail active must have transparent border`);
+      // 1. Wide inactive button keeps crisp border; active uses soft tinted hairline (never harsh 100% solid blue box); collapsed rail idle stays borderless
+      assert(m.inactive.borderAlpha > 0 && m.inactive.borderAlpha <= 0.25, `${theme} wide inactive button must have subtle visible border (got alpha ${m.inactive.borderAlpha})`);
+      assert(m.hover.borderAlpha > 0 && m.hover.borderAlpha <= 0.3, `${theme} wide hover button must keep visible border`);
+      assert(m.active.borderAlpha > 0 && m.active.borderAlpha <= 0.4, `${theme} active must use soft tinted hairline border (got alpha ${m.active.borderAlpha})`);
+      assert(m.railInactive.borderAlpha === 0, `${theme} collapsed rail inactive must stay borderless like DSH native rail`);
 
-      // 2. Background progression: inactive(0) -> hover(>0) & active(>0) -> activeHover(>active)
-      assert(m.inactive.bgAlpha === 0, `${theme} inactive background must be transparent`);
-      assert(m.hover.bgAlpha > 0, `${theme} hover background must be visible`);
-      assert(m.active.bgAlpha > 0, `${theme} active background must be visible`);
+      // 2. Background progression: inactive button surface -> hover distinct -> active soft tint -> activeHover deepens
+      assert(m.inactive.bgRaw !== m.hover.bgRaw, `${theme} hover background (${m.hover.bgRaw}) must visually differ from inactive (${m.inactive.bgRaw})`);
+      assert(m.active.bgAlpha > 0 && m.active.bgAlpha <= 0.2, `${theme} active background must be a soft translucent tint (got alpha ${m.active.bgAlpha})`);
       assert(m.activeHover.bgAlpha > m.active.bgAlpha, `${theme} active+hover (${m.activeHover.bgAlpha}) must deepen over active (${m.active.bgAlpha})`);
       assert(m.railInactive.bgAlpha === 0, `${theme} collapsed inactive must be transparent`);
       assert(m.railActive.bgAlpha > 0, `${theme} collapsed active must show tinted fill`);
 
-      // 3. Leading indicator bar & focus ring
-      assert(m.inactive.beforeOpacity === 0, `${theme} inactive leading bar must be hidden`);
-      assert(m.active.beforeOpacity === 1 && m.active.beforeWidth === '3px' && m.active.beforeHeight === '16px', `${theme} wide active must show 3x16 leading indicator bar`);
-      assert(m.railActive.beforeDisplay === 'none', `${theme} collapsed rail must hide side bar to keep 36x36 icon symmetric`);
+      // 3. Focus ring
       assert(m.activeHover.outlineStyle === 'solid' && m.activeHover.outlineWidth === '2px', `${theme} focus-visible must render 2px solid focus ring`);
 
-      // 4. Icon accent distinction + WCAG contrast
-      assert(m.active.iconColor !== m.inactive.iconColor, `${theme} active icon color must differ from inactive`);
-      assert(m.active.textContrast >= 7.0, `${theme} active text contrast ${m.active.textContrast} must be >= 7.0 (AAA)`);
+      // 4. Both text AND logo change to accent color when active + WCAG AA contrast (>= 4.5:1)
+      assert(m.active.textColor !== m.inactive.textColor, `${theme} active text color must change from inactive (${m.inactive.textColor} -> ${m.active.textColor})`);
+      assert(m.active.iconColor !== m.inactive.iconColor, `${theme} active icon/logo color must change from inactive (${m.inactive.iconColor} -> ${m.active.iconColor})`);
+      assert(m.active.textColor === m.active.iconColor, `${theme} active text and logo must share the unified accent color`);
+      assert(m.active.textContrast >= 4.5, `${theme} active text contrast ${m.active.textContrast} must be >= 4.5 (WCAG AA)`);
       assert(m.inactive.textContrast >= 7.0, `${theme} inactive text contrast ${m.inactive.textContrast} must be >= 7.0 (AAA)`);
-      assert(m.active.iconContrast >= 3.0, `${theme} active icon contrast ${m.active.iconContrast} must be >= 3.0 (WCAG AA UI)`);
-      assert(m.railActive.iconContrast >= 3.0, `${theme} rail active icon contrast ${m.railActive.iconContrast} must be >= 3.0`);
+      assert(m.active.iconContrast >= 4.5, `${theme} active icon contrast ${m.active.iconContrast} must be >= 4.5 (WCAG AA)`);
+      assert(m.railActive.iconContrast >= 4.5, `${theme} rail active icon contrast ${m.railActive.iconContrast} must be >= 4.5`);
 
       // 5. Typography & zero layout jump
       assert(m.inactive.height === 38 && m.active.height === 38 && m.hover.height === 38 && m.activeHover.height === 38, `${theme} button height must stay 38px across all states`);
