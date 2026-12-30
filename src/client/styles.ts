@@ -1745,6 +1745,17 @@ export const STUDIO_CSS = `
   pointer-events: none !important;
 }
 
+.pm-studio-native-conv [data-pm-stale-retry="hidden"] {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 .pm-studio-native-conv[data-pixel-studio-role="pm"] [data-chat-flow] {
   padding-right: 26px;
   box-sizing: border-box;

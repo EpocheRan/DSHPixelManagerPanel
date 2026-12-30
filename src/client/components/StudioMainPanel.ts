@@ -291,6 +291,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const actionLocksRef = React.useRef<Set<string>>(new Set<string>());
     const pendingReadIdsRef = React.useRef<Set<string>>(new Set<string>());
     const readClickRevisionRef = React.useRef<Map<string, number>>(new Map<string, number>());
+    const retryingTaskIdsRef = React.useRef<Set<string>>(new Set<string>());
+    const retryingTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+    const [retryingTaskIds, setRetryingTaskIds] = React.useState<readonly string[]>([]);
     const sseErrorActiveRef = React.useRef(false);
 
     const applySnapshot = React.useCallback(
@@ -535,7 +538,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
               hostTask.childActivity?.awaitingParentWake ||
               hostTask.subagents > 0)
         );
-        const isRunning = (Boolean(st?.running ?? summary.running) || hostChildActive) && !st?.pending && !st?.failed;
+        const isRunning =
+          (Boolean(st?.running ?? summary.running) || hostChildActive || retryingTaskIdsRef.current.has(sid)) &&
+          !st?.pending;
         const hostTimer = hostTask?.timer;
         if (isRunning) {
           if (hostTimer && hostTimer.runningSinceMs !== undefined && !hostTimer.paused) {
@@ -556,14 +561,15 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         locallyReadIds,
         activeTarget,
         globalPreferences: snapshot.globalPreferences,
-        optimisticRunningStarts: optimisticMap
+        optimisticRunningStarts: optimisticMap,
+        retryingTaskIds
       }).map((t) => {
         const leader = leaderById.get(t.pmId);
         const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);
         return t.seatOrder === seatOrder ? t : { ...t, seatOrder };
       });
       return mergeDismissingAndSort(synthesized);
-    }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, dismissingReadTasks, activeTarget]);
+    }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, dismissingReadTasks, activeTarget, retryingTaskIds]);
 
     const worktreePalettes = React.useMemo(() => buildWorktreePaletteMap(tasks), [tasks]);
 
@@ -850,11 +856,67 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       [setActiveTarget, applySnapshot]
     );
 
+    const clearRetryingTask = React.useCallback((taskId: string) => {
+      const timer = retryingTimersRef.current.get(taskId);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        retryingTimersRef.current.delete(taskId);
+      }
+      if (!retryingTaskIdsRef.current.delete(taskId)) return;
+      setRetryingTaskIds((cur) => (cur.includes(taskId) ? cur.filter((id) => id !== taskId) : cur));
+    }, []);
+
+    // Reconcile optimistic retry state once DSH confirms the new turn is running or no longer failed,
+    // so if the new turn later fails again its fresh retry button becomes available cleanly.
+    React.useEffect(() => {
+      if (retryingTaskIds.length === 0) return;
+      for (const sid of retryingTaskIds) {
+        const st = statusSnap?.byId[sid];
+        const summary = sessSnap?.byId[sid];
+        if (st?.running || summary?.running || (st !== undefined && !st.failed)) {
+          clearRetryingTask(sid);
+        }
+      }
+    }, [retryingTaskIds, statusSnap, sessSnap, clearRetryingTask]);
+
+    React.useEffect(() => {
+      return () => {
+        for (const timer of retryingTimersRef.current.values()) {
+          clearTimeout(timer);
+        }
+        retryingTimersRef.current.clear();
+        retryingTaskIdsRef.current.clear();
+      };
+    }, []);
+
     const runActionRef = React.useRef(runAction);
     runActionRef.current = runAction;
-    const handleRetryDrawerTask = React.useCallback((taskId: string) => {
-      void runActionRef.current(() => api.retryErrorTask(taskId));
-    }, []);
+    const handleRetryTask = React.useCallback(
+      (taskId: string) => {
+        if (!taskId || retryingTaskIdsRef.current.has(taskId)) return;
+        if (
+          typeof document !== 'undefined' &&
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement.getAttribute('data-pm-task-retry-btn') === 'true'
+        ) {
+          document.activeElement.blur();
+        }
+        retryingTaskIdsRef.current.add(taskId);
+        setRetryingTaskIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
+        const fallbackTimer = setTimeout(() => {
+          clearRetryingTask(taskId);
+        }, 2500);
+        retryingTimersRef.current.set(taskId, fallbackTimer);
+        void runActionRef
+          .current(() => api.retryErrorTask(taskId))
+          .then((res) => {
+            if (!res.ok) {
+              clearRetryingTask(taskId);
+            }
+          });
+      },
+      [clearRetryingTask]
+    );
 
     const handleFocusMergeBranch = React.useCallback(
       (pmId: string) => {
@@ -897,12 +959,13 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           onDrawerLayoutChange: handleDrawerLayoutChange,
           markingReadIds,
           dismissingReadTasks,
+          retryingTaskIds,
           actionError: drawerActionError,
           onDismissActionError: handleDismissDrawerError,
           onSelectTask: handleSelectDrawerTask,
           onOpenNativeSession: handleOpenNativeSession,
           onMarkRead: handleMarkTaskRead,
-          onRetryTask: handleRetryDrawerTask,
+          onRetryTask: handleRetryTask,
           onFocusMergeBranch: handleFocusMergeBranch
         })
       ),
@@ -931,6 +994,17 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 busy,
                 markingReadIds,
                 dismissingReadIds,
+                retryingTaskIds,
+                isPmSessionRunning: Boolean(
+                  activeLeader?.pmSessionId &&
+                    (statusSnap?.byId[activeLeader.pmSessionId]?.running ??
+                      sessSnap?.byId[activeLeader.pmSessionId]?.running)
+                ),
+                isQaSessionRunning: Boolean(
+                  activeQaSessionId &&
+                    (statusSnap?.byId[activeQaSessionId]?.running ??
+                      sessSnap?.byId[activeQaSessionId]?.running)
+                ),
                 statusMessage,
                 pendingBranchAction,
                 historySegmentBannerDismissed: Boolean(studioUiState.pmHistorySegmentBannerDismissed),
@@ -1091,9 +1165,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                   });
                 },
                 onMarkTaskRead: handleMarkTaskRead,
-                onRetryTask: (taskId) => {
-                  void runAction(() => api.retryErrorTask(taskId));
-                },
+                onRetryTask: handleRetryTask,
                 onContinueSession: (sessionId, kind) => {
                   void runAction(() => api.continueTruncatedSession(sessionId, kind));
                 },

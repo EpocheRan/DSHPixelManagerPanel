@@ -382,6 +382,49 @@ interface WorkspaceProjection {
   readonly workspaces: WorkspaceDescriptor[];
 }
 
+interface DurableTerminalFailureInfo {
+  readonly failed: boolean;
+  readonly message?: string;
+  readonly turn?: number;
+}
+
+/**
+ * Inspect a session's durable event tail to determine whether the latest turn
+ * ended in a terminal failure without any subsequent `turn/start` or `user/message`.
+ */
+function inspectLatestDurableTurnFailure(events: readonly HostSessionEvent[]): DurableTerminalFailureInfo {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev?.type) continue;
+    if (ev.type === 'turn/start' || ev.type === 'user/message') {
+      return { failed: false };
+    }
+    if (ev.type === 'turn/end') {
+      const reasonObj = ev.data?.['reason'] as
+        | { readonly kind?: unknown; readonly error?: { readonly message?: unknown } }
+        | undefined;
+      const kind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : '';
+      const turn =
+        typeof ev.data?.['turn'] === 'number' && Number.isFinite(ev.data['turn'])
+          ? Math.floor(ev.data['turn'])
+          : undefined;
+      if (kind === 'error' || kind === 'aborted' || kind === 'blocked' || kind === 'interrupted') {
+        const message =
+          typeof reasonObj?.error?.message === 'string' && reasonObj.error.message.trim()
+            ? reasonObj.error.message.trim()
+            : kind === 'aborted' || kind === 'interrupted'
+              ? '任务已中止'
+              : kind === 'blocked'
+                ? '任务被阻断终止'
+                : '任务执行异常结束';
+        return { failed: true, message, ...(turn !== undefined ? { turn } : {}) };
+      }
+      return { failed: false, ...(turn !== undefined ? { turn } : {}) };
+    }
+  }
+  return { failed: false };
+}
+
 export class RuntimeHub {
   private readonly hostInstanceId = randomUUID();
   private revision = 0;
@@ -389,6 +432,7 @@ export class RuntimeHub {
   private readonly runningSessions = new Set<string>();
   private readonly pausedSessions = new Set<string>();
   private readonly errorSessions = new Map<string, string>();
+  private readonly retryingSessions = new Set<string>();
   private readonly completedSessions = new Set<string>();
   private readonly sessionTimers = new SessionTimerTracker();
   private readonly childActivityTracker: ChildActivityTracker;
@@ -1199,13 +1243,14 @@ export class RuntimeHub {
       }
       const rawUserText = extractRawUserMessageText(ev);
       const userTarget = this.resolveTruncationTarget(sess.id);
-      if (
-        this.truncationGovernor.onExternalFollowup(userTarget?.archiveId, sess.id, {
-          ...(userSrcKind ? { sourceKind: userSrcKind } : {}),
-          ...(rawUserText ? { text: rawUserText } : {})
-        })
-      ) {
-        this.errorSessions.delete(sess.id);
+      const clearedTrunc = this.truncationGovernor.onExternalFollowup(userTarget?.archiveId, sess.id, {
+        ...(userSrcKind ? { sourceKind: userSrcKind } : {}),
+        ...(rawUserText ? { text: rawUserText } : {})
+      });
+      // Any explicit user follow-up / manual continuation immediately invalidates prior terminal error state
+      // so stale retry buttons disappear even before DSH emits `turn/start`.
+      const clearedError = this.errorSessions.delete(sess.id);
+      if (clearedTrunc || clearedError) {
         this.scheduleBroadcast();
       }
       const text = extractTextFromUserEvent(ev);
@@ -1293,6 +1338,7 @@ export class RuntimeHub {
       this.runningSessions.delete(sid);
       this.pausedSessions.delete(sid);
       this.errorSessions.delete(sid);
+      this.retryingSessions.delete(sid);
       this.completedSessions.delete(sid);
       this.sessionTimers.delete(sid);
       this.childActivityTracker.clearSession(sid);
@@ -1630,6 +1676,7 @@ export class RuntimeHub {
         clearTimeout(timer);
       }
       this.pendingSettleTimers.clear();
+      this.retryingSessions.clear();
       this.sessionTimers.clear();
       this.truncationGovernor.dispose();
       this.childActivityTracker.dispose();
@@ -2226,6 +2273,7 @@ export class RuntimeHub {
       isPaused: this.pausedSessions.has(session.id)
     });
     const rehydrateTarget = this.resolveTruncationTarget(session.id);
+    let rehydratedTruncBlocked = false;
     if (rehydrateTarget) {
       const prefs = this.store.resolveEffectivePreferences(rehydrateTarget.archiveId);
       const rehydratedTrunc = this.truncationGovernor.reconcileRehydratedSession(
@@ -2235,8 +2283,15 @@ export class RuntimeHub {
         prefs.maxAutoContinuations ?? DEFAULT_MAX_AUTO_CONTINUATIONS
       );
       if (rehydratedTrunc && rehydratedTrunc.phase !== 'continuing' && rehydrateTarget.kind !== 'pm') {
+        rehydratedTruncBlocked = true;
         this.completedSessions.delete(session.id);
         this.errorSessions.set(session.id, formatTruncationErrorMessage(rehydratedTrunc));
+      }
+    }
+    if (!rehydratedTruncBlocked) {
+      const latestFailure = inspectLatestDurableTurnFailure(events);
+      if (isActive || !latestFailure.failed) {
+        this.errorSessions.delete(session.id);
       }
     }
     for (const ev of events) {
@@ -3243,15 +3298,16 @@ export class RuntimeHub {
       const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
       const wtFailure = Boolean(wtState?.failure);
       const isWtCreating = Boolean(!wtFailure && (wtState?.creation || wtState?.waiting === 'creation'));
-      const error = this.errorSessions.has(sid) || wtFailure;
       const confirm = this.pausedSessions.has(sid);
       const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sid);
       const running =
         this.runningSessions.has(sid) ||
+        this.retryingSessions.has(sid) ||
         hasBlockingChild ||
         this.truncationGovernor.isContinuing(sid) ||
         (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
         isWtCreating;
+      const error = !running && !confirm && (this.errorSessions.has(sid) || wtFailure);
       const completed =
         !running &&
         (this.completedSessions.has(sid) ||
@@ -3466,7 +3522,10 @@ export class RuntimeHub {
           : 0;
         const qaStatus =
           qa.sessionId &&
-          (this.runningSessions.has(qa.sessionId) || qaHasChild || liveTrunc?.phase === 'continuing')
+          (this.runningSessions.has(qa.sessionId) ||
+            this.retryingSessions.has(qa.sessionId) ||
+            qaHasChild ||
+            liveTrunc?.phase === 'continuing')
             ? ('running' as const)
             : qa.sessionId &&
                 (this.errorSessions.has(qa.sessionId) ||
@@ -3478,7 +3537,10 @@ export class RuntimeHub {
           this.rehydrateSessionTimer(qa.sessionId, true, snapshotNowMs);
         }
         const qaTimer = qa.sessionId ? this.sessionTimers.get(qa.sessionId) : undefined;
-        const effectiveQaTrunc = liveTrunc ?? (qaStatus === 'error' ? qa.truncation : undefined);
+        const effectiveQaTrunc =
+          qaStatus === 'running' && liveTrunc?.phase !== 'continuing'
+            ? undefined
+            : (liveTrunc ?? (qaStatus === 'error' ? qa.truncation : undefined));
         return {
           ...qa,
           status: qaStatus,
@@ -3489,9 +3551,16 @@ export class RuntimeHub {
         };
       });
       const latestStandingQuickQa = liveStandingQuickQas[liveStandingQuickQas.length - 1] ?? null;
-      const pmTruncation = bundle.meta.pmSessionId
-        ? (this.truncationGovernor.getState(bundle.meta.pmSessionId) ?? null)
-        : null;
+      const pmSid = bundle.meta.pmSessionId;
+      const pmLiveRunning = Boolean(
+        pmSid &&
+          (this.runningSessions.has(pmSid) ||
+            this.retryingSessions.has(pmSid) ||
+            agentsSvc?.get(pmSid)?.status === 'running')
+      );
+      const rawPmTruncation = pmSid ? (this.truncationGovernor.getState(pmSid) ?? null) : null;
+      const pmTruncation =
+        rawPmTruncation && pmLiveRunning && rawPmTruncation.phase !== 'continuing' ? null : rawPmTruncation;
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
@@ -3574,13 +3643,17 @@ export class RuntimeHub {
         const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sid);
         const activeSubagentCount = Math.min(32, this.childActivityTracker.getActiveSubagentCount(sid));
 
-        const isError = this.errorSessions.has(sid) || Boolean(wtFailureMsg) || isTruncBlocked;
-        const isConfirm = this.pausedSessions.has(sid);
         const isParentRunning =
           this.runningSessions.has(sid) ||
+          this.retryingSessions.has(sid) ||
           (liveAgent?.status === 'running' && !this.completedSessions.has(sid));
         const isRunning =
           isParentRunning || hasBlockingChild || isTruncContinuing || isWtCreating;
+        const isConfirm = this.pausedSessions.has(sid);
+        const isError =
+          !isRunning &&
+          !isConfirm &&
+          (this.errorSessions.has(sid) || Boolean(wtFailureMsg) || isTruncBlocked);
         const lifecycle = bundle.meta.sessionLifecycles?.[sid];
         const isDoneUnread = !isError && !isRunning && this.completedSessions.has(sid) && !readSet.has(sid);
         const isAckStandby =
@@ -4027,15 +4100,16 @@ export class RuntimeHub {
       wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
     const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
 
-    const isError = this.errorSessions.has(sessionId) || Boolean(wtFailureMsg);
     const isConfirm = this.pausedSessions.has(sessionId);
     const isTruncated = this.truncationGovernor.isTruncated(sessionId);
     const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sessionId);
     const isRunning =
       this.runningSessions.has(sessionId) ||
+      this.retryingSessions.has(sessionId) ||
       hasBlockingChild ||
       (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
       isWtCreating;
+    const isError = !isRunning && !isConfirm && (this.errorSessions.has(sessionId) || Boolean(wtFailureMsg));
 
     if (isTruncated) {
       return {
@@ -4127,10 +4201,27 @@ export class RuntimeHub {
   ): Promise<StudioSnapshot> {
     const cleanSid = sessionId.trim();
     if (!cleanSid) return this.getSnapshot();
+    if (this.retryingSessions.has(cleanSid)) return this.getSnapshot();
     const target = this.resolveTruncationTarget(cleanSid);
     const kind = explicitKind ?? target?.kind ?? 'desk';
     const archiveId = target?.archiveId;
+    const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(cleanSid);
+    const alreadyRunning =
+      this.runningSessions.has(cleanSid) ||
+      liveAgent?.status === 'running' ||
+      this.childActivityTracker.hasBlockingActivity(cleanSid) ||
+      this.truncationGovernor.isContinuing(cleanSid);
+    if (alreadyRunning) {
+      const curTrunc = this.truncationGovernor.getState(cleanSid);
+      if (curTrunc && curTrunc.phase !== 'continuing') {
+        this.truncationGovernor.clearSession(archiveId, cleanSid);
+      }
+      this.errorSessions.delete(cleanSid);
+      return this.notifyChanged();
+    }
+
     const prevTrunc = this.truncationGovernor.getState(cleanSid);
+    this.retryingSessions.add(cleanSid);
     this.truncationGovernor.clearSession(archiveId, cleanSid);
     this.errorSessions.delete(cleanSid);
     this.pausedSessions.delete(cleanSid);
@@ -4149,46 +4240,126 @@ export class RuntimeHub {
       isManualResume: true
     });
 
-    await this.deliverContinuationPrompt({
-      archiveId: archiveId ?? '',
-      sessionId: cleanSid,
-      kind,
-      promptText,
-      summary: '人工继续输出被截断内容',
-      state: prevTrunc ?? {
-        truncated: true,
-        stopReason: 'max-tokens',
-        source: 'turn_end_max_tokens',
-        phase: 'paused',
-        continuationCount: 0,
-        maxContinuations: DEFAULT_MAX_AUTO_CONTINUATIONS,
-        updatedAt: new Date().toISOString()
-      }
-    });
+    try {
+      await this.deliverContinuationPrompt({
+        archiveId: archiveId ?? '',
+        sessionId: cleanSid,
+        kind,
+        promptText,
+        summary: '人工继续输出被截断内容',
+        state: prevTrunc ?? {
+          truncated: true,
+          stopReason: 'max-tokens',
+          source: 'turn_end_max_tokens',
+          phase: 'paused',
+          continuationCount: 0,
+          maxContinuations: DEFAULT_MAX_AUTO_CONTINUATIONS,
+          updatedAt: new Date().toISOString()
+        }
+      });
+    } finally {
+      this.retryingSessions.delete(cleanSid);
+    }
     return this.notifyChanged();
   }
 
-  public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {
-    if (this.truncationGovernor.isTruncated(sessionId)) {
-      return this.continueTruncatedSession(sessionId);
+  private async isSessionEligibleForManualRetry(sessionId: string): Promise<boolean> {
+    const liveSession = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+    let events: readonly HostSessionEvent[] | null = null;
+    if (liveSession) {
+      if (typeof liveSession.snapshotEvents === 'function') {
+        try {
+          events = liveSession.snapshotEvents();
+        } catch {
+          events = null;
+        }
+      }
+      if ((!events || events.length === 0) && typeof liveSession.readEvents === 'function') {
+        try {
+          events = await liveSession.readEvents();
+        } catch {
+          events = null;
+        }
+      }
     }
+    if (events && events.length > 0) {
+      // Authoritative durable log check: only allow retry when the latest turn ended in failure
+      // with no subsequent `turn/start` or `user/message`.
+      return inspectLatestDurableTurnFailure(events).failed;
+    }
+    return this.errorSessions.has(sessionId) || this.dshReadStates.get(sessionId)?.failed === true;
+  }
+
+  public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {
+    const cleanSid = sessionId.trim();
+    if (!cleanSid) return this.getSnapshot();
+    if (this.retryingSessions.has(cleanSid)) {
+      return this.getSnapshot();
+    }
+    if (this.truncationGovernor.isTruncated(cleanSid)) {
+      return this.continueTruncatedSession(cleanSid);
+    }
+
+    const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(cleanSid);
+    if (
+      this.runningSessions.has(cleanSid) ||
+      liveAgent?.status === 'running' ||
+      this.childActivityTracker.hasBlockingActivity(cleanSid)
+    ) {
+      // Already running (e.g. user manually continued before a stale retry click arrived):
+      // drop any stale error flag and never enqueue a duplicate retry prompt.
+      this.errorSessions.delete(cleanSid);
+      return this.notifyChanged();
+    }
+
+    const eligible = await this.isSessionEligibleForManualRetry(cleanSid);
+    if (!eligible) {
+      this.errorSessions.delete(cleanSid);
+      return this.notifyChanged();
+    }
+    // Re-check after async durable read in case another turn or retry raced in.
+    if (
+      this.retryingSessions.has(cleanSid) ||
+      this.runningSessions.has(cleanSid) ||
+      this.ctx.get<HostAgentsService>('agents')?.get(cleanSid)?.status === 'running' ||
+      this.childActivityTracker.hasBlockingActivity(cleanSid)
+    ) {
+      this.errorSessions.delete(cleanSid);
+      return this.notifyChanged();
+    }
+
+    const prevErrorMsg = this.errorSessions.get(cleanSid);
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
-    this.errorSessions.delete(sessionId);
-    this.pausedSessions.delete(sessionId);
-    this.sessionTimers.markDispatched(sessionId);
-    if (controller) {
-      const ac = new AbortController();
-      await controller
-        .prompt(
+    this.retryingSessions.add(cleanSid);
+    this.errorSessions.delete(cleanSid);
+    this.pausedSessions.delete(cleanSid);
+    this.completedSessions.delete(cleanSid);
+    this.runningSessions.add(cleanSid);
+    this.sessionTimers.markDispatched(cleanSid);
+    this.clearReadFlagForSession(cleanSid);
+    this.scheduleBroadcast();
+    try {
+      if (controller) {
+        const ac = new AbortController();
+        await controller.prompt(
           {
             requestId: randomUUID(),
-            sessionId,
+            sessionId: cleanSid,
             content: [{ type: 'text', text: '请从上次中断处重试并继续完成当前任务。' }],
             mode: 'queue'
           },
           ac.signal
-        )
-        .catch(() => undefined);
+        );
+      }
+    } catch (err) {
+      this.runningSessions.delete(cleanSid);
+      const fallbackErr =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : (prevErrorMsg ?? '重试请求发送失败');
+      this.errorSessions.set(cleanSid, fallbackErr);
+    } finally {
+      this.retryingSessions.delete(cleanSid);
     }
     return this.notifyChanged();
   }
