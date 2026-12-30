@@ -466,19 +466,12 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, '开发与代码管理'),
-                h('span', { className: 'pm-settings-sec-sub' }, '工位怎么隔离代码、合分支、选模型')
+                h('span', { className: 'pm-settings-sec-sub' }, '工位怎么隔离代码与合分支')
               ),
               h(
                 'div',
                 { className: 'pm-settings-card' },
-                ...codingControls.map(renderPrefRow),
-                h(TaskModelPicker, {
-                  pmId: '__global__',
-                  value: effectiveTaskModel,
-                  availableModels,
-                  pmModelSelection: null,
-                  onChange: (next) => applyPatch({ taskModel: next })
-                })
+                ...codingControls.map(renderPrefRow)
               )
             ),
             // 2. 虚拟工作室
@@ -501,9 +494,20 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, '会话管理'),
-                h('span', { className: 'pm-settings-sec-sub' }, '按单条会话独立计时，把 PM 派出且已完成无欠账的旧会话自动收进 DSH 归档')
+                h('span', { className: 'pm-settings-sec-sub' }, '按单条会话独立计时自动归档无欠账旧会话，并设置新任务默认模型')
               ),
-              h('div', { className: 'pm-settings-card' }, ...archiveControls.map(renderPrefRow))
+              h(
+                'div',
+                { className: 'pm-settings-card' },
+                ...archiveControls.map(renderPrefRow),
+                h(TaskModelPicker, {
+                  pmId: '__global__',
+                  value: effectiveTaskModel,
+                  availableModels,
+                  pmModelSelection: null,
+                  onChange: (next) => applyPatch({ taskModel: next })
+                })
+              )
             ),
             // 4. PM 自身行为
             h(
