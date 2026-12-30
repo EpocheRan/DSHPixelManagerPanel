@@ -9,7 +9,7 @@ import {
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
-import { arePrefValuesEqual, DEFAULT_GLOBAL_PREFERENCES, PmStore } from '../storage/pm-store.js';
+import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
 import type {
   HostAgentDefaultModelService,
@@ -729,6 +729,160 @@ export function apply(ctx: HostContext): void {
 
     runtimeHub.setPmRotationCheckHandler((archiveId) => runPmRotationCheckForArchive(archiveId));
 
+    const autoMergeInflight = new Set<string>();
+    const autoMergeConflictRetries = new Map<string, number>();
+    const autoCommitFixupRetries = new Map<string, number>();
+    const MAX_AUTO_CONFLICT_RETRIES = 2;
+    const MAX_AUTO_COMMIT_FIXUP_RETRIES = 1;
+
+    runtimeHub.setAutoMergeBranchHandler(async (ev) => {
+      const branchKey = `${ev.archiveId}:${ev.branch}`;
+      if (autoMergeInflight.has(branchKey)) return;
+      autoMergeInflight.add(branchKey);
+      const pmId = `pm-${ev.ws.workspaceId}`;
+      const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
+      const prefs = store.resolveEffectivePreferences(ev.archiveId);
+      try {
+        if (ev.kind === 'dirty_auto_commit') {
+          const commitRes = await worktreeOrchestrator.commitWorktreeForAutoMergeAsync(
+            ev.worktreePath,
+            ev.title
+          );
+          if (!commitRes.ok) {
+            const fixupTries = autoCommitFixupRetries.get(branchKey) ?? 0;
+            if (fixupTries < MAX_AUTO_COMMIT_FIXUP_RETRIES) {
+              autoCommitFixupRetries.set(branchKey, fixupTries + 1);
+              const fixup = await pmEngine.dispatchCommitGateFixup(
+                ev.ws,
+                ev.archiveId,
+                ev.branch,
+                ev.sessionId,
+                commitRes.error ?? 'git commit 门禁校验失败',
+                getLatestWorkspaceTasks
+              );
+              store.appendPmMessage(
+                ev.archiveId,
+                ev.ws.name,
+                {
+                  role: 'sys',
+                  text: fixup.ok
+                    ? `分支 \`${ev.branch}\` 自动提交触发测试门禁未通过，已回派工位 \`${fixup.sessionId.slice(0, 8)}\` 修复后重新提交。`
+                    : `分支 \`${ev.branch}\` 自动提交门禁未通过，已中止自动合并：${(commitRes.error ?? '').slice(0, 200)}`
+                },
+                prefs.pmRollover
+              );
+            } else {
+              store.appendPmMessage(
+                ev.archiveId,
+                ev.ws.name,
+                {
+                  role: 'sys',
+                  text: `分支 \`${ev.branch}\` 提交门禁仍未通过，已暂停自动合并，请检查并人工处理：${(commitRes.error ?? '').slice(0, 240)}`
+                },
+                prefs.pmRollover
+              );
+            }
+            runtimeHub.notifyChanged();
+            return;
+          }
+          autoCommitFixupRetries.delete(branchKey);
+          const sessions = ctx.get<HostSessionsService>('sessions');
+          const refreshedWt = await worktreeOrchestrator.inspectSessionWorktreeAsync(
+            sessions?.get(ev.sessionId),
+            ev.ws.path,
+            ev.archiveId
+          );
+          if (!refreshedWt || (refreshedWt.committedFiles ?? 0) <= 0 || (refreshedWt.dirtyFiles ?? 0) > 0) {
+            runtimeHub.notifyChanged();
+            return;
+          }
+          const card = await worktreeOrchestrator.recordBranchReadyForAcceptance(
+            ev.archiveId,
+            ev.ws.name,
+            ev.ws.path,
+            refreshedWt,
+            ev.title,
+            ev.sessionId,
+            () => runtimeHub.isBranchInProgress(ev.ws.workspaceId, refreshedWt.branch)
+          );
+          if (!card) {
+            runtimeHub.notifyChanged();
+            return;
+          }
+        }
+
+        // Proceed to automatic merge under `mergePolicy === 'auto_green'`
+        if (runtimeHub.isBranchInProgress(ev.ws.workspaceId, ev.branch)) return;
+        const mergeRes = await worktreeOrchestrator.mergeApprovedBranch(
+          ev.archiveId,
+          ev.ws.name,
+          ev.ws.path,
+          ev.branch
+        );
+        if (mergeRes.ok) {
+          autoMergeConflictRetries.delete(branchKey);
+          autoCommitFixupRetries.delete(branchKey);
+          if (mergeRes.card?.sourceSessionId) {
+            archiveGovernor.markMissionEnded(ev.archiveId, mergeRes.card.sourceSessionId, 'merged');
+          }
+          runtimeHub.scheduleReconcileCommittedWorktrees(true);
+          runtimeHub.scheduleWorktreeGc(true);
+          runtimeHub.notifyChanged();
+          return;
+        }
+        if (mergeRes.hasConflicts) {
+          const tries = autoMergeConflictRetries.get(branchKey) ?? 0;
+          if (tries < MAX_AUTO_CONFLICT_RETRIES) {
+            autoMergeConflictRetries.set(branchKey, tries + 1);
+            const dispatched = await pmEngine.dispatchConflictResolution(
+              ev.ws,
+              ev.archiveId,
+              ev.branch,
+              getLatestWorkspaceTasks
+            );
+            store.appendPmMessage(
+              ev.archiveId,
+              ev.ws.name,
+              {
+                role: 'sys',
+                text: dispatched.ok
+                  ? `分支 \`${ev.branch}\` 自动合并遇到冲突，已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 解决冲突（第 ${tries + 1}/${MAX_AUTO_CONFLICT_RETRIES} 次），完成后将继续自动合并。`
+                  : `分支 \`${ev.branch}\` 自动合并遇冲突且派发解冲突失败：${dispatched.error}`
+              },
+              prefs.pmRollover
+            );
+          } else {
+            worktreeOrchestrator.markBranchConflictResolving(ev.archiveId, ev.branch, null);
+            store.appendPmMessage(
+              ev.archiveId,
+              ev.ws.name,
+              {
+                role: 'sys',
+                text: `分支 \`${ev.branch}\` 连续 ${MAX_AUTO_CONFLICT_RETRIES} 次自动解冲突后仍有冲突，已转为人工确认处理。`
+              },
+              prefs.pmRollover
+            );
+          }
+          runtimeHub.notifyChanged();
+          return;
+        }
+        if (mergeRes.dirtyMain) {
+          store.appendPmMessage(
+            ev.archiveId,
+            ev.ws.name,
+            {
+              role: 'sys',
+              text: `分支 \`${ev.branch}\` 已就绪，但因主工作区有阻断改动暂缓自动合并：${mergeRes.message}`
+            },
+            prefs.pmRollover
+          );
+          runtimeHub.notifyChanged();
+        }
+      } finally {
+        autoMergeInflight.delete(branchKey);
+      }
+    });
+
     runtimeHub.setWorkerSettledHandler(async (report) => {
       const controller = ctx.get<HostSessionControllerService>('sessionController');
       const agents = ctx.get<HostAgentsService>('agents');
@@ -1365,12 +1519,9 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const pmId = typeof body['pmId'] === 'string' ? body['pmId'].trim() : '';
             const clearProjectOverrides = body['clearProjectOverrides'] === true;
-            const isReset = body['resetToDefaults'] === true;
             const currentGlobal = store.getGlobalPreferences();
             let nextGlobal: PmPreferences;
-            if (isReset) {
-              nextGlobal = store.saveGlobalPreferences({ ...DEFAULT_GLOBAL_PREFERENCES });
-            } else if (body['preferences'] && typeof body['preferences'] === 'object') {
+            if (body['preferences'] && typeof body['preferences'] === 'object') {
               nextGlobal = store.saveGlobalPreferences({
                 ...currentGlobal,
                 ...(body['preferences'] as Partial<PmPreferences>)
@@ -1385,15 +1536,11 @@ export function apply(ctx: HostContext): void {
             }
             if (clearProjectOverrides) {
               for (const meta of store.listAllMetas()) {
-                if (isReset) {
-                  store.writePrefOverrides(meta.archiveId, {});
-                } else {
-                  const existing = store.readPrefOverrides(meta.archiveId);
-                  const preserved: PmPreferenceOverrides = existing.taskModel
-                    ? { taskModel: existing.taskModel }
-                    : {};
-                  store.writePrefOverrides(meta.archiveId, preserved);
-                }
+                const existing = store.readPrefOverrides(meta.archiveId);
+                const preserved: PmPreferenceOverrides = existing.taskModel
+                  ? { taskModel: existing.taskModel }
+                  : {};
+                store.writePrefOverrides(meta.archiveId, preserved);
               }
             }
             rebindLivePmAgents();
@@ -1527,7 +1674,8 @@ export function apply(ctx: HostContext): void {
 
           if (method === 'POST' && subPath === '/worktree/merge') {
             const body = await readJsonBody(req);
-            const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const pmId = String(body['pmId'] ?? '');
+            const { ws, archiveId } = findWorkspaceAndLeader(pmId);
             const branch = String(body['branch'] ?? '');
             if (runtimeHub.isBranchInProgress(ws.workspaceId, branch)) {
               sendJson(res, 409, {
@@ -1538,10 +1686,6 @@ export function apply(ctx: HostContext): void {
               return;
             }
             const result = await worktreeOrchestrator.mergeApprovedBranch(archiveId, ws.name, ws.path, branch);
-            // A failed preflight changed no state: skip the broadcast so an
-            // error toast cannot be overwritten by a redundant SSE frame.
-            // A conflict can refresh the card's `conflicts` count even though
-            // the merge is rejected; broadcast only when state actually changed.
             if (result.ok) {
               // Exception 2: a merged branch ends the source session's mission (30m untouched -> archive).
               if (result.card?.sourceSessionId) {
@@ -1552,9 +1696,49 @@ export function apply(ctx: HostContext): void {
               // and kick WorktreeGC to drain any deferred cleanup entries.
               runtimeHub.scheduleReconcileCommittedWorktrees(true);
               runtimeHub.scheduleWorktreeGc(true);
+              sendJson(res, 200, { ...result, snapshot: runtimeHub.notifyChanged() });
+              return;
             }
-            const snapshot = result.ok || result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
-            sendJson(res, result.ok ? 200 : 409, { ...result, snapshot });
+
+            // Under "每次问我" (confirm) or manual click: if merge hits conflicts,
+            // PM automatically dispatches a conflict-resolution task and locks the
+            // acceptance card buttons into loading/disabled state until resolved.
+            if (result.hasConflicts) {
+              const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
+              const dispatched = await pmEngine.dispatchConflictResolution(
+                ws,
+                archiveId,
+                branch,
+                getLatestWorkspaceTasks
+              );
+              if (dispatched.ok) {
+                const prefs = store.resolveEffectivePreferences(archiveId);
+                store.appendPmMessage(
+                  archiveId,
+                  ws.name,
+                  {
+                    role: 'sys',
+                    text: `合并 \`${branch}\` 时检测到冲突，PM 已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 处理冲突，完成后可继续合并。`
+                  },
+                  prefs.pmRollover
+                );
+                const latestCard = store.getMetaByArchiveId(archiveId)?.readyWorktrees.find((w) => w.branch === branch);
+                sendJson(res, 200, {
+                  ok: true,
+                  conflictResolutionDispatched: true,
+                  sessionId: dispatched.sessionId,
+                  message: `检测到合并冲突，PM 已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 处理冲突，请稍候…`,
+                  ...(latestCard ? { card: latestCard } : result.card ? { card: result.card } : {}),
+                  snapshot: runtimeHub.notifyChanged()
+                });
+                return;
+              }
+            }
+
+            // A failed preflight changed no state: skip the broadcast so an
+            // error toast cannot be overwritten by a redundant SSE frame.
+            const snapshot = result.card ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
+            sendJson(res, 409, { ...result, snapshot });
             return;
           }
 

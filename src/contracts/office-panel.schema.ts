@@ -178,8 +178,7 @@ export type PmToolPolicy = Static<typeof PmToolPolicySchema>;
 export const PmPreferencesSchema = Type.Object({
   isolation: Type.Union([
     Type.Literal('worktree'),
-    Type.Literal('shared'),
-    Type.Literal('ask')
+    Type.Literal('shared')
   ]),
   mergePolicy: Type.Union([
     Type.Literal('confirm'),
@@ -368,6 +367,12 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
   /** Snapshot-only flag: a related worktree session is still running. Never persisted as ready. */
   inProgress: Type.Optional(Type.Boolean()),
+  /** True while PM has dispatched an automatic or manual conflict-resolution turn for this branch. */
+  conflictResolving: Type.Optional(Type.Boolean()),
+  /** Session ID currently resolving merge conflicts for this branch. */
+  conflictResolveSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** Timestamp when conflict resolution was dispatched (used for startup grace & UI loading state). */
+  conflictResolveStartedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   status: Type.Union([
     Type.Literal('pending'),
     Type.Literal('merged'),

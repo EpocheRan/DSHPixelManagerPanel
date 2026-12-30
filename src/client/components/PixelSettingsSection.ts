@@ -45,24 +45,23 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
   {
     group: 'coding',
     key: 'isolation',
-    label: '多任务隔离代码',
-    hint: '同时改代码时是否自动开独立 Worktree 分支',
+    label: '策略隔离代码',
+    hint: '由通用调度 V2 策略自动决定：Git 改码走独立 Worktree 分支，只读与独立产物走主目录',
     control: 'segmented',
     options: [
-      { value: 'worktree', label: '各自独立分支' },
-      { value: 'shared', label: '共用主目录' },
-      { value: 'ask', label: '每次问我' }
+      { value: 'worktree', label: '策略隔离' },
+      { value: 'shared', label: '共用主目录' }
     ]
   },
   {
     group: 'coding',
     key: 'mergePolicy',
     label: '分支合并方式',
-    hint: '独立分支开发完后如何合回主分支',
+    hint: '每次问我：点合并遇冲突 PM 自动派发解冲突；自动合并：测试通过后自动提交并合回主分支，遇冲突自动解决',
     control: 'segmented',
     options: [
-      { value: 'confirm', label: '我确认再合' },
-      { value: 'auto_green', label: '测试通过自动合' }
+      { value: 'confirm', label: '每次问我' },
+      { value: 'auto_green', label: '自动合并' }
     ]
   },
   // Group 3: 旧会话下桌与自动归档
@@ -200,7 +199,7 @@ export function createPixelSettingsIcon(React: ReactRuntime) {
       {
         width: size,
         height: size,
-        viewBox: '0 0 36 36',
+        viewBox: '5 5 26 26',
         fill: 'none',
         'aria-hidden': true,
         style: { display: 'inline-block', flexShrink: 0, verticalAlign: 'middle' }
@@ -210,57 +209,21 @@ export function createPixelSettingsIcon(React: ReactRuntime) {
         null,
         h(
           'linearGradient',
-          { id: 'pm-nav-blue', x1: '5', y1: '5', x2: '18', y2: '20', gradientUnits: 'userSpaceOnUse' },
-          h('stop', { offset: '0%', stopColor: '#5E9FFF' }),
-          h('stop', { offset: '100%', stopColor: '#366FF0' })
+          { id: 'pm-nav-studio-body', x1: '18', y1: '7.5', x2: '18', y2: '24', gradientUnits: 'userSpaceOnUse' },
+          h('stop', { offset: '0%', stopColor: '#74BDFF' }),
+          h('stop', { offset: '100%', stopColor: '#4967E8' })
         ),
         h(
           'linearGradient',
-          { id: 'pm-nav-violet', x1: '20', y1: '5', x2: '31', y2: '14', gradientUnits: 'userSpaceOnUse' },
-          h('stop', { offset: '0%', stopColor: '#9A7DFF' }),
-          h('stop', { offset: '100%', stopColor: '#6F51ED' })
-        ),
-        h(
-          'linearGradient',
-          { id: 'pm-nav-mint', x1: '5', y1: '22', x2: '18', y2: '31', gradientUnits: 'userSpaceOnUse' },
-          h('stop', { offset: '0%', stopColor: '#34CC9C' }),
-          h('stop', { offset: '100%', stopColor: '#1DA67C' })
-        ),
-        h(
-          'linearGradient',
-          { id: 'pm-nav-amber', x1: '20', y1: '16', x2: '31', y2: '31', gradientUnits: 'userSpaceOnUse' },
-          h('stop', { offset: '0%', stopColor: '#F7B146' }),
-          h('stop', { offset: '100%', stopColor: '#E08522' })
+          { id: 'pm-nav-studio-desk', x1: '11.5', y1: '27.6', x2: '24.5', y2: '27.6', gradientUnits: 'userSpaceOnUse' },
+          h('stop', { offset: '0%', stopColor: '#3ECFD4' }),
+          h('stop', { offset: '100%', stopColor: '#30ACE8' })
         )
       ),
-      h('rect', { x: 5, y: 5, width: 13, height: 15, rx: 3.4, fill: 'url(#pm-nav-blue)' }),
-      h('rect', { x: 7.5, y: 8.2, width: 8, height: 5.6, rx: 1.5, fill: '#10254D' }),
-      h('rect', { x: 9.1, y: 9.9, width: 1.9, height: 2.2, rx: 0.6, fill: '#ECF4FF' }),
-      h('rect', { x: 12, y: 9.9, width: 1.9, height: 2.2, rx: 0.6, fill: '#ECF4FF' }),
-      h('rect', { x: 8.3, y: 15.7, width: 6.4, height: 1.8, rx: 0.9, fill: '#ECF4FF', fillOpacity: 0.92 }),
-      h('rect', { x: 20, y: 5, width: 11, height: 9, rx: 3, fill: 'url(#pm-nav-violet)' }),
-      h('path', {
-        d: 'M25.5 6.9L26.4 8.6L28.1 9.5L26.4 10.4L25.5 12.1L24.6 10.4L22.9 9.5L24.6 8.6L25.5 6.9Z',
-        fill: '#F5F3FF'
-      }),
-      h('rect', { x: 5, y: 22, width: 13, height: 9, rx: 3, fill: 'url(#pm-nav-mint)' }),
-      h('path', {
-        d: 'M8.7 26.7L10.7 28.6L14.6 24.6',
-        stroke: '#F0FDF9',
-        strokeWidth: 2.1,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round'
-      }),
-      h('rect', { x: 20, y: 16, width: 11, height: 15, rx: 3.4, fill: 'url(#pm-nav-amber)' }),
-      h('path', {
-        d: 'M23.6 20.5V27.2M23.6 25.8C23.6 23.6 27.4 24 27.4 21.8',
-        stroke: '#FFFBEB',
-        strokeWidth: 1.7,
-        strokeLinecap: 'round'
-      }),
-      h('circle', { cx: 23.6, cy: 19.9, r: 1.35, fill: '#FFFBEB' }),
-      h('circle', { cx: 23.6, cy: 27.4, r: 1.35, fill: '#FFFBEB' }),
-      h('circle', { cx: 27.4, cy: 21.2, r: 1.35, fill: '#FFFBEB' })
+      h('rect', { x: 7, y: 7.5, width: 22, height: 16.5, rx: 4.8, fill: 'url(#pm-nav-studio-body)' }),
+      h('rect', { x: 12.3, y: 13.35, width: 3.2, height: 4.8, rx: 1.35, fill: '#FFFFFF' }),
+      h('rect', { x: 20.5, y: 13.35, width: 3.2, height: 4.8, rx: 1.35, fill: '#FFFFFF' }),
+      h('rect', { x: 11.5, y: 26.3, width: 13, height: 2.6, rx: 1.3, fill: 'url(#pm-nav-studio-desk)' })
     );
   };
 }
@@ -273,7 +236,6 @@ export function createPixelSettingsSection(React: ReactRuntime) {
     const [globalPrefs, setGlobalPrefs] = React.useState<PmPreferences>(DEFAULT_CLIENT_GLOBAL_PREFS);
     const [availableModels, setAvailableModels] = React.useState<readonly AvailableModelOption[]>([]);
     const [loading, setLoading] = React.useState<boolean>(true);
-    const [saving, setSaving] = React.useState<boolean>(false);
     const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
     const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
     const noticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -347,7 +309,6 @@ export function createPixelSettingsSection(React: ReactRuntime) {
     const applyPatch = React.useCallback(
       (patch: Partial<PmPreferences>, label = '已保存') => {
         setGlobalPrefs((cur) => ({ ...cur, ...patch }));
-        setSaving(true);
         setErrorMsg(null);
         void api
           .updateGlobalPmPreferences(patch, true)
@@ -361,34 +322,10 @@ export function createPixelSettingsSection(React: ReactRuntime) {
           })
           .catch((err) => {
             setErrorMsg(err instanceof Error ? err.message : '保存失败');
-          })
-          .finally(() => {
-            setSaving(false);
           });
       },
       [applyFromSnapshot, flashNotice]
     );
-
-    const handleResetDefaults = React.useCallback(() => {
-      setSaving(true);
-      setErrorMsg(null);
-      void api
-        .resetGlobalPmPreferences(true)
-        .then((res) => {
-          if (res.globalPreferences) {
-            setGlobalPrefs(res.globalPreferences);
-          } else if (res.snapshot) {
-            applyFromSnapshot(res.snapshot);
-          }
-          flashNotice('已恢复默认');
-        })
-        .catch((err) => {
-          setErrorMsg(err instanceof Error ? err.message : '恢复默认失败');
-        })
-        .finally(() => {
-          setSaving(false);
-        });
-    }, [applyFromSnapshot, flashNotice]);
 
     const effectiveWorkDays = globalPrefs.workDays ?? [1, 2, 3, 4, 5];
     const effectiveStartHour = globalPrefs.workStartHour ?? 9;
@@ -457,28 +394,18 @@ export function createPixelSettingsSection(React: ReactRuntime) {
           h('h2', { className: 'pm-settings-title' }, '虚拟工作室'),
           h('p', { className: 'pm-settings-sub' }, '全局 PM 协作偏好，修改后立即对所有工作区生效')
         ),
-        h(
-          'div',
-          { className: 'pm-settings-actions' },
-          savedNotice
-            ? h(
+        savedNotice
+          ? h(
+              'div',
+              { className: 'pm-settings-actions' },
+              h(
                 'span',
                 { className: 'pm-studio-saved-tag', 'data-pm-pref-saved': 'true' },
                 renderIcon(React, 'check', 11, '#34d399'),
                 savedNotice
               )
-            : null,
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'pm-studio-btn sm',
-              disabled: loading || saving,
-              onClick: handleResetDefaults
-            },
-            '恢复默认'
-          )
-        )
+            )
+          : null
       ),
       errorMsg ? h('div', { className: 'pm-settings-error' }, errorMsg) : null,
       loading

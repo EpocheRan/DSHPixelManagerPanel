@@ -1418,6 +1418,9 @@ export class WorktreeOrchestrator {
       ...(existing?.sourceSessionId ?? sourceSessionId
         ? { sourceSessionId: existing?.sourceSessionId ?? sourceSessionId }
         : {}),
+      conflictResolving: false,
+      conflictResolveSessionId: null,
+      conflictResolveStartedAt: null,
       status: 'pending',
       updatedAt: new Date().toISOString()
     };
@@ -1721,12 +1724,84 @@ export class WorktreeOrchestrator {
     return task;
   }
 
+  public markBranchConflictResolving(
+    archiveId: string,
+    branch: string,
+    sessionId: string | null
+  ): WorktreeAcceptanceCard | undefined {
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
+    if (!existing || existing.status !== 'pending') return undefined;
+    const nowIso = new Date().toISOString();
+    const updated: WorktreeAcceptanceCard = {
+      ...existing,
+      conflictResolving: Boolean(sessionId),
+      conflictResolveSessionId: sessionId,
+      conflictResolveStartedAt: sessionId ? nowIso : null,
+      updatedAt: nowIso
+    };
+    this.store.upsertReadyWorktree(archiveId, updated);
+    this.invalidateSessionWorktreeCache();
+    return updated;
+  }
+
+  /**
+   * For `mergePolicy === 'auto_green'`: commit dirty edits inside the worktree
+   * WITHOUT `--no-verify` so any commit-triggered tests / pre-commit hooks run.
+   * If the commit gate fails, unstage everything and return the exact failure output.
+   */
+  public async commitWorktreeForAutoMergeAsync(
+    worktreePath: string,
+    title: string
+  ): Promise<{ readonly ok: boolean; readonly committed: boolean; readonly error?: string }> {
+    if (!worktreePath || !fs.existsSync(worktreePath)) {
+      return { ok: false, committed: false, error: 'Worktree 目录不存在' };
+    }
+    const statusRes = await runGitRawAsync(worktreePath, ['status', '--porcelain=v1', '-z'], 3000);
+    if (!statusRes.ok) {
+      return { ok: false, committed: false, error: statusRes.stderr || '无法读取 Worktree 状态' };
+    }
+    if (statusRes.stdout.length === 0) {
+      return { ok: true, committed: false };
+    }
+    const addRes = await runGitSafeAsync(worktreePath, ['add', '-A'], 10_000);
+    if (!addRes.ok) {
+      return { ok: false, committed: false, error: addRes.stderr || addRes.stdout || 'git add 失败' };
+    }
+    const cleanTitle = title.replace(/[\r\n]+/g, ' ').trim().slice(0, 72) || 'worktree changes';
+    // Deliberately NEVER pass --no-verify so commit-triggered tests / hooks execute!
+    const commitRes = await runGitSafeAsync(
+      worktreePath,
+      ['commit', '-m', `chore(worktree): ${cleanTitle}`],
+      120_000
+    );
+    if (!commitRes.ok) {
+      await runGitSafeAsync(worktreePath, ['reset'], 5000).catch(() => undefined);
+      const detail = `${commitRes.stderr}\n${commitRes.stdout}`.trim().slice(0, 1200);
+      return {
+        ok: false,
+        committed: false,
+        error: detail || 'git commit（含提交门禁测试）未通过'
+      };
+    }
+    this.invalidateSessionWorktreeCache();
+    return { ok: true, committed: true };
+  }
+
   public async mergeApprovedBranch(
     archiveId: string,
     workspaceName: string,
     repoRoot: string,
     branch: string
-  ): Promise<{ ok: boolean; message: string; card?: WorktreeAcceptanceCard }> {
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    card?: WorktreeAcceptanceCard;
+    hasConflicts?: boolean;
+    dirtyMain?: boolean;
+    conflictFiles?: readonly string[];
+    dirtyBlockers?: readonly string[];
+  }> {
     let inflightSet = this.mergeInflightBranches.get(archiveId);
     if (!inflightSet) {
       inflightSet = new Set<string>();
@@ -1767,7 +1842,15 @@ export class WorktreeOrchestrator {
     workspaceName: string,
     repoRoot: string,
     branch: string
-  ): Promise<{ ok: boolean; message: string; card?: WorktreeAcceptanceCard }> {
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    card?: WorktreeAcceptanceCard;
+    hasConflicts?: boolean;
+    dirtyMain?: boolean;
+    conflictFiles?: readonly string[];
+    dirtyBlockers?: readonly string[];
+  }> {
     const meta = this.store.getMetaByArchiveId(archiveId);
     const existing = meta?.readyWorktrees.find((w) => w.branch === branch);
     const busy = this.collectRunningWorktreeState(repoRoot, archiveId);
@@ -1835,7 +1918,11 @@ export class WorktreeOrchestrator {
       return {
         ok: false,
         message: preflight.message,
-        ...(updatedCard ? { card: updatedCard } : {})
+        ...(updatedCard ? { card: updatedCard } : {}),
+        ...(preflight.conflicts > 0 ? { hasConflicts: true } : {}),
+        ...(preflight.dirtyMain ? { dirtyMain: true } : {}),
+        ...(nextConflictFiles.length > 0 ? { conflictFiles: nextConflictFiles } : {}),
+        ...(nextDirtyBlockers.length > 0 ? { dirtyBlockers: nextDirtyBlockers } : {})
       };
     }
 
@@ -1858,8 +1945,16 @@ export class WorktreeOrchestrator {
       30_000
     );
     if (!merge.ok) {
+      const mergeOutput = `${merge.stdout}\n${merge.stderr}`;
+      const mergeConflicted = /CONFLICT/i.test(mergeOutput);
+      const conflictFiles = mergeConflicted ? extractConflictFiles(mergeOutput) : [];
       await runGitSafeAsync(repoRoot, ['merge', '--abort'], 5000);
-      return { ok: false, message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}` };
+      return {
+        ok: false,
+        message: `合并失败并已自动回滚：${merge.stderr || merge.stdout}`,
+        ...(mergeConflicted ? { hasConflicts: true } : {}),
+        ...(conflictFiles.length > 0 ? { conflictFiles } : {})
+      };
     }
 
     // The merge is already committed. Clean the worktree directory and

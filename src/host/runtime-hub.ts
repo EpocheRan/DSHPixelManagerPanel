@@ -316,6 +316,17 @@ export class RuntimeHub {
   private readonly reportingSessions = new Set<string>();
   private readonly archiveGovernor: WorkspaceArchiveGovernor;
   private pmRotationCheckHandler: ((archiveId: string) => Promise<void> | void) | null = null;
+  private autoMergeBranchHandler:
+    | ((event: {
+        readonly kind: 'dirty_auto_commit' | 'auto_merge';
+        readonly archiveId: string;
+        readonly ws: WorkspaceDescriptor;
+        readonly branch: string;
+        readonly worktreePath: string;
+        readonly sessionId: string;
+        readonly title: string;
+      }) => Promise<void> | void)
+    | null = null;
   private auxTaskTitleSlot: HostAuxiliarySlot | null = null;
   private availableModels: AvailableModelOption[] = [];
   private refreshModelsInflight: Promise<AvailableModelOption[]> | null = null;
@@ -347,6 +358,20 @@ export class RuntimeHub {
 
   public setPmRotationCheckHandler(handler: (archiveId: string) => Promise<void> | void): void {
     this.pmRotationCheckHandler = handler;
+  }
+
+  public setAutoMergeBranchHandler(
+    handler: (event: {
+      readonly kind: 'dirty_auto_commit' | 'auto_merge';
+      readonly archiveId: string;
+      readonly ws: WorkspaceDescriptor;
+      readonly branch: string;
+      readonly worktreePath: string;
+      readonly sessionId: string;
+      readonly title: string;
+    }) => Promise<void> | void
+  ): void {
+    this.autoMergeBranchHandler = handler;
   }
 
   public isSessionLiveRunning(sessionId: string): boolean {
@@ -1195,6 +1220,32 @@ export class RuntimeHub {
       bundle.meta.archiveId
     );
     if (this.disposed || this.isSessionRunning(sessionId)) return;
+
+    const sessionErrored = this.errorSessions.has(sessionId);
+    if (sessionErrored) {
+      // Never auto-merge a failed/errored turn; release any conflictResolving loading lock on its card.
+      const latestMeta = this.store.getMetaByArchiveId(bundle.meta.archiveId);
+      const lockedCard = latestMeta?.readyWorktrees.find(
+        (c) =>
+          c.status === 'pending' &&
+          c.conflictResolving &&
+          (c.conflictResolveSessionId === sessionId ||
+            c.sourceSessionId === sessionId ||
+            (wt !== undefined && c.branch === wt.branch))
+      );
+      if (lockedCard) {
+        this.worktreeOrchestrator.markBranchConflictResolving(bundle.meta.archiveId, lockedCard.branch, null);
+        this.scheduleBroadcast();
+      }
+      return;
+    }
+
+    const prefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
+    const wsDesc: WorkspaceDescriptor = {
+      workspaceId: ws.id,
+      name: ws.title,
+      path: wsPath
+    };
     const cleanCommitted =
       wt !== undefined && (wt.committedFiles ?? 0) > 0 && (wt.dirtyFiles ?? 0) === 0;
     if (wt && cleanCommitted) {
@@ -1207,12 +1258,60 @@ export class RuntimeHub {
         sessionId,
         () => this.isSessionRunning(sessionId) || this.isBranchInProgress(ws.id, wt.branch)
       );
-      if (card) this.scheduleBroadcast();
+      if (card) {
+        this.scheduleBroadcast();
+        if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler) {
+          await this.autoMergeBranchHandler({
+            kind: 'auto_merge',
+            archiveId: bundle.meta.archiveId,
+            ws: wsDesc,
+            branch: wt.branch,
+            worktreePath: wt.path,
+            sessionId,
+            title
+          });
+        }
+      }
     }
-    // Uncommitted edits mean the worktree is not accepted yet: do not let
-    // reconcile surface an older committed branch from this same session
-    // while its current worktree still has unfinished changes.
-    if (wt && (wt.dirtyFiles ?? 0) > 0) return;
+    // Uncommitted edits mean the worktree is not accepted yet:
+    // under `auto_green`, trigger a real git commit (running any commit-gated tests)
+    // before attempting auto-merge; under `confirm`, do not surface a dirty worktree.
+    if (wt && (wt.dirtyFiles ?? 0) > 0) {
+      if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler) {
+        await this.autoMergeBranchHandler({
+          kind: 'dirty_auto_commit',
+          archiveId: bundle.meta.archiveId,
+          ws: wsDesc,
+          branch: wt.branch,
+          worktreePath: wt.path,
+          sessionId,
+          title
+        });
+      } else {
+        // Release any conflictResolving lock if conflict-resolution turn left edits uncommitted
+        const latestMeta = this.store.getMetaByArchiveId(bundle.meta.archiveId);
+        const lockedCard = latestMeta?.readyWorktrees.find(
+          (c) => c.status === 'pending' && c.conflictResolving && c.branch === wt.branch
+        );
+        if (lockedCard) {
+          this.worktreeOrchestrator.markBranchConflictResolving(bundle.meta.archiveId, lockedCard.branch, null);
+          this.scheduleBroadcast();
+        }
+      }
+      return;
+    }
+    // Release any stale conflictResolving lock on this session if the turn finished without
+    // committing and the branch is no longer running.
+    if (wt && !cleanCommitted && !this.isBranchInProgress(ws.id, wt.branch)) {
+      const latestMeta = this.store.getMetaByArchiveId(bundle.meta.archiveId);
+      const lockedCard = latestMeta?.readyWorktrees.find(
+        (c) => c.status === 'pending' && c.conflictResolving && c.branch === wt.branch
+      );
+      if (lockedCard) {
+        this.worktreeOrchestrator.markBranchConflictResolving(bundle.meta.archiveId, lockedCard.branch, null);
+        this.scheduleBroadcast();
+      }
+    }
     // Also reconcile any cleanly committed pm/* worktrees in this repo whose session binding was lost across restarts
     const scope = this.collectRunningWorktreeScope(ws, wsPath, bundle.meta.archiveId);
     const reconciled = await this.worktreeOrchestrator.reconcileCommittedPmWorktreesAsync(
@@ -1232,7 +1331,6 @@ export class RuntimeHub {
     }
 
     // 2. Run silent background context governance (75% / 80% / 90%)
-    const prefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
     void this.contextGovernor.inspectSessionSilently(
       sessionId,
       bundle.meta.archiveId,
@@ -1946,13 +2044,28 @@ export class RuntimeHub {
         return readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn;
       });
       const runningScope = this.collectRunningWorktreeScope(wsEntity, ws.path, bundle.meta.archiveId);
+      const nowForCards = Date.now();
       const latestReadyWorktrees = bundle.meta.readyWorktrees.map((card) => {
         if (card.status !== 'pending') return card;
+        const resolveSid = card.conflictResolveSessionId ?? undefined;
+        const resolveStartedMs = card.conflictResolveStartedAt
+          ? Date.parse(card.conflictResolveStartedAt)
+          : NaN;
+        const withinStartupGrace =
+          Boolean(card.conflictResolving) &&
+          Number.isFinite(resolveStartedMs) &&
+          nowForCards - resolveStartedMs < 15_000;
         const inProgress =
           (card.sourceSessionId !== undefined && runningScope.sessionIds.has(card.sourceSessionId)) ||
+          (resolveSid !== undefined && runningScope.sessionIds.has(resolveSid)) ||
           runningScope.branches.has(card.branch) ||
           anyPathOccupies(runningScope.paths, card.worktreePath);
-        return inProgress ? { ...card, inProgress: true } : card;
+        const conflictResolving = Boolean(card.conflictResolving) && (inProgress || withinStartupGrace);
+        return {
+          ...card,
+          ...(inProgress ? { inProgress: true } : {}),
+          ...(conflictResolving ? { conflictResolving: true } : { conflictResolving: false })
+        };
       });
 
       const pal = LEADER_PALETTES[hashIndex(ws.workspaceId, LEADER_PALETTES.length)] ?? LEADER_PALETTES[0]!;

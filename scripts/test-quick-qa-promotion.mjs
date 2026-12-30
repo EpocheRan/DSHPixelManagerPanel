@@ -1481,7 +1481,8 @@ async function run() {
   }
 
   // =========================================================================
-  // 5. isolation ask + another running desk: block until explicit worktree confirmation
+  // =========================================================================
+  // 5. legacy isolation=ask migrates transparently to V2 policy (worktree) & explicit shared override
   // =========================================================================
   {
     const h = await createHarness({
@@ -1502,11 +1503,12 @@ async function run() {
       const archiveId = snap0.leaders[0].archiveId;
       const repoDir = h.envPaths['env-ws-ask'];
 
+      // Legacy isolation=ask is transparently migrated to V2 policy ('worktree')
       const setAsk = await h.callApi('POST', '/prefs/set', { pmId, overrides: { isolation: 'ask' } });
-      assert(setAsk.statusCode === 200 && setAsk.json.ok === true, `Scenario 5: failed to set isolation=ask: ${fmt(setAsk.json)}`);
+      assert(setAsk.statusCode === 200 && setAsk.json.ok === true, `Scenario 5: failed to migrate legacy isolation=ask: ${fmt(setAsk.json)}`);
       assert(
-        leaderOf(setAsk.json.snapshot, pmId).prefOverrides.isolation === 'ask',
-        `Scenario 5: ask override should be persisted, got ${fmt(leaderOf(setAsk.json.snapshot, pmId).prefOverrides)}`
+        leaderOf(setAsk.json.snapshot, pmId).prefOverrides.isolation === 'worktree',
+        `Scenario 5: legacy ask override must migrate to worktree, got ${fmt(leaderOf(setAsk.json.snapshot, pmId).prefOverrides)}`
       );
 
       const qa = await h.tool.execute({
@@ -1517,56 +1519,19 @@ async function run() {
       });
       assert(qa.ok === true && qa.sessionId, `Scenario 5: start_quick_qa failed: ${fmt(qa)}`);
       const sid = qa.sessionId;
-      h.appendAssistantMessage(sid, '调研结论：并行工作树需要用户确认。');
+      h.appendAssistantMessage(sid, '调研结论：改代码自动按 V2 策略开独立工作树。');
 
-      const blocked = await h.tool.execute({
-        action: 'promote_quick_qa',
-        pmId,
-        text: '未确认前不应转正'
-      });
-      assert(blocked.ok === false && blocked.async === false, `Scenario 5: ask promote must fail closed, got ${fmt(blocked)}`);
-      assert(blocked.code === 'ISOLATION_CONFIRMATION_REQUIRED', `Scenario 5: expected ISOLATION_CONFIRMATION_REQUIRED, got ${fmt(blocked)}`);
-      assert(blocked.needsConfirmation === true, `Scenario 5: expected needsConfirmation:true, got ${fmt(blocked)}`);
-      assert(
-        typeof blocked.error === 'string' && blocked.error.includes('ask'),
-        `Scenario 5: blocked error must explain ask policy, got ${fmt(blocked.error)}`
-      );
-      assert(
-        typeof blocked.nextStep === 'string' && blocked.nextStep.includes('isolationMode="worktree"'),
-        `Scenario 5: nextStep must explain explicit worktree confirmation, got ${fmt(blocked.nextStep)}`
-      );
-
-      assert(h.promptCalls.length === 1, `Scenario 5: blocked promotion must not send any prompt, got ${h.promptCalls.length}`);
-      assert(h.worktreeCreateCalls.length === 0, `Scenario 5: blocked promotion must not create worktree, got ${fmt(h.worktreeCreateCalls)}`);
-      assert(h.createSessionCalls.length === 1 && h.createSessionCalls[0].sessionId === sid, `Scenario 5: blocked promotion must not create a session, got ${fmt(h.createSessionCalls)}`);
-      assert(h.agentCreateCalls.length === 0, `Scenario 5: blocked promotion must not create an agent, got ${fmt(h.agentCreateCalls)}`);
-
-      let meta = h.readMeta(archiveId);
-      assertQaRole(meta, sid, 'Scenario 5 after blocked promotion', '确认策略调研');
-      assert(meta.dispatchedSessions[sid].reportAfterUserSeq === undefined, `Scenario 5: blocked promotion must not persist a promotion baseline, got ${fmt(meta.dispatchedSessions[sid])}`);
-      assertQaGuardAttached(h, sid, 'Scenario 5 after blocked promotion');
-
-      const snapBlocked = (await h.callApi('GET', '/snapshot')).json;
-      const blockedLeader = leaderOf(snapBlocked, pmId);
-      assert(blockedLeader.quickQa && blockedLeader.quickQa.title === '确认策略调研', `Scenario 5: QA must remain active after block, got ${fmt(blockedLeader.quickQa)}`);
-      assert(blockedLeader.quickQaSessionId === sid, `Scenario 5: quickQaSessionId must remain ${sid}, got ${fmt(blockedLeader.quickQaSessionId)}`);
-      const blockedTasks = tasksOf(snapBlocked, pmId);
-      assert(
-        blockedTasks.length === 1 && blockedTasks[0].sessionId === 'desk-ask-running',
-        `Scenario 5: only the pre-existing running desk may appear after block, got ${fmt(blockedTasks.map((t) => ({ id: t.id, status: t.status })))}`
-      );
-
+      // Promoting under V2 policy automatically creates an isolated worktree without blocking
       const confirmed = await h.tool.execute({
         action: 'promote_quick_qa',
         pmId,
-        text: '确认使用独立工作树实现',
-        isolationMode: 'worktree'
+        text: '确认使用独立工作树实现'
       });
       assert(
         confirmed.ok === true && confirmed.promotedFromQa === true && confirmed.sessionId === sid,
-        `Scenario 5: explicit worktree confirmation must succeed, got ${fmt(confirmed)}`
+        `Scenario 5: V2 policy promotion must succeed directly with worktree, got ${fmt(confirmed)}`
       );
-      assert(confirmed.usedWorktree === true && confirmed.worktreeBranch?.startsWith('pm/'), `Scenario 5: confirmed promotion must create worktree, got ${fmt(confirmed)}`);
+      assert(confirmed.usedWorktree === true && confirmed.worktreeBranch?.startsWith('pm/'), `Scenario 5: V2 policy promotion must create worktree, got ${fmt(confirmed)}`);
       assert(h.worktreeCreateCalls.length === 1 && h.worktreeCreateCalls[0].sessionId === sid, `Scenario 5: expected one worktree.create for ${sid}, got ${fmt(h.worktreeCreateCalls)}`);
       assert(h.promptCalls.length === 2, `Scenario 5: confirmed promotion must send exactly one coding prompt, got ${h.promptCalls.length}`);
       assertPromptCall(
@@ -1591,7 +1556,7 @@ async function run() {
       );
       assertQaGuardLifted(h, sid, 'Scenario 5 after confirmed promotion');
 
-      meta = h.readMeta(archiveId);
+      const meta = h.readMeta(archiveId);
       assertDeskRole(meta, sid, 'Scenario 5 after confirmed promotion', '确认策略调研');
       assert(Object.keys(meta.dispatchedSessions ?? {}).length === 1, `Scenario 5: expected one dispatched desk record, got ${fmt(meta.dispatchedSessions)}`);
 

@@ -63,6 +63,7 @@
     "test:pm-archive": "node scripts/build-bundle.mjs && node scripts/test-pm-archive-durability.mjs",
     "test:session-archive-v4": "node scripts/build-bundle.mjs && node scripts/test-session-archive-v4.mjs",
     "test:multi-qa": "node scripts/build-bundle.mjs && node scripts/test-multi-qa-scheduling.mjs",
+    "test:merge-policy": "node scripts/build-bundle.mjs && node scripts/test-merge-policy-and-isolation.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

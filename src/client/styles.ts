@@ -1643,6 +1643,15 @@ export const STUDIO_CSS = `
   pointer-events: none;
 }
 
+.pm-studio-btn.is-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.65;
+  cursor: progress;
+  pointer-events: none;
+}
+
 .pm-studio-merge-sticky {
   display: flex;
   align-items: center;
@@ -2421,15 +2430,15 @@ export const STUDIO_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 9px;
   background: transparent;
   cursor: pointer;
   padding: 0;
   flex-shrink: 0;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease;
 }
 
 .pm-studio-mp-rail-btn:hover {
@@ -2437,14 +2446,13 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-mp-rail-btn.active {
-  background: var(--dsw-alias-bg-layer-2, #262936);
-  border-color: rgba(255, 255, 255, 0.09);
+  background: var(--dsw-alias-bg-layer-2, rgba(255, 255, 255, 0.09));
 }
 
 .pm-studio-mp-rail-dot {
   position: absolute;
-  top: 3px;
-  right: 3px;
+  top: 4px;
+  right: 4px;
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -2458,18 +2466,24 @@ export const STUDIO_CSS = `
   justify-content: center;
   flex: none;
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
   vertical-align: middle;
   line-height: 1;
+  background: transparent;
+  box-shadow: none;
+  color: var(--dsw-alias-label-primary, #cbd5e1);
+}
+
+.pm-studio-provider-mark--monogram {
+  overflow: hidden;
   background: rgba(148, 163, 184, 0.16);
   box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.14);
-  color: var(--dsw-alias-label-primary, #cbd5e1);
 }
 
 .pm-studio-provider-mark img {
   display: block;
-  width: 74%;
-  height: 74%;
+  width: 92%;
+  height: 92%;
   object-fit: contain;
   -webkit-user-drag: none;
 }
