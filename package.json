@@ -25,7 +25,8 @@
     "prompts/system",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
     "bundle": {
@@ -55,6 +56,7 @@
     "prompt:budget": "node tools/prompt-budget-check.mjs",
     "prompt:eval": "promptfoo eval --config promptfooconfig.yaml --no-cache",
     "prompt:eval:live": "promptfoo eval --config promptfoo.live.yaml --no-cache",
+    "test:provider-icons": "node scripts/test-provider-icons.mjs",
     "hooks:install": "lefthook install",
     "test:pm-archive": "node scripts/build-bundle.mjs && node scripts/test-pm-archive-durability.mjs",
     "verify": "node scripts/verify.mjs"
