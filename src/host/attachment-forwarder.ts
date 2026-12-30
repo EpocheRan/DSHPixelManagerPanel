@@ -188,12 +188,21 @@ function isImagePromptRejectionError(err: unknown): boolean {
   );
 }
 
+const PM_ATTACHMENT_TAIL_WINDOW = 160;
+
 async function readPmSessionEvents(ctx: HostContext, pmSessionId: string): Promise<readonly HostSessionEvent[]> {
   const sessions = ctx.get<HostSessionsService>('sessions');
   const pmSession = sessions?.get(pmSessionId);
   if (!pmSession) return [];
   try {
     if (typeof pmSession.readEvents === 'function') {
+      const seq = typeof pmSession.seq === 'number' && Number.isFinite(pmSession.seq) ? pmSession.seq : undefined;
+      if (seq !== undefined && seq > PM_ATTACHMENT_TAIL_WINDOW) {
+        const tail = await pmSession.readEvents(Math.max(0, seq - PM_ATTACHMENT_TAIL_WINDOW), seq);
+        if (tail.some((ev) => ev.type === 'user/message')) {
+          return tail;
+        }
+      }
       return await pmSession.readEvents();
     }
     if (typeof pmSession.snapshotEvents === 'function') {

@@ -46,6 +46,41 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshot> {
   return (await res.json()) as StudioSnapshot;
 }
 
+let sharedEventSource: EventSource | null = null;
+let latestSharedSnapshot: StudioSnapshot | null = null;
+const snapshotSubscribers = new Set<(snap: StudioSnapshot) => void>();
+const errorSubscribers = new Set<(err: string) => void>();
+
+function ensureSharedEventSource(): void {
+  if (sharedEventSource || typeof EventSource === 'undefined') return;
+  const es = new EventSource(`${API_BASE}/events`, { withCredentials: true });
+  es.addEventListener('snapshot', (ev) => {
+    try {
+      const parsed = JSON.parse((ev as MessageEvent<string>).data) as StudioSnapshot;
+      latestSharedSnapshot = parsed;
+      for (const listener of snapshotSubscribers) {
+        try {
+          listener(parsed);
+        } catch {
+          // isolate subscriber error
+        }
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  });
+  es.onerror = () => {
+    for (const listener of errorSubscribers) {
+      try {
+        listener('SSE 连接重试中');
+      } catch {
+        // isolate subscriber error
+      }
+    }
+  };
+  sharedEventSource = es;
+}
+
 export function subscribeStudioSnapshot(
   onSnapshot: (snap: StudioSnapshot) => void,
   onError?: (err: string) => void
@@ -53,20 +88,24 @@ export function subscribeStudioSnapshot(
   if (typeof EventSource === 'undefined') {
     return () => undefined;
   }
-  const es = new EventSource(`${API_BASE}/events`, { withCredentials: true });
-  es.addEventListener('snapshot', (ev) => {
+  snapshotSubscribers.add(onSnapshot);
+  if (onError) errorSubscribers.add(onError);
+  ensureSharedEventSource();
+  if (latestSharedSnapshot) {
     try {
-      const parsed = JSON.parse((ev as MessageEvent<string>).data) as StudioSnapshot;
-      onSnapshot(parsed);
+      onSnapshot(latestSharedSnapshot);
     } catch {
-      // ignore malformed frame
+      // ignore initial replay error
     }
-  });
-  es.onerror = () => {
-    onError?.('SSE 连接重试中');
-  };
+  }
   return () => {
-    es.close();
+    snapshotSubscribers.delete(onSnapshot);
+    if (onError) errorSubscribers.delete(onError);
+    if (snapshotSubscribers.size === 0 && sharedEventSource) {
+      sharedEventSource.close();
+      sharedEventSource = null;
+      latestSharedSnapshot = null;
+    }
   };
 }
 

@@ -259,6 +259,26 @@ function compareDispatchedRecency(
   return (left.lastReportedSeq ?? -1) - (right.lastReportedSeq ?? -1);
 }
 
+const MAX_SETTLED_DISPATCHED_SESSIONS = 200;
+
+function trimDispatchedSessionEntries(
+  entries: readonly [string, PmDispatchedSessionRecord][],
+  maxSettled = MAX_SETTLED_DISPATCHED_SESSIONS
+): [string, PmDispatchedSessionRecord][] {
+  const awaiting: [string, PmDispatchedSessionRecord][] = [];
+  const settled: [string, PmDispatchedSessionRecord][] = [];
+  for (const entry of entries) {
+    if (entry[1].awaitingReport) {
+      awaiting.push(entry);
+    } else {
+      settled.push(entry);
+    }
+  }
+  awaiting.sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt));
+  settled.sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt));
+  return [...awaiting, ...settled.slice(0, maxSettled)];
+}
+
 function mergeDispatchedSessions(
   target: PmMeta['dispatchedSessions'],
   source: PmMeta['dispatchedSessions']
@@ -284,11 +304,7 @@ function mergeDispatchedSessions(
     });
   }
   if (merged.size === 0) return undefined;
-  return Object.fromEntries(
-    [...merged.entries()]
-      .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt))
-      .slice(0, 50)
-  );
+  return Object.fromEntries(trimDispatchedSessionEntries([...merged.entries()]));
 }
 
 function mergeReadyWorktrees(
@@ -539,6 +555,9 @@ export class PmStore {
   private readonly managedFileCache = new Map<string, string>();
   private readonly prefOverrideCache = new Map<string, PmPreferenceOverrides>();
   private readonly repoSourcesCache = new Map<string, RepoSourceRef[]>();
+  private readonly deferredMetaWrites = new Map<string, PmMeta>();
+  private deferredFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferredFlushInFlight: Promise<void> | null = null;
   private cacheEpoch = -1;
 
   constructor(dshHome?: string) {
@@ -635,21 +654,143 @@ export class PmStore {
     return validated;
   }
 
+  private upsertMetaInCache(validated: PmMeta): void {
+    if (!this.metaCache) return;
+    const idx = this.metaCache.findIndex((m) => m.archiveId === validated.archiveId);
+    if (idx >= 0) {
+      this.metaCache[idx] = validated;
+    } else {
+      this.metaCache.push(validated);
+    }
+  }
+
+  private bumpSharedEpochKeepingSelfFresh(): void {
+    STORE_CACHE_EPOCH += 1;
+    this.cacheEpoch = STORE_CACHE_EPOCH;
+  }
+
+  private scheduleDeferredFlush(): void {
+    if (this.deferredFlushTimer !== null) return;
+    this.deferredFlushTimer = setTimeout(() => {
+      this.deferredFlushTimer = null;
+      void this.flushDeferredWritesAsync();
+    }, 5_000);
+    this.deferredFlushTimer.unref?.();
+  }
+
+  private async writeFileAtomicAsync(filePath: string, content: string): Promise<void> {
+    const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          await fs.promises.writeFile(tempPath, content, 'utf8');
+          await fs.promises.rename(tempPath, filePath);
+          return;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code ?? '';
+          if (attempt === 4 || !['EACCES', 'EBUSY', 'EPERM'].includes(code)) {
+            throw error;
+          }
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 25 * (attempt + 1));
+            t.unref?.();
+          });
+        }
+      }
+    } finally {
+      try {
+        await fs.promises.rm(tempPath, { force: true });
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+
+  public async flushDeferredWritesAsync(): Promise<void> {
+    if (this.deferredFlushInFlight) {
+      await this.deferredFlushInFlight;
+      if (this.deferredMetaWrites.size === 0) return;
+    }
+    const run = (async () => {
+      while (this.deferredMetaWrites.size > 0) {
+        const batch = [...this.deferredMetaWrites.entries()];
+        for (const [archiveId, pending] of batch) {
+          const dir = this.findArchiveDir(archiveId);
+          const metaPath = path.join(dir, 'meta.json');
+          try {
+            await fs.promises.mkdir(dir, { recursive: true });
+            await this.writeFileAtomicAsync(metaPath, JSON.stringify(pending, null, 2));
+            if (this.deferredMetaWrites.get(archiveId) === pending) {
+              this.deferredMetaWrites.delete(archiveId);
+            }
+            this.bumpSharedEpochKeepingSelfFresh();
+          } catch {
+            // Keep pending entry so next flush/sync write retries safely
+            break;
+          }
+        }
+        // Exit loop if remaining entries failed to avoid tight spin
+        const progressed = batch.some(([id, rec]) => this.deferredMetaWrites.get(id) !== rec);
+        if (!progressed) break;
+      }
+    })();
+    this.deferredFlushInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.deferredFlushInFlight === run) {
+        this.deferredFlushInFlight = null;
+      }
+    }
+  }
+
+  public flushDeferredWrites(): void {
+    if (this.deferredFlushTimer !== null) {
+      clearTimeout(this.deferredFlushTimer);
+      this.deferredFlushTimer = null;
+    }
+    if (this.deferredMetaWrites.size === 0) return;
+    const entries = [...this.deferredMetaWrites.entries()];
+    this.deferredMetaWrites.clear();
+    for (const [, pending] of entries) {
+      try {
+        this.saveMeta(pending);
+      } catch {
+        // ignore individual archive flush failure on shutdown/sweep
+      }
+    }
+  }
+
+  private saveMetaDeferred(meta: PmMeta): PmMeta {
+    const validated = assertValidContract(PmMetaSchema, meta, `PmMeta(${meta.archiveId})`);
+    this.deferredMetaWrites.set(validated.archiveId, validated);
+    this.upsertMetaInCache(validated);
+    this.scheduleDeferredFlush();
+    return validated;
+  }
+
   public listAllMetas(): PmMeta[] {
     this.ensureCacheFresh();
     if (this.metaCache) return this.metaCache;
     if (!fs.existsSync(this.projectsDir)) return [];
     const dirs = fs.readdirSync(this.projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
     const metas: PmMeta[] = [];
+    const seen = new Set<string>();
     for (const d of dirs) {
       const metaPath = path.join(this.projectsDir, d.name, 'meta.json');
       if (!fs.existsSync(metaPath)) continue;
       try {
         const raw = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as unknown;
-        metas.push(assertValidContract(PmMetaSchema, raw, `PmMeta(${d.name})`));
+        const parsed = assertValidContract(PmMetaSchema, raw, `PmMeta(${d.name})`);
+        const pending = this.deferredMetaWrites.get(parsed.archiveId);
+        metas.push(pending && pending.updatedAt >= parsed.updatedAt ? pending : parsed);
+        seen.add(parsed.archiveId);
       } catch {
         // Ignore corrupted directory rather than crashing host
       }
+    }
+    for (const [archiveId, pending] of this.deferredMetaWrites.entries()) {
+      if (!seen.has(archiveId)) metas.push(pending);
     }
     this.metaCache = metas;
     return metas;
@@ -661,6 +802,8 @@ export class PmStore {
 
   public getMetaByArchiveId(archiveId: string): PmMeta | null {
     this.ensureCacheFresh();
+    const pending = this.deferredMetaWrites.get(archiveId);
+    if (pending) return pending;
     if (this.metaCache) {
       return this.metaCache.find((meta) => meta.archiveId === archiveId) ?? null;
     }
@@ -738,7 +881,9 @@ export class PmStore {
     }
     fs.mkdirSync(dir, { recursive: true });
     this.writeFileAtomic(metaPath, JSON.stringify(validated, null, 2));
-    this.invalidateReadCaches();
+    this.deferredMetaWrites.delete(validated.archiveId);
+    this.upsertMetaInCache(validated);
+    this.bumpSharedEpochKeepingSelfFresh();
     return validated;
   }
 
@@ -954,6 +1099,7 @@ export class PmStore {
     );
     if (mergedProject !== normalizeMarkdown(targetProject)) {
       this.writeFileAtomic(path.join(targetDir, 'project.md'), mergedProject);
+      this.managedFileCache.set(`${targetId}\u0000project.md`, mergedProject);
     }
     const targetMemory = this.readManagedFile(targetId, 'memory.md');
     const sourceMemory = this.readManagedFile(sourceId, 'memory.md');
@@ -962,6 +1108,7 @@ export class PmStore {
     );
     if (mergedMemory !== normalizeMarkdown(targetMemory)) {
       this.writeFileAtomic(path.join(targetDir, 'memory.md'), mergedMemory);
+      this.managedFileCache.set(`${targetId}\u0000memory.md`, mergedMemory);
     }
 
     const targetPrefs = this.readPrefOverrides(targetId);
@@ -1406,6 +1553,7 @@ export class PmStore {
     const dir = this.findArchiveDir(archiveId);
     fs.mkdirSync(dir, { recursive: true });
     this.writeFileAtomic(path.join(dir, fileName), content);
+    this.managedFileCache.set(`${archiveId}\u0000${fileName}`, content);
     const meta = this.getMetaByArchiveId(archiveId);
     if (meta) {
       this.saveMeta({ ...meta, updatedAt: new Date().toISOString() });
@@ -1590,6 +1738,7 @@ export class PmStore {
       ? meta.customRepoSources
       : [...meta.customRepoSources, cleanRel];
     const excludedRepoSources = meta.excludedRepoSources.filter((x) => x !== cleanRel);
+    this.repoSourcesCache.clear();
     return this.saveMeta({
       ...meta,
       customRepoSources,
@@ -1605,6 +1754,7 @@ export class PmStore {
     const excludedRepoSources = meta.excludedRepoSources.includes(relPath)
       ? meta.excludedRepoSources
       : [...meta.excludedRepoSources, relPath];
+    this.repoSourcesCache.clear();
     return this.saveMeta({
       ...meta,
       customRepoSources,
@@ -2016,21 +2166,27 @@ export class PmStore {
     return saved;
   }
 
-  public updateWorkRound(archiveId: string, round: WorkRoundState): PmMeta {
+  public updateWorkRound(
+    archiveId: string,
+    round: WorkRoundState,
+    options?: { readonly deferFlush?: boolean }
+  ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
     const validated = assertValidContract(WorkRoundStateSchema, round, `WorkRound(${archiveId})`);
-    return this.saveMeta({
+    const nextMeta: PmMeta = {
       ...meta,
       workRound: validated,
       updatedAt: new Date().toISOString()
-    });
+    };
+    return options?.deferFlush ? this.saveMetaDeferred(nextMeta) : this.saveMeta(nextMeta);
   }
 
   public upsertSessionLifecycle(
     archiveId: string,
     sessionId: string,
-    patch: Partial<Omit<WorkspaceSessionLifecycle, 'sessionId'>>
+    patch: Partial<Omit<WorkspaceSessionLifecycle, 'sessionId'>>,
+    options?: { readonly deferFlush?: boolean }
   ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -2049,7 +2205,7 @@ export class PmStore {
       nextRecord.dispatchedByPm && !meta.dispatchedSessionIds?.includes(sessionId)
         ? uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId])
         : meta.dispatchedSessionIds;
-    return this.saveMeta({
+    const nextMeta: PmMeta = {
       ...meta,
       ...(nextDispatchedIds ? { dispatchedSessionIds: nextDispatchedIds } : {}),
       sessionLifecycles: {
@@ -2057,7 +2213,8 @@ export class PmStore {
         [sessionId]: nextRecord
       },
       updatedAt: new Date().toISOString()
-    });
+    };
+    return options?.deferFlush ? this.saveMetaDeferred(nextMeta) : this.saveMeta(nextMeta);
   }
 
   public setArchiveDigest(archiveId: string, digest: ArchiveDigest | null): PmMeta {
@@ -2133,6 +2290,7 @@ export class PmStore {
   }
 
   public restoreArchiveFilesFromBackup(archiveId: string, backupDir: string): PmMeta {
+    this.flushDeferredWrites();
     const dir = this.findArchiveDir(archiveId);
     const backupMetaPath = path.join(backupDir, 'meta.json');
     if (!fs.existsSync(backupMetaPath)) {
@@ -2155,10 +2313,12 @@ export class PmStore {
         }
       }
     }
-    return this.saveMeta(parsedMeta, {
+    const saved = this.saveMeta(parsedMeta, {
       allowBindingChange: true,
       allowCreatedAtChange: true
     });
+    this.invalidateReadCaches();
+    return saved;
   }
 
   public setQuickQaSessionId(archiveId: string, sessionId: string | null): PmMeta {
@@ -2210,22 +2370,22 @@ export class PmStore {
       cleanRealSessionTitle(title) ??
       cleanRealSessionTitle(prev?.title) ??
       (kind === 'qa' ? '只读调研' : '开发任务');
-    const nextEntries = Object.entries({
-      ...existingMap,
-      [sessionId]: {
-        kind,
-        title: resolvedTitle,
-        awaitingReport: true,
-        ...(resolvedMutationClass ? { mutationClass: resolvedMutationClass } : {}),
-        ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
-        ...(prev?.reportAfterUserSeq !== undefined
-          ? { reportAfterUserSeq: prev.reportAfterUserSeq }
-          : {}),
-        dispatchedAt: now
-      }
-    })
-      .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt))
-      .slice(0, 50);
+    const nextEntries = trimDispatchedSessionEntries(
+      Object.entries({
+        ...existingMap,
+        [sessionId]: {
+          kind,
+          title: resolvedTitle,
+          awaitingReport: true,
+          ...(resolvedMutationClass ? { mutationClass: resolvedMutationClass } : {}),
+          ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
+          ...(prev?.reportAfterUserSeq !== undefined
+            ? { reportAfterUserSeq: prev.reportAfterUserSeq }
+            : {}),
+          dispatchedAt: now
+        }
+      })
+    );
     let deskSeatOrder = meta.deskSeatOrder;
     let nextDeskSeatOrder = meta.nextDeskSeatOrder;
     if (kind === 'desk') {
@@ -2379,12 +2539,10 @@ export class PmStore {
         : {}),
       dispatchedAt: now
     };
-    const rest: [string, PmDispatchedSessionRecord][] = Object.entries(existingMap)
-      .filter(([sid]) => sid !== sessionId)
-      .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt));
-    const ordered: [string, PmDispatchedSessionRecord][] = [];
-    ordered.push([sessionId, nextRecord], ...rest);
-    const nextEntries = ordered.slice(0, 50);
+    const rest: [string, PmDispatchedSessionRecord][] = Object.entries(existingMap).filter(
+      ([sid]) => sid !== sessionId
+    );
+    const nextEntries = trimDispatchedSessionEntries([[sessionId, nextRecord], ...rest]);
 
     const snapshot: QuickQaPromotionSnapshot = {
       quickQa: meta.quickQa,
@@ -2653,6 +2811,32 @@ export class PmStore {
     this.invalidateReadCaches();
   }
 
+  private writeSingleTimelineSegment(
+    archiveId: string,
+    segments: PmHistorySegment[],
+    activeSegment: PmHistorySegment,
+    updateIndex: boolean
+  ): void {
+    const histDir = path.join(this.findArchiveDir(archiveId), 'history');
+    fs.mkdirSync(histDir, { recursive: true });
+    const validated = assertValidContract(
+      PmHistorySegmentSchema,
+      activeSegment,
+      `PmHistorySegment(${activeSegment.id})`
+    );
+    this.writeFileAtomic(
+      path.join(histDir, `${validated.id}.json`),
+      JSON.stringify(validated, null, 2)
+    );
+    const indexPath = path.join(histDir, 'segments.json');
+    if (updateIndex || !fs.existsSync(indexPath)) {
+      const ids = segments.map((s) => s.id);
+      this.writeFileAtomic(indexPath, JSON.stringify(ids, null, 2));
+    }
+    this.timelineCache.set(archiveId, segments);
+    this.bumpSharedEpochKeepingSelfFresh();
+  }
+
   public appendPmMessage(
     archiveId: string,
     workspaceName: string,
@@ -2674,7 +2858,8 @@ export class PmStore {
       current.messages.length >= 4;
     const needCtxRollover = current !== undefined && (current.messages.length >= 36 || charCount >= 22000);
 
-    if (!current || needDayRollover || needCtxRollover) {
+    const createdNewSegment = !current || needDayRollover || needCtxRollover;
+    if (createdNewSegment) {
       const summary = current
         ? current.messages
             .filter((m) => m.role === 'user' || m.role === 'ai')
@@ -2706,7 +2891,10 @@ export class PmStore {
       });
     }
 
-    this.writeTimeline(archiveId, segments);
+    const activeSegment = segments[segments.length - 1];
+    if (activeSegment) {
+      this.writeSingleTimelineSegment(archiveId, segments, activeSegment, createdNewSegment);
+    }
     return segments;
   }
 }

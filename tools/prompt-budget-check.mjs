@@ -8,7 +8,7 @@ const BUDGETS = [
     file: 'prompts/system/pm-leader.md',
     maxChars: 1400,
     maxLines: 55,
-    anchors: ['工作连续性', '简单问答', '工位', '上下文']
+    anchors: ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa']
   },
   {
     id: 'quick-qa-router',

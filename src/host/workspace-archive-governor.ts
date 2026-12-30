@@ -247,7 +247,7 @@ export class WorkspaceArchiveGovernor {
       ...prev,
       lastUserMessageAt: nowIso
     };
-    this.store.updateWorkRound(archiveId, updated);
+    this.store.updateWorkRound(archiveId, updated, { deferFlush: true });
     return { round: updated, startedNewRound: false };
   }
 
@@ -262,12 +262,17 @@ export class WorkspaceArchiveGovernor {
     const nowIso = new Date(nowMs).toISOString();
     const existing = meta.sessionLifecycles?.[sessionId];
     const roundId = meta.workRound?.roundId;
-    this.store.upsertSessionLifecycle(archiveId, sessionId, {
-      ...(options?.dispatchedByPm !== undefined ? { dispatchedByPm: options.dispatchedByPm } : {}),
-      ...(options?.acknowledge ? { acknowledgedAt: existing?.acknowledgedAt ?? nowIso } : {}),
-      lastTouchedAt: nowIso,
-      ...(roundId ? { lastTouchedRoundId: roundId } : {})
-    });
+    this.store.upsertSessionLifecycle(
+      archiveId,
+      sessionId,
+      {
+        ...(options?.dispatchedByPm !== undefined ? { dispatchedByPm: options.dispatchedByPm } : {}),
+        ...(options?.acknowledge ? { acknowledgedAt: existing?.acknowledgedAt ?? nowIso } : {}),
+        lastTouchedAt: nowIso,
+        ...(roundId ? { lastTouchedRoundId: roundId } : {})
+      },
+      { deferFlush: !options?.acknowledge }
+    );
   }
 
   public recordSessionAcknowledged(archiveId: string, sessionId: string, nowMs = Date.now()): void {
@@ -307,6 +312,7 @@ export class WorkspaceArchiveGovernor {
     nowMs = Date.now()
   ): Promise<SweepArchiveResult> {
     return this.withArchiveLock(archiveId, async () => {
+      this.store.flushDeferredWrites();
       const meta = this.store.getMetaByArchiveId(archiveId);
       if (!meta) {
         return { archivedSessionIds: [], suggestedSessionIds: [], debtSessionIds: [], digestCreated: false };

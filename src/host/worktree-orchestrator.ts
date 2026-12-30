@@ -218,68 +218,115 @@ interface GitExecResult {
 
 const DEFAULT_BASE_BRANCH_CACHE = new Map<string, { readonly branch: string; readonly at: number }>();
 const DEFAULT_BASE_BRANCH_TTL_MS = 60_000;
-const WORKTREE_INSPECT_TTL_MS = 5_000;
+const WORKTREE_INSPECT_TTL_MS = 15_000;
 const GIT_CAPABILITY_TTL_MS = 15_000;
 const DEFAULT_EMPTY_WORKTREE_COOLDOWN_MS = 5 * 60_000;
 const WORKTREE_GC_TTL_MS = 30_000;
 
-function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      args,
-      {
-        cwd,
-        encoding: 'utf8',
-        timeout: timeoutMs,
-        windowsHide: true,
-        // Read-only queries should never take the optional index lock; write
-        // commands still take the locks they require. Also ensure verified Node
-        // runtime bin dir is on PATH so repository Git hooks (`#!/usr/bin/env node`) work.
-        env: buildGitSubprocessEnv({ optionalLocks: true })
-      },
-      (err, stdout, stderr) => {
-        if (!err) {
-          resolve({ ok: true, stdout: String(stdout ?? '').trim(), stderr: '' });
-          return;
-        }
-        const e = err as { message?: string };
-        resolve({
-          ok: false,
-          stdout: String(stdout ?? '').trim(),
-          stderr: String(stderr || e.message || 'git failed').trim()
-        });
+const MAX_CONCURRENT_GIT_PROCESSES = 6;
+let activeGitProcesses = 0;
+const gitProcessWaiters: Array<() => void> = [];
+const gitReadInflight = new Map<string, Promise<GitExecResult>>();
+
+const GIT_READ_ONLY_SUBCOMMANDS = new Set([
+  'status',
+  'diff',
+  'rev-parse',
+  'rev-list',
+  'merge-tree',
+  'merge-base',
+  'log',
+  'show-ref',
+  'symbolic-ref'
+]);
+
+function isReadOnlyGitArgs(args: readonly string[]): boolean {
+  const cmd = args[0];
+  if (!cmd) return false;
+  if (GIT_READ_ONLY_SUBCOMMANDS.has(cmd)) return true;
+  if (cmd === 'worktree' && args[1] === 'list') return true;
+  if (cmd === 'branch' && (args.includes('--list') || args.includes('--merged') || args.includes('--show-current'))) {
+    return true;
+  }
+  return false;
+}
+
+async function withGitSemaphore<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeGitProcesses >= MAX_CONCURRENT_GIT_PROCESSES) {
+    await new Promise<void>((resolve) => {
+      gitProcessWaiters.push(resolve);
+    });
+  }
+  activeGitProcesses += 1;
+  try {
+    return await fn();
+  } finally {
+    activeGitProcesses = Math.max(0, activeGitProcesses - 1);
+    const next = gitProcessWaiters.shift();
+    if (next) next();
+  }
+}
+
+function execGitQueued(
+  cwd: string,
+  args: string[],
+  timeoutMs: number,
+  trimStdout: boolean
+): Promise<GitExecResult> {
+  const dedupeKey = isReadOnlyGitArgs(args) ? `${trimStdout ? 'S' : 'R'}|${cwd}|${args.join('\0')}` : null;
+  if (dedupeKey) {
+    const existing = gitReadInflight.get(dedupeKey);
+    if (existing) return existing;
+  }
+  const job = withGitSemaphore(
+    () =>
+      new Promise<GitExecResult>((resolve) => {
+        execFile(
+          'git',
+          args,
+          {
+            cwd,
+            encoding: 'utf8',
+            timeout: timeoutMs,
+            windowsHide: true,
+            // Read-only queries should never take the optional index lock; write
+            // commands still take the locks they require. Also ensure verified Node
+            // runtime bin dir is on PATH so repository Git hooks (`#!/usr/bin/env node`) work.
+            env: buildGitSubprocessEnv({ optionalLocks: true })
+          },
+          (err, stdout, stderr) => {
+            const outStr = trimStdout ? String(stdout ?? '').trim() : String(stdout ?? '');
+            if (!err) {
+              resolve({ ok: true, stdout: outStr, stderr: '' });
+              return;
+            }
+            const e = err as { message?: string };
+            resolve({
+              ok: false,
+              stdout: outStr,
+              stderr: String(stderr || e.message || 'git failed').trim()
+            });
+          }
+        );
+      })
+  );
+  if (dedupeKey) {
+    gitReadInflight.set(dedupeKey, job);
+    void job.finally(() => {
+      if (gitReadInflight.get(dedupeKey) === job) {
+        gitReadInflight.delete(dedupeKey);
       }
-    );
-  });
+    });
+  }
+  return job;
+}
+
+function runGitSafeAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
+  return execGitQueued(cwd, args, timeoutMs, true);
 }
 
 function runGitRawAsync(cwd: string, args: string[], timeoutMs = 8000): Promise<GitExecResult> {
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      args,
-      {
-        cwd,
-        encoding: 'utf8',
-        timeout: timeoutMs,
-        windowsHide: true,
-        env: buildGitSubprocessEnv({ optionalLocks: true })
-      },
-      (err, stdout, stderr) => {
-        if (!err) {
-          resolve({ ok: true, stdout: String(stdout ?? ''), stderr: '' });
-          return;
-        }
-        const e = err as { message?: string };
-        resolve({
-          ok: false,
-          stdout: String(stdout ?? ''),
-          stderr: String(stderr || e.message || 'git failed').trim()
-        });
-      }
-    );
-  });
+  return execGitQueued(cwd, args, timeoutMs, false);
 }
 
 interface MergeRollbackResult {

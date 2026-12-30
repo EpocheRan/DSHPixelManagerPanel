@@ -783,6 +783,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const canvasRef = React.useRef<HTMLCanvasElement>(null);
     const hitboxesRef = React.useRef<readonly Hitbox[]>([]);
     const hoveredRef = React.useRef<Hitbox | null>(null);
+    const hoverCardRef = React.useRef<HTMLDivElement>(null);
     const hoverTimerRef = React.useRef<HTMLSpanElement>(null);
     const mapSizeRef = React.useRef<{ w: number; h: number }>({ w: 480, h: 320 });
     const requestRedrawRef = React.useRef<(() => void) | null>(null);
@@ -816,18 +817,24 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       let resizeObserver: ResizeObserver | null = null;
       let intersectionObserver: IntersectionObserver | null = null;
 
+      const handleScrollerScroll = () => {
+        requestImmediateDraw();
+      };
+
       const syncObservedScroller = () => {
         const nextScroller = scrollRef.current;
         if (nextScroller === observedScroller) return;
         if (observedScroller) {
           resizeObserver?.unobserve(observedScroller);
           intersectionObserver?.unobserve(observedScroller);
+          observedScroller.removeEventListener?.('scroll', handleScrollerScroll);
         }
         observedScroller = nextScroller;
         isIntersecting = true;
         if (nextScroller) {
           resizeObserver?.observe(nextScroller);
           intersectionObserver?.observe(nextScroller);
+          nextScroller.addEventListener?.('scroll', handleScrollerScroll, { passive: true });
         }
       };
 
@@ -979,6 +986,14 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         let hoveredRunningElapsedMs: number | null = null;
         let hoveredRunningPrefix = '已运行 ';
 
+        const scrollerEl = scrollRef.current;
+        const cullEnabled = Boolean(scrollerEl && scrollerEl.clientHeight > 0 && lay.groups.length > 6);
+        const visTopLogical = cullEnabled && scrollerEl ? scrollerEl.scrollTop / scale - 32 : -Infinity;
+        const visBottomLogical =
+          cullEnabled && scrollerEl
+            ? (scrollerEl.scrollTop + scrollerEl.clientHeight) / scale + 32
+            : Infinity;
+
         for (const group of lay.groups) {
           const {
             leader,
@@ -994,6 +1009,9 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             hasQuickQa
           } = group;
           const { x: bx, y: by, w: bw, h: bh, colSpan, rowSpan, desksPerRow, deskRows, maxQaPerRow, qaRows, dividerX, deskStartX } = podLay;
+          if (cullEnabled && (by + bh < visTopLogical || by > visBottomLogical) && hovered?.pmId !== leader.id) {
+            continue;
+          }
           const totalDesks = desksPerRow * deskRows;
           const activeTaskCount = sortedTasks.filter((task) => task.read !== true).length;
 
@@ -1324,6 +1342,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         }
         resizeObserver?.disconnect();
         intersectionObserver?.disconnect();
+        if (observedScroller) {
+          observedScroller.removeEventListener?.('scroll', handleScrollerScroll);
+          observedScroller = null;
+        }
         if (bgCache) {
           bgCache.canvas.width = 0;
           bgCache.canvas.height = 0;
@@ -1359,11 +1381,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       );
     };
 
+    const computeHoverCardPos = (clientX: number, clientY: number) => ({
+      left: `${Math.min(Math.max(12, clientX + 14), (typeof window !== 'undefined' ? window.innerWidth : 1200) - 324)}px`,
+      top: `${Math.min(Math.max(44, clientY + 12), (typeof window !== 'undefined' ? window.innerHeight : 800) - 240)}px`
+    });
+
     const handleMouseMove = (ev: MouseEvent) => {
       const prev = hoveredRef.current;
       const hit = hitTest(ev.clientX, ev.clientY);
       hoveredRef.current = hit;
-      if (prev?.type !== hit?.type || prev?.id !== hit?.id || prev?.pmId !== hit?.pmId) {
+      const hitChanged = prev?.type !== hit?.type || prev?.id !== hit?.id || prev?.pmId !== hit?.pmId;
+      if (hitChanged) {
         requestRedrawRef.current?.();
       }
       if (canvasRef.current) {
@@ -1371,6 +1399,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       }
       if (!hit || hit.type === 'pod') {
         setHoverState((cur) => (cur === null ? cur : null));
+      } else if (!hitChanged && hoverCardRef.current) {
+        const pos = computeHoverCardPos(ev.clientX, ev.clientY);
+        hoverCardRef.current.style.left = pos.left;
+        hoverCardRef.current.style.top = pos.top;
       } else {
         setHoverState({ hit, clientX: ev.clientX, clientY: ev.clientY });
       }
@@ -1470,7 +1502,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         );
         return h(
           'div',
-          { className: 'pm-studio-hover-card', style },
+          { ref: hoverCardRef, className: 'pm-studio-hover-card', style },
           h(
             'div',
             { className: 'pm-studio-hover-head' },
@@ -1533,7 +1565,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             : 'muted';
         return h(
           'div',
-          { className: 'pm-studio-hover-card', style },
+          { ref: hoverCardRef, className: 'pm-studio-hover-card', style },
           h(
             'div',
             { className: 'pm-studio-hover-head' },
@@ -1635,7 +1667,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
       return h(
         'div',
-        { className: 'pm-studio-hover-card', style },
+        { ref: hoverCardRef, className: 'pm-studio-hover-card', style },
         h(
           'div',
           { className: 'pm-studio-hover-head' },

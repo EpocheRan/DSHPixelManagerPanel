@@ -260,9 +260,8 @@ export function apply(ctx: HostContext): void {
               const basePrompt = loadManagedPrompt('pm-leader');
               const projectMd = store.readManagedFile(archiveId, 'project.md').slice(0, 1200);
               const memoryMd = store.readManagedFile(archiveId, 'memory.md').slice(0, 900);
-              const snap = runtimeHub.getSnapshot();
-              const activeDesks = snap.tasks
-                .filter((t) => t.pmId === pmId)
+              const activeDesks = runtimeHub
+                .listWorkspaceActiveTasks(pmId)
                 .map((t) => `- [${t.status}] sessionId=${t.sessionId ?? t.id} | ${t.title}（${t.progress}）`)
                 .join('\n');
               const effectiveToolPolicy = store.resolveEffectivePreferences(archiveId).pmToolPolicy;
@@ -635,6 +634,53 @@ export function apply(ctx: HostContext): void {
     });
   };
 
+  const createHiddenPmSessionForRotation = async (params: {
+    readonly ws: { readonly workspaceId: string; readonly name: string; readonly path: string };
+    readonly archiveId: string;
+  }): Promise<{
+    readonly sessionId: string;
+    readonly modelLabel?: string | null;
+    readonly dispose: () => Promise<void>;
+  }> => {
+    const agents = ctx.get<HostAgentsService>('agents');
+    if (!agents) {
+      throw new Error('agents 服务不可用，无法创建新 PM 分段');
+    }
+    const handle = await agents.create({
+      meta: {
+        cwd: params.ws.path,
+        origin: 'side'
+      },
+      setup: (agentCtx, agent) => {
+        attachPmPromptToAgent(agentCtx, agent.id, params.archiveId, 'pm');
+      }
+    });
+    pmAgentHandles.set(handle.agent.id, handle);
+    const curModel = handle.agent.model?.current?.();
+    const modelLabel =
+      curModel?.provider && curModel?.model ? `${curModel.provider} / ${curModel.model}` : undefined;
+    return {
+      sessionId: handle.agent.id,
+      ...(modelLabel ? { modelLabel } : {}),
+      dispose: async () => {
+        pmAgentHandles.delete(handle.agent.id);
+        agentPromptBindings.get(handle.agent.id)?.dispose();
+        agentPromptBindings.delete(handle.agent.id);
+        await handle.dispose().catch(() => undefined);
+      }
+    };
+  };
+
+  const disposeOldPmHandle = async (sessionId: string): Promise<void> => {
+    agentPromptBindings.get(sessionId)?.dispose();
+    agentPromptBindings.delete(sessionId);
+    const handle = pmAgentHandles.get(sessionId);
+    if (handle) {
+      pmAgentHandles.delete(sessionId);
+      await handle.dispose().catch(() => undefined);
+    }
+  };
+
   // Attach controlled PM/QuickQA prompt & resolved tool policy on any DSH auto-resumed PM/QA agent, and clean up on disposal
   ctx.effect(() => {
     const offCreated = ctx.on('agent/created', (payload) => {
@@ -664,53 +710,6 @@ export function apply(ctx: HostContext): void {
     });
 
     const PM_AUTO_FEEDBACK_SOURCE_KIND = 'pixel-pm-worker-settled';
-
-    const createHiddenPmSessionForRotation = async (params: {
-      readonly ws: { readonly workspaceId: string; readonly name: string; readonly path: string };
-      readonly archiveId: string;
-    }): Promise<{
-      readonly sessionId: string;
-      readonly modelLabel?: string | null;
-      readonly dispose: () => Promise<void>;
-    }> => {
-      const agents = ctx.get<HostAgentsService>('agents');
-      if (!agents) {
-        throw new Error('agents 服务不可用，无法创建新 PM 分段');
-      }
-      const handle = await agents.create({
-        meta: {
-          cwd: params.ws.path,
-          origin: 'side'
-        },
-        setup: (agentCtx, agent) => {
-          attachPmPromptToAgent(agentCtx, agent.id, params.archiveId, 'pm');
-        }
-      });
-      pmAgentHandles.set(handle.agent.id, handle);
-      const curModel = handle.agent.model?.current?.();
-      const modelLabel =
-        curModel?.provider && curModel?.model ? `${curModel.provider} / ${curModel.model}` : undefined;
-      return {
-        sessionId: handle.agent.id,
-        ...(modelLabel ? { modelLabel } : {}),
-        dispose: async () => {
-          pmAgentHandles.delete(handle.agent.id);
-          agentPromptBindings.get(handle.agent.id)?.dispose();
-          agentPromptBindings.delete(handle.agent.id);
-          await handle.dispose().catch(() => undefined);
-        }
-      };
-    };
-
-    const disposeOldPmHandle = async (sessionId: string): Promise<void> => {
-      agentPromptBindings.get(sessionId)?.dispose();
-      agentPromptBindings.delete(sessionId);
-      const handle = pmAgentHandles.get(sessionId);
-      if (handle) {
-        pmAgentHandles.delete(sessionId);
-        await handle.dispose().catch(() => undefined);
-      }
-    };
 
     const runPmRotationCheckForArchive = async (archiveId: string): Promise<void> => {
       const meta = store.getMetaByArchiveId(archiveId);
@@ -1045,35 +1044,8 @@ export function apply(ctx: HostContext): void {
               hooks: {
                 isPmBusy: (sid) =>
                   runtimeHub.isSessionLiveRunning(sid) || pmSessionGovernor.isAgentLiveRunning(sid),
-                createHiddenPmSession: async ({ ws: targetWs, archiveId: targetArchiveId }) => {
-                  const agents = ctx.get<HostAgentsService>('agents');
-                  if (!agents) throw new Error('agents 服务不可用');
-                  const handle = await agents.create({
-                    meta: { cwd: targetWs.path, origin: 'side' },
-                    setup: (agentCtx, agent) => {
-                      attachPmPromptToAgent(agentCtx, agent.id, targetArchiveId, 'pm');
-                    }
-                  });
-                  pmAgentHandles.set(handle.agent.id, handle);
-                  return {
-                    sessionId: handle.agent.id,
-                    dispose: async () => {
-                      pmAgentHandles.delete(handle.agent.id);
-                      agentPromptBindings.get(handle.agent.id)?.dispose();
-                      agentPromptBindings.delete(handle.agent.id);
-                      await handle.dispose().catch(() => undefined);
-                    }
-                  };
-                },
-                disposeOldPmHandle: async (sid) => {
-                  agentPromptBindings.get(sid)?.dispose();
-                  agentPromptBindings.delete(sid);
-                  const h = pmAgentHandles.get(sid);
-                  if (h) {
-                    pmAgentHandles.delete(sid);
-                    await h.dispose().catch(() => undefined);
-                  }
-                },
+                createHiddenPmSession: createHiddenPmSessionForRotation,
+                disposeOldPmHandle,
                 onRotated: () => {
                   runtimeHub.notifyChanged();
                 }
@@ -1106,7 +1078,6 @@ export function apply(ctx: HostContext): void {
         if (expiredAwaiting.length > 0) {
           runtimeHub.notifyChanged();
         }
-        void runBackgroundGovernanceSweep();
       } catch {
         // non-fatal idle cleanup
       }
@@ -1120,9 +1091,20 @@ export function apply(ctx: HostContext): void {
     }, 20_000);
     keepAliveTimer.unref?.();
 
+    const governanceSweepTimer = setInterval(() => {
+      try {
+        void runBackgroundGovernanceSweep();
+      } catch {
+        // non-fatal governance sweep
+      }
+    }, 60_000);
+    governanceSweepTimer.unref?.();
+
     return () => {
       clearTimeout(warmupTimer);
       clearInterval(keepAliveTimer);
+      clearInterval(governanceSweepTimer);
+      store.flushDeferredWrites();
       pmSessionGovernor.dispose();
       for (const client of sseClients) {
         try {

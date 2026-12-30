@@ -79,52 +79,65 @@ export async function listAvailableModels(ctx: HostContext): Promise<AvailableMo
     return [];
   }
 
+  const listModels = llm.listModels.bind(llm);
+  const resolveModelInfo = typeof llm.resolveModelInfo === 'function' ? llm.resolveModelInfo.bind(llm) : null;
+
+  const providerResults = await Promise.all(
+    providers
+      .filter((p): p is { readonly id: string; readonly name: string } => Boolean(p?.id))
+      .map(async (p) => {
+        const providerName = (p.name || p.id).trim();
+        const models = await listModels(p.id).catch(() => []);
+        const validModels = models.filter((m) => Boolean(m?.id));
+        const resolved = await Promise.all(
+          validModels.map(async (m): Promise<AvailableModelOption> => {
+            let reasoningEfforts: { id: string; label: string }[] = [];
+            let defaultReasoningEffort: string | undefined;
+            let resolvedName = (m.name || m.id).trim();
+
+            if (resolveModelInfo) {
+              const info = await resolveModelInfo(p.id, m.id).catch(() => undefined);
+              if (info?.name?.trim()) {
+                resolvedName = info.name.trim();
+              }
+              const efforts = info?.reasoning?.efforts ?? [];
+              reasoningEfforts = efforts
+                .filter((e) => typeof e?.id === 'string' && e.id.trim().length > 0)
+                .map((e) => ({
+                  id: e.id.trim(),
+                  label: formatEffortLabel(e.id.trim(), e.name)
+                }));
+              if (
+                typeof info?.reasoning?.defaultEffort === 'string' &&
+                info.reasoning.defaultEffort.trim().length > 0 &&
+                reasoningEfforts.some((e) => e.id === info.reasoning?.defaultEffort?.trim())
+              ) {
+                defaultReasoningEffort = info.reasoning.defaultEffort.trim();
+              }
+            }
+
+            return {
+              provider: p.id,
+              providerName,
+              model: m.id,
+              modelName: resolvedName,
+              reasoningEfforts,
+              ...(defaultReasoningEffort ? { defaultReasoningEffort } : {})
+            };
+          })
+        );
+        return resolved;
+      })
+  );
+
   const out: AvailableModelOption[] = [];
   const seen = new Set<string>();
-
-  for (const p of providers) {
-    if (!p?.id) continue;
-    const providerName = (p.name || p.id).trim();
-    const models = await llm.listModels(p.id).catch(() => []);
-    for (const m of models) {
-      if (!m?.id) continue;
-      const key = `${p.id}:::${m.id}`;
+  for (const list of providerResults) {
+    for (const item of list) {
+      const key = `${item.provider}:::${item.model}`;
       if (seen.has(key)) continue;
       seen.add(key);
-
-      let reasoningEfforts: { id: string; label: string }[] = [];
-      let defaultReasoningEffort: string | undefined;
-      let resolvedName = (m.name || m.id).trim();
-
-      if (typeof llm.resolveModelInfo === 'function') {
-        const info = await llm.resolveModelInfo(p.id, m.id).catch(() => undefined);
-        if (info?.name?.trim()) {
-          resolvedName = info.name.trim();
-        }
-        const efforts = info?.reasoning?.efforts ?? [];
-        reasoningEfforts = efforts
-          .filter((e) => typeof e?.id === 'string' && e.id.trim().length > 0)
-          .map((e) => ({
-            id: e.id.trim(),
-            label: formatEffortLabel(e.id.trim(), e.name)
-          }));
-        if (
-          typeof info?.reasoning?.defaultEffort === 'string' &&
-          info.reasoning.defaultEffort.trim().length > 0 &&
-          reasoningEfforts.some((e) => e.id === info.reasoning?.defaultEffort?.trim())
-        ) {
-          defaultReasoningEffort = info.reasoning.defaultEffort.trim();
-        }
-      }
-
-      out.push({
-        provider: p.id,
-        providerName,
-        model: m.id,
-        modelName: resolvedName,
-        reasoningEfforts,
-        ...(defaultReasoningEffort ? { defaultReasoningEffort } : {})
-      });
+      out.push(item);
     }
   }
 

@@ -572,7 +572,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     // Always verify/resume native DSH session when viewing a specific Quick Q&A assistant
     const activeQaSessionId =
       activeTarget?.type === 'qa'
-        ? (activeTarget.sessionId ?? activeLeader?.quickQaSessionId ?? undefined)
+        ? (activeTarget.sessionId ??
+            activeLeader?.quickQas?.[activeLeader.quickQas.length - 1]?.sessionId ??
+            activeLeader?.quickQaSessionId ??
+            undefined)
         : undefined;
     React.useEffect(() => {
       if (activeTarget?.type !== 'qa' || !activeLeader) return;
