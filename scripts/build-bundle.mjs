@@ -38,6 +38,7 @@ const clientEntries = [
   'src/client/components/TaskModelPicker.ts',
   'src/client/components/PixelSettingsSection.ts',
   'src/client/components/PmDeliverableTray.ts',
+  'src/client/status-record-table.ts',
   'src/client/components/PmWorkbench.ts',
   'src/client/components/StudioMainPanel.ts',
   'src/client/index.ts'
