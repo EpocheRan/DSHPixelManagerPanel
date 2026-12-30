@@ -180,6 +180,7 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       const deskIdleOffMs =
         (leader.prefOverrides?.deskIdleOffMinutes ?? globalPreferences?.deskIdleOffMinutes ?? 20) * 60_000;
       const isLifecycleAckStandby = (() => {
+        if (deskIdleOffMs <= 0) return false;
         if (!lifecycle?.acknowledgedAt || lifecycle.archivedAt) return false;
         const refMs = Math.max(
           Date.parse(lifecycle.acknowledgedAt) || 0,

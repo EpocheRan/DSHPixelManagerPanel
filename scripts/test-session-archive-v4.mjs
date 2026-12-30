@@ -583,33 +583,47 @@ async function testArchiveRoundSuite() {
       listWorkspaceSessions: () => runtimeViews.map((v) => ({ ...v, archived: archivedSet.has(v.sessionId) }))
     };
 
-    // TC-ARC-02 & TC-ARC-05: Lunch 1h & meeting 3.5h stay in same round; mission-ended archives after 30m in same round
+    // TC-ARC-02 & TC-ARC-05: Lunch 1h & meeting 3.5h stay in same round;
+    // within 30m grace window completed desks stay, and once untouched >= 30m BOTH merged and
+    // acknowledged debt-free PM desks auto-archive independently without waiting for a 5h gap!
     const lunchRes = arcGov.recordUserMessage(archiveId, fri10 + 60 * 60_000);
     assert(!lunchRes.startedNewRound, 'TC-ARC-02: 1h lunch must NOT start a new round');
     const meetingRes = arcGov.recordUserMessage(archiveId, fri10 + 4.5 * 60 * 60_000);
     assert(!meetingRes.startedNewRound, 'TC-ARC-02: 3.5h meeting must NOT start a new round');
 
-    // Sweep during Friday afternoon: ONLY pm-merged (mission ended >= 30m) should archive; pm-done-ack stays!
+    // Touch pm-high right before Friday afternoon sweep so it stays within its 30m idle window
+    // and can be verified on Monday's new-round sweep & restore flow.
+    arcGov.recordSessionTouch(archiveId, 'pm-high', fri10 + 4.4 * 60 * 60_000);
+
+    // Within 15m of ack (fri10 + 16m): neither pm-merged nor pm-done-ack should archive yet.
+    const friEarlySweep = await arcGov.sweepArchive(archiveId, provider, fri10 + 16 * 60_000);
+    assert(friEarlySweep.archivedSessionIds.length === 0, 'TC-ARC-02: completed desks must respect 30m idle window');
+
+    // Sweep during Friday afternoon (+4.5h): pm-merged (mission ended >= 30m) and pm-done-ack (completed+acked >= 30m)
+    // auto-archive in the same round; recently touched pm-high stays!
     const friSweep = await arcGov.sweepArchive(archiveId, provider, fri10 + 4.5 * 60 * 60_000);
     assert(friSweep.archivedSessionIds.includes('pm-merged'), 'TC-ARC-05: merged mission must archive after 30m untouched');
-    assert(!archivedSet.has('pm-done-ack'), 'TC-ARC-02: normal session from same round must NOT archive');
+    assert(friSweep.archivedSessionIds.includes('pm-done-ack'), 'TC-ARC-02: completed acked debt-free PM desk must auto-archive after 30m idle in same round');
+    assert(!archivedSet.has('pm-high'), 'TC-ARC-02: recently touched session (<30m) must NOT archive yet');
 
-    // TC-ARC-03: Friday 18:00 -> Weekend 60h away -> ZERO archives during weekend!
+    // TC-ARC-03: Friday 18:00 -> Weekend 60h away -> manual session & debts stay untouched over weekend
+    // (pm-high is kept untouched until Monday by touching at satEvening - 5m to verify Monday new-round sweep + digest)
+    arcGov.recordSessionTouch(archiveId, 'pm-high', Date.parse('2026-12-26T19:55:00.000Z'));
     const satEvening = Date.parse('2026-12-26T20:00:00.000Z');
     const wkndSweep = await arcGov.sweepArchive(archiveId, provider, satEvening);
-    assert(wkndSweep.archivedSessionIds.length === 0, 'TC-ARC-03: ZERO auto-archives while user is away over weekend');
+    assert(wkndSweep.archivedSessionIds.length === 0, 'TC-ARC-03: recently touched session & debts must not archive over weekend');
+    assert(wkndSweep.suggestedSessionIds.length === 0, 'TC-ARC-03: manual session round sweep pauses on rest days');
 
-    // Monday 09:00 user speaks -> starts NEW round! At 09:10 (grace period) -> still 0 archived!
+    // Monday 09:00 user speaks -> starts NEW round! Touch pm-high at 09:00 to verify grace window, or verify at 09:10
     const mon0900 = Date.parse('2026-12-28T09:00:00.000Z');
     const r2 = arcGov.recordUserMessage(archiveId, mon0900);
     assert(r2.startedNewRound, 'TC-ARC-03: Monday 09:00 (>=5h gap) must start a new round');
+    arcGov.recordSessionTouch(archiveId, 'pm-high', mon0900 - 15 * 60_000);
     const mon0910 = await arcGov.sweepArchive(archiveId, provider, mon0900 + 10 * 60_000);
-    assert(mon0910.archivedSessionIds.length === 0, 'TC-ARC-03: must respect 30m grace window at 09:10');
+    assert(mon0910.archivedSessionIds.length === 0, 'TC-ARC-03: must respect 30m idle/grace window at 09:10');
 
-    // Monday 09:35 (35m elapsed) -> archives untouched PM sessions (pm-done-ack, pm-high),
-    // preserves ALL 6 debts, leaves manual-1 untouched (suggested only), creates ArchiveDigest!
+    // Monday 09:35 (35m elapsed) -> archives pm-high, preserves ALL 6 debts, leaves manual-1 untouched (suggested only), creates ArchiveDigest!
     const mon0935 = await arcGov.sweepArchive(archiveId, provider, mon0900 + 35 * 60_000);
-    assert(mon0935.archivedSessionIds.includes('pm-done-ack'), 'TC-ARC-03: untouched pm-done-ack archived at +35m');
     assert(mon0935.archivedSessionIds.includes('pm-high'), 'TC-ARC-03: untouched pm-high archived at +35m');
     for (const debtId of ['pm-unack', 'pm-error', 'pm-wt', 'pm-pinned', 'pm-running']) {
       assert(!archivedSet.has(debtId), `TC-ARC-04: debt session ${debtId} must NEVER be auto-archived`);
