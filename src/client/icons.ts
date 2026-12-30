@@ -25,6 +25,11 @@ export type IconName =
   | 'search'
   | 'filter'
   | 'file'
+  | 'fileText'
+  | 'globe'
+  | 'image'
+  | 'table'
+  | 'copy'
   | 'folder'
   | 'restore'
   | 'trash'
@@ -193,6 +198,47 @@ export function renderIcon(
         svgProps,
         h('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }),
         h('polyline', { points: '14 2 14 8 20 8' })
+      );
+    case 'fileText':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }),
+        h('polyline', { points: '14 2 14 8 20 8' }),
+        h('line', { x1: 16, y1: 13, x2: 8, y2: 13 }),
+        h('line', { x1: 16, y1: 17, x2: 8, y2: 17 })
+      );
+    case 'globe':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 12, cy: 12, r: 9 }),
+        h('line', { x1: 3, y1: 12, x2: 21, y2: 12 }),
+        h('path', { d: 'M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18z' })
+      );
+    case 'image':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }),
+        h('circle', { cx: 8.5, cy: 8.5, r: 1.5 }),
+        h('polyline', { points: '21 15 16 10 5 21' })
+      );
+    case 'table':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }),
+        h('line', { x1: 3, y1: 9, x2: 21, y2: 9 }),
+        h('line', { x1: 3, y1: 15, x2: 21, y2: 15 }),
+        h('line', { x1: 9, y1: 9, x2: 9, y2: 21 })
+      );
+    case 'copy':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 9, y: 9, width: 13, height: 13, rx: 2 }),
+        h('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' })
       );
     case 'folder':
       return h(

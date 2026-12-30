@@ -17,6 +17,7 @@ import {
   type ArchiveDigest,
   type ChatMessage,
   type PendingNoteTarget,
+  type PmDeliverableItem,
   type PmDispatchedSessionRecord,
   type PmGovernanceState,
   type PmHistorySegment,
@@ -35,6 +36,7 @@ import {
   type WorktreeAcceptanceCard
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
+import { mergeDeliverableItems } from '../host/deliverable-engine.js';
 
 export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   isolation: 'worktree',
@@ -1036,6 +1038,10 @@ export class PmStore {
       sourceMeta.dispatchedSessions
     );
     const readyWorktrees = mergeReadyWorktrees(targetMeta.readyWorktrees, sourceMeta.readyWorktrees);
+    const mergedDeliverables = mergeDeliverableItems(
+      targetMeta.deliverables ?? [],
+      sourceMeta.deliverables ?? []
+    ).items;
     const targetCustomRepos = new Set(targetMeta.customRepoSources);
     const targetExcludedRepos = new Set(targetMeta.excludedRepoSources);
     const customRepoSources = [...targetMeta.customRepoSources];
@@ -1101,6 +1107,7 @@ export class PmStore {
       excludedRepoSources,
       pendingNotes,
       readyWorktrees,
+      ...(mergedDeliverables.length > 0 ? { deliverables: mergedDeliverables } : {}),
       readCompletedSessionIds: uniqueStrings([
         ...targetMeta.readCompletedSessionIds,
         ...sourceMeta.readCompletedSessionIds
@@ -1674,6 +1681,44 @@ export class PmStore {
       updatedAt: new Date().toISOString()
     });
     return found;
+  }
+
+  public upsertDeliverables(
+    archiveId: string,
+    incoming: readonly PmDeliverableItem[]
+  ): { readonly meta: PmMeta; readonly changed: boolean } {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const merged = mergeDeliverableItems(meta.deliverables ?? [], incoming);
+    if (!merged.changed) {
+      return { meta, changed: false };
+    }
+    const saved = this.saveMeta({
+      ...meta,
+      deliverables: merged.items,
+      updatedAt: new Date().toISOString()
+    });
+    return { meta: saved, changed: true };
+  }
+
+  public dismissDeliverable(archiveId: string, deliverableId: string): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const list = meta.deliverables ?? [];
+    const idx = list.findIndex((item) => item.id === deliverableId);
+    if (idx < 0) return meta;
+    const now = new Date().toISOString();
+    const next = list.map((item, i) => (i === idx ? { ...item, dismissedAt: now } : item));
+    return this.saveMeta({
+      ...meta,
+      deliverables: next,
+      updatedAt: now
+    });
+  }
+
+  public getDeliverableById(archiveId: string, deliverableId: string): PmDeliverableItem | undefined {
+    const meta = this.getMetaByArchiveId(archiveId);
+    return meta?.deliverables?.find((item) => item.id === deliverableId);
   }
 
   public getStandingQuickQas(meta: PmMeta): QuickQaSession[] {

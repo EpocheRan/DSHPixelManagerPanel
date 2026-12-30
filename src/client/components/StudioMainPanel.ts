@@ -1034,6 +1034,29 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                     }
                     return res;
                   });
+                },
+                onOpenDeliverable: (pmId, deliverableId, action) =>
+                  api.openDeliverable(pmId, deliverableId, action),
+                onDismissDeliverable: (pmId, deliverableId) => {
+                  void runAction(() => api.dismissDeliverable(pmId, deliverableId));
+                },
+                onPreviewDeliverable: (item) => {
+                  const sidebarRight = ctx.get<{ openResource?(address: string): void }>('sidebarRight');
+                  if (!sidebarRight || typeof sidebarRight.openResource !== 'function') {
+                    setStatusMessage('当前环境未提供内置预览服务，请使用「复制路径」后手动打开');
+                    return;
+                  }
+                  const normalizedPath = item.filePath.replace(/\\/g, '/');
+                  const encodedPath = normalizedPath
+                    .split('/')
+                    .map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':'))
+                    .join('/');
+                  const encodedSid = encodeURIComponent(item.sourceSessionId).replace(/%3A/gi, ':');
+                  try {
+                    sidebarRight.openResource(`dsh-resource://file/session/${encodedSid}/${encodedPath}`);
+                  } catch (err: unknown) {
+                    setStatusMessage(err instanceof Error ? err.message : `无法预览 ${item.fileName}`);
+                  }
                 }
               })
             )

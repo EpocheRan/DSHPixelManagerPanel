@@ -376,6 +376,40 @@ export const ArchiveDigestSchema = Type.Object({
 
 export type ArchiveDigest = Static<typeof ArchiveDigestSchema>;
 
+const PmDeliverableCategorySchema = Type.Union([
+  Type.Literal('html'),
+  Type.Literal('image'),
+  Type.Literal('office'),
+  Type.Literal('pdf'),
+  Type.Literal('data'),
+  Type.Literal('document'),
+  Type.Literal('archive'),
+  Type.Literal('other')
+]);
+
+export type PmDeliverableCategory = Static<typeof PmDeliverableCategorySchema>;
+
+const PmDeliverableItemSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  filePath: Type.String({ minLength: 1 }),
+  displayPath: Type.String({ minLength: 1 }),
+  fileName: Type.String({ minLength: 1 }),
+  extension: Type.String(),
+  category: PmDeliverableCategorySchema,
+  sizeBytes: Type.Integer({ minimum: 0 }),
+  description: Type.Optional(Type.String({ minLength: 1 })),
+  sourceKind: Type.Union([Type.Literal('present'), Type.Literal('artifact_write')]),
+  sourceSessionId: Type.String({ minLength: 1 }),
+  sourceTitle: Type.String({ minLength: 1 }),
+  sourceRole: Type.Union([Type.Literal('desk'), Type.Literal('qa')]),
+  sourceSeq: Type.Optional(Type.Integer({ minimum: 0 })),
+  createdAt: Type.String({ minLength: 1 }),
+  updatedAt: Type.String({ minLength: 1 }),
+  dismissedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+});
+
+export type PmDeliverableItem = Static<typeof PmDeliverableItemSchema>;
+
 export const WorktreeAcceptanceCardSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   worktreePath: Type.String({ minLength: 1 }),
@@ -426,6 +460,8 @@ export const PmMetaSchema = Type.Object({
   excludedRepoSources: Type.Array(Type.String({ minLength: 1 })),
   pendingNotes: Type.Array(PmPendingNoteSchema),
   readyWorktrees: Type.Array(WorktreeAcceptanceCardSchema),
+  /** Verified file-level deliverables captured from worker/QA turns for one-click OS opening. */
+  deliverables: Type.Optional(Type.Array(PmDeliverableItemSchema)),
   readCompletedSessionIds: Type.Array(Type.String({ minLength: 1 })),
   deskSeatOrder: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), Type.Integer({ minimum: 1 }))
@@ -527,6 +563,8 @@ export const PmLeaderSchema = Type.Object({
   repoSources: Type.Optional(Type.Array(RepoSourceRefSchema)),
   prefOverrides: Type.Optional(PmPreferenceOverridesSchema),
   readyWorktrees: Type.Optional(Type.Array(WorktreeAcceptanceCardSchema)),
+  /** Verified file-level deliverables delivered to PM chat for direct default-app opening. */
+  deliverables: Type.Optional(Type.Array(PmDeliverableItemSchema)),
   /** Session IDs whose completed result has been explicitly acknowledged as read. */
   readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),

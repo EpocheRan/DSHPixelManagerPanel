@@ -5,6 +5,7 @@ import {
   type AvailableModelOption,
   type ChatMessage,
   type OfficeTask,
+  type PmDeliverableItem,
   type PmHistorySegment,
   type PmLeader,
   type PmMeta,
@@ -52,6 +53,7 @@ import type {
   HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
+import { extractTurnDeliverables } from './deliverable-engine.js';
 import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
 
 function extractTitleFromProjectionValues(values?: Readonly<Record<string, unknown>>): string | undefined {
@@ -102,6 +104,7 @@ export interface WorkerSettledPayload {
   readonly errorMsg?: string;
   readonly worktreeBranch?: string;
   readonly worktreeChangedFiles?: number;
+  readonly deliverables?: readonly PmDeliverableItem[];
 }
 
 function extractTextFromAssistantEvent(ev: HostSessionEvent): string {
@@ -1617,6 +1620,40 @@ export class RuntimeHub {
       name: ws.title,
       path: wsPath
     };
+
+    // 1a. Capture verified file-level deliverables from the settled turn (idempotent with worker auto-feedback)
+    if (
+      liveSession &&
+      liveSession.header?.origin !== 'side' &&
+      liveSession.header?.origin !== 'subagent' &&
+      bundle.meta.pmSessionId !== sessionId
+    ) {
+      let turnEvents: readonly HostSessionEvent[] = [];
+      try {
+        if (typeof liveSession.readEvents === 'function') {
+          turnEvents = await liveSession.readEvents();
+        } else if (typeof liveSession.snapshotEvents === 'function') {
+          turnEvents = liveSession.snapshotEvents();
+        }
+      } catch {
+        turnEvents = [];
+      }
+      if (turnEvents.length > 0 && !this.disposed) {
+        const trackedKind = this.store.findDispatchedSession(sessionId)?.record.kind ?? 'desk';
+        const captured = extractTurnDeliverables(turnEvents, {
+          sessionId,
+          title,
+          kind: trackedKind,
+          workspacePath: wsPath,
+          sessionCwd: liveSession.header?.cwd,
+          ...(wt?.path ? { extraAllowedRoots: [wt.path] } : {})
+        });
+        if (captured.length > 0) {
+          const res = this.store.upsertDeliverables(bundle.meta.archiveId, captured);
+          if (res.changed) this.scheduleBroadcast();
+        }
+      }
+    }
     const cleanCommitted =
       wt !== undefined && (wt.committedFiles ?? 0) > 0 && (wt.dirtyFiles ?? 0) === 0;
     if (wt && cleanCommitted) {
@@ -1934,23 +1971,23 @@ export class RuntimeHub {
       let outputText = '';
       let latestSeq: number | undefined;
       let latestHumanUserSeq: number | undefined;
+      let sessionEvents: readonly HostSessionEvent[] = [];
       const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
       const liveSession = sessionsSvc?.get(sessionId);
       if (liveSession) {
-        let events: readonly HostSessionEvent[] = [];
         try {
           if (typeof liveSession.readEvents === 'function') {
-            events = await liveSession.readEvents();
+            sessionEvents = await liveSession.readEvents();
           } else if (typeof liveSession.snapshotEvents === 'function') {
-            events = liveSession.snapshotEvents();
+            sessionEvents = liveSession.snapshotEvents();
           }
         } catch {
           // fall back to empty output
         }
-        const extracted = extractLatestAssistantTurnOutput(events);
+        const extracted = extractLatestAssistantTurnOutput(sessionEvents);
         outputText = extracted.text;
         latestSeq = extracted.seq;
-        latestHumanUserSeq = extractRecentHumanPrompts(events)?.userSeq;
+        latestHumanUserSeq = extractRecentHumanPrompts(sessionEvents)?.userSeq;
       }
 
       // A promoted QA session may still be finishing the pre-promotion research turn when the new
@@ -2004,6 +2041,7 @@ export class RuntimeHub {
 
       let worktreeBranch: string | undefined;
       let worktreeChangedFiles: number | undefined;
+      let worktreePath: string | undefined;
       if (record.kind === 'desk' && liveSession && meta.lastPath) {
         const wt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
           liveSession,
@@ -2013,6 +2051,26 @@ export class RuntimeHub {
         if (wt) {
           worktreeBranch = wt.branch;
           worktreeChangedFiles = wt.changedFiles;
+          worktreePath = wt.path;
+        }
+      }
+
+      let capturedDeliverables: PmDeliverableItem[] = [];
+      if (!errorMsg && sessionEvents.length > 0 && meta.lastPath) {
+        capturedDeliverables = extractTurnDeliverables(sessionEvents, {
+          sessionId,
+          title: record.title,
+          kind: record.kind,
+          workspacePath: meta.lastPath,
+          sessionCwd: liveSession?.header?.cwd,
+          ...(worktreePath ? { extraAllowedRoots: [worktreePath] } : {}),
+          ...(record.reportAfterUserSeq !== undefined ? { afterUserSeq: record.reportAfterUserSeq } : {})
+        });
+        if (capturedDeliverables.length > 0) {
+          const saved = this.store.upsertDeliverables(meta.archiveId, capturedDeliverables);
+          if (saved.changed) {
+            this.scheduleBroadcast();
+          }
         }
       }
 
@@ -2029,7 +2087,8 @@ export class RuntimeHub {
           title: resolvedReportTitle,
           outputText,
           ...(errorMsg ? { errorMsg } : {}),
-          ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {})
+          ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {}),
+          ...(capturedDeliverables.length > 0 ? { deliverables: capturedDeliverables } : {})
         });
         // Rule 1 · Acknowledgment: once PM receives the completion report (and no error),
         // the result counts as delivered/acknowledged so desks enter the 20m standby window
@@ -2539,6 +2598,9 @@ export class RuntimeHub {
         repoSources: bundle.repoSources,
         prefOverrides: bundle.prefOverrides,
         readyWorktrees: latestReadyWorktrees,
+        ...(bundle.meta.deliverables && bundle.meta.deliverables.length > 0
+          ? { deliverables: bundle.meta.deliverables }
+          : {}),
         // Expose only ids still present in this workspace so clients can mask
         // stale DSH unread reminders after remount/reconnect without growing
         // every snapshot with old archive history.

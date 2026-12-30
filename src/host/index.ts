@@ -16,10 +16,12 @@ import {
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
 import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
+import { openDeliverableWithOsApp } from './deliverable-engine.js';
 import type {
   HostAgentDefaultModelService,
   HostAgentsService,
   HostContext,
+  HostDesktopFilesService,
   HostLlmService,
   HostSessionControllerService,
   HostSessionQueryService,
@@ -914,6 +916,11 @@ export function apply(ctx: HostContext): void {
           report.worktreeBranch && (report.worktreeChangedFiles ?? 0) > 0
             ? `，分支 \`${report.worktreeBranch}\` 有 ${report.worktreeChangedFiles} 个文件变更待验收`
             : '';
+        const deliverableNames = (report.deliverables ?? []).map((d) => d.fileName);
+        const deliverableNote =
+          deliverableNames.length > 0
+            ? `\n\n已自动在 PM 对话区投递 ${deliverableNames.length} 项可直接左键打开的产物卡片：${deliverableNames.slice(0, 6).join('、')}${deliverableNames.length > 6 ? ' 等' : ''}。`
+            : '';
         let summary: string;
         let messageText: string;
         if (report.errorMsg) {
@@ -922,10 +929,10 @@ export function apply(ctx: HostContext): void {
           messageText = `[系统自动回传·执行异常] ${kindLabel}「${report.title}」（会话 \`${shortId}\`）中断：${report.errorMsg}\n\n请直接用 1~2 句告知用户异常原因与建议下一步（勿重复派发）。`;
         } else if (report.kind === 'qa') {
           summary = `只读调研「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若确认需改代码，优先用 promote_quick_qa 在原会话转正继续，勿新开 desk；若有长期项目事实可顺手更新 project.md / memory.md）。`;
+          messageText = `[系统自动回传·只读调研已完成] 调研「${report.title}」（会话 \`${shortId}\`）已输出结论：\n\n${clipped}${deliverableNote}\n\n请直接基于以上结论简洁清晰地回复用户（勿重复派发调研；若确认需改代码，优先用 promote_quick_qa 在原会话转正继续，勿新开 desk；若有长期项目事实可顺手更新 project.md / memory.md）。`;
         } else {
           summary = `工位「${cleanTitle}」已完成`;
-          messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）已完成本轮执行：\n\n${clipped}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
+          messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」（会话 \`${shortId}\`${wtNote}）已完成本轮执行：\n\n${clipped}${deliverableNote}\n\n请直接用简洁中文向用户汇报交付结果${wtNote ? '并提醒分支合并确认' : ''}（勿重复派发）。`;
         }
 
         // Prefer DSH native Agent.followup with a non-'user' source so the PM Agent receives full
@@ -1417,6 +1424,45 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const snapshot = await runtimeHub.retryErrorTask(String(body['taskId'] ?? ''));
             sendJson(res, 200, { ok: true, snapshot });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/deliverable/open') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const deliverableId = String(body['deliverableId'] ?? '').trim();
+            const action = body['action'] === 'reveal' ? 'reveal' : 'open';
+            const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+            const meta = store.getMetaByArchiveId(archiveId);
+            const item = deliverableId ? store.getDeliverableById(archiveId, deliverableId) : undefined;
+            const extraAllowedRoots = (meta?.readyWorktrees ?? []).map((w) => w.worktreePath);
+            const result = await openDeliverableWithOsApp({
+              item,
+              workspacePath: ws.path,
+              extraAllowedRoots,
+              action,
+              desktopFiles: ctx.get<HostDesktopFilesService>('desktopFiles') ?? null
+            });
+            const status = result.ok
+              ? 200
+              : result.code === 'OUTSIDE_WORKSPACE'
+                ? 403
+                : result.code === 'NOT_FOUND' || result.code === 'FILE_MISSING'
+                  ? 404
+                  : 500;
+            sendJson(res, status, result);
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/deliverable/dismiss') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const deliverableId = String(body['deliverableId'] ?? '').trim();
+            const { archiveId } = findWorkspaceAndLeader(pmId);
+            if (deliverableId) {
+              store.dismissDeliverable(archiveId, deliverableId);
+            }
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
 
