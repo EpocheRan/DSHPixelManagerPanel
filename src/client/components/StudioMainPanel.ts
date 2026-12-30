@@ -1091,17 +1091,20 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 },
                 onPromoteQuickQa: (pmId, sessionId) => {
                   const qaCacheKey = sessionId ? `${pmId}:${sessionId}` : pmId;
-                  ensuringQaRef.current.delete(qaCacheKey);
-                  verifiedQaSessionRef.current.delete(qaCacheKey);
-                  setVerifiedQaSessions((cur) => {
-                    if (!(qaCacheKey in cur)) return cur;
-                    const next = { ...cur };
-                    delete next[qaCacheKey];
-                    return next;
-                  });
                   void runAction(async () => {
                     const res = await api.promoteQuickQaToDesk(pmId, sessionId);
-                    setActiveTarget({ type: 'leader', pmId });
+                    ensuringQaRef.current.delete(qaCacheKey);
+                    verifiedQaSessionRef.current.delete(qaCacheKey);
+                    setVerifiedQaSessions((cur) => {
+                      if (!(qaCacheKey in cur)) return cur;
+                      const next = { ...cur };
+                      delete next[qaCacheKey];
+                      return next;
+                    });
+                    const promotedSid = res.promoted?.sessionId || sessionId;
+                    setActiveTarget(
+                      promotedSid ? { type: 'task', pmId, taskId: promotedSid } : { type: 'leader', pmId }
+                    );
                     return res;
                   });
                 },

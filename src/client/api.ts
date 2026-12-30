@@ -180,11 +180,27 @@ export function closeQuickQa(
   return postJson('/quick-qa/close', { pmId, ...(sessionId ? { sessionId } : {}) });
 }
 
+interface PromoteQuickQaResponse {
+  readonly ok: boolean;
+  readonly promoted?: {
+    readonly sessionId: string;
+    readonly title: string;
+    readonly usedWorktree: boolean;
+    readonly worktreeBranch: string | null;
+    readonly promptSent?: boolean;
+    readonly alreadyDesk?: boolean;
+  };
+  readonly snapshot: StudioSnapshot;
+}
+
 export function promoteQuickQaToDesk(
   pmId: string,
   sessionId?: string
-): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/quick-qa/promote', { pmId, ...(sessionId ? { sessionId } : {}) });
+): Promise<PromoteQuickQaResponse> {
+  return postJson<PromoteQuickQaResponse>('/quick-qa/promote', {
+    pmId,
+    ...(sessionId ? { sessionId } : {})
+  });
 }
 
 export async function markTaskRead(pmId: string, taskId: string): Promise<MarkTaskReadResponse> {

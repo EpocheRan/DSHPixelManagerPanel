@@ -1554,17 +1554,23 @@ export function apply(ctx: HostContext): void {
               });
               return;
             }
-            if (promoted.title) {
+            if (promoted.title && (promoted.promptSent || Boolean(title))) {
               runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
             }
-            runtimeHub.markPromotedSessionRunning(promoted.sessionId);
+            if (promoted.promptSent) {
+              runtimeHub.markPromotedSessionRunning(promoted.sessionId);
+            } else if (!promoted.alreadyDesk) {
+              runtimeHub.markPromotedSessionStandby(promoted.sessionId);
+            }
             sendJson(res, 200, {
               ok: true,
               promoted: {
                 sessionId: promoted.sessionId,
                 title: promoted.title ?? '',
                 usedWorktree: promoted.usedWorktree,
-                worktreeBranch: promoted.worktreeBranch ?? null
+                worktreeBranch: promoted.worktreeBranch ?? null,
+                promptSent: Boolean(promoted.promptSent),
+                ...(promoted.alreadyDesk ? { alreadyDesk: true } : {})
               },
               snapshot: runtimeHub.notifyChanged()
             });
@@ -2431,9 +2437,6 @@ export function apply(ctx: HostContext): void {
               ...makeQuickQaGuardHooks(archiveId)
             }
           );
-          if (promoted.ok) {
-            runtimeHub.markPromotedSessionRunning(promoted.sessionId);
-          }
           if (!promoted.ok) {
             runtimeHub.notifyChanged();
             return stripUndefinedFields({
@@ -2452,41 +2455,71 @@ export function apply(ctx: HostContext): void {
                 : `未执行转正，原只读调研保持不变；请直接将 error 与 hint 如实告知用户（${promoted.code}），不要假装已转正。`
             });
           }
-          if (promoted.ok && promoted.title) {
+          if (promoted.promptSent) {
+            runtimeHub.markPromotedSessionRunning(promoted.sessionId);
+            if (promoted.title) {
+              runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
+            }
+            const awaitingSessions = waitGuard.recordDispatchSuccess({
+              archiveId,
+              pmId,
+              ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
+              sessionId: promoted.sessionId,
+              kind: 'desk',
+              action: 'promote_quick_qa',
+              title: promoted.title ?? requestedTitle ?? '开发任务',
+              args,
+              sealTurn: isPmAgentCaller
+            });
+            runtimeHub.notifyChanged();
+            const promoteAttachmentWarning = promoted.forwardedAttachments?.warning;
+            return stripUndefinedFields({
+              ok: true,
+              async: true,
+              action: 'promote_quick_qa',
+              promotedFromQa: true,
+              promptSent: true,
+              workspaceName: ws.name,
+              title: promoted.title ?? requestedTitle,
+              sessionId: promoted.sessionId,
+              turnSealed: isPmAgentCaller,
+              awaitingReturn: true,
+              awaitingSessionId: promoted.sessionId,
+              awaitingSessions,
+              usedWorktree: promoted.usedWorktree,
+              worktreeReused: Boolean(promoted.worktreeReused),
+              worktreeBranch: promoted.worktreeBranch ?? null,
+              ...(promoted.forwardedAttachments ? { forwardedAttachments: promoted.forwardedAttachments } : {}),
+              nextStep: promoteAttachmentWarning
+                ? `原只读调研会话已原位转正并继续执行，但触发附件提醒（${promoteAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户转正结果与提醒，禁止轮询 snapshot。`
+                : '原只读调研会话已原位转正为工位，同一会话与上下文继续执行；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+            });
+          }
+          if (!promoted.alreadyDesk) {
+            runtimeHub.markPromotedSessionStandby(promoted.sessionId);
+          }
+          if (promoted.title && Boolean(requestedTitle)) {
             runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
           }
-          const awaitingSessions = waitGuard.recordDispatchSuccess({
-            archiveId,
-            pmId,
-            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
-            sessionId: promoted.sessionId,
-            kind: 'desk',
-            action: 'promote_quick_qa',
-            title: promoted.title ?? requestedTitle ?? '开发任务',
-            args,
-            sealTurn: isPmAgentCaller
-          });
           runtimeHub.notifyChanged();
-          const promoteAttachmentWarning = promoted.forwardedAttachments?.warning;
           return stripUndefinedFields({
             ok: true,
-            async: true,
+            async: false,
             action: 'promote_quick_qa',
             promotedFromQa: true,
+            promptSent: false,
+            ...(promoted.alreadyDesk ? { alreadyDesk: true } : {}),
             workspaceName: ws.name,
             title: promoted.title ?? requestedTitle,
             sessionId: promoted.sessionId,
-            turnSealed: isPmAgentCaller,
-            awaitingReturn: true,
-            awaitingSessionId: promoted.sessionId,
-            awaitingSessions,
+            turnSealed: false,
+            awaitingReturn: false,
             usedWorktree: promoted.usedWorktree,
             worktreeReused: Boolean(promoted.worktreeReused),
             worktreeBranch: promoted.worktreeBranch ?? null,
-            ...(promoted.forwardedAttachments ? { forwardedAttachments: promoted.forwardedAttachments } : {}),
-            nextStep: promoteAttachmentWarning
-              ? `原只读调研会话已原位转正并继续执行，但触发附件提醒（${promoteAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户转正结果与提醒，禁止轮询 snapshot。`
-              : '原只读调研会话已原位转正为工位，同一会话与上下文继续执行；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1~2 句告知用户即可结束本轮。'
+            nextStep: promoted.alreadyDesk
+              ? '目标会话已是正式开发工位，未重复创建且未发送提示词；如需追加指令请调用 followup_desk。'
+              : '原只读调研会话已原位转为正式开发工位（未自动发送提示词，当前在工位安静待命）；等待用户输入或调用 followup_desk 下发明确指令。'
           });
         }
         if (action === 'start_quick_qa') {

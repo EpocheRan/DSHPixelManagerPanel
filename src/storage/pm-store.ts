@@ -3070,6 +3070,7 @@ export class PmStore {
       readonly title?: string;
       readonly reportAfterUserSeq?: number;
       readonly mutationClass?: TaskMutationClass;
+      readonly silentStandby?: boolean;
     }
   ): QuickQaPromotionTransition {
     const meta = this.getMetaByArchiveId(archiveId);
@@ -3084,6 +3085,7 @@ export class PmStore {
     }
 
     const now = new Date().toISOString();
+    const isSilentStandby = options?.silentStandby === true;
     const title = (
       cleanRealSessionTitle(options?.title) ??
       cleanRealSessionTitle(matchedStanding?.title) ??
@@ -3094,7 +3096,7 @@ export class PmStore {
     const nextRecord: PmDispatchedSessionRecord = {
       kind: 'desk',
       title,
-      awaitingReport: true,
+      awaitingReport: !isSilentStandby,
       ...(options?.mutationClass ? { mutationClass: options.mutationClass } : {}),
       ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
       ...(options?.reportAfterUserSeq !== undefined
@@ -3129,7 +3131,7 @@ export class PmStore {
         sessionId,
         dispatchedByPm: true,
         role: 'desk',
-        acknowledgedAt: null,
+        acknowledgedAt: isSilentStandby ? now : null,
         lastTouchedAt: now,
         ...(meta.workRound?.roundId ? { lastTouchedRoundId: meta.workRound.roundId } : {}),
         missionEnded: null,
@@ -3137,6 +3139,9 @@ export class PmStore {
         archivedBy: null
       }
     };
+    const nextReadCompletedSessionIds = isSilentStandby
+      ? uniqueStrings([...meta.readCompletedSessionIds, sessionId]).slice(-500)
+      : meta.readCompletedSessionIds.filter((sid) => sid !== sessionId);
     const saved = this.saveMeta({
       ...meta,
       ...(activeQuickQa
@@ -3149,7 +3154,7 @@ export class PmStore {
       dispatchedSessions: Object.fromEntries(nextEntries),
       dispatchedSessionIds: promotedDispatchedIds,
       sessionLifecycles: promotedLifecycles,
-      readCompletedSessionIds: meta.readCompletedSessionIds.filter((sid) => sid !== sessionId),
+      readCompletedSessionIds: nextReadCompletedSessionIds,
       updatedAt: now
     });
     return { meta: saved, previous: snapshot, activeQuickQa };
