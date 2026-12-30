@@ -1342,6 +1342,7 @@ export function apply(ctx: HostContext): void {
                 archiveId,
                 clearPersisted: true
               });
+              runtimeHub.clearSessionTimer(removedSessionId);
               await runtimeHub.markSessionReadForArchive(archiveId, removedSessionId, { retired: true });
             }
             sendJson(res, 200, { ok: true, sessionId: removedSessionId, snapshot: runtimeHub.notifyChanged() });
@@ -2032,6 +2033,7 @@ export function apply(ctx: HostContext): void {
             args,
             sealTurn: isPmAgentCaller
           });
+          runtimeHub.markDispatchedSessionStarting(dispatched.sessionId);
           runtimeHub.notifyChanged();
           const notices: string[] = [];
           if (dispatched.modelWarning) notices.push(dispatched.modelWarning);
@@ -2265,6 +2267,7 @@ export function apply(ctx: HostContext): void {
             return { ok: false, error: 'sessionController 不可用，无法创建只读调研会话' };
           }
           attachQuickQaGuardForSession(research.sessionId, archiveId);
+          runtimeHub.markDispatchedSessionStarting(research.sessionId);
           const awaitingSessions = waitGuard.recordDispatchSuccess({
             archiveId,
             pmId,

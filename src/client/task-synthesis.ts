@@ -1,4 +1,10 @@
-import type { OfficeTask, PmLeader, PmPreferences, TaskStatus } from '../contracts/office-panel.schema.js';
+import type {
+  OfficeTask,
+  PmLeader,
+  PmPreferences,
+  TaskStatus,
+  TaskTimerState
+} from '../contracts/office-panel.schema.js';
 import { cleanRealSessionTitle, formatFallbackSessionTitle } from '../contracts/session-title.js';
 import type { CompactSessionList, CompactSessionStatusList } from './session-selectors.js';
 import type { ActiveTarget } from './types.js';
@@ -21,6 +27,8 @@ export interface SynthesizeDeskTasksInput {
   readonly locallyReadIds: readonly string[];
   readonly activeTarget: ActiveTarget | null;
   readonly globalPreferences?: PmPreferences;
+  /** Optional local start epoch ms (server-calibrated) for desks that flipped to running before Host SSE arrived. */
+  readonly optimisticRunningStarts?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -31,7 +39,17 @@ export interface SynthesizeDeskTasksInput {
  * flagged `read`, which suppresses the green completion hand.
  */
 export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly OfficeTask[] {
-  const { leaders, hostTasks, workspaces, sessions, statuses, locallyReadIds, activeTarget, globalPreferences } = input;
+  const {
+    leaders,
+    hostTasks,
+    workspaces,
+    sessions,
+    statuses,
+    locallyReadIds,
+    activeTarget,
+    globalPreferences,
+    optimisticRunningStarts
+  } = input;
   const leaderByWsId = new Map(leaders.map((leader) => [leader.workspaceId, leader]));
   const hostTaskById = new Map(hostTasks.map((task) => [task.sessionId ?? task.id, task]));
   const archivedSet = new Set(workspaces.archivedSessionIds ?? []);
@@ -113,6 +131,28 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
       const fallbackTitle = formatFallbackSessionTitle(sid);
       const seatOrder = leader.deskSeatOrder?.[sid] ?? hostMatch?.seatOrder;
 
+      let resolvedTimer: TaskTimerState | undefined = hostMatch?.timer;
+      if (status === 'running') {
+        if (!resolvedTimer || resolvedTimer.runningSinceMs === undefined || resolvedTimer.paused) {
+          const optimisticStart = optimisticRunningStarts?.get(sid);
+          if (optimisticStart !== undefined) {
+            resolvedTimer = {
+              startedAtMs: optimisticStart,
+              runningSinceMs: optimisticStart,
+              accumulatedMs: 0,
+              source: 'dispatch'
+            };
+          }
+        }
+      } else if (status === 'confirm' && resolvedTimer && !resolvedTimer.paused) {
+        resolvedTimer = {
+          startedAtMs: resolvedTimer.startedAtMs,
+          accumulatedMs: resolvedTimer.accumulatedMs,
+          paused: true,
+          ...(resolvedTimer.source ? { source: resolvedTimer.source } : {})
+        };
+      }
+
       liveTasks.push({
         id: sid,
         pmId: leader.id,
@@ -139,6 +179,7 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
         ...(hostMatch?.handoffSuggested ? { handoffSuggested: true } : {}),
         ...(hostMatch?.contextRatio !== undefined ? { contextRatio: hostMatch.contextRatio } : {}),
         ...(hostMatch?.compactionCount !== undefined ? { compactionCount: hostMatch.compactionCount } : {}),
+        ...(resolvedTimer ? { timer: resolvedTimer } : {}),
         worktree: hostMatch?.worktree
       });
     }
