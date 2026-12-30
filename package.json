@@ -58,6 +58,7 @@
     "prompt:eval:live": "promptfoo eval --config promptfoo.live.yaml --no-cache",
     "test:provider-icons": "node scripts/test-provider-icons.mjs",
     "hooks:install": "lefthook install",
+    "test:pm-archive": "node scripts/build-bundle.mjs && node scripts/test-pm-archive-durability.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

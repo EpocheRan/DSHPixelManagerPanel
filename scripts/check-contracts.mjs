@@ -120,6 +120,46 @@ try {
   if (rebound.meta.workspaceId !== 'ws-2' || rebound.meta.unboundAt !== null) {
     throw new Error('Rebind archive failed to restore workspaceId');
   }
+  if (rebound.meta.createdAt !== bundle.meta.createdAt) {
+    throw new Error('Rebind archive changed createdAt');
+  }
+  if (rebound.timeline.flatMap((segment) => segment.messages).every((message) => message.text !== '测试持久化消息')) {
+    throw new Error('Rebind archive lost its persisted timeline');
+  }
+
+  // Metadata ownership must never be silently overwritten by a different workspace or creation branch.
+  let rejectedBindingOverwrite = false;
+  try {
+    store.saveMeta({ ...rebound.meta, workspaceId: 'ws-3' });
+  } catch {
+    rejectedBindingOverwrite = true;
+  }
+  if (!rejectedBindingOverwrite || store.getMetaByArchiveId(bundle.meta.archiveId)?.workspaceId !== 'ws-2') {
+    throw new Error('saveMeta silently allowed a cross-workspace binding overwrite');
+  }
+
+  // Verify PM tool policy defaults to full_access (unauthorized restrictions forbidden) and Quick QA retains authorized read-only boundary
+  if (mod.DEFAULT_GLOBAL_PREFERENCES.pmToolPolicy !== 'full_access') {
+    throw new Error(`DEFAULT_GLOBAL_PREFERENCES.pmToolPolicy must default to full_access, got ${mod.DEFAULT_GLOBAL_PREFERENCES.pmToolPolicy}`);
+  }
+  const defaultPmPolicy = mod.resolvePmAgentToolPolicy();
+  if (defaultPmPolicy.mode !== 'full_access' || defaultPmPolicy.restrict !== null || defaultPmPolicy.guard !== null) {
+    throw new Error(`Default PM tool policy must apply zero restrict/guard: ${JSON.stringify(defaultPmPolicy)}`);
+  }
+  const optInPmPolicy = mod.resolvePmAgentToolPolicy('dispatcher_only');
+  if (
+    optInPmPolicy.mode !== 'dispatcher_only' ||
+    !optInPmPolicy.restrict?.allow?.includes('pixel_pm_studio') ||
+    typeof optInPmPolicy.guard !== 'function' ||
+    optInPmPolicy.guard({ name: 'pixel_pm_studio' }) !== undefined ||
+    !String(optInPmPolicy.guard({ name: 'cua_run_code' }) ?? '').includes('PM 工具权限')
+  ) {
+    throw new Error('Explicit dispatcher_only opt-in policy contract violated');
+  }
+  const qaPolicy = mod.resolveQuickQaToolPolicy();
+  if (qaPolicy.mode !== 'read_only' || !qaPolicy.restrict.deny?.includes('write') || qaPolicy.guard !== null) {
+    throw new Error(`Quick QA read-only policy contract violated: ${JSON.stringify(qaPolicy)}`);
+  }
 
   // Verify Host module exports cleanly
   const hostEntry = pathToFileURL(path.resolve(process.cwd(), 'dist/host/index.js')).href;

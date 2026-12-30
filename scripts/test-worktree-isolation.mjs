@@ -944,8 +944,19 @@ async function run() {
       execFileSync('git', ['commit', '-m', 'wip: committed part'], { cwd: dirtyDir, stdio: 'pipe' });
       fs.writeFileSync(path.join(dirtyDir, 'uncommitted.txt'), 'wip\n', 'utf8');
 
-      const snapRes = await h.callApi('GET', '/snapshot');
-      const leader = snapRes.json.leaders.find((l) => l.workspaceId === 'ws-reconcile');
+      // `/snapshot` now starts reconciliation in the background (the panel must
+      // not block on git scans), so poll until the orphan branch is surfaced.
+      let snapRes = await h.callApi('GET', '/snapshot');
+      const findLeader = () =>
+        snapRes.json.leaders.find((l) => l.workspaceId === 'ws-reconcile');
+      const reconcileDeadline = Date.now() + 10_000;
+      while (Date.now() < reconcileDeadline) {
+        const readyNow = findLeader()?.readyWorktrees ?? [];
+        if (readyNow.some((w) => w.branch === 'pm/task-orphan1')) break;
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        snapRes = await h.callApi('GET', '/snapshot');
+      }
+      const leader = findLeader();
       const ready = leader?.readyWorktrees ?? [];
       const orphanCard = ready.find((w) => w.branch === 'pm/task-orphan1');
       const emptyCard = ready.find((w) => w.branch === 'pm/task-empty2');

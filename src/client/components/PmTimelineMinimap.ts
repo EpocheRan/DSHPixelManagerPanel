@@ -389,7 +389,13 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
     }, []);
 
     const timelineKey = (props.timeline ?? [])
-      .map((s) => `${s.id}:${s.dateLabel}:${s.title}:${s.messages.length}`)
+      .map((s) => {
+        const first = s.messages[0];
+        const last = s.messages[s.messages.length - 1];
+        return `${s.id}:${s.dateLabel}:${s.title}:${s.messages.length}:${first?.id ?? ''}:${
+          first?.text.length ?? 0
+        }:${last?.id ?? ''}:${last?.text.length ?? 0}`;
+      })
       .join('|');
 
     const jumpToNode = React.useCallback(
@@ -484,14 +490,42 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         resizeObserver?.disconnect();
         if (typeof MutationObserver !== 'undefined') {
           mutationObserver = new MutationObserver((records) => {
+            let requiresSync = false;
             for (let i = 0; i < records.length; i += 1) {
-              const target = records[i]?.target;
+              const record = records[i];
+              const target = record?.target;
+              if (!target) continue;
               if (target instanceof Element && target.closest('[data-pm-minimap="true"]')) {
                 continue;
               }
-              scheduleSync();
-              return;
+              if (record?.type === 'attributes') {
+                requiresSync = true;
+                break;
+              }
+              const element = target instanceof Element ? target : target.parentElement;
+              if (!element || element.closest('[data-pm-minimap="true"]')) continue;
+              const row = element.closest('[data-chat-flow-kind]');
+              // Streaming assistant/tool tokens (characterData or incremental
+              // childList inside the row) only change the reply preview, not
+              // turn anchors. User/steering/compaction content and tooltips
+              // still refresh the minimap.
+              if (row) {
+                const kind = row.getAttribute('data-chat-flow-kind');
+                if (
+                  kind === 'user' ||
+                  kind === 'steering' ||
+                  kind === 'compaction' ||
+                  kind === 'manual-compaction'
+                ) {
+                  requiresSync = true;
+                  break;
+                }
+                continue;
+              }
+              requiresSync = true;
+              break;
             }
+            if (requiresSync) scheduleSync();
           });
           mutationObserver.observe(root, {
             childList: true,

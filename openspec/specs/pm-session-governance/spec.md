@@ -179,3 +179,55 @@ PM 主面板模型选择器（`TaskModelPicker`）的触发条、provider 图标
 #### Scenario: 目标模型不支持图片输入时安全降级为文本加文件
 - **WHEN** PM 本轮附带图片向工位派发任务，但目标工位模型不支持图片输入（`MODEL_DOES_NOT_SUPPORT_IMAGES`）或触发图片附件限制
 - **THEN** Host 自动剥离图片块并保留文本与已暂存文件附件重新送达目标会话，派发正常成功且不归档新会话，并在工具返回中附带明确的附件降级提醒
+
+### Requirement: PM 异步派发即止与等待期轮询硬护栏
+当 PM 通过 `pixel_pm_studio` 成功执行 `dispatch_desk`、`followup_desk` 或 `start_quick_qa` 后，引擎 MUST 立即封口该 PM 的当前对话轮次并登记目标会话至等待回传集合。同轮内任何后续工具调用（含 `snapshot`、`read_file`、`write_file`、`add_pending_note`、`rebind_archive` 或再次派发）MUST 在工具体执行前被护栏硬拒绝并返回稳定错误码 `PM_TURN_DISPATCH_SEALED`；等待期新轮次中调用 `snapshot` / `read_file` 轮询 MUST 返回 `PM_AWAITING_WORKER_RETURN` 且不实际执行，同指纹重复派发 MUST 返回 `PM_DUPLICATE_AWAITING_DISPATCH`，但用户主动发起的新任务派发与无待回传任务轮次的管理读取 MUST 保持可用。
+
+#### Scenario: 异步派发成功后同轮内禁止任何后续工具调用
+- **WHEN** PM 在当前轮次成功调用 `dispatch_desk`、`followup_desk` 或 `start_quick_qa`，随后在同一轮（同批次或下一步）尝试调用 `snapshot`、`read_file`、`write_file` 或再次派发
+- **THEN** 引擎护栏在工具体执行前直接硬拒绝并返回错误码 `PM_TURN_DISPATCH_SEALED`、已派发的 `sessionId` 与「已派出，等待自动回传，不要轮询或重复派发」提示，后续工具体零执行
+
+#### Scenario: 等待自动回传期间追问进度禁止轮询但允许用户新任务派发
+- **WHEN** 某 PM 已派发任务 `W1` 且尚未收到自动回传，用户在新轮次追问进度或发起新任务
+- **THEN** 若 PM 尝试调用 `snapshot` 或 `read_file` 查状态，引擎返回 `PM_AWAITING_WORKER_RETURN` 与 `W1` 等待事实并拒绝实际执行；若用户发起的是新任务且 PM 调用 `dispatch_desk` / `followup_desk` / `start_quick_qa`，引擎允许派发并将新会话 `W2` 纳入等待集合后封口本新轮次
+
+### Requirement: PM 等待回传精确解锁与防死锁可观测性
+等待回传状态 MUST 按 `(archiveId, sessionId)` 维度独立追踪，对应目标会话自动回传到达后 MUST 精确清除其等待态并正常开启总结轮次，多任务并行与多工作区 PM 之间 MUST NOT 串台或提前解锁。派发失败、待确认阻断、目标会话 `error`、中止/移除归档、超过等待超时阈值或宿主重启后目标已非运行态时，系统 MUST 自动清理等待态与持久化 `awaitingReport` 标记，绝不永久锁死；工具返回值、`PmLeader.awaitingDispatches` 与护栏日志 MUST 清晰暴露当前等待的会话标识。
+
+#### Scenario: 多任务并行按目标会话精确解锁不串台不提前解锁
+- **WHEN** 同一 PM 并行等待 `W1` 与 `W2` 两个已派发会话，期间 `W1` 完成并触发自动回传而 `W2` 仍在运行
+- **THEN** 系统仅清除 `W1` 的等待态并正常唤醒 PM 总结 `W1`，`W2` 仍保留在等待集合中继续阻止轮询，直至 `W2` 也回传或终止后才完全解除该 PM 的等待约束，且其他工作区 PM 的状态互不串台
+
+#### Scenario: 派发失败、目标异常、超时与重启恢复正确清理不永久锁死
+- **WHEN** 派发返回失败或待确认（`ok: false`）、目标会话进入 `error` 或被中止/移除、等待超过超时阈值，或宿主重启后发现持久化待回传会话已不在运行
+- **THEN** 派发失败路径不封口当前轮次亦不写入等待态；其余异常/超时/重启恢复路径均精确清除对应等待态与持久化 `awaitingReport` 标记，确保 PM 不会永久锁死且非派发轮次可恢复正常管理操作
+
+### Requirement: PM 工具权限默认完全开放与显式授权边界
+插件层 MUST 遵循「未经用户授权即为完全权限」原则：默认配置（`pmToolPolicy: 'full_access'`）下不得向 PM 会话注入插件级工具白名单/黑名单（`tools.restrict`）或未经授权的工具拒绝拦截，PM 继承 DSH 平台完整工具集并保留平台原有沙箱与审批边界（仅保留已授权的派发后防轮询等待护栏）。任何 PM 工具收窄（如 `dispatcher_only`）MUST 默认关闭、经 `PmPreferences.pmToolPolicy` 两级偏好由用户显式开启并在变更时热重绑活跃 PM 会话，拒绝提示 MUST 透明标明对应偏好与恢复路径。已获 ADR-0003 §3 授权的 Quick Q&A 只读边界 SHALL 仅作用于 `qa` 会话并在「转入工位」时解除，不得影响普通工作区会话与其他插件。
+
+#### Scenario: 默认全权限下 PM 会话可自由调用完整 DSH 工具且无插件级权限拦截
+- **WHEN** 工作区使用默认配置（未显式开启 `pmToolPolicy = 'dispatcher_only'`）创建、恢复或接管 PM 会话
+- **THEN** 插件层不向该 PM 会话注册任何 `tools.restrict` 白名单或工具禁用拒绝逻辑，PM 在正常及等待轮次均可直接调用 `cua_run_code`、`pwsh`、`read`、`write`、会话管理/归档工具及 `pixel_pm_studio`，仅遵循 DSH 平台自身沙箱与审批策略
+
+#### Scenario: 旧偏好文件缺失 pmToolPolicy 字段时平滑迁移为默认全权限
+- **WHEN** 读取历史遗留的 `global-preferences.json` 或单项目 `preferences.json` 且其中不含 `pmToolPolicy` 字段
+- **THEN** 系统自动将其迁移为 `pmToolPolicy: 'full_access'`，不触发校验失败且不默认启用任何插件级工具限制
+
+#### Scenario: 用户显式开启仅调度模式并可实时恢复完全权限
+- **WHEN** 用户在「项目状态 → PM 协作偏好」中显式将「PM 工具权限」切换为「仅调度」（`dispatcher_only`），随后再切回「完全权限」（`full_access`）或点击「还原默认」
+- **THEN** 开启期间活跃 PM 会话即时生效 `pixel_pm_studio` 限制与透明拒绝提示（明确指出该开关来源与切回方式）；切回「完全权限」或还原默认后，活跃 PM 会话立即解除该工具权限限制恢复全部工具可用，无需重启宿主
+
+#### Scenario: Quick Q&A 保留已授权只读边界并在转入工位时解除且不影响普通会话
+- **WHEN** PM 通过 `start_quick_qa` 启动只读调研会话，随后用户触发「转入工位」升格为正式开发会话；同时工作区内存在普通开发工位会话
+- **THEN** Quick Q&A 会话在调研阶段仅保留已授权的写类工具只读边界（允许读/检索工具），「转入工位」后立即解除该限制；普通工作区开发会话与其他插件全程不附带任何 PM/QA 工具限制
+
+### Requirement: PM 嵌入对话稳定隐藏左侧原生 TurnNavigator 且隔离无残留
+在 PM 嵌入对话（`.pm-studio-native-conv[data-pixel-studio-role="pm"]`）中，客户端 MUST 通过作用域限定的语义 CSS 与增量 DOM 清洗双重机制稳定隐藏 DSH 原生左侧 `TurnNavigator` 轮次跳转条（包括初始未挂载、延迟挂载空 `<nav>` 及 `@tanstack/react-virtual` 异步插入 `button[data-index]` 的全生命周期），使其完全不可见、不占布局宽度且无透明可点击/可聚焦区域；隐藏规则 MUST NOT 依赖易变的 CSS Module 哈希类名，MUST 完整保留右侧 PM 自有 `PmTimelineMinimap` 及其悬停/点击跳转交互，MUST NOT 误隐藏非 PM 嵌入会话（工位/快速问答）、普通 DSH 原生会话的 `TurnNavigator` 或其他导航元素（如会话层级面包屑），且在视图切换、会话切换、流式渲染、工作台关闭重开或组件卸载/角色变更时 MUST 正确清理附加隐藏标记、不残留全局隐藏。
+
+#### Scenario: 宽屏 PM 对话延迟挂载与异步虚拟按钮渲染下左侧原生跳转条完全隐藏且右侧保留
+- **WHEN** 用户在宽屏视口打开 PM 嵌入对话，DSH `ChatView` 在 `scroll.initialized` 后延迟挂载原生 `TurnNavigator` 的 `div.slot > nav`，随后虚拟列表异步向其内部插入多个 `button[data-index]` 节点（数量低于全量重扫阈值）
+- **THEN** 原生 `TurnNavigator` 槽位与 `<nav>` 全程保持 `display: none`、宽高为 `0` 且无透明命中/可点击区域；右侧 PM 自有 `PmTimelineMinimap` 正常显示，悬停展开列表与点击平滑跳转功能不受影响
+
+#### Scenario: 非 PM 工位、普通 DSH 原生会话与卸载或切换后不误隐藏且无残留
+- **WHEN** 用户打开非 PM 嵌入会话（`role !== 'pm'`）或普通 DSH 全屏原生会话，或在 PM 对话中执行工作台关闭重开、切换会话、卸载组件或将容器角色切离 `'pm'`
+- **THEN** 非 PM 嵌入会话与普通 DSH 原生会话的原生 `TurnNavigator` 保持可见可用，PM 隐藏样式仅作用于 `[data-pixel-studio-role="pm"]` 内部；PM 对话关闭重开或切换会话后左栏仍稳定隐藏、右栏正常；组件卸载或角色离开 `'pm'` 时已附加的 `data-pm-native-turn-nav` 与对应 `aria-hidden` 标记被清理恢复，不残留全局隐藏

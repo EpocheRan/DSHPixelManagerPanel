@@ -1649,7 +1649,7 @@ async function runCdpTest(baseUrl) {
 
     assert(
       prefModelUiPhase1.ok &&
-        prefModelUiPhase1.rowCount === 7 &&
+        prefModelUiPhase1.rowCount === 8 &&
         prefModelUiPhase1.defaultYesActive === true &&
         prefModelUiPhase1.defaultTriggerHidden === true &&
         prefModelUiPhase1.defaultPickerHidden === true &&
@@ -1903,6 +1903,7 @@ async function runCdpTest(baseUrl) {
         const composer = conv && conv.querySelector('[data-conversation-composer]');
         const minimap = conv && conv.querySelector('[data-pm-minimap="true"]');
         const nativeNavSlot = conv && conv.querySelector('[data-e2e-native-turn-nav-slot]');
+        const nativeNav = conv && conv.querySelector('[data-e2e-native-turn-nav]');
         const dashes = minimap ? [...minimap.querySelectorAll('[data-pm-minimap-dash]')] : [];
         if (!root || !rightWrap || !conv || !composer || !minimap) {
           return { ok: false, reason: 'missing elements', hasMinimap: Boolean(minimap) };
@@ -1914,6 +1915,8 @@ async function runCdpTest(baseUrl) {
         const mapRect = minimap.getBoundingClientRect();
         const mapStyle = getComputedStyle(minimap);
         const nativeSlotDisplay = nativeNavSlot ? getComputedStyle(nativeNavSlot).display : null;
+        const nativeNavDisplay = nativeNav ? getComputedStyle(nativeNav).display : null;
+        const nativeSlotRect = nativeNavSlot ? nativeNavSlot.getBoundingClientRect() : null;
         return {
           ok: true,
           viewportWidth: window.innerWidth,
@@ -1939,7 +1942,10 @@ async function runCdpTest(baseUrl) {
             bottom: Math.round(convRect.bottom)
           },
           composerTop: Math.round(composerRect.top),
-          nativeSlotDisplay
+          nativeSlotDisplay,
+          nativeNavDisplay,
+          nativeSlotWidth: nativeSlotRect ? Math.round(nativeSlotRect.width) : 0,
+          nativeSlotHeight: nativeSlotRect ? Math.round(nativeSlotRect.height) : 0
         };
       })()`);
     };
@@ -1964,7 +1970,10 @@ async function runCdpTest(baseUrl) {
           m.mapRect.left >= m.convRect.left &&
           m.mapRect.top >= m.convRect.top - 1 &&
           m.mapRect.bottom <= m.composerTop + 2 &&
-          m.nativeSlotDisplay === 'none',
+          m.nativeSlotDisplay === 'none' &&
+          m.nativeNavDisplay === 'none' &&
+          m.nativeSlotWidth === 0 &&
+          m.nativeSlotHeight === 0,
         `PM minimap visibility/layout check failed for ${tc.label}: ${JSON.stringify(m)}`
       );
       if (m.convWidth < 460) {
@@ -2122,15 +2131,15 @@ try {
   // 2. Run real headless Chrome CDP E2E test
   const result = await runCdpTest(host.baseUrl);
 
-  // 3. Verify Host attached exclusive PM system prompt (complete: true) AND restricted tools to ONLY pixel_pm_studio
+  // 3. Verify Host attached exclusive PM system prompt (complete: true) with DEFAULT full tool access (zero unauthorized restrict/guard)
   const sec = host.registeredPromptSections.get(result.convSessionId);
   assert(sec && sec.name === 'pixel-pm-leader' && sec.complete === true, 'PM systemPrompt.section must be registered with complete: true!');
   const promptText = typeof sec.text === 'function' ? sec.text() : sec.text;
   assert(promptText.includes('project.md') && promptText.includes('pixel_pm_studio'), 'Injected PM prompt missing project.md / tool guidance');
   const restriction = host.registeredToolRestrictions.get(result.convSessionId);
   assert(
-    restriction && Array.isArray(restriction.allow) && restriction.allow.length === 1 && restriction.allow[0] === 'pixel_pm_studio',
-    `PM agent tools must be restricted strictly to ['pixel_pm_studio'], got: ${JSON.stringify(restriction)}`
+    restriction === undefined,
+    `PM agent must default to full tool access with ZERO plugin-level tools.restrict, got: ${JSON.stringify(restriction)}`
   );
   const agentOpts = host.registeredAgentOptions.get(result.convSessionId);
   assert(
@@ -2141,10 +2150,14 @@ try {
     `PM agent must pick fast direct LLM with native default reasoningEffort (not forced off), got: ${JSON.stringify(agentOpts)}`
   );
   const guardFn = host.registeredToolGuards.get(result.convSessionId);
-  assert(typeof guardFn === 'function', 'PM agent must register a monotonic tools.guard');
   assert(
-    typeof guardFn({ name: 'cua_run_code' }) === 'string' && guardFn({ name: 'pixel_pm_studio' }) === undefined,
-    'PM tools.guard must deny cua_run_code and allow pixel_pm_studio'
+    guardFn === undefined ||
+      (guardFn({ name: 'cua_run_code' }) === undefined &&
+        guardFn({ name: 'pwsh' }) === undefined &&
+        guardFn({ name: 'read' }) === undefined &&
+        guardFn({ name: 'write' }) === undefined &&
+        guardFn({ name: 'pixel_pm_studio' }) === undefined),
+    'Default full_access PM tools.guard must NOT block cua_run_code/pwsh/read/write/pixel_pm_studio (only post-dispatch anti-polling)'
   );
   const studioTool = host.getStudioTool();
   assert(studioTool, 'pixel_pm_studio tool must be registered on Host');
@@ -2177,7 +2190,7 @@ try {
   );
 
   // 4. Regression: if DSH auto-resumes a persisted PM session without our disposer (e.g. post-reload race),
-  // ensure-pm-session MUST preserve the exact same pmSessionId and re-attach PM prompt + tool guard in place!
+  // ensure-pm-session MUST preserve the exact same pmSessionId and re-attach PM prompt in place while preserving default full access!
   host.emitEvent('agent/disposed', { agent: { id: result.convSessionId } });
   assert(!host.registeredPromptSections.has(result.convSessionId), 'Prompt section should clear on agent/disposed');
   const adoptRes = await fetch(`${host.baseUrl}/api/pixel-office-pm/pm/ensure-session`, {
@@ -2190,9 +2203,12 @@ try {
     adoptJson.sessionId === result.convSessionId && adoptJson.created === false,
     `Existing live PM session MUST be adopted in place without creating a blank replacement! got: ${JSON.stringify(adoptJson)}`
   );
+  const adoptedGuard = host.registeredToolGuards.get(result.convSessionId);
   assert(
-    host.registeredPromptSections.has(result.convSessionId) && host.registeredToolGuards.has(result.convSessionId),
-    'Adopted PM session must immediately regain controlled prompt + tool guard'
+    host.registeredPromptSections.has(result.convSessionId) &&
+      !host.registeredToolRestrictions.has(result.convSessionId) &&
+      (adoptedGuard === undefined || adoptedGuard({ name: 'cua_run_code' }) === undefined),
+    'Adopted PM session must regain controlled prompt while keeping default full tool access (zero unauthorized tool restriction)'
   );
   // 5. Regression: read-only research creates a FRESH workspace session every time AND auto-reports back to PM on completion
   const qa1 = await studioTool.execute({

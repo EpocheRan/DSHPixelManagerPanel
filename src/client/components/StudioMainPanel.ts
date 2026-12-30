@@ -2,22 +2,37 @@ import type {
   OfficeTask,
   PendingNoteTarget,
   PmPreferences,
-  StudioSnapshot,
-  TaskStatus
+  StudioSnapshot
 } from '../../contracts/office-panel.schema.js';
 import * as api from '../api.js';
+import {
+  compareTasksByStableSeatOrder,
+  READ_EXIT_CADENCE,
+  shouldAcceptSnapshotRevision,
+  type DismissingReadTaskEntry
+} from '../desk-lifecycle.js';
 import type {
   ActiveTarget,
   ClientContext,
+  ClientSessionStatusService,
   ClientSessionsService,
   ClientUiWorkspaceService,
   MainPanelSlotProps,
   ReactElementLike,
   ReactRuntime
 } from '../types.js';
+import {
+  compactSessionListEqual,
+  compactSessionStatusEqual,
+  selectCompactSessionList,
+  selectCompactSessionStatus
+} from '../session-selectors.js';
+import { markTaskReadEverywhere } from '../read-state.js';
+import { synthesizeDeskTasks } from '../task-synthesis.js';
 import { createPixelStudioCanvas } from './PixelStudioCanvas.js';
 import { createPmWorkbench } from './PmWorkbench.js';
 import { createTaskDrawer } from './TaskDrawer.js';
+import { buildWorktreePaletteMap } from '../worktree-palette.js';
 
 const ACTIVE_TARGET_KEY = 'dsh.pixel-studio.active-target';
 
@@ -74,7 +89,39 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const [draggingSplit, setDraggingSplit] = React.useState<boolean>(false);
     const [busy, setBusy] = React.useState<boolean>(false);
     const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
+    const [drawerActionError, setDrawerActionError] = React.useState<string | null>(null);
+    const [pendingBranchAction, setPendingBranchAction] = React.useState<{
+      readonly pmId: string;
+      readonly branch: string;
+      readonly kind: 'merge' | 'keep';
+    } | null>(null);
     const [locallyReadIds, setLocallyReadIds] = React.useState<readonly string[]>([]);
+    const [markingReadIds, setMarkingReadIds] = React.useState<readonly string[]>([]);
+    const [dismissingReadTasks, setDismissingReadTasks] = React.useState<
+      Readonly<Record<string, DismissingReadTaskEntry>>
+    >({});
+    const markingReadRef = React.useRef<Set<string>>(new Set<string>());
+    const dismissingTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(
+      new Map<string, ReturnType<typeof setTimeout>>()
+    );
+    const dismissingTasksRef = React.useRef<Readonly<Record<string, DismissingReadTaskEntry>>>({});
+    dismissingTasksRef.current = dismissingReadTasks;
+    const latestSnapshotMetaRef = React.useRef<{ hostInstanceId?: string; revision: number }>({
+      hostInstanceId: cachedStudioSnapshot?.hostInstanceId,
+      revision: cachedStudioSnapshot?.revision ?? -1
+    });
+    const clientSeatOrderRef = React.useRef<Map<string, Map<string, number>>>(
+      new Map<string, Map<string, number>>()
+    );
+
+    React.useEffect(() => {
+      return () => {
+        for (const timer of dismissingTimersRef.current.values()) {
+          clearTimeout(timer);
+        }
+        dismissingTimersRef.current.clear();
+      };
+    }, []);
 
     React.useEffect(() => {
       let ro: ResizeObserver | null = null;
@@ -147,6 +194,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       (next: ActiveTarget | null | ((prev: ActiveTarget | null) => ActiveTarget | null)) => {
         setActiveTargetState((prev) => {
           const resolved = typeof next === 'function' ? next(prev) : next;
+          if (resolved === prev) return prev;
           cachedActiveTarget = resolved;
           try {
             if (typeof sessionStorage !== 'undefined') {
@@ -163,8 +211,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     );
 
     const wsSnap = props.useWorkspaces ? props.useWorkspaces((s) => s) : null;
-    const sessSnap = props.useSessions ? props.useSessions((s) => s) : null;
-    const statusSnap = props.useSessionStatus ? props.useSessionStatus((s) => s) : null;
+    const sessSnap = props.useSessions
+      ? props.useSessions(selectCompactSessionList, compactSessionListEqual)
+      : null;
+    const statusSnap = props.useSessionStatus
+      ? props.useSessionStatus(selectCompactSessionStatus, compactSessionStatusEqual)
+      : null;
 
     const ensuringPmRef = React.useRef<Set<string>>(new Set<string>());
     const ensuringQaRef = React.useRef<Set<string>>(new Set<string>());
@@ -172,31 +224,60 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const verifiedQaSessionRef = React.useRef<Map<string, string>>(new Map<string, string>());
     const [verifiedPmSessions, setVerifiedPmSessions] = React.useState<Record<string, string>>({});
     const [verifiedQaSessions, setVerifiedQaSessions] = React.useState<Record<string, string>>({});
+    const latestRevisionRef = React.useRef<number>(-1);
+    const actionLocksRef = React.useRef<Set<string>>(new Set<string>());
+    const pendingReadIdsRef = React.useRef<Set<string>>(new Set<string>());
+    const readClickRevisionRef = React.useRef<Map<string, number>>(new Map<string, number>());
+    const sseErrorActiveRef = React.useRef(false);
 
-    const applySnapshot = React.useCallback((next: StudioSnapshot) => {
-      cachedStudioSnapshot = next;
-      setSnapshot(next);
-      setActiveTarget((cur) => {
-        if (cur) {
-          const matchedLeader = next.leaders.find((l) => l.id === cur.pmId);
-          if (matchedLeader) {
-            if (cur.type === 'qa' && !matchedLeader.quickQa && !matchedLeader.quickQaSessionId) {
-              return { type: 'leader', pmId: matchedLeader.id };
-            }
-            return cur;
-          }
+    const applySnapshot = React.useCallback(
+      (next: StudioSnapshot, options?: { readonly allowRevisionReset?: boolean }) => {
+        if (
+          !shouldAcceptSnapshotRevision(
+            latestSnapshotMetaRef.current,
+            next,
+            Boolean(options?.allowRevisionReset)
+          )
+        ) {
+          return;
         }
-        const first = next.leaders[0];
-        return first ? { type: 'leader', pmId: first.id } : null;
-      });
-    }, [setActiveTarget]);
+        latestSnapshotMetaRef.current = {
+          hostInstanceId: next.hostInstanceId,
+          revision: next.revision
+        };
+        if (typeof next.revision === 'number') latestRevisionRef.current = next.revision;
+        cachedStudioSnapshot = next;
+        setSnapshot(next);
+        setActiveTarget((cur) => {
+          if (cur) {
+            const matchedLeader = next.leaders.find((l) => l.id === cur.pmId);
+            if (matchedLeader) {
+              if (cur.type === 'qa' && !matchedLeader.quickQa && !matchedLeader.quickQaSessionId) {
+                return { type: 'leader', pmId: matchedLeader.id };
+              }
+              if (
+                cur.type === 'task' &&
+                matchedLeader.readCompletedSessionIds?.includes(cur.taskId) &&
+                !next.tasks.some((t) => (t.sessionId ?? t.id) === cur.taskId)
+              ) {
+                return { type: 'leader', pmId: matchedLeader.id };
+              }
+              return cur;
+            }
+          }
+          const first = next.leaders[0];
+          return first ? { type: 'leader', pmId: first.id } : null;
+        });
+      },
+      [setActiveTarget]
+    );
 
     React.useEffect(() => {
       let alive = true;
       void api
         .fetchStudioSnapshot()
         .then((snap) => {
-          if (alive) applySnapshot(snap);
+          if (alive) applySnapshot(snap, { allowRevisionReset: true });
         })
         .catch((err: unknown) => {
           if (alive) setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -205,12 +286,19 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       const unsubscribe = api.subscribeStudioSnapshot(
         (snap) => {
           if (alive) {
-            setStatusMessage(null);
+            if (sseErrorActiveRef.current) {
+              sseErrorActiveRef.current = false;
+              // Clear only the transport warning; keep action errors visible.
+              setStatusMessage((current) => (current === 'SSE 连接重试中' ? null : current));
+            }
             applySnapshot(snap);
           }
         },
         (msg) => {
-          if (alive) setStatusMessage(msg);
+          if (alive) {
+            sseErrorActiveRef.current = true;
+            setStatusMessage(msg);
+          }
         }
       );
 
@@ -222,109 +310,162 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     const leaders = snapshot?.leaders ?? [];
 
-    // Clear locallyReadIds when a session becomes running again
+    // Clear optimistic read ids when the session starts a new run or when a newer
+    // Host snapshot drops the persisted read id with a genuinely newer completion;
+    // also cancel active read-exit transitions if a session starts running again.
     React.useEffect(() => {
-      if (!sessSnap || locallyReadIds.length === 0) return;
-      const stillRead = locallyReadIds.filter((sid) => {
-        const st = statusSnap?.get(sid);
-        const sum = sessSnap.byId[sid];
-        const isRunning = Boolean(st?.running ?? sum?.running);
-        return !isRunning;
-      });
-      if (stillRead.length !== locallyReadIds.length) {
-        setLocallyReadIds(stillRead);
-      }
-    }, [sessSnap, statusSnap, locallyReadIds]);
-
-    // Authoritative seated workers synthesized from live DSH client hooks
-    const tasks = React.useMemo<readonly OfficeTask[]>(() => {
-      if (!snapshot) return [];
-      if (!wsSnap || !sessSnap || wsSnap.phase !== 'ready' || sessSnap.phase !== 'ready') {
-        return snapshot.tasks;
-      }
-
-      const leaderByWsId = new Map(leaders.map((l) => [l.workspaceId, l]));
-      const hostTaskById = new Map(snapshot.tasks.map((t) => [t.sessionId ?? t.id, t]));
-      const archivedSet = new Set(wsSnap.archivedSessionIds ?? []);
-      const readSet = new Set(locallyReadIds);
-      const hiddenSessions = new Set<string>();
-      for (const l of leaders) {
-        if (l.pmSessionId) hiddenSessions.add(l.pmSessionId);
-        if (l.quickQaSessionId) hiddenSessions.add(l.quickQaSessionId);
-      }
-
-      const subagentsByParent = new Map<string, number>();
-      for (const sum of Object.values(sessSnap.byId)) {
-        if (sum.origin === 'subagent' && sum.parentId && sum.running) {
-          subagentsByParent.set(sum.parentId, (subagentsByParent.get(sum.parentId) ?? 0) + 1);
+      if (!sessSnap) return;
+      if (snapshot && locallyReadIds.length > 0) {
+        const hostReadSet = new Set<string>();
+        for (const leader of leaders) {
+          for (const sid of leader.readCompletedSessionIds ?? []) hostReadSet.add(sid);
+        }
+        const stillRead = locallyReadIds.filter((sid) => {
+          const st = statusSnap?.byId[sid];
+          const sum = sessSnap.byId[sid];
+          const isRunning = Boolean(st?.running ?? sum?.running);
+          if (isRunning) return false;
+          if (pendingReadIdsRef.current.has(sid)) return true;
+          const clickedRevision = readClickRevisionRef.current.get(sid) ?? -1;
+          if (
+            st?.unread === true &&
+            !hostReadSet.has(sid) &&
+            snapshot.revision > clickedRevision
+          ) {
+            return false;
+          }
+          return true;
+        });
+        if (stillRead.length !== locallyReadIds.length) {
+          setLocallyReadIds(stillRead);
         }
       }
-
-      const liveTasks: OfficeTask[] = [];
-      for (const ws of wsSnap.items) {
-        const leader = leaderByWsId.get(ws.workspaceId);
-        if (!leader) continue;
-
-        for (const sid of ws.sessionIds) {
-          if (archivedSet.has(sid) || hiddenSessions.has(sid)) continue;
+      const dismissingIds = Object.keys(dismissingReadTasks);
+      if (dismissingIds.length > 0) {
+        const reactivated = dismissingIds.filter((sid) => {
+          const st = statusSnap?.byId[sid];
           const sum = sessSnap.byId[sid];
-          if (!sum || sum.blank) continue;
-          if (sum.origin === 'subagent' || sum.origin === 'side') continue;
-
-          const st = statusSnap?.get(sid);
-          const isError = Boolean(st?.completionFailed);
-          const isConfirm = Boolean(st?.pendingInteraction);
-          const isRunning = Boolean(st?.running ?? sum.running);
-          const isDoneUnread = Boolean(st?.completionUnread) && !readSet.has(sid);
-          const isSelectedDesk = activeTarget?.type === 'task' && activeTarget.taskId === sid;
-
-          if (!isError && !isConfirm && !isRunning && !isDoneUnread && !isSelectedDesk) {
-            continue;
+          return Boolean(st?.running ?? sum?.running);
+        });
+        if (reactivated.length > 0) {
+          for (const sid of reactivated) {
+            const timer = dismissingTimersRef.current.get(sid);
+            if (timer) {
+              clearTimeout(timer);
+              dismissingTimersRef.current.delete(sid);
+            }
           }
-
-          const status: TaskStatus = isError
-            ? 'error'
-            : isConfirm
-              ? 'confirm'
-              : isRunning
-                ? 'running'
-                : 'done';
-
-          const cleanTitle = (sum.displayTitle || sum.title || '').trim();
-          const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
-          const hostMatch = hostTaskById.get(sid);
-          const taskTitle = hostMatch?.taskTitle?.trim();
-
-          liveTasks.push({
-            id: sid,
-            pmId: leader.id,
-            title: taskTitle || cleanTitle || fallbackTitle,
-            ...(taskTitle ? { taskTitle } : {}),
-            status,
-            progress: isError
-              ? '执行出错，待重试或排障'
-              : isConfirm
-                ? '等待用户确认或审批'
-                : isRunning
-                  ? '正在执行任务...'
-                  : '任务已完成，等待查看',
-            subagents: subagentsByParent.get(sid) ?? 0,
-            logs: hostMatch?.logs ?? [],
-            sessionId: sid,
-            updatedAt: sum.updatedAt
-              ? new Date(sum.updatedAt).toISOString()
-              : hostMatch?.updatedAt ?? new Date().toISOString(),
-            worktree: hostMatch?.worktree
+          setDismissingReadTasks((cur) => {
+            const next = { ...cur };
+            let mutated = false;
+            for (const sid of reactivated) {
+              if (sid in next) {
+                delete next[sid];
+                mutated = true;
+              }
+            }
+            return mutated ? next : cur;
           });
         }
       }
+    }, [sessSnap, statusSnap, locallyReadIds, dismissingReadTasks, snapshot, leaders]);
 
-      return liveTasks;
-    }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, activeTarget]);
+    // Authoritative seated workers synthesized from live DSH client hooks with persisted read filtering
+    // and deterministic seatOrder stability across status changes, refreshes, and restarts.
+    const tasks = React.useMemo<readonly OfficeTask[]>(() => {
+      if (!snapshot) return [];
+      const leaderIndexById = new Map(leaders.map((l, idx) => [l.id, idx]));
+
+      const resolveSeatOrder = (
+        pmId: string,
+        sid: string,
+        persistedOrderMap?: Readonly<Record<string, number>>,
+        hostOrder?: number
+      ): number => {
+        const persisted = persistedOrderMap?.[sid] ?? hostOrder;
+        let pmMap = clientSeatOrderRef.current.get(pmId);
+        if (!pmMap) {
+          pmMap = new Map<string, number>();
+          clientSeatOrderRef.current.set(pmId, pmMap);
+        }
+        if (typeof persisted === 'number' && Number.isFinite(persisted) && persisted >= 1) {
+          pmMap.set(sid, persisted);
+          return persisted;
+        }
+        const existingLocal = pmMap.get(sid);
+        if (existingLocal !== undefined) {
+          return existingLocal;
+        }
+        let maxKnown = 0;
+        if (persistedOrderMap) {
+          for (const val of Object.values(persistedOrderMap)) {
+            if (typeof val === 'number' && Number.isFinite(val) && val > maxKnown) {
+              maxKnown = val;
+            }
+          }
+        }
+        for (const val of pmMap.values()) {
+          if (val > maxKnown) maxKnown = val;
+        }
+        const assigned = maxKnown + 1;
+        pmMap.set(sid, assigned);
+        return assigned;
+      };
+
+      const mergeDismissingAndSort = (baseTasks: OfficeTask[]): OfficeTask[] => {
+        const seen = new Set(baseTasks.map((t) => t.id));
+        const leaderById = new Map(leaders.map((l) => [l.id, l]));
+        for (const [sid, entry] of Object.entries(dismissingReadTasks)) {
+          if (seen.has(sid)) continue;
+          const leader = leaderById.get(entry.task.pmId);
+          const seatOrder =
+            entry.task.seatOrder ??
+            resolveSeatOrder(entry.task.pmId, sid, leader?.deskSeatOrder, entry.task.seatOrder);
+          baseTasks.push({ ...entry.task, seatOrder });
+          seen.add(sid);
+        }
+        baseTasks.sort((a, b) => compareTasksByStableSeatOrder(a, b, leaderIndexById));
+        return baseTasks;
+      };
+
+      if (!wsSnap || !sessSnap || wsSnap.phase !== 'ready' || sessSnap.phase !== 'ready') {
+        const leaderById = new Map(leaders.map((l) => [l.id, l]));
+        const fallbackTasks = snapshot.tasks.map((t) => {
+          const leader = leaderById.get(t.pmId);
+          const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);
+          return t.seatOrder === seatOrder ? t : { ...t, seatOrder };
+        });
+        return mergeDismissingAndSort(fallbackTasks);
+      }
+      const leaderById = new Map(leaders.map((l) => [l.id, l]));
+      const synthesized = synthesizeDeskTasks({
+        leaders,
+        hostTasks: snapshot.tasks,
+        workspaces: wsSnap,
+        sessions: sessSnap,
+        statuses: statusSnap,
+        locallyReadIds,
+        activeTarget
+      }).map((t) => {
+        const leader = leaderById.get(t.pmId);
+        const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);
+        return t.seatOrder === seatOrder ? t : { ...t, seatOrder };
+      });
+      return mergeDismissingAndSort(synthesized);
+    }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, dismissingReadTasks, activeTarget]);
+
+    const worktreePalettes = React.useMemo(() => buildWorktreePaletteMap(tasks), [tasks]);
 
     const activeLeader = activeTarget
       ? leaders.find((l) => l.id === activeTarget.pmId) ?? leaders[0] ?? null
       : leaders[0] ?? null;
+    const activeTaskId = activeTarget?.type === 'task' ? activeTarget.taskId : '';
+
+    // Merge/ensure errors belong to the target where they happened; don't let
+    // them stick to another PM or task after the user switches away.
+    React.useEffect(() => {
+      setStatusMessage(null);
+    }, [activeLeader?.id, activeTarget?.type, activeTaskId]);
 
     // Always verify/resume hidden native DSH session for the active PM leader whenever missing or unverified
     // so DSH never auto-resumes a dormant PM session with the default coding-agent preset, and hot-reload never hangs.
@@ -379,9 +520,19 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         });
     }, [activeTarget?.type, activeLeader?.id, activeLeader?.quickQaSessionId, applySnapshot]);
 
-    const runAction = async (fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>) => {
+    const runAction = async (
+      fn: () => Promise<{ snapshot?: StudioSnapshot; message?: string }>,
+      pending?: { readonly pmId: string; readonly branch: string; readonly kind: 'merge' | 'keep' } | null
+    ) => {
+      // A React state update is async; a ref blocks double-clicks in the same
+      // tick before the disabled button paints.
+      const lockKey = pending ? `${pending.kind}:${pending.pmId}:${pending.branch}` : 'other';
+      if (actionLocksRef.current.has(lockKey)) return;
+      actionLocksRef.current.add(lockKey);
       setBusy(true);
       setStatusMessage(null);
+      sseErrorActiveRef.current = false;
+      setPendingBranchAction(pending ?? null);
       try {
         const res = await fn();
         if (res.snapshot) applySnapshot(res.snapshot);
@@ -389,7 +540,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       } catch (err) {
         setStatusMessage(err instanceof Error ? err.message : String(err));
       } finally {
+        actionLocksRef.current.delete(lockKey);
         setBusy(false);
+        setPendingBranchAction(null);
       }
     };
 
@@ -421,9 +574,91 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     };
 
     const handleMarkTaskRead = (pmId: string, taskId: string) => {
-      setLocallyReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
-      void runAction(() => api.markTaskRead(pmId, taskId));
+      const lockKey = `read:${pmId}:${taskId}`;
+      if (
+        dismissingTasksRef.current[taskId] ||
+        markingReadRef.current.has(taskId) ||
+        actionLocksRef.current.has(lockKey)
+      ) {
+        return;
+      }
+      const targetTask = tasks.find((t) => t.id === taskId && t.pmId === pmId);
+      if (targetTask && targetTask.status !== 'done') {
+        const msg = '仅已完成的任务支持标记已读';
+        setDrawerActionError(msg);
+        setStatusMessage(msg);
+        return;
+      }
+      actionLocksRef.current.add(lockKey);
+      markingReadRef.current.add(taskId);
+      pendingReadIdsRef.current.add(taskId);
+      readClickRevisionRef.current.set(taskId, latestRevisionRef.current);
+      setMarkingReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
+      setDrawerActionError(null);
+      setStatusMessage(null);
+      const sessionStatus = ctx.get<ClientSessionStatusService>('uiSession:sessionStatus');
+
+      // Persist read state in both Host meta and DSH shared reading records;
+      // on success start the 2-phase exit cadence (immediate green-check removal -> hold -> fade).
+      void markTaskReadEverywhere({
+        sessionId: taskId,
+        sessionStatus,
+        persist: () => api.markTaskRead(pmId, taskId)
+      })
+        .then((res) => {
+          const startedAt = Date.now();
+          if (targetTask) {
+            const existingTimer = dismissingTimersRef.current.get(taskId);
+            if (existingTimer) clearTimeout(existingTimer);
+            const entry: DismissingReadTaskEntry = {
+              task: { ...targetTask },
+              startedAt,
+              expiresAt: startedAt + READ_EXIT_CADENCE.totalMs
+            };
+            setDismissingReadTasks((cur) => ({ ...cur, [taskId]: entry }));
+            const timer = setTimeout(() => {
+              dismissingTimersRef.current.delete(taskId);
+              setDismissingReadTasks((cur) => {
+                if (!(taskId in cur)) return cur;
+                const next = { ...cur };
+                delete next[taskId];
+                return next;
+              });
+            }, READ_EXIT_CADENCE.totalMs);
+            dismissingTimersRef.current.set(taskId, timer);
+          }
+          setLocallyReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
+          setActiveTarget((cur) =>
+            cur && cur.type === 'task' && cur.taskId === taskId
+              ? { type: 'leader', pmId: cur.pmId }
+              : cur
+          );
+          if (res.snapshot) {
+            applySnapshot(res.snapshot);
+          }
+          if (res.message) {
+            setStatusMessage(res.message);
+          }
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          const display = `标记已读失败：${msg}`;
+          setLocallyReadIds((cur) => cur.filter((id) => id !== taskId));
+          setDrawerActionError(display);
+          setStatusMessage(display);
+        })
+        .finally(() => {
+          pendingReadIdsRef.current.delete(taskId);
+          markingReadRef.current.delete(taskId);
+          actionLocksRef.current.delete(lockKey);
+          setMarkingReadIds((cur) => cur.filter((id) => id !== taskId));
+        });
     };
+
+    const dismissingReadIds = React.useMemo(
+      () => Object.keys(dismissingReadTasks),
+      [dismissingReadTasks]
+    );
 
     return h(
       'div',
@@ -434,6 +669,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         h(PixelStudioCanvas, {
           leaders,
           tasks,
+          dismissingReadTasks,
+          worktreePalettes,
           activeTarget,
           loading: snapshot === null,
           pixelScale,
@@ -449,7 +686,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         h(TaskDrawer, {
           leaders,
           tasks,
+          worktreePalettes,
           activePmId: activeLeader?.id ?? null,
+          markingReadIds,
+          dismissingReadTasks,
+          actionError: drawerActionError,
+          onDismissActionError: () => setDrawerActionError(null),
           onSelectTask: (task) => {
             setActiveTarget({ type: 'task', taskId: task.id, pmId: task.pmId });
             setShowWorkbench(true);
@@ -488,13 +730,29 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 availableModels: snapshot.availableModels ?? [],
                 unboundArchives: snapshot.unboundArchives,
                 busy,
+                markingReadIds,
+                dismissingReadIds,
                 statusMessage,
+                pendingBranchAction,
                 verifiedPmSessionId: activeLeader ? (verifiedPmSessions[activeLeader.id] ?? null) : null,
                 verifiedQaSessionId: activeLeader ? (verifiedQaSessions[activeLeader.id] ?? null) : null,
                 SessionProvider: props.SessionProvider,
                 renderSlot: props.renderSlot,
                 onSelectTarget: setActiveTarget,
                 onOpenNativeSession: handleOpenNativeSession,
+                onSwitchPmSession: (pmId, sessionId) => {
+                  void runAction(async () => {
+                    const res = await api.switchPmSession(pmId, sessionId);
+                    verifiedPmSessionRef.current.delete(pmId);
+                    setVerifiedPmSessions((cur) => {
+                      if (!(pmId in cur)) return cur;
+                      const next = { ...cur };
+                      delete next[pmId];
+                      return next;
+                    });
+                    return res;
+                  });
+                },
                 onRecoverPmSession: (pmId) => {
                   ensuringPmRef.current.delete(pmId);
                   verifiedPmSessionRef.current.delete(pmId);
@@ -602,10 +860,18 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                   void runAction(() => api.rebindArchive(pmId, archiveId));
                 },
                 onMergeBranch: (pmId, branch) => {
-                  void runAction(() => api.mergeWorktreeBranch(pmId, branch));
+                  void runAction(() => api.mergeWorktreeBranch(pmId, branch), {
+                    pmId,
+                    branch,
+                    kind: 'merge'
+                  });
                 },
                 onKeepBranch: (pmId, branch) => {
-                  void runAction(() => api.keepWorktreeBranch(pmId, branch));
+                  void runAction(() => api.keepWorktreeBranch(pmId, branch), {
+                    pmId,
+                    branch,
+                    kind: 'keep'
+                  });
                 },
                 onMarkTaskRead: handleMarkTaskRead,
                 onRetryTask: (taskId) => {
