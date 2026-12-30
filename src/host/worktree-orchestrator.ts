@@ -2372,9 +2372,12 @@ export class WorktreeOrchestrator {
         }
         const existingCard = meta?.readyWorktrees.find((w) => w.branch === branch);
         if (existingCard?.status === 'kept') continue;
-        if (this.isSourceSessionOccupyingWorktree(busy, existingCard?.sourceSessionId, branch, entry.path)) {
-          continue;
-        }
+        const sourceSessionOccupying = this.isSourceSessionOccupyingWorktree(
+          busy,
+          existingCard?.sourceSessionId,
+          branch,
+          entry.path
+        );
 
         const [aheadRes, statusRes, branchHeadRes] = await Promise.all([
           runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
@@ -2399,9 +2402,11 @@ export class WorktreeOrchestrator {
           continue;
         }
 
-        // Here: aheadCount === 0 && dirty === 0.
+        // Here: aheadCount === 0 && dirty === 0, and neither busy.branches nor busy.paths
+        // occupies this worktree directory.
         // Case A: Already merged (either recorded as 'merged', or previously 'pending' and
         // now merged externally via git CLI, or strict ancestor of baseBranch).
+        // Safe to sync & reclaim even if sourceSessionId is running elsewhere.
         const branchHead = branchHeadRes.ok ? branchHeadRes.stdout.trim() : '';
         const isStrictMergedAncestor = Boolean(baseHead && branchHead && branchHead !== baseHead);
         const isPendingExternallyMerged =
@@ -2444,6 +2449,10 @@ export class WorktreeOrchestrator {
         }
 
         // Case B: Empty shell (0 commits ahead, 0 dirty, sitting at baseBranch tip).
+        // Never recycle an empty shell whose sourceSessionId is still running.
+        if (sourceSessionOccupying) {
+          continue;
+        }
         // Auto-recycle only after emptyCooldownMs has elapsed since last touch.
         let dirMtimeMs = 0;
         try {
