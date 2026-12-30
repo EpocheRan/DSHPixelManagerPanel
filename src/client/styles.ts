@@ -215,19 +215,25 @@ export const STUDIO_CSS = `
 .pm-studio-seg {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 2px;
   gap: 2px;
   border-radius: 7px;
-  border: 1px solid var(--dsw-alias-border-l1, #2a2a2a);
-  background: #121212;
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1, #2a2a2a));
+  background: var(--dsw-specific-sidebar-fill, #121212);
 }
 
 .pm-studio-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--dsw-alias-label-secondary, #686876);
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 14px;
+  font-family: var(--dsw-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, Arial, sans-serif);
+  white-space: nowrap;
   padding: 2px 7px;
   border-radius: 5px;
   cursor: pointer;
@@ -238,8 +244,8 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-seg-btn.active {
-  background: #262733;
-  color: #ffffff;
+  background: var(--dsw-alias-interactive-bg-active, var(--dsw-specific-sidebar-nav-item-active, #262733));
+  color: var(--dsw-alias-label-primary, #ffffff);
   font-weight: 700;
 }
 
