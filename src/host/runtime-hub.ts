@@ -413,6 +413,13 @@ export class RuntimeHub {
   private readonly pinnedSessions = new Set<string>();
   private readonly blankSessions = new Set<string>();
   private readonly reportingSessions = new Set<string>();
+  private readonly settledEventsCache = new Map<
+    string,
+    { readonly seq: number; readonly at: number; readonly events: readonly HostSessionEvent[] }
+  >();
+  private readonly settledEventsInflight = new Map<string, Promise<readonly HostSessionEvent[]>>();
+  private activeTitleLlmCount = 0;
+  private readonly titleLlmWaiters: Array<() => void> = [];
   private readonly archiveGovernor: WorkspaceArchiveGovernor;
   private readonly truncationGovernor: OutputTruncationGovernor;
   private pmRotationCheckHandler: ((archiveId: string) => Promise<void> | void) | null = null;
@@ -1060,16 +1067,27 @@ export class RuntimeHub {
       this.completedSessions.delete(sid);
       this.sessionTimers.delete(sid);
       this.subagentCounts.delete(sid);
+      this.sessionTitles.delete(sid);
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
       this.taskTitleInflight.delete(sid);
       this.sessionCreatedAt.delete(sid);
+      this.sessionUpdatedAt.delete(sid);
       this.lastHumanPrompt.delete(sid);
+      this.firstHumanPrompt.delete(sid);
       this.previousHumanPrompt.delete(sid);
       this.titleTailReadAttempted.delete(sid);
       this.titleQueryAttempted.delete(sid);
+      this.titleQueryInflight.delete(sid);
       this.sessionWorktreeHistory.delete(sid);
       this.completedTurns.delete(sid);
+      this.archivedSessions.delete(sid);
+      this.pinnedSessions.delete(sid);
+      this.blankSessions.delete(sid);
+      this.reportingSessions.delete(sid);
+      this.settledEventsCache.delete(sid);
+      this.settledEventsInflight.delete(sid);
+      this.contextGovernor.clearSessionObservation(sid);
       const removedTarget = this.resolveTruncationTarget(sid);
       this.truncationGovernor.clearSession(removedTarget?.archiveId, sid);
       this.waitGuard?.unlockSession(sid, 'session_removed');
@@ -1979,16 +1997,7 @@ export class RuntimeHub {
       liveSession.header?.origin !== 'subagent' &&
       bundle.meta.pmSessionId !== sessionId
     ) {
-      let turnEvents: readonly HostSessionEvent[] = [];
-      try {
-        if (typeof liveSession.readEvents === 'function') {
-          turnEvents = await liveSession.readEvents();
-        } else if (typeof liveSession.snapshotEvents === 'function') {
-          turnEvents = liveSession.snapshotEvents();
-        }
-      } catch {
-        turnEvents = [];
-      }
+      const turnEvents = await this.readSettledSessionTailEvents(sessionId, liveSession);
       if (turnEvents.length > 0 && !this.disposed) {
         const trackedKind = this.store.findDispatchedSession(sessionId)?.record.kind ?? 'desk';
         const captured = extractTurnDeliverables(turnEvents, {
@@ -2227,82 +2236,88 @@ export class RuntimeHub {
 
     this.taskTitleAttemptedSeq.set(sessionId, userSeq);
     this.taskTitleInflight.set(sessionId, userSeq);
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 12_000);
     try {
-      const system = loadManagedPrompt('task-title');
-      const latestClipped = latestText.slice(0, 600);
-      const userInput =
-        latestText.length < 24 && previousText
-          ? `上一条上下文：${previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
-          : `当前最新任务输入：${latestClipped}`;
-
-      let route: HostAuxiliaryRoute | undefined;
-      let configure: ((controls: Record<string, unknown>, info: unknown) => Record<string, unknown>) | undefined;
-      if (this.auxTaskTitleSlot) {
+      await this.withTitleLlmSlot(async () => {
+        if (this.disposed) return;
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 12_000);
         try {
-          const selection = await this.auxTaskTitleSlot.resolve(
-            () => this.resolveAuxiliaryFallbackRoute(),
-            ac.signal
-          );
-          route = selection.route;
-          configure = selection.configure;
+          const system = loadManagedPrompt('task-title');
+          const latestClipped = latestText.slice(0, 600);
+          const userInput =
+            latestText.length < 24 && previousText
+              ? `上一条上下文：${previousText.slice(0, 300)}\n当前最新任务输入：${latestClipped}`
+              : `当前最新任务输入：${latestClipped}`;
+
+          let route: HostAuxiliaryRoute | undefined;
+          let configure: ((controls: Record<string, unknown>, info: unknown) => Record<string, unknown>) | undefined;
+          if (this.auxTaskTitleSlot) {
+            try {
+              const selection = await this.auxTaskTitleSlot.resolve(
+                () => this.resolveAuxiliaryFallbackRoute(),
+                ac.signal
+              );
+              route = selection.route;
+              configure = selection.configure;
+            } catch {
+              route = await this.resolveAuxiliaryFallbackRoute();
+            }
+          } else {
+            route = await this.resolveAuxiliaryFallbackRoute();
+          }
+          if (!route || this.disposed) return;
+
+          let acc = '';
+          if (typeof llm.prepareCall === 'function') {
+            const prepared = await llm.prepareCall(
+              { provider: route.provider, model: route.model, maxTokens: 48 },
+              ac.signal,
+              configure
+            );
+            const stream = prepared.stream({
+              ...prepared.config,
+              system,
+              messages: [{ role: 'user', content: [{ type: 'text', text: userInput }] }],
+              sessionId,
+              signal: ac.signal
+            });
+            for await (const chunk of stream) {
+              if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                acc += chunk.text;
+              } else if (!chunk.type) {
+                acc += chunk.text ?? chunk.delta ?? chunk.content ?? '';
+              }
+            }
+          } else if (typeof llm.stream === 'function') {
+            const stream = llm.stream({
+              provider: route.provider,
+              model: route.model,
+              system,
+              messages: [{ role: 'user', content: [{ type: 'text', text: userInput }] }],
+              maxTokens: 48,
+              signal: ac.signal
+            });
+            for await (const chunk of stream) {
+              if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+                acc += chunk.text;
+              } else if (!chunk.type) {
+                acc += chunk.text ?? chunk.delta ?? chunk.content ?? '';
+              }
+            }
+          }
+
+          const generated = sanitizeTaskTitle(acc);
+          if (generated) {
+            this.currentTaskTitles.set(sessionId, { title: generated, userSeq });
+            this.scheduleBroadcast();
+          }
         } catch {
-          route = await this.resolveAuxiliaryFallbackRoute();
+          // Non-fatal: hover card gracefully keeps session title fallback
+        } finally {
+          clearTimeout(timer);
         }
-      } else {
-        route = await this.resolveAuxiliaryFallbackRoute();
-      }
-      if (!route) return;
-
-      let acc = '';
-      if (typeof llm.prepareCall === 'function') {
-        const prepared = await llm.prepareCall(
-          { provider: route.provider, model: route.model, maxTokens: 48 },
-          ac.signal,
-          configure
-        );
-        const stream = prepared.stream({
-          ...prepared.config,
-          system,
-          messages: [{ role: 'user', content: [{ type: 'text', text: userInput }] }],
-          sessionId,
-          signal: ac.signal
-        });
-        for await (const chunk of stream) {
-          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-            acc += chunk.text;
-          } else if (!chunk.type) {
-            acc += chunk.text ?? chunk.delta ?? chunk.content ?? '';
-          }
-        }
-      } else if (typeof llm.stream === 'function') {
-        const stream = llm.stream({
-          provider: route.provider,
-          model: route.model,
-          system,
-          messages: [{ role: 'user', content: [{ type: 'text', text: userInput }] }],
-          maxTokens: 48,
-          signal: ac.signal
-        });
-        for await (const chunk of stream) {
-          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-            acc += chunk.text;
-          } else if (!chunk.type) {
-            acc += chunk.text ?? chunk.delta ?? chunk.content ?? '';
-          }
-        }
-      }
-
-      const generated = sanitizeTaskTitle(acc);
-      if (generated) {
-        this.currentTaskTitles.set(sessionId, { title: generated, userSeq });
-        this.scheduleBroadcast();
-      }
-    } catch {
-      // Non-fatal: hover card gracefully keeps session title fallback
+      });
     } finally {
-      clearTimeout(timer);
       if (this.taskTitleInflight.get(sessionId) === userSeq) {
         this.taskTitleInflight.delete(sessionId);
       }
@@ -2332,15 +2347,7 @@ export class RuntimeHub {
       const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
       const liveSession = sessionsSvc?.get(sessionId);
       if (liveSession) {
-        try {
-          if (typeof liveSession.readEvents === 'function') {
-            sessionEvents = await liveSession.readEvents();
-          } else if (typeof liveSession.snapshotEvents === 'function') {
-            sessionEvents = liveSession.snapshotEvents();
-          }
-        } catch {
-          // fall back to empty output
-        }
+        sessionEvents = await this.readSettledSessionTailEvents(sessionId, liveSession);
         const extracted = extractLatestAssistantTurnOutput(sessionEvents);
         outputText = extracted.text;
         latestSeq = extracted.seq;
@@ -3220,9 +3227,87 @@ export class RuntimeHub {
     return snapshot;
   }
 
+  private async readSettledSessionTailEvents(
+    sessionId: string,
+    liveSession: HostSession,
+    tailWindow = 240
+  ): Promise<readonly HostSessionEvent[]> {
+    const seq = typeof liveSession.seq === 'number' && Number.isFinite(liveSession.seq) ? liveSession.seq : -1;
+    const canCacheBySeq = seq > 0;
+    const now = Date.now();
+    if (canCacheBySeq) {
+      const cached = this.settledEventsCache.get(sessionId);
+      if (cached && cached.seq === seq && now - cached.at < 2_500) {
+        return cached.events;
+      }
+    }
+    const inflightKey = canCacheBySeq ? `${sessionId}:${seq}` : null;
+    if (inflightKey) {
+      const inflight = this.settledEventsInflight.get(inflightKey);
+      if (inflight) return inflight;
+    }
+
+    const job = (async (): Promise<readonly HostSessionEvent[]> => {
+      let events: readonly HostSessionEvent[] = [];
+      try {
+        if (typeof liveSession.readEvents === 'function') {
+          if (seq > tailWindow) {
+            const tail = await liveSession.readEvents(Math.max(0, seq - tailWindow), seq);
+            events = tail.length > 0 ? tail : await liveSession.readEvents();
+          } else {
+            events = await liveSession.readEvents();
+          }
+        } else if (typeof liveSession.snapshotEvents === 'function') {
+          events = liveSession.snapshotEvents();
+        }
+      } catch {
+        events = [];
+      }
+      if (canCacheBySeq && events.length > 0) {
+        if (this.settledEventsCache.size >= 64) {
+          const oldestKey = this.settledEventsCache.keys().next().value;
+          if (oldestKey !== undefined) this.settledEventsCache.delete(oldestKey);
+        }
+        this.settledEventsCache.set(sessionId, { seq, at: Date.now(), events });
+      }
+      return events;
+    })();
+    if (inflightKey) {
+      this.settledEventsInflight.set(inflightKey, job);
+    }
+    try {
+      return await job;
+    } finally {
+      if (inflightKey && this.settledEventsInflight.get(inflightKey) === job) {
+        this.settledEventsInflight.delete(inflightKey);
+      }
+    }
+  }
+
+  private async withTitleLlmSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeTitleLlmCount >= 3) {
+      await new Promise<void>((resolve) => {
+        this.titleLlmWaiters.push(resolve);
+      });
+    }
+    this.activeTitleLlmCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeTitleLlmCount = Math.max(0, this.activeTitleLlmCount - 1);
+      const next = this.titleLlmWaiters.shift();
+      if (next) next();
+    }
+  }
+
   public getSnapshot(): StudioSnapshot {
     if (this.lastSnapshot && !this.snapshotDirty) return this.lastSnapshot;
     return this.buildSnapshot();
+  }
+
+  public listWorkspaceActiveTasks(pmId: string): readonly OfficeTask[] {
+    const snap = this.lastSnapshot ?? this.buildSnapshot();
+    return snap.tasks.filter((t) => t.pmId === pmId);
   }
 
   public notifyChanged(): StudioSnapshot {
@@ -3372,7 +3457,7 @@ export class RuntimeHub {
       };
     }
 
-    if (sessionId === meta.pmSessionId || sessionId === meta.quickQaSessionId) {
+    if (sessionId === meta.pmSessionId || this.store.isQuickQaSession(meta, sessionId)) {
       return {
         ok: false,
         statusCode: 409,

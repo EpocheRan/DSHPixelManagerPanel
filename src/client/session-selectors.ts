@@ -1,8 +1,46 @@
 import type {
   ClientSessionListState,
-  ClientSessionStatusSnapshot
+  ClientSessionStatusSnapshot,
+  ClientWorkspaceSnapshot
 } from './types.js';
 import type { OfficeTask } from '../contracts/office-panel.schema.js';
+
+export function selectCompactWorkspaces(snap: ClientWorkspaceSnapshot): ClientWorkspaceSnapshot {
+  return snap;
+}
+
+export function compactWorkspacesEqual(a: ClientWorkspaceSnapshot, b: ClientWorkspaceSnapshot): boolean {
+  if (a === b) return true;
+  if (a.phase !== b.phase) return false;
+  if (a.items.length !== b.items.length) return false;
+  if (a.archivedSessionIds.length !== b.archivedSessionIds.length) return false;
+  const aPinned = a.pinnedSessionIds ?? [];
+  const bPinned = b.pinnedSessionIds ?? [];
+  if (aPinned.length !== bPinned.length) return false;
+  for (let i = 0; i < a.archivedSessionIds.length; i += 1) {
+    if (a.archivedSessionIds[i] !== b.archivedSessionIds[i]) return false;
+  }
+  for (let i = 0; i < aPinned.length; i += 1) {
+    if (aPinned[i] !== bPinned[i]) return false;
+  }
+  for (let i = 0; i < a.items.length; i += 1) {
+    const x = a.items[i];
+    const y = b.items[i];
+    if (!x || !y) return false;
+    if (
+      x.workspaceId !== y.workspaceId ||
+      x.path !== y.path ||
+      x.title !== y.title ||
+      x.sessionIds.length !== y.sessionIds.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < x.sessionIds.length; j += 1) {
+      if (x.sessionIds[j] !== y.sessionIds[j]) return false;
+    }
+  }
+  return true;
+}
 
 /** A completed task still awaiting acknowledgement; read tasks never raise the green hand. */
 export function isUnreadDoneTask(task: Pick<OfficeTask, 'status' | 'read'>): boolean {

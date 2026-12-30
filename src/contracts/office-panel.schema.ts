@@ -734,6 +734,29 @@ export const StudioSnapshotSchema = Type.Object({
 
 export type StudioSnapshot = Static<typeof StudioSnapshotSchema>;
 
+export const StudioSnapshotDeltaSchema = Type.Object({
+  baseRevision: Type.Integer({ minimum: 0 }),
+  revision: Type.Integer({ minimum: 0 }),
+  hostInstanceId: Type.Optional(Type.String({ minLength: 1 })),
+  serverTimeMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  dshVersion: Type.Optional(Type.String({ minLength: 1 })),
+  globalPreferences: Type.Optional(PmPreferencesSchema),
+  availableModels: Type.Optional(Type.Array(AvailableModelOptionSchema)),
+  availableModelsRemoved: Type.Optional(Type.Boolean()),
+  tasksOrder: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  taskUpserts: Type.Optional(Type.Array(OfficeTaskSchema)),
+  unboundArchives: Type.Optional(Type.Array(UnboundArchiveSummarySchema)),
+  leadersOrder: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  leaderPatches: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Partial(PmLeaderSchema))
+  ),
+  leaderRemovedFields: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.Array(Type.String({ minLength: 1 })))
+  )
+});
+
+export type StudioSnapshotDelta = Static<typeof StudioSnapshotDeltaSchema>;
+
 export const MarkTaskReadResponseSchema = Type.Object({
   ok: Type.Boolean(),
   taskId: Type.String(),
