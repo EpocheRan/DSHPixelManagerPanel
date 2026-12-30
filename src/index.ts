@@ -7,6 +7,9 @@ export {
   DrawerStateSchema,
   HandoffPacketSchema,
   OfficeTaskSchema,
+  OutputTruncationPhaseSchema,
+  OutputTruncationSourceSchema,
+  OutputTruncationStateSchema,
   PendingNoteTargetSchema,
   PmAwaitingDispatchSchema,
   PmGovernanceStateSchema,
@@ -40,6 +43,9 @@ export {
   type DrawerState,
   type HandoffPacket,
   type OfficeTask,
+  type OutputTruncationPhase,
+  type OutputTruncationSource,
+  type OutputTruncationState,
   type PendingNoteTarget,
   type PmAwaitingDispatch,
   type PmGovernanceState,
@@ -140,6 +146,30 @@ export {
 } from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
+export {
+  AUTO_CONTINUE_PROMPT_PREFIX,
+  AUTO_CONTINUE_SOURCE_KIND,
+  buildAutoContinuationPrompt,
+  DEFAULT_CONTINUATION_DEBOUNCE_MS,
+  DEFAULT_MAX_AUTO_CONTINUATIONS,
+  detectTruncationFromRequestFinish,
+  detectTruncationFromSessionEvents,
+  detectTruncationFromTextFallback,
+  detectTruncationFromTurnEnd,
+  formatTruncationErrorMessage,
+  formatTruncationProgressMessage,
+  isAutoContinuationPromptText,
+  MANUAL_CONTINUE_PROMPT_PREFIX,
+  MAX_ALLOWED_AUTO_CONTINUATIONS,
+  OutputTruncationGovernor,
+  type AutoContinuationDeliveryContext,
+  type DetectedTruncation,
+  type HandleTurnEndTruncationParams,
+  type OutputTruncationGovernorOptions,
+  type RequestFinishTruncationHint,
+  type TruncationSessionKind,
+  type TurnEndTruncationOutcome
+} from './host/output-truncation-governor.js';
 export { SessionTimerTracker, type RehydrateTimerOptions } from './host/session-timer-tracker.js';
 export {
   computeTaskElapsedMs,

@@ -881,6 +881,22 @@ export function createTaskDrawer(React: ReactRuntime) {
                           'div',
                           { className: 'pm-studio-tl-text' },
                           h('span', { className: 'pm-studio-tl-title' }, task.title),
+                          task.truncation?.truncated
+                            ? h(
+                                'span',
+                                {
+                                  className: `pm-studio-trunc-chip${task.truncation.phase === 'continuing' ? ' continuing' : ''}`,
+                                  'data-truncation-phase': task.truncation.phase,
+                                  title:
+                                    task.truncation.phase === 'continuing'
+                                      ? `输出达到 token 上限，正在自动续写（第 ${task.truncation.continuationCount}/${task.truncation.maxContinuations} 次）`
+                                      : `输出达到 token 上限被截断（已自动续写 ${task.truncation.continuationCount}/${task.truncation.maxContinuations} 次）`
+                                },
+                                task.truncation.phase === 'continuing'
+                                  ? `自动续写 ${task.truncation.continuationCount}/${task.truncation.maxContinuations}`
+                                  : '输出截断'
+                              )
+                            : null,
                           task.worktree
                             ? h(
                                 'span',
@@ -933,7 +949,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 }
                               },
                               renderIcon(React, 'refresh', 11, '#fca5a5'),
-                              h('span', null, '重试')
+                              h('span', null, task.truncation?.truncated ? '继续输出' : '重试')
                             )
                           : null,
                         task.status === 'done' && !task.read && task.worktree

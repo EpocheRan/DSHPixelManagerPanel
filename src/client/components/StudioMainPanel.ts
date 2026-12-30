@@ -1051,6 +1051,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 onRetryTask: (taskId) => {
                   void runAction(() => api.retryErrorTask(taskId));
                 },
+                onContinueSession: (sessionId, kind) => {
+                  void runAction(() => api.continueTruncatedSession(sessionId, kind));
+                },
                 onRestoreArchivedSession: (pmId, sessionId) => {
                   void runAction(() => api.restoreArchivedSession(pmId, sessionId));
                 },

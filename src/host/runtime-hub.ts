@@ -5,6 +5,7 @@ import {
   type AvailableModelOption,
   type ChatMessage,
   type OfficeTask,
+  type OutputTruncationState,
   type PmDeliverableItem,
   type PmHistorySegment,
   type PmLeader,
@@ -54,6 +55,19 @@ import type {
   WorkspaceRegistryService
 } from './dsh-types.js';
 import { extractTurnDeliverables } from './deliverable-engine.js';
+import {
+  AUTO_CONTINUE_SOURCE_KIND,
+  buildAutoContinuationPrompt,
+  DEFAULT_MAX_AUTO_CONTINUATIONS,
+  detectTruncationFromSessionEvents,
+  detectTruncationFromTextFallback,
+  formatTruncationErrorMessage,
+  formatTruncationProgressMessage,
+  isAutoContinuationPromptText,
+  OutputTruncationGovernor,
+  type AutoContinuationDeliveryContext,
+  type TruncationSessionKind
+} from './output-truncation-governor.js';
 import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
 
 function extractTitleFromProjectionValues(values?: Readonly<Record<string, unknown>>): string | undefined {
@@ -102,6 +116,8 @@ export interface WorkerSettledPayload {
   readonly title: string;
   readonly outputText: string;
   readonly errorMsg?: string;
+  readonly truncation?: OutputTruncationState;
+  readonly contextRatio?: number;
   readonly worktreeBranch?: string;
   readonly worktreeChangedFiles?: number;
   readonly deliverables?: readonly PmDeliverableItem[];
@@ -125,32 +141,44 @@ function extractTextFromAssistantEvent(ev: HostSessionEvent): string {
   return parts.join('\n').trim();
 }
 
+function extractRawUserMessageText(ev: HostSessionEvent): string {
+  const data = ev.data;
+  if (!data || typeof data !== 'object') return '';
+  const msg = data['message'] as { readonly content?: unknown } | undefined;
+  const content = msg?.content ?? data['content'];
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    const rec = part as { readonly type?: unknown; readonly text?: unknown };
+    if (rec.type === 'text' && typeof rec.text === 'string') {
+      parts.push(rec.text);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function isAutoContinueUserEvent(ev: HostSessionEvent): boolean {
+  const data = ev.data;
+  if (!data || typeof data !== 'object') return false;
+  const source = data['source'] as { readonly kind?: unknown } | undefined;
+  if (source?.kind === AUTO_CONTINUE_SOURCE_KIND) return true;
+  const raw = extractRawUserMessageText(ev);
+  return Boolean(raw && isAutoContinuationPromptText(raw));
+}
+
 function extractTextFromUserEvent(ev: HostSessionEvent): string {
   const data = ev.data;
   if (!data || typeof data !== 'object') return '';
   const source = data['source'] as { readonly kind?: unknown } | undefined;
   if (source?.kind !== undefined && source.kind !== 'user') return '';
-  const msg = data['message'] as { readonly content?: unknown } | undefined;
-  const content = msg?.content ?? data['content'];
-  let raw = '';
-  if (typeof content === 'string') {
-    raw = content;
-  } else if (Array.isArray(content)) {
-    const parts: string[] = [];
-    for (const part of content) {
-      if (!part || typeof part !== 'object') continue;
-      const rec = part as { readonly type?: unknown; readonly text?: unknown };
-      if (rec.type === 'text' && typeof rec.text === 'string') {
-        parts.push(rec.text);
-      }
-    }
-    raw = parts.join('\n');
-  }
+  const raw = extractRawUserMessageText(ev);
   const stripped = raw
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
     .replace(/\[image attached:[\s\S]*?\]/gi, '')
     .trim();
-  if (!stripped || stripped.startsWith('[系统自动回传')) return '';
+  if (!stripped || stripped.startsWith('[系统自动回传') || isAutoContinuationPromptText(stripped)) return '';
   return stripped;
 }
 
@@ -196,20 +224,39 @@ function extractLatestAssistantTurnOutput(events: readonly HostSessionEvent[]): 
   readonly text: string;
   readonly seq?: number;
 } {
+  const collected: string[] = [];
+  let latestSeq: number | undefined;
+  let lastTurnTextAdded = false;
+
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i];
     if (!ev) continue;
     if (ev.type === 'user/message') {
+      if (isAutoContinueUserEvent(ev)) {
+        // Bridge across our own auto-continuation prompt so prior truncated output segments are preserved.
+        lastTurnTextAdded = false;
+        continue;
+      }
       break;
     }
     if (ev.type === 'assistant/message') {
       const text = extractTextFromAssistantEvent(ev);
-      if (text) {
-        return { text, seq: typeof ev.seq === 'number' ? ev.seq : undefined };
+      if (!text) continue;
+      if (latestSeq === undefined && typeof ev.seq === 'number') {
+        latestSeq = ev.seq;
+      }
+      // Take the final assistant text of each turn segment (avoid duplicating intermediate tool narration).
+      if (!lastTurnTextAdded) {
+        if (collected[collected.length - 1] !== text) {
+          collected.push(text);
+        }
+        lastTurnTextAdded = true;
       }
     }
   }
-  return { text: '' };
+  if (collected.length === 0) return { text: '' };
+  collected.reverse();
+  return { text: collected.join('\n\n'), seq: latestSeq };
 }
 
 const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; skin: string }[] = [
@@ -374,6 +421,7 @@ export class RuntimeHub {
   private activeTitleLlmCount = 0;
   private readonly titleLlmWaiters: Array<() => void> = [];
   private readonly archiveGovernor: WorkspaceArchiveGovernor;
+  private readonly truncationGovernor: OutputTruncationGovernor;
   private pmRotationCheckHandler: ((archiveId: string) => Promise<void> | void) | null = null;
   private autoMergeBranchHandler:
     | ((event: {
@@ -406,13 +454,19 @@ export class RuntimeHub {
     private readonly contextGovernor: ContextGovernor,
     private readonly waitGuard?: PmDispatchWaitGuard,
     archiveGovernor?: WorkspaceArchiveGovernor,
-    private readonly pmSessionGovernor?: PmSessionGovernor
+    private readonly pmSessionGovernor?: PmSessionGovernor,
+    truncationGovernor?: OutputTruncationGovernor
   ) {
     this.archiveGovernor = archiveGovernor ?? new WorkspaceArchiveGovernor(ctx, store, contextGovernor);
+    this.truncationGovernor = truncationGovernor ?? new OutputTruncationGovernor(store);
   }
 
   public getArchiveGovernor(): WorkspaceArchiveGovernor {
     return this.archiveGovernor;
+  }
+
+  public getTruncationGovernor(): OutputTruncationGovernor {
+    return this.truncationGovernor;
   }
 
   public setPmRotationCheckHandler(handler: (archiveId: string) => Promise<void> | void): void {
@@ -434,11 +488,164 @@ export class RuntimeHub {
   }
 
   public isSessionLiveRunning(sessionId: string): boolean {
-    if (this.runningSessions.has(sessionId) || this.pausedSessions.has(sessionId)) {
+    if (
+      this.runningSessions.has(sessionId) ||
+      this.pausedSessions.has(sessionId) ||
+      this.truncationGovernor.isContinuing(sessionId)
+    ) {
       return true;
     }
     const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(sessionId);
     return liveAgent?.status === 'running' && !this.completedSessions.has(sessionId) && !this.errorSessions.has(sessionId);
+  }
+
+  private resolveTruncationTarget(
+    sessionId: string
+  ): { readonly archiveId: string; readonly kind: TruncationSessionKind } | null {
+    const pmMeta = this.store.findMetaByPmSessionId(sessionId);
+    if (pmMeta) {
+      return { archiveId: pmMeta.archiveId, kind: 'pm' };
+    }
+    const qaMeta = this.store.findMetaByQuickQaSessionId(sessionId);
+    if (qaMeta) {
+      return { archiveId: qaMeta.archiveId, kind: 'qa' };
+    }
+    const tracked = this.store.findDispatchedSession(sessionId);
+    if (tracked) {
+      return { archiveId: tracked.meta.archiveId, kind: tracked.record.kind };
+    }
+    const archiveId = this.resolveArchiveIdForSession(sessionId);
+    if (archiveId) {
+      return { archiveId, kind: 'desk' };
+    }
+    return null;
+  }
+
+  private async deliverContinuationPrompt(delivery: AutoContinuationDeliveryContext): Promise<boolean> {
+    if (this.disposed) return false;
+    const agents = this.ctx.get<HostAgentsService>('agents');
+    const controller = this.ctx.get<HostSessionControllerService>('sessionController');
+    const sessions = this.ctx.get<HostSessionsService>('sessions');
+
+    const sendViaFollowup = async (): Promise<boolean> => {
+      let liveAgent = agents?.get(delivery.sessionId);
+      if (!liveAgent && controller && typeof controller.resolveAgent === 'function') {
+        const resolved = await controller.resolveAgent(delivery.sessionId).catch(() => undefined);
+        if (resolved && 'agent' in resolved && resolved.agent) {
+          liveAgent = resolved.agent;
+        }
+      }
+      if (!liveAgent || typeof liveAgent.followup !== 'function') return false;
+      const followupMsg = Object.freeze({
+        id: randomUUID(),
+        role: 'user' as const,
+        content: Object.freeze([Object.freeze({ type: 'text' as const, text: delivery.promptText })]),
+        source: Object.freeze({
+          kind: AUTO_CONTINUE_SOURCE_KIND,
+          form: 'notice' as const,
+          summary: delivery.summary.slice(0, 120)
+        })
+      });
+      liveAgent.followup(followupMsg);
+      if (liveAgent.session && typeof sessions?.flush === 'function') {
+        await sessions.flush(liveAgent.session).catch(() => undefined);
+      }
+      return true;
+    };
+
+    const sendViaControllerQueue = async (): Promise<boolean> => {
+      if (!controller || typeof controller.prompt !== 'function') return false;
+      const ac = new AbortController();
+      await controller.prompt(
+        {
+          requestId: randomUUID(),
+          sessionId: delivery.sessionId,
+          content: [{ type: 'text', text: delivery.promptText }],
+          mode: 'queue'
+        },
+        ac.signal
+      );
+      return true;
+    };
+
+    // For PM hidden session prefer non-human Agent.followup so we don't inject a fake user bubble.
+    // For desk/QA sessions prefer sessionController.prompt(mode: 'queue') which wakes idle/paused agents safely.
+    if (delivery.kind === 'pm') {
+      if (await sendViaFollowup().catch(() => false)) return true;
+      return sendViaControllerQueue().catch(() => false);
+    }
+    if (await sendViaControllerQueue().catch(() => false)) return true;
+    return sendViaFollowup().catch(() => false);
+  }
+
+  private applyTruncationExhausted(
+    archiveId: string,
+    sessionId: string,
+    kind: TruncationSessionKind,
+    state: OutputTruncationState,
+    evTime?: number
+  ): void {
+    const errMsg = formatTruncationErrorMessage(state);
+    this.cancelPendingSettle(sessionId);
+    this.runningSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
+    this.completedSessions.delete(sessionId);
+
+    if (kind === 'pm') {
+      this.waitGuard?.onPmTurnEnd(archiveId, sessionId, 'pm_turn_truncated');
+      this.scheduleBroadcast();
+      return;
+    }
+
+    this.errorSessions.set(sessionId, errMsg);
+    this.sessionTimers.onError(sessionId, evTime);
+
+    if (kind === 'qa') {
+      const latestMeta = this.store.getMetaByArchiveId(archiveId);
+      const standingList = latestMeta ? this.store.getStandingQuickQas(latestMeta) : [];
+      const existingQa = standingList.find((q) => q.sessionId === sessionId);
+      if (existingQa) {
+        const now = new Date().toISOString();
+        this.store.upsertQuickQa(archiveId, sessionId, {
+          ...existingQa,
+          sessionId,
+          updatedAt: now,
+          status: 'error',
+          truncation: state,
+          logs: [...existingQa.logs.slice(-6), { role: 'err', text: errMsg, timestamp: now }]
+        });
+      }
+    }
+
+    void this.notifyDispatchedWorkerSettled(sessionId, errMsg, { truncation: state });
+    this.scheduleBroadcast();
+  }
+
+  private handleSessionTurnEndTruncation(
+    archiveId: string,
+    sessionId: string,
+    kind: TruncationSessionKind,
+    ev: HostSessionEvent,
+    liveSession?: HostSession
+  ) {
+    const prefs = this.store.resolveEffectivePreferences(archiveId);
+    const maxContinuations = prefs.maxAutoContinuations ?? DEFAULT_MAX_AUTO_CONTINUATIONS;
+    const pressure = liveSession ? this.contextGovernor.readContextPressure(liveSession) : undefined;
+    const contextRatio = pressure && pressure.ratio > 0 ? pressure.ratio : undefined;
+
+    return this.truncationGovernor.handleTurnEnd({
+      archiveId,
+      sessionId,
+      kind,
+      ev,
+      session: liveSession,
+      maxContinuations,
+      contextRatio,
+      isSessionRunning: () => this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status === 'running',
+      deliverContinuation: (delivery) => this.deliverContinuationPrompt(delivery),
+      onStateChanged: () => this.scheduleBroadcast(),
+      onExhausted: (state) => this.applyTruncationExhausted(archiveId, sessionId, kind, state, ev.time)
+    });
   }
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
@@ -448,6 +655,12 @@ export class RuntimeHub {
   public attachHostEvents(): () => void {
     this.disposed = false;
     const disposers: (() => void)[] = [];
+
+    // Hydrate persisted truncation states & idempotency anchors before subscribing to live events.
+    for (const meta of this.store.listAllMetas()) {
+      if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
+      this.truncationGovernor.hydrateFromMeta(meta.archiveId, meta);
+    }
 
     try {
       const auxSvc = this.ctx.get<HostAuxiliaryModelService>('auxiliaryModel');
@@ -541,12 +754,52 @@ export class RuntimeHub {
       // Optional service
     }
 
+    // Observe DSH agent/request-finish (waterfall: ALWAYS delegate to next() untouched) to capture exact maxTokens & usage.
+    try {
+      disposers.push(
+        this.ctx.on('agent/request-finish', (rawPayload: unknown, rawNext: unknown) => {
+          const p = rawPayload as { readonly agent?: { readonly id?: string } } | undefined;
+          const sid = p?.agent?.id;
+          if (sid) {
+            this.truncationGovernor.observeRequestFinish(sid, rawPayload);
+          }
+          return typeof rawNext === 'function' ? (rawNext as () => unknown)() : undefined;
+        })
+      );
+    } catch {
+      // Optional event
+    }
+
+    // Cancel any pending auto-continuation immediately if a user or PM followup enters the live inbox.
+    on('agent/inbox/inserted', (payload) => {
+      const p = payload as
+        | {
+            readonly agent?: { readonly id?: string };
+            readonly message?: { readonly source?: { readonly kind?: unknown }; readonly content?: unknown };
+          }
+        | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      const sourceKind = typeof p?.message?.source?.kind === 'string' ? p.message.source.kind : undefined;
+      const msgText = extractRawUserMessageText({ type: 'user/message', data: { message: p?.message } });
+      const target = this.resolveTruncationTarget(sid);
+      if (
+        this.truncationGovernor.onExternalFollowup(target?.archiveId, sid, {
+          ...(sourceKind ? { sourceKind } : {}),
+          ...(msgText ? { text: msgText } : {})
+        })
+      ) {
+        this.errorSessions.delete(sid);
+        this.scheduleBroadcast();
+      }
+    });
+
     on('session/event', (rawSession, rawEvent) => {
       const sess = rawSession as HostSession | undefined;
       const ev = rawEvent as HostSessionEvent | undefined;
       if (!sess?.id || !ev) return;
 
-      // Track PM Agent turn boundaries, user work-rounds & compaction events BEFORE skipping origin === 'side'
+      // Track PM Agent turn boundaries, user work-rounds, truncation & compaction events BEFORE skipping origin === 'side'
       if (
         ev.type === 'turn/start' ||
         ev.type === 'turn/end' ||
@@ -558,17 +811,42 @@ export class RuntimeHub {
           if (ev.type === 'turn/start') {
             const turnId = typeof ev.data?.['turn'] === 'number' ? ev.data['turn'] : undefined;
             this.waitGuard?.onPmTurnStart(pmMeta.archiveId, sess.id, { turnId });
+            if (this.truncationGovernor.onTurnStart(pmMeta.archiveId, sess.id)) {
+              this.scheduleBroadcast();
+            }
           } else if (ev.type === 'turn/end') {
+            const outcome = this.handleSessionTurnEndTruncation(pmMeta.archiveId, sess.id, 'pm', ev, sess);
+            if (outcome.action === 'continuing') {
+              this.runningSessions.add(sess.id);
+              this.completedSessions.delete(sess.id);
+              this.scheduleBroadcast();
+              return;
+            }
+            if (outcome.action === 'exhausted' || outcome.action === 'paused' || outcome.action === 'duplicate_ignored') {
+              return;
+            }
             this.waitGuard?.onPmTurnEnd(pmMeta.archiveId, sess.id, 'session_turn_end');
             if (this.pmRotationCheckHandler) {
               void Promise.resolve(this.pmRotationCheckHandler(pmMeta.archiveId)).catch(() => undefined);
             }
           } else if (ev.type === 'user/message') {
+            const srcKind = typeof (ev.data?.['source'] as { readonly kind?: unknown } | undefined)?.kind === 'string'
+              ? String((ev.data?.['source'] as { readonly kind?: unknown }).kind)
+              : undefined;
+            const rawText = extractRawUserMessageText(ev);
+            if (
+              this.truncationGovernor.onExternalFollowup(pmMeta.archiveId, sess.id, {
+                ...(srcKind ? { sourceKind: srcKind } : {}),
+                ...(rawText ? { text: rawText } : {})
+              })
+            ) {
+              this.scheduleBroadcast();
+            }
             const trigger = classifyPmMessageTrigger(ev.data);
             if (trigger !== 'unknown') {
               this.waitGuard?.updateActiveTurnTrigger(pmMeta.archiveId, sess.id, trigger);
             }
-            if (trigger === 'user') {
+            if (trigger === 'user' && !isAutoContinueUserEvent(ev)) {
               const nowMs = Date.now();
               this.pmSessionGovernor?.recordUserMessage(pmMeta.archiveId, nowMs);
               this.archiveGovernor.recordUserMessage(pmMeta.archiveId, nowMs);
@@ -587,11 +865,32 @@ export class RuntimeHub {
         }
       }
 
-      // Immediately unlock tracked worker sessions whose turn ended in error/aborted/blocked
-      if (ev.type === 'turn/end' && this.waitGuard) {
+      // Handle turn/end structured outcomes (max-tokens truncation, error/aborted/blocked, completed) for worker & QA sessions
+      if (ev.type === 'turn/end') {
         const reasonObj = ev.data?.['reason'] as { readonly kind?: unknown; readonly error?: { readonly message?: unknown } } | undefined;
         const reasonKind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : '';
-        if (reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked') {
+        const target = this.resolveTruncationTarget(sess.id);
+
+        if (reasonKind === 'max-tokens' && target) {
+          const outcome = this.handleSessionTurnEndTruncation(target.archiveId, sess.id, target.kind, ev, sess);
+          if (outcome.action === 'continuing') {
+            this.cancelPendingSettle(sess.id);
+            this.runningSessions.add(sess.id);
+            this.completedSessions.delete(sess.id);
+            this.errorSessions.delete(sess.id);
+            this.scheduleBroadcast();
+          } else if (outcome.action === 'duplicate_ignored') {
+            this.cancelPendingSettle(sess.id);
+            this.completedSessions.delete(sess.id);
+          }
+          return;
+        }
+
+        if (target && (reasonKind === 'completed' || reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked')) {
+          this.handleSessionTurnEndTruncation(target.archiveId, sess.id, target.kind, ev, sess);
+        }
+
+        if (this.waitGuard && (reasonKind === 'error' || reasonKind === 'aborted' || reasonKind === 'blocked')) {
           const isTracked =
             this.waitGuard.hasAwaitingSession(sess.id) ||
             Boolean(this.store.findDispatchedSession(sess.id)?.record.awaitingReport);
@@ -632,7 +931,10 @@ export class RuntimeHub {
       if (ev.type === 'turn/start') {
         // A new turn begins: old completion/read acknowledgement must not
         // suppress the next genuinely new result.
+        const target = this.resolveTruncationTarget(sess.id);
+        this.truncationGovernor.onTurnStart(target?.archiveId, sess.id);
         this.cancelPendingSettle(sess.id);
+        this.errorSessions.delete(sess.id);
         this.completedSessions.delete(sess.id);
         this.pausedSessions.delete(sess.id);
         this.sessionTimers.onTurnStart(sess.id, ev.time);
@@ -670,6 +972,20 @@ export class RuntimeHub {
         return;
       }
       if (ev.type !== 'user/message') return;
+      const userSrcKind = typeof (ev.data?.['source'] as { readonly kind?: unknown } | undefined)?.kind === 'string'
+        ? String((ev.data?.['source'] as { readonly kind?: unknown }).kind)
+        : undefined;
+      const rawUserText = extractRawUserMessageText(ev);
+      const userTarget = this.resolveTruncationTarget(sess.id);
+      if (
+        this.truncationGovernor.onExternalFollowup(userTarget?.archiveId, sess.id, {
+          ...(userSrcKind ? { sourceKind: userSrcKind } : {}),
+          ...(rawUserText ? { text: rawUserText } : {})
+        })
+      ) {
+        this.errorSessions.delete(sess.id);
+        this.scheduleBroadcast();
+      }
       const text = extractTextFromUserEvent(ev);
       if (!text) return;
       // The event already carries the prompt text. Generate the title from it
@@ -772,6 +1088,8 @@ export class RuntimeHub {
       this.settledEventsCache.delete(sid);
       this.settledEventsInflight.delete(sid);
       this.contextGovernor.clearSessionObservation(sid);
+      const removedTarget = this.resolveTruncationTarget(sid);
+      this.truncationGovernor.clearSession(removedTarget?.archiveId, sid);
       this.waitGuard?.unlockSession(sid, 'session_removed');
       this.worktreeOrchestrator.invalidateSessionWorktreeCache(sid);
       this.scheduleBroadcast();
@@ -792,14 +1110,23 @@ export class RuntimeHub {
         this.clearReadFlagForSession(sid);
         void this.refreshCurrentTaskTitle(sid);
       } else {
+        if (this.truncationGovernor.isContinuing(sid)) {
+          // Turn ended at max-tokens and automatic continuation is scheduled/in-flight:
+          // keep running visual state, never mark done or fire settled auto-feedback.
+          this.runningSessions.add(sid);
+          this.completedSessions.delete(sid);
+          this.scheduleBroadcast();
+          return;
+        }
         this.runningSessions.delete(sid);
         this.pausedSessions.delete(sid);
         this.sessionTimers.onTurnEnd(sid);
-        if (wasRunning && !this.errorSessions.has(sid)) {
+        const blockedByTruncation = this.truncationGovernor.isBlockedByTruncation(sid);
+        if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
           this.completedSessions.add(sid);
           this.scheduleTurnSettled(sid);
         }
-        if (!this.errorSessions.has(sid)) {
+        if (!this.errorSessions.has(sid) && !blockedByTruncation) {
           void this.notifyDispatchedWorkerSettled(sid);
         }
       }
@@ -917,6 +1244,12 @@ export class RuntimeHub {
         }
         this.scheduleBroadcast();
       } else if (p?.status === 'idle') {
+        if (this.truncationGovernor.isContinuing(sid)) {
+          this.runningSessions.add(sid);
+          this.completedSessions.delete(sid);
+          this.scheduleBroadcast();
+          return;
+        }
         const wasRunning = this.runningSessions.has(sid);
         this.runningSessions.delete(sid);
         this.pausedSessions.delete(sid);
@@ -927,11 +1260,12 @@ export class RuntimeHub {
             this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_idle');
           }
         }
-        if (wasRunning && !this.errorSessions.has(sid)) {
+        const blockedByTruncation = this.truncationGovernor.isBlockedByTruncation(sid);
+        if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
           this.completedSessions.add(sid);
           this.scheduleTurnSettled(sid);
         }
-        if (wasRunning && !this.errorSessions.has(sid)) {
+        if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
           void this.notifyDispatchedWorkerSettled(sid);
         }
         if (wasRunning) {
@@ -1005,6 +1339,8 @@ export class RuntimeHub {
         this.sessionTitles.delete(sid);
         this.firstHumanPrompt.delete(sid);
         this.titleQueryAttempted.delete(sid);
+        const delTarget = this.resolveTruncationTarget(sid);
+        this.truncationGovernor.clearSession(delTarget?.archiveId, sid);
         this.waitGuard?.unlockSession(sid, 'session_deleted');
       }
       this.scheduleBroadcast();
@@ -1077,6 +1413,7 @@ export class RuntimeHub {
       }
       this.pendingSettleTimers.clear();
       this.sessionTimers.clear();
+      this.truncationGovernor.dispose();
       for (const dispose of disposers) {
         try {
           dispose();
@@ -1442,6 +1779,20 @@ export class RuntimeHub {
       ...(dispatchedAtIso ? { dispatchedAtIso } : {}),
       isPaused: this.pausedSessions.has(session.id)
     });
+    const rehydrateTarget = this.resolveTruncationTarget(session.id);
+    if (rehydrateTarget) {
+      const prefs = this.store.resolveEffectivePreferences(rehydrateTarget.archiveId);
+      const rehydratedTrunc = this.truncationGovernor.reconcileRehydratedSession(
+        rehydrateTarget.archiveId,
+        session.id,
+        events,
+        prefs.maxAutoContinuations ?? DEFAULT_MAX_AUTO_CONTINUATIONS
+      );
+      if (rehydratedTrunc && rehydratedTrunc.phase !== 'continuing' && rehydrateTarget.kind !== 'pm') {
+        this.completedSessions.delete(session.id);
+        this.errorSessions.set(session.id, formatTruncationErrorMessage(rehydratedTrunc));
+      }
+    }
     for (const ev of events) {
       if (!ev.type) continue;
       if (ev.type === 'turn/end') {
@@ -1588,8 +1939,8 @@ export class RuntimeHub {
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
     // Turn settle is not session completion: queued followups can resume the
-    // same session immediately. Never register a ready card while it is running.
-    if (this.isSessionRunning(sessionId)) return;
+    // same session immediately. Never register a ready card while it is running or truncated.
+    if (this.isSessionRunning(sessionId) || this.truncationGovernor.isTruncated(sessionId)) return;
 
     const wsPath = this.resolveWorkspacePath(ws.defaultEnvironmentId);
     if (!wsPath) return;
@@ -1973,9 +2324,14 @@ export class RuntimeHub {
     }
   }
 
-  private async notifyDispatchedWorkerSettled(sessionId: string, errorMsg?: string): Promise<void> {
+  private async notifyDispatchedWorkerSettled(
+    sessionId: string,
+    errorMsg?: string,
+    options?: { readonly truncation?: OutputTruncationState }
+  ): Promise<void> {
     if (this.disposed) return;
     if (this.reportingSessions.has(sessionId)) return;
+    if (!options?.truncation && this.truncationGovernor.isContinuing(sessionId)) return;
     const tracked = this.store.findDispatchedSession(sessionId);
     if (!tracked || !tracked.record.awaitingReport) return;
     const { meta, record } = tracked;
@@ -1987,6 +2343,7 @@ export class RuntimeHub {
       let latestSeq: number | undefined;
       let latestHumanUserSeq: number | undefined;
       let sessionEvents: readonly HostSessionEvent[] = [];
+      let contextRatio: number | undefined;
       const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
       const liveSession = sessionsSvc?.get(sessionId);
       if (liveSession) {
@@ -1995,6 +2352,64 @@ export class RuntimeHub {
         outputText = extracted.text;
         latestSeq = extracted.seq;
         latestHumanUserSeq = extractRecentHumanPrompts(sessionEvents)?.userSeq;
+        const pressure = this.contextGovernor.readContextPressure(liveSession);
+        if (pressure.ratio > 0) contextRatio = pressure.ratio;
+      }
+
+      // Secondary safety check: if an out-of-order status event reached settle before turn/end
+      // was processed, inspect structured events (or strict text fallback only when no events exist)
+      // so a truncated half-answer is NEVER misreported as a normal completion.
+      let effectiveTruncation = options?.truncation;
+      let effectiveErrorMsg = errorMsg;
+      if (!effectiveErrorMsg && !effectiveTruncation) {
+        const detected =
+          sessionEvents.length > 0
+            ? detectTruncationFromSessionEvents(sessionEvents)
+            : detectTruncationFromTextFallback(outputText);
+        if (detected) {
+          const prefs = this.store.resolveEffectivePreferences(meta.archiveId);
+          const maxContinuations = prefs.maxAutoContinuations ?? DEFAULT_MAX_AUTO_CONTINUATIONS;
+          const syntheticTurnEnd: HostSessionEvent = {
+            type: 'turn/end',
+            ...(detected.turnEndSeq !== undefined ? { seq: detected.turnEndSeq } : {}),
+            time: Date.now(),
+            data: {
+              ...(detected.turn !== undefined ? { turn: detected.turn } : {}),
+              reason: {
+                kind: 'max-tokens',
+                ...(detected.maxOutputTokens !== undefined ? { maxTokens: detected.maxOutputTokens } : {})
+              }
+            }
+          };
+          const outcome = this.truncationGovernor.handleTurnEnd({
+            archiveId: meta.archiveId,
+            sessionId,
+            kind: record.kind,
+            ev: syntheticTurnEnd,
+            events: sessionEvents,
+            maxContinuations,
+            contextRatio,
+            isSessionRunning: () => this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status === 'running',
+            deliverContinuation: (delivery) => this.deliverContinuationPrompt(delivery),
+            onStateChanged: () => this.scheduleBroadcast()
+          });
+          if (outcome.action === 'continuing') {
+            this.runningSessions.add(sessionId);
+            this.completedSessions.delete(sessionId);
+            this.scheduleBroadcast();
+            return;
+          }
+          if (outcome.action === 'exhausted' || outcome.action === 'paused') {
+            effectiveTruncation = outcome.state;
+            effectiveErrorMsg = formatTruncationErrorMessage(outcome.state);
+            this.completedSessions.delete(sessionId);
+            this.errorSessions.set(sessionId, effectiveErrorMsg);
+          } else if (outcome.action === 'duplicate_ignored') {
+            if (outcome.state.phase === 'continuing') return;
+            effectiveTruncation = outcome.state;
+            effectiveErrorMsg = formatTruncationErrorMessage(outcome.state);
+          }
+        }
       }
 
       // A promoted QA session may still be finishing the pre-promotion research turn when the new
@@ -2006,10 +2421,10 @@ export class RuntimeHub {
       }
 
       // If no error and no assistant text yet, the worker hasn't finished its turn yet (e.g. initial creation idle).
-      if (!errorMsg && !outputText) {
+      if (!effectiveErrorMsg && !outputText) {
         return;
       }
-      if (!errorMsg && latestSeq !== undefined && record.lastReportedSeq === latestSeq) {
+      if (!effectiveErrorMsg && latestSeq !== undefined && record.lastReportedSeq === latestSeq) {
         this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
         this.waitGuard?.unlockSession(sessionId, 'worker_already_reported', {
           archiveId: meta.archiveId,
@@ -2019,10 +2434,14 @@ export class RuntimeHub {
       }
 
       this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
-      this.waitGuard?.unlockSession(sessionId, errorMsg ? 'worker_error' : 'worker_completed', {
-        archiveId: meta.archiveId,
-        clearPersisted: false
-      });
+      this.waitGuard?.unlockSession(
+        sessionId,
+        effectiveTruncation ? 'worker_truncated' : effectiveErrorMsg ? 'worker_error' : 'worker_completed',
+        {
+          archiveId: meta.archiveId,
+          clearPersisted: false
+        }
+      );
 
       // Update standing Quick Q&A status & summary logs for hover card and visual badge (supports multiple concurrent QAs)
       if (record.kind === 'qa') {
@@ -2031,15 +2450,16 @@ export class RuntimeHub {
         const existingQa = standingList.find((q) => q.sessionId === sessionId);
         const now = new Date().toISOString();
         if (existingQa) {
-          const clipped = (errorMsg ? `执行异常：${errorMsg}` : outputText).slice(0, 600);
+          const clipped = (effectiveErrorMsg ? `执行异常：${effectiveErrorMsg}` : outputText).slice(0, 600);
           this.store.upsertQuickQa(meta.archiveId, sessionId, {
             sessionId,
             title: existingQa.title,
             updatedAt: now,
-            status: errorMsg ? 'error' : 'done',
+            status: effectiveErrorMsg ? 'error' : 'done',
+            ...(effectiveTruncation ? { truncation: effectiveTruncation } : {}),
             logs: [
               ...existingQa.logs.slice(-6),
-              { role: errorMsg ? 'err' : 'ai', text: clipped, timestamp: now }
+              { role: effectiveErrorMsg ? 'err' : 'ai', text: clipped, timestamp: now }
             ]
           });
           this.scheduleBroadcast();
@@ -2063,7 +2483,7 @@ export class RuntimeHub {
       }
 
       let capturedDeliverables: PmDeliverableItem[] = [];
-      if (!errorMsg && sessionEvents.length > 0 && meta.lastPath) {
+      if (!effectiveErrorMsg && sessionEvents.length > 0 && meta.lastPath) {
         capturedDeliverables = extractTurnDeliverables(sessionEvents, {
           sessionId,
           title: record.title,
@@ -2093,14 +2513,16 @@ export class RuntimeHub {
           kind: record.kind,
           title: resolvedReportTitle,
           outputText,
-          ...(errorMsg ? { errorMsg } : {}),
+          ...(effectiveErrorMsg ? { errorMsg: effectiveErrorMsg } : {}),
+          ...(effectiveTruncation ? { truncation: effectiveTruncation } : {}),
+          ...(contextRatio !== undefined ? { contextRatio } : {}),
           ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {}),
           ...(capturedDeliverables.length > 0 ? { deliverables: capturedDeliverables } : {})
         });
-        // Rule 1 · Acknowledgment: once PM receives the completion report (and no error),
+        // Rule 1 · Acknowledgment: once PM receives the completion report (and no error/truncation),
         // the result counts as delivered/acknowledged so desks enter the 20m standby window
         // and completed QA assistants enter WorkspaceArchiveGovernor's mission-ended (qa_done) path.
-        if (!errorMsg && record.kind === 'desk') {
+        if (!effectiveErrorMsg && !effectiveTruncation && record.kind === 'desk') {
           this.archiveGovernor.recordSessionAcknowledged(meta.archiveId, sessionId);
           this.scheduleBroadcast();
         } else if (!errorMsg && record.kind === 'qa') {
@@ -2567,23 +2989,32 @@ export class RuntimeHub {
       });
       const snapshotNowMs = Date.now();
       const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => {
+        const liveTrunc = qa.sessionId ? this.truncationGovernor.getState(qa.sessionId) : undefined;
         const qaStatus =
-          qa.sessionId && this.runningSessions.has(qa.sessionId)
+          qa.sessionId && (this.runningSessions.has(qa.sessionId) || liveTrunc?.phase === 'continuing')
             ? ('running' as const)
-            : qa.sessionId && this.errorSessions.has(qa.sessionId)
+            : qa.sessionId &&
+                (this.errorSessions.has(qa.sessionId) ||
+                  liveTrunc?.phase === 'exhausted' ||
+                  liveTrunc?.phase === 'paused')
               ? ('error' as const)
               : (qa.status ?? ('done' as const));
         if (qa.sessionId && qaStatus === 'running' && !this.sessionTimers.get(qa.sessionId)) {
           this.rehydrateSessionTimer(qa.sessionId, true, snapshotNowMs);
         }
         const qaTimer = qa.sessionId ? this.sessionTimers.get(qa.sessionId) : undefined;
+        const effectiveQaTrunc = liveTrunc ?? (qaStatus === 'error' ? qa.truncation : undefined);
         return {
           ...qa,
           status: qaStatus,
-          ...(qaTimer ? { timer: qaTimer } : {})
+          ...(qaTimer ? { timer: qaTimer } : {}),
+          ...(effectiveQaTrunc ? { truncation: effectiveQaTrunc } : {})
         };
       });
       const latestStandingQuickQa = liveStandingQuickQas[liveStandingQuickQas.length - 1] ?? null;
+      const pmTruncation = bundle.meta.pmSessionId
+        ? (this.truncationGovernor.getState(bundle.meta.pmSessionId) ?? null)
+        : null;
       leaders.push({
         id: pmId,
         workspaceId: ws.workspaceId,
@@ -2614,6 +3045,7 @@ export class RuntimeHub {
         readCompletedSessionIds,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
+        ...(pmTruncation ? { pmTruncation } : {}),
         pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
         pmModelLabel: bundle.meta.pmModelLabel ?? null,
         pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
@@ -2656,15 +3088,21 @@ export class RuntimeHub {
         const wtFailureMsg =
           wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
         const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
+        const truncState = this.truncationGovernor.getState(sid);
+        const isTruncContinuing = Boolean(truncState?.truncated && truncState.phase === 'continuing');
+        const isTruncBlocked = Boolean(
+          truncState?.truncated && (truncState.phase === 'exhausted' || truncState.phase === 'paused')
+        );
 
-        const isError = this.errorSessions.has(sid) || Boolean(wtFailureMsg);
+        const isError = this.errorSessions.has(sid) || Boolean(wtFailureMsg) || isTruncBlocked;
         const isConfirm = this.pausedSessions.has(sid);
         const isRunning =
           this.runningSessions.has(sid) ||
+          isTruncContinuing ||
           (liveAgent?.status === 'running' && !this.completedSessions.has(sid)) ||
           isWtCreating;
         const lifecycle = bundle.meta.sessionLifecycles?.[sid];
-        const isDoneUnread = this.completedSessions.has(sid) && !readSet.has(sid);
+        const isDoneUnread = !isError && !isRunning && this.completedSessions.has(sid) && !readSet.has(sid);
         const isAckStandby =
           !isError &&
           !isConfirm &&
@@ -2678,13 +3116,19 @@ export class RuntimeHub {
 
         let status: TaskStatus = 'running';
         let progress = '执行中';
-        const resolvedErrorMsg = this.errorSessions.get(sid) ?? (wtFailureMsg ? `Worktree 创建失败：${wtFailureMsg}` : undefined);
+        const resolvedErrorMsg =
+          this.errorSessions.get(sid) ??
+          (isTruncBlocked && truncState ? formatTruncationErrorMessage(truncState) : undefined) ??
+          (wtFailureMsg ? `Worktree 创建失败：${wtFailureMsg}` : undefined);
         if (isError) {
           status = 'error';
           progress = resolvedErrorMsg ?? '执行中断';
         } else if (isConfirm) {
           status = 'confirm';
           progress = '等待人工确认后继续';
+        } else if (isTruncContinuing && truncState) {
+          status = 'running';
+          progress = formatTruncationProgressMessage(truncState);
         } else if (isDoneUnread) {
           status = 'done';
           progress = '已完成，待你查阅';
@@ -2749,6 +3193,7 @@ export class RuntimeHub {
           question: isConfirm ? '该工位正在等待你的审批或回复，点击进入会话处理。' : undefined,
           worktree: enrichedWt,
           ...(taskTimer ? { timer: taskTimer } : {}),
+          ...(truncState?.truncated ? { truncation: truncState } : {}),
           logs: []
         });
       }
@@ -3061,11 +3506,21 @@ export class RuntimeHub {
 
     const isError = this.errorSessions.has(sessionId) || Boolean(wtFailureMsg);
     const isConfirm = this.pausedSessions.has(sessionId);
+    const isTruncated = this.truncationGovernor.isTruncated(sessionId);
     const isRunning =
       this.runningSessions.has(sessionId) ||
       (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
       isWtCreating;
 
+    if (isTruncated) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '输出被截断未完成的任务不能标记已读，请先继续输出或确认处理',
+        snapshot: this.getSnapshot()
+      };
+    }
     if (isError) {
       return {
         ok: false,
@@ -3132,7 +3587,57 @@ export class RuntimeHub {
     this.sessionTimers.delete(sessionId);
   }
 
+  public async continueTruncatedSession(
+    sessionId: string,
+    explicitKind?: TruncationSessionKind
+  ): Promise<StudioSnapshot> {
+    const cleanSid = sessionId.trim();
+    if (!cleanSid) return this.getSnapshot();
+    const target = this.resolveTruncationTarget(cleanSid);
+    const kind = explicitKind ?? target?.kind ?? 'desk';
+    const archiveId = target?.archiveId;
+    const prevTrunc = this.truncationGovernor.getState(cleanSid);
+    this.truncationGovernor.clearSession(archiveId, cleanSid);
+    this.errorSessions.delete(cleanSid);
+    this.pausedSessions.delete(cleanSid);
+    this.completedSessions.delete(cleanSid);
+    if (kind !== 'pm') {
+      this.sessionTimers.markDispatched(cleanSid);
+    }
+
+    const liveSession = this.ctx.get<HostSessionsService>('sessions')?.get(cleanSid);
+    const pressure = liveSession ? this.contextGovernor.readContextPressure(liveSession) : undefined;
+    const promptText = buildAutoContinuationPrompt({
+      kind,
+      attempt: 1,
+      maxContinuations: prevTrunc?.maxContinuations ?? DEFAULT_MAX_AUTO_CONTINUATIONS,
+      ...(pressure && pressure.ratio > 0 ? { contextRatio: pressure.ratio } : {}),
+      isManualResume: true
+    });
+
+    await this.deliverContinuationPrompt({
+      archiveId: archiveId ?? '',
+      sessionId: cleanSid,
+      kind,
+      promptText,
+      summary: '人工继续输出被截断内容',
+      state: prevTrunc ?? {
+        truncated: true,
+        stopReason: 'max-tokens',
+        source: 'turn_end_max_tokens',
+        phase: 'paused',
+        continuationCount: 0,
+        maxContinuations: DEFAULT_MAX_AUTO_CONTINUATIONS,
+        updatedAt: new Date().toISOString()
+      }
+    });
+    return this.notifyChanged();
+  }
+
   public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {
+    if (this.truncationGovernor.isTruncated(sessionId)) {
+      return this.continueTruncatedSession(sessionId);
+    }
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
     this.errorSessions.delete(sessionId);
     this.pausedSessions.delete(sessionId);

@@ -1488,12 +1488,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         const last = matchedQa.logs[matchedQa.logs.length - 1];
         const preview = last?.text ?? '';
         const qaStatus = matchedQa.status ?? 'done';
+        const qaTrunc = matchedQa.truncation?.truncated ? matchedQa.truncation : undefined;
         const qaStatusLabel =
-          qaStatus === 'running'
-            ? '调研中'
-            : qaStatus === 'error'
-              ? '异常'
-              : '已完成';
+          qaTrunc?.phase === 'continuing'
+            ? `自动续写 ${qaTrunc.continuationCount}/${qaTrunc.maxContinuations}`
+            : qaTrunc
+              ? '输出截断'
+              : qaStatus === 'running'
+                ? '调研中'
+                : qaStatus === 'error'
+                  ? '异常'
+                  : '已完成';
         const qaElapsed = computeTaskElapsedMs(
           matchedQa.timer,
           props.clockAnchor,
@@ -1589,7 +1594,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           h(
             'div',
             { className: 'pm-studio-hover-meta', style: { color: sm.color } },
-            h('span', null, task.status === 'done' && task.worktree?.waitingMerge ? '待 L3 预检合并' : sm.label),
+            h(
+              'span',
+              null,
+              task.truncation?.truncated
+                ? task.truncation.phase === 'continuing'
+                  ? `输出截断 · 自动续写 ${task.truncation.continuationCount}/${task.truncation.maxContinuations}`
+                  : '输出截断 · 未完成'
+                : task.status === 'done' && task.worktree?.waitingMerge
+                  ? '待 L3 预检合并'
+                  : sm.label
+            ),
             renderWorktreeChip(task, true),
             task.subagents > 0
               ? h(
@@ -1621,6 +1636,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         const tag =
           t.read
             ? h('span', { className: 'pm-studio-ph-tag' }, '已读')
+            : t.truncation?.truncated
+              ? t.truncation.phase === 'continuing'
+                ? h('span', { className: 'pm-studio-ph-tag warn' }, `续写 ${t.truncation.continuationCount}/${t.truncation.maxContinuations}`)
+                : h('span', { className: 'pm-studio-ph-tag err' }, '输出截断')
             : t.status === 'error'
             ? h('span', { className: 'pm-studio-ph-tag err' }, '报错')
             : t.status === 'confirm'

@@ -16,6 +16,7 @@ import {
   WorkspaceSessionLifecycleSchema,
   type ArchiveDigest,
   type ChatMessage,
+  type OutputTruncationState,
   type PendingNoteTarget,
   type PmDeliverableItem,
   type PmDispatchedSessionRecord,
@@ -51,6 +52,7 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   workEndHour: 18,
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
+  maxAutoContinuations: 2,
   pmToolPolicy: 'full_access',
   taskModel: { mode: 'follow_pm' }
 };
@@ -615,6 +617,7 @@ export class PmStore {
       const workStartHour = sanitizeBoundedInt(raw['workStartHour'], 0, 23) ?? 9;
       const rawEnd = sanitizeBoundedInt(raw['workEndHour'], 1, 24) ?? 18;
       const workEndHour = rawEnd > workStartHour ? rawEnd : Math.min(24, workStartHour + 1);
+      const maxAutoContinuations = sanitizeBoundedInt(raw['maxAutoContinuations'], 0, 5) ?? 2;
       const validated = assertValidContract(
         PmPreferencesSchema,
         {
@@ -628,6 +631,7 @@ export class PmStore {
           workDays,
           workStartHour,
           workEndHour,
+          maxAutoContinuations,
           pmToolPolicy: migratedToolPolicy,
           taskModel: migratedTaskModel
         },
@@ -1646,6 +1650,11 @@ export class PmStore {
         const v = sanitizeBoundedInt(raw['workEndHour'], 1, 24);
         if (v !== undefined) raw['workEndHour'] = v;
         else delete raw['workEndHour'];
+      }
+      if ('maxAutoContinuations' in raw) {
+        const v = sanitizeBoundedInt(raw['maxAutoContinuations'], 0, 5);
+        if (v !== undefined) raw['maxAutoContinuations'] = v;
+        else delete raw['maxAutoContinuations'];
       }
       const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
       this.prefOverrideCache.set(archiveId, validated);
@@ -2896,5 +2905,40 @@ export class PmStore {
       this.writeSingleTimelineSegment(archiveId, segments, activeSegment, createdNewSegment);
     }
     return segments;
+  }
+
+  public upsertSessionTruncation(
+    archiveId: string,
+    sessionId: string,
+    state: OutputTruncationState
+  ): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta || !sessionId) return null;
+    const prevMap = meta.sessionTruncations ?? {};
+    const nextEntries = Object.entries({
+      ...prevMap,
+      [sessionId]: state
+    })
+      .sort((a, b) => b[1].updatedAt.localeCompare(a[1].updatedAt))
+      .slice(0, 80);
+    return this.saveMeta({
+      ...meta,
+      sessionTruncations: Object.fromEntries(nextEntries),
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public clearSessionTruncation(archiveId: string, sessionId: string): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta || !sessionId || !meta.sessionTruncations || !(sessionId in meta.sessionTruncations)) {
+      return meta;
+    }
+    const nextMap = { ...meta.sessionTruncations };
+    delete nextMap[sessionId];
+    return this.saveMeta({
+      ...meta,
+      sessionTruncations: nextMap,
+      updatedAt: new Date().toISOString()
+    });
   }
 }

@@ -36,6 +36,7 @@ const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
   workEndHour: 18,
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
+  maxAutoContinuations: 2,
   pmToolPolicy: 'full_access',
   taskModel: { mode: 'follow_pm' }
 };
@@ -127,6 +128,19 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     options: [
       { value: 'auto', label: '自动开（续）接棒' },
       { value: 'notify', label: '提醒我再开' }
+    ]
+  },
+  {
+    group: 'pm',
+    key: 'maxAutoContinuations',
+    label: '输出截断自动续写',
+    hint: '单轮回复触及输出 token 上限时自动断点续写次数上限，耗尽后转人工与 PM 处理',
+    control: 'segmented',
+    defaultValue: 2,
+    options: [
+      { value: 0, label: '关闭' },
+      { value: 2, label: '2 次' },
+      { value: 3, label: '3 次' }
     ]
   },
   {

@@ -189,6 +189,13 @@ export function retryErrorTask(taskId: string): Promise<{ ok: boolean; snapshot:
   return postJson('/task/retry', { taskId });
 }
 
+export function continueTruncatedSession(
+  sessionId: string,
+  kind?: 'pm' | 'qa' | 'desk'
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/session/continue', { sessionId, ...(kind ? { kind } : {}) });
+}
+
 export function saveManagedFile(
   pmId: string,
   fileName: 'project.md' | 'memory.md',
