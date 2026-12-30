@@ -1,3 +1,8 @@
+import {
+  DRAWER_FILTERS_COLLAPSE_MAX_WIDTH,
+  DRAWER_SEARCH_ICON_MAX_WIDTH
+} from './task-drawer-layout.js';
+
 export const STUDIO_CSS = `
 .pm-studio-sidebar-wrap {
   display: flex;
@@ -355,6 +360,8 @@ export const STUDIO_CSS = `
   z-index: 20;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+  container-name: pm-drawer;
   background: rgba(21, 21, 26, 0.96);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -495,6 +502,7 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-drawer-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -503,14 +511,23 @@ export const STUDIO_CSS = `
   border-top: 1px solid #262630;
   background: #16161c;
   flex-shrink: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .pm-studio-drawer-filters {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.pm-studio-drawer-filter-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .pm-studio-st-tab {
@@ -525,6 +542,8 @@ export const STUDIO_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
@@ -550,21 +569,188 @@ export const STUDIO_CSS = `
   color: #9b9ba8;
 }
 
+.pm-studio-filter-toggle {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #262630;
+  border-radius: 7px;
+  background: #1f1f27;
+  color: #9b9ba8;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pm-studio-filter-toggle:hover {
+  background: #23232c;
+  border-color: #373746;
+  color: #ececf2;
+}
+
+.pm-studio-filter-toggle.active,
+.pm-studio-filter-toggle.open {
+  background: #242531;
+  color: #ececf2;
+}
+
+.pm-studio-filter-toggle.open {
+  border-color: rgba(91, 141, 239, 0.45);
+}
+
+.pm-studio-filter-toggle-label {
+  white-space: nowrap;
+}
+
+.pm-studio-filter-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-left: 1px;
+  padding-left: 6px;
+  border-left: 1px solid #343544;
+}
+
+.pm-studio-filter-toggle-chip-name {
+  white-space: nowrap;
+}
+
+.pm-studio-filter-toggle-chip-cnt {
+  font-size: 10px;
+  color: #9b9ba8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.pm-studio-filter-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 14px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: min(184px, calc(100% - 28px));
+  max-width: calc(100% - 28px);
+  padding: 5px;
+  border: 1px solid #343544;
+  border-radius: 9px;
+  background: #1c1c24;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+  animation: pm-studio-filter-menu-in 0.12s ease-out;
+}
+
+.pm-studio-filter-menu.open-up {
+  top: auto;
+  bottom: calc(100% + 5px);
+  animation-name: pm-studio-filter-menu-in-up;
+}
+
+@keyframes pm-studio-filter-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pm-studio-filter-menu-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pm-studio-filter-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 27px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #b7b7c6;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pm-studio-filter-option:hover {
+  background: #23232d;
+  color: #ececf2;
+}
+
+.pm-studio-filter-option.active {
+  background: #242531;
+  border-color: #373746;
+  color: #ececf2;
+  font-weight: 600;
+}
+
+.pm-studio-filter-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pm-studio-filter-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 12px;
+  flex-shrink: 0;
+  color: #9bb8ff;
+}
+
+.pm-studio-search-area {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .pm-studio-search {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 0 8px;
   height: 26px;
-  width: 210px;
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 150px;
+  max-width: 280px;
   border-radius: 7px;
   border: 1px solid #262630;
   background: #111116;
-  transition: border-color 0.12s ease;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  box-sizing: border-box;
 }
 
 .pm-studio-search:focus-within {
   border-color: rgba(91, 141, 239, 0.36);
+  box-shadow: 0 0 0 1px rgba(91, 141, 239, 0.16);
 }
 
 .pm-studio-search input {
@@ -575,6 +761,7 @@ export const STUDIO_CSS = `
   font-size: 11.8px;
   width: 100%;
   min-width: 0;
+  height: 100%;
 }
 
 .pm-studio-search input::placeholder {
@@ -587,12 +774,137 @@ export const STUDIO_CSS = `
   color: #686876;
   cursor: pointer;
   padding: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
 }
 
 .pm-studio-search-clear:hover {
   color: #ececf2;
+}
+
+.pm-studio-search-icon {
+  display: none;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid #262630;
+  border-radius: 7px;
+  background: #111116;
+  color: #9b9ba8;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pm-studio-search-icon:hover {
+  color: #ececf2;
+  border-color: #373746;
+}
+
+.pm-studio-search-icon.active {
+  color: #a8c6ff;
+  border-color: rgba(91, 141, 239, 0.42);
+  background: rgba(91, 141, 239, 0.12);
+}
+
+.pm-studio-search-icon-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #5b8def;
+  box-shadow: 0 0 0 1px #111116;
+}
+
+.pm-studio-st-tab:focus-visible,
+.pm-studio-filter-toggle:focus-visible,
+.pm-studio-filter-option:focus-visible,
+.pm-studio-search-icon:focus-visible,
+.pm-studio-search-clear:focus-visible {
+  outline: 2px solid rgba(91, 141, 239, 0.7);
+  outline-offset: 1px;
+}
+
+/* 抽屉宽度 ≤ 660px：5 项状态筛选折叠为左置「筛选」按钮（可展开浮层菜单）。 */
+@container pm-drawer (max-width: ${DRAWER_FILTERS_COLLAPSE_MAX_WIDTH}px) {
+  .pm-studio-filter-toggle {
+    display: inline-flex;
+  }
+
+  .pm-studio-drawer-filter-tabs {
+    display: none;
+  }
+}
+
+/* 抽屉宽度 ≤ 360px：搜索框收成 icon；展开时以整行浮层覆盖工具栏，绝不撑成两行。 */
+@container pm-drawer (max-width: ${DRAWER_SEARCH_ICON_MAX_WIDTH}px) {
+  .pm-studio-search {
+    display: none;
+  }
+
+  .pm-studio-search-icon {
+    display: inline-flex;
+  }
+
+  .pm-studio-drawer-toolbar[data-search-open="true"] .pm-studio-search {
+    display: inline-flex;
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    min-width: 0;
+    max-width: none;
+    height: 28px;
+    z-index: 6;
+    background: #111116;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  }
+
+  .pm-studio-drawer-toolbar[data-search-open="true"] .pm-studio-search-icon {
+    display: none;
+  }
+}
+
+/* 超窄兜底：保留「筛选」图标按钮与选中态反馈计数，只收起文字，避免横向溢出。 */
+@container pm-drawer (max-width: 240px) {
+  .pm-studio-filter-toggle-label {
+    display: none;
+  }
+}
+
+@container pm-drawer (max-width: 200px) {
+  .pm-studio-filter-toggle-chip-name {
+    display: none;
+  }
+
+  .pm-studio-filter-toggle {
+    padding: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-studio-filter-menu {
+    animation: none;
+  }
+
+  .pm-studio-filter-toggle,
+  .pm-studio-filter-option,
+  .pm-studio-search,
+  .pm-studio-search-icon {
+    transition: none;
+  }
 }
 
 .pm-studio-drawer-col-head {

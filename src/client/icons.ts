@@ -23,6 +23,7 @@ export type IconName =
   | 'close'
   | 'refresh'
   | 'search'
+  | 'filter'
   | 'file'
   | 'folder'
   | 'restore'
@@ -183,6 +184,8 @@ export function renderIcon(
         h('circle', { cx: 11, cy: 11, r: 7 }),
         h('line', { x1: 21, y1: 21, x2: 16.65, y2: 16.65 })
       );
+    case 'filter':
+      return h('svg', svgProps, h('path', { d: 'M22 3H2l8 9.46V19l4 2v-8.54L22 3z' }));
     case 'file':
       return h(
         'svg',
