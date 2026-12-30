@@ -9,11 +9,8 @@ export type IconName =
   | 'activity'
   | 'branch'
   | 'gitMerge'
-  | 'book'
   | 'layers'
   | 'message'
-  | 'board'
-  | 'send'
   | 'external'
   | 'chevUp'
   | 'chevDown'
@@ -110,13 +107,6 @@ export function renderIcon(
         h('circle', { cx: 6, cy: 6, r: 3 }),
         h('path', { d: 'M6 21V9a9 9 0 0 0 9 9' })
       );
-    case 'book':
-      return h(
-        'svg',
-        svgProps,
-        h('path', { d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20' }),
-        h('path', { d: 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' })
-      );
     case 'layers':
       return h(
         'svg',
@@ -130,21 +120,6 @@ export function renderIcon(
         'svg',
         svgProps,
         h('path', { d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' })
-      );
-    case 'board':
-      return h(
-        'svg',
-        svgProps,
-        h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }),
-        h('line', { x1: 8, y1: 9, x2: 16, y2: 9 }),
-        h('line', { x1: 8, y1: 13, x2: 13, y2: 13 })
-      );
-    case 'send':
-      return h(
-        'svg',
-        svgProps,
-        h('line', { x1: 22, y1: 2, x2: 11, y2: 13 }),
-        h('polygon', { points: '22 2 15 22 11 13 2 9 22 2' })
       );
     case 'external':
       return h(

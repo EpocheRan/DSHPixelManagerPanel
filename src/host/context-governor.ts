@@ -1,16 +1,17 @@
 import { execFile } from 'node:child_process';
 import { buildGitSubprocessEnv } from './git-env.js';
-import { randomUUID } from 'node:crypto';
 import {
   ContextGovernanceDecisionSchema,
   HandoffPacketSchema,
   type ContextGovernanceDecision,
+  type ForwardedAttachmentsSummary,
   type HandoffPacket,
   type PmPreferences,
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
+import { sendPromptWithPmAttachments } from './attachment-forwarder.js';
 import type {
   HostAgentsService,
   HostContext,
@@ -43,10 +44,6 @@ export interface ContextSignalInput {
   readonly consecutiveCompactions?: number;
   /** True when recent tool calls are repeatedly failing in a loop. */
   readonly toolErrorLoop?: boolean;
-  /** Legacy optional fields ignored in v4 (DSH owns compaction). */
-  readonly noiseRatio?: number;
-  readonly milestoneConverged?: boolean;
-  readonly recentUserInteraction?: boolean;
 }
 
 export interface SessionLogMetrics {
@@ -75,6 +72,7 @@ export interface WorkerHandoffResult {
   readonly usedWorktree?: boolean;
   readonly worktreeBranch?: string;
   readonly packet?: HandoffPacket;
+  readonly forwardedAttachments?: ForwardedAttachmentsSummary;
   readonly error?: string;
 }
 
@@ -231,6 +229,11 @@ export function analyzeSessionEvents(
   };
 }
 
+const sessionLogMetricsCache = new WeakMap<
+  HostSession,
+  { readonly seq: number; readonly externalCompactionFailed: boolean; readonly metrics: SessionLogMetrics }
+>();
+
 export async function inspectSessionLogMetrics(
   session: HostSession | undefined,
   externalCompactionFailed = false
@@ -247,6 +250,13 @@ export async function inspectSessionLogMetrics(
       latestSeq: -1
     };
   }
+  const currentSeq = typeof session.seq === 'number' && Number.isFinite(session.seq) ? session.seq : -1;
+  if (currentSeq >= 0) {
+    const cached = sessionLogMetricsCache.get(session);
+    if (cached && cached.seq === currentSeq && cached.externalCompactionFailed === externalCompactionFailed) {
+      return cached.metrics;
+    }
+  }
   let events: readonly HostSessionEvent[] = [];
   try {
     if (typeof session.snapshotEvents === 'function') {
@@ -257,7 +267,11 @@ export async function inspectSessionLogMetrics(
   } catch {
     events = [];
   }
-  return analyzeSessionEvents(events, externalCompactionFailed);
+  const metrics = analyzeSessionEvents(events, externalCompactionFailed);
+  if (currentSeq >= 0) {
+    sessionLogMetricsCache.set(session, { seq: currentSeq, externalCompactionFailed, metrics });
+  }
+  return metrics;
 }
 
 /**
@@ -416,6 +430,7 @@ export class ContextGovernor {
     this.observations.delete(sessionId);
     this.notifiedLoopSessions.delete(sessionId);
     this.compactionFailedSessions.delete(sessionId);
+    this.lastUserTouch.delete(sessionId);
   }
 
   public readContextPressure(session: HostSession | undefined): {
@@ -585,6 +600,8 @@ export class ContextGovernor {
     readonly followupPrompt?: string;
     readonly mutationClass?: TaskMutationClass;
     readonly worktreeOrchestrator?: WorktreeOrchestrator;
+    readonly pmSessionId?: string | null;
+    readonly forwardPmAttachments?: boolean;
     readonly signal?: AbortSignal;
   }): Promise<WorkerHandoffResult> {
     if (this.inFlightHandoffs.has(params.sourceSessionId)) {
@@ -660,14 +677,19 @@ export class ContextGovernor {
         worktreeBranch
       });
       const handoffText = formatHandoffPacketMarkdown(packet);
-      await sessionController.prompt(
+      const metaBeforePrompt = this.store.getMetaByArchiveId(params.archiveId);
+      const forwardedAttachments = await sendPromptWithPmAttachments(
+        this.ctx,
+        sessionController,
+        newSessionId,
+        handoffText,
+        signal,
         {
-          requestId: randomUUID(),
-          sessionId: newSessionId,
-          content: [{ type: 'text', text: handoffText }],
-          mode: 'queue'
-        },
-        signal
+          pmSessionId: params.pmSessionId ?? metaBeforePrompt?.pmSessionId ?? null,
+          archiveId: params.archiveId,
+          store: this.store,
+          forwardAttachments: Boolean(params.forwardPmAttachments)
+        }
       );
 
       // Step 4: Mark old session handed_off (enters mission-ended 30m archive path) & register new session
@@ -708,7 +730,8 @@ export class ContextGovernor {
         title: nextTitle,
         usedWorktree,
         ...(worktreeBranch ? { worktreeBranch } : {}),
-        packet
+        packet,
+        ...(forwardedAttachments ? { forwardedAttachments } : {})
       };
     } catch (err) {
       return {

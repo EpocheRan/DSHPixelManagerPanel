@@ -7,12 +7,15 @@ export {
   ChildActivityStopReasonSchema,
   ContextGovernanceDecisionSchema,
   DrawerStateSchema,
+  ForwardedAttachmentSourceSchema,
+  ForwardedAttachmentsSummarySchema,
   HandoffPacketSchema,
   OfficeTaskSchema,
   OutputTruncationPhaseSchema,
   OutputTruncationSourceSchema,
   OutputTruncationStateSchema,
   PendingNoteTargetSchema,
+  PmAttachmentBatchSchema,
   PmAwaitingDispatchSchema,
   PmGovernanceStateSchema,
   PmHistorySegmentSchema,
@@ -28,6 +31,7 @@ export {
   RepoSourceRefSchema,
   SessionChildActivitySchema,
   StudioScalePresetSchema,
+  StudioSnapshotDeltaSchema,
   StudioSnapshotSchema,
   StudioUiStateSchema,
   TaskStatusSchema,
@@ -45,12 +49,15 @@ export {
   type ChildActivityStopReason,
   type ContextGovernanceDecision,
   type DrawerState,
+  type ForwardedAttachmentSource,
+  type ForwardedAttachmentsSummary,
   type HandoffPacket,
   type OfficeTask,
   type OutputTruncationPhase,
   type OutputTruncationSource,
   type OutputTruncationState,
   type PendingNoteTarget,
+  type PmAttachmentBatch,
   type PmAwaitingDispatch,
   type PmGovernanceState,
   type PmHistorySegment,
@@ -67,6 +74,7 @@ export {
   type SessionChildActivity,
   type StudioScalePreset,
   type StudioSnapshot,
+  type StudioSnapshotDelta,
   type StudioUiState,
   type TaskStatus,
   type TaskTimerState,
@@ -77,6 +85,11 @@ export {
   type WorktreeInfo
 } from './contracts/office-panel.schema.js';
 export { assertValidContract } from './contracts/validator.js';
+export {
+  applyStudioSnapshotDelta,
+  computeStudioSnapshotDelta,
+  stripDuplicateLeaderChat
+} from './contracts/snapshot-delta.js';
 export {
   computeBentoPodLayouts,
   type BentoGridConfig,

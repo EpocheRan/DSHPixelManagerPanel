@@ -15,6 +15,7 @@ execFileSync(nodeBin, [tscBin, '--outDir', 'dist'], { stdio: 'inherit', cwd: roo
 // 2. Compile Client subset + dependency-free bento-core to CommonJS in a temp dir
 fs.rmSync(tmpClientDir, { recursive: true, force: true });
 const clientEntries = [
+  'src/contracts/snapshot-delta.ts',
   'src/layout/bento-core.ts',
   'src/client/types.ts',
   'src/client/icons.ts',

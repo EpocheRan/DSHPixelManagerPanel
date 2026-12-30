@@ -1,5 +1,6 @@
 import type { PmMeta, PmPreferences } from '../contracts/office-panel.schema.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
+import { extractLatestHumanAttachmentBatch } from './attachment-forwarder.js';
 import {
   inspectSessionLogMetrics,
   SESSION_GOVERNANCE_DEFAULTS
@@ -357,6 +358,24 @@ export class PmSessionGovernor {
             ? '高水位压缩受阻紧急换段'
             : '压过仍高空闲自动换段';
 
+      let inheritedAttachmentBatch = latestMeta?.pmAttachmentBatches?.[oldSessionId] ?? null;
+      if (!inheritedAttachmentBatch) {
+        try {
+          const oldLive = sessions?.get(oldSessionId);
+          const oldEvents =
+            typeof oldLive?.readEvents === 'function'
+              ? await oldLive.readEvents()
+              : typeof oldLive?.snapshotEvents === 'function'
+                ? oldLive.snapshotEvents()
+                : [];
+          if (oldEvents.length > 0) {
+            inheritedAttachmentBatch = extractLatestHumanAttachmentBatch(oldEvents, oldSessionId);
+          }
+        } catch {
+          // Best-effort inheritance; fallback remains on rotationParents lookup
+        }
+      }
+
       this.store.commitPmRotation(params.archiveId, {
         workspaceName: params.ws.name,
         oldSessionId,
@@ -366,6 +385,7 @@ export class PmSessionGovernor {
         handoffBrief,
         segmentSummary,
         rolloverReasonText,
+        ...(inheritedAttachmentBatch ? { inheritedAttachmentBatch } : {}),
         nowIso: new Date(nowMs).toISOString()
       });
 
