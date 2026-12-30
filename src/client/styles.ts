@@ -40,8 +40,8 @@ export const STUDIO_CSS = `
   padding: 0 12px;
   margin: 0;
   border-radius: var(--dsw-radius-md, 12px);
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 138, 158, 0.22));
+  background: var(--dsw-alias-bg-layer-1, rgba(128, 138, 158, 0.06));
   color: var(--dsw-alias-label-primary, #ececec);
   font-family: inherit;
   font-size: 14px;
@@ -50,7 +50,7 @@ export const STUDIO_CSS = `
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   box-sizing: border-box;
   overflow: hidden;
 }
@@ -71,24 +71,10 @@ export const STUDIO_CSS = `
   white-space: nowrap;
 }
 
-.pm-studio-nav-btn::before {
-  content: '';
-  position: absolute;
-  left: 5px;
-  top: 50%;
-  width: 3px;
-  height: 16px;
-  border-radius: 999px;
-  background: var(--dsw-alias-state-business-primary, #4e8ef7);
-  opacity: 0;
-  transform: translateY(-50%) scaleY(0.5);
-  transition: opacity 0.14s ease, transform 0.14s ease;
-  pointer-events: none;
-}
-
 @media (hover: hover) {
   .pm-studio-nav-btn:hover {
-    background: var(--dsw-alias-interactive-bg-hover, rgba(128, 138, 158, 0.1));
+    background: var(--dsw-alias-button-floating-hover, var(--dsw-alias-interactive-bg-hover, rgba(128, 138, 158, 0.12)));
+    border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, rgba(128, 138, 158, 0.3)));
   }
 
   .pm-studio-nav-btn:hover .pm-studio-nav-btn-icon {
@@ -97,7 +83,7 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-nav-btn:active {
-  background: var(--dsw-alias-interactive-bg-active, rgba(128, 138, 158, 0.16));
+  background: var(--dsw-specific-sidebar-nav-item-active, var(--dsw-alias-interactive-bg-active, rgba(128, 138, 158, 0.18)));
 }
 
 .pm-studio-nav-btn:focus-visible {
@@ -106,33 +92,30 @@ export const STUDIO_CSS = `
 }
 
 .pm-studio-nav-btn.active {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 13%, transparent);
-  border-color: transparent;
-  color: var(--dsw-alias-label-primary, #ececec);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 28%, transparent);
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 80%, var(--dsw-alias-label-primary, #ececec));
   font-weight: 600;
 }
 
-.pm-studio-nav-btn.active::before {
-  opacity: 1;
-  transform: translateY(-50%) scaleY(1);
-}
-
 .pm-studio-nav-btn.active .pm-studio-nav-btn-icon {
-  color: var(--dsw-alias-state-business-primary, #4e8ef7);
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 80%, var(--dsw-alias-label-primary, #ececec));
 }
 
 @media (hover: hover) {
   .pm-studio-nav-btn.active:hover {
-    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 18%, transparent);
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 17%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 36%, transparent);
   }
 
   .pm-studio-nav-btn.active:hover .pm-studio-nav-btn-icon {
-    color: var(--dsw-alias-state-business-primary, #4e8ef7);
+    color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 80%, var(--dsw-alias-label-primary, #ececec));
   }
 }
 
 .pm-studio-nav-btn.active:active {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 23%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 22%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 40%, transparent);
 }
 
 .pm-studio-nav-btn.narrow {
@@ -141,19 +124,30 @@ export const STUDIO_CSS = `
   width: 36px;
   height: 36px;
   margin: 0 auto;
+  background: transparent;
+  border-color: transparent;
 }
 
-.pm-studio-nav-btn.narrow::before {
-  display: none;
+@media (hover: hover) {
+  .pm-studio-nav-btn.narrow:hover {
+    background: var(--dsw-alias-interactive-bg-hover, rgba(128, 138, 158, 0.1));
+    border-color: transparent;
+  }
+}
+
+.pm-studio-nav-btn.narrow:active {
+  background: var(--dsw-alias-interactive-bg-active, rgba(128, 138, 158, 0.16));
 }
 
 .pm-studio-nav-btn.narrow.active {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 15%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 26%, transparent);
 }
 
 @media (hover: hover) {
   .pm-studio-nav-btn.narrow.active:hover {
     background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 20%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 34%, transparent);
   }
 }
 
@@ -163,8 +157,7 @@ export const STUDIO_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .pm-studio-nav-btn,
-  .pm-studio-nav-btn-icon,
-  .pm-studio-nav-btn::before {
+  .pm-studio-nav-btn-icon {
     transition: none;
   }
 }
