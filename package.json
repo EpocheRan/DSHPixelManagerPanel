@@ -55,6 +55,7 @@
     "prompt:budget": "node tools/prompt-budget-check.mjs",
     "prompt:eval": "promptfoo eval --config promptfooconfig.yaml --no-cache",
     "prompt:eval:live": "promptfoo eval --config promptfoo.live.yaml --no-cache",
+    "test:promotion": "node scripts/test-quick-qa-promotion.mjs",
     "hooks:install": "lefthook install",
     "verify": "node scripts/verify.mjs"
   },

@@ -45,6 +45,7 @@ const PmDispatchedSessionRecordSchema = Type.Object({
   title: Type.String({ minLength: 1, maxLength: 120 }),
   awaitingReport: Type.Boolean(),
   lastReportedSeq: Type.Optional(Type.Integer({ minimum: -1 })),
+  reportAfterUserSeq: Type.Optional(Type.Integer({ minimum: 0 })),
   dispatchedAt: Type.String({ minLength: 1 })
 });
 
@@ -283,7 +284,8 @@ export const PmLeaderSchema = Type.Object({
       Type.Null()
     ])
   ),
-  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+  quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  quickQaSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 })))
 });
 
 export type PmLeader = Static<typeof PmLeaderSchema>;

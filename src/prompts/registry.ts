@@ -12,7 +12,7 @@ const RAW_PROMPT_REGISTRY: readonly PromptBudgetEntry[] = [
     file: 'prompts/system/pm-leader.md',
     maxChars: 1400,
     maxLines: 55,
-    requiredAnchors: ['工作连续性', '简单问答', '工位', '上下文'],
+    requiredAnchors: ['工作连续性', '简单问答', '工位', '上下文', 'promote_quick_qa'],
     forbiddenPatterns: ['前端Agent', '后端Agent', '职能群聊', '+1 扩展席', '不占工位']
   },
   {

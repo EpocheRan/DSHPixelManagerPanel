@@ -12,10 +12,12 @@ import {
   type ForwardedAttachmentsSummary
 } from './attachment-forwarder.js';
 import type {
+  HostAgentsService,
   HostAgentDefaultModelService,
   HostContext,
   HostLlmService,
   HostSessionControllerService,
+  HostSessionEvent,
   HostSessionsService,
   WorkspaceRegistryService
 } from './dsh-types.js';
@@ -35,10 +37,17 @@ export interface RouteDecision {
 
 export type IsolationOverride = 'worktree' | 'shared';
 
+export interface QuickQaGuardHooks {
+  readonly ensureReadOnlySessionLive?: (sessionId: string) => Promise<boolean>;
+  readonly liftReadOnlyGuard?: (sessionId: string) => (() => void) | undefined;
+}
+
 export type CodingDispatchResult =
   | {
       readonly ok: true;
       readonly sessionId: string;
+      readonly title?: string;
+      readonly promotedFromQa?: true;
       readonly usedWorktree: boolean;
       readonly worktreeBranch?: string;
       readonly worktreeReused?: boolean;
@@ -102,6 +111,21 @@ const QUICK_QA_RE =
   /(是什么|怎么|为什么|解释|总结|帮我看|查一下|多少|哪里|区别|原理|说明|what|how|why|explain|summarize)/i;
 const EXPLICIT_RULE_RE = /(以后|一律|禁止|必须|约定|不要改|默认|保持|统一用)/;
 const UNCERTAIN_SPEC_RE = /(需求|规格|字段|列顺序|接口|协议|规范|spec|adr)/i;
+
+function buildPromotionPrompt(instruction: string | undefined): string {
+  const clean = instruction?.trim();
+  const transition =
+    '【转入正式工位】只读调研已结束，本会话现转为正式开发工位，先前的只读限制已解除。';
+  if (!clean) {
+    return `${transition}请基于本会话既有调研结论继续推进落地实施。`;
+  }
+  return [
+    transition,
+    '请在保留并利用本会话既有调研上下文的前提下，直接继续执行以下改造任务：',
+    '',
+    clean
+  ].join('\n');
+}
 
 function fallbackRoute(text: string): RouteDecision {
   const clean = text.trim();
@@ -380,10 +404,23 @@ export class PmEngine {
     options?: {
       readonly title?: string;
       readonly isolationOverride?: IsolationOverride;
-      readonly beforePrompt?: () => void;
       readonly forwardPmAttachments?: boolean;
+      readonly quickQaHooks?: QuickQaGuardHooks;
     }
   ): Promise<CodingDispatchResult> {
+    const beforeLockMeta = this.store.getMetaByArchiveId(archiveId);
+    if (beforeLockMeta && this.isQuickQaSessionTarget(beforeLockMeta, targetSessionId)) {
+      return this.promoteQuickQaToDesk(ws, archiveId, activeTasks, {
+        sessionId: targetSessionId,
+        text: promptText,
+        title: options?.title,
+        isolationOverride: options?.isolationOverride,
+        forwardPmAttachments: options?.forwardPmAttachments,
+        ensureReadOnlySessionLive: options?.quickQaHooks?.ensureReadOnlySessionLive,
+        liftReadOnlyGuard: options?.quickQaHooks?.liftReadOnlyGuard
+      });
+    }
+
     return this.withWorkspaceLock(archiveId, async () => {
       const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
       if (!sessionController) {
@@ -456,8 +493,6 @@ export class PmEngine {
         }
       }
 
-      options?.beforePrompt?.();
-
       let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
       try {
         forwardedAttachments = await sendPromptWithPmAttachments(
@@ -497,7 +532,10 @@ export class PmEngine {
     archiveId: string,
     title: string,
     question: string,
-    options?: { readonly forwardPmAttachments?: boolean }
+    options?: {
+      readonly forwardPmAttachments?: boolean;
+      readonly onSessionCreated?: (sessionId: string) => void;
+    }
   ): Promise<{
     readonly sessionId: string;
     readonly title: string;
@@ -529,6 +567,14 @@ export class PmEngine {
       logs: [{ role: 'user', text: question, timestamp: now }]
     });
     this.store.trackDispatchedSession(archiveId, created.sessionId, 'qa', cleanTitle);
+    if (typeof sessionController.resolveAgent === 'function') {
+      try {
+        await sessionController.resolveAgent(created.sessionId);
+      } catch {
+        // Best-effort materialization so the read-only guard can attach before the first prompt.
+      }
+    }
+    options?.onSessionCreated?.(created.sessionId);
 
     const researchPrompt = [
       '【只读调研任务】请仅查阅当前工作区源码、文档与事实并给出清晰结论，严禁修改或写入任何仓库文件。',
@@ -695,74 +741,303 @@ export class PmEngine {
     return answer;
   }
 
+  private isQuickQaSessionTarget(meta: PmMeta | null, sessionId: string): boolean {
+    if (!meta) return false;
+    return meta.quickQaSessionId === sessionId || meta.dispatchedSessions?.[sessionId]?.kind === 'qa';
+  }
+
+  private async readLatestHumanUserSeq(sessionId: string): Promise<number | undefined> {
+    const sessions = this.ctx.get<HostSessionsService>('sessions');
+    const agentSession = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.session;
+    const liveSession = sessions?.get(sessionId) ?? agentSession;
+    if (!liveSession) return undefined;
+    let events: readonly HostSessionEvent[] = [];
+    try {
+      if (typeof liveSession.readEvents === 'function') {
+        events = await liveSession.readEvents();
+      } else if (typeof liveSession.snapshotEvents === 'function') {
+        events = liveSession.snapshotEvents();
+      }
+    } catch {
+      return undefined;
+    }
+    let latest: number | undefined;
+    for (const ev of events) {
+      if (ev.type !== 'user/message') continue;
+      const source = ev.data?.['source'] as { readonly kind?: unknown } | undefined;
+      if (source?.kind !== undefined && source.kind !== 'user') continue;
+      if (typeof ev.seq !== 'number' || ev.seq < 0) continue;
+      latest = latest === undefined ? ev.seq : Math.max(latest, ev.seq);
+    }
+    return latest;
+  }
+
   public async promoteQuickQaToDesk(
     ws: WorkspaceDescriptor,
     archiveId: string,
     activeTasks: ActiveTasksProvider,
-    onLiftReadOnlyGuard?: (sessionId: string) => void
-  ): Promise<{ readonly sessionId: string | null; readonly title: string; readonly usedWorktree: boolean }> {
-    const meta = this.store.getMetaByArchiveId(archiveId);
-    const qa = meta?.quickQa;
-    if (!qa) {
-      throw new Error('当前无进行中的简单问答');
-    }
-    const existingQaSid = meta.quickQaSessionId;
-    const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
-    const sessions = this.ctx.get<HostSessionsService>('sessions');
-    const existingLive = existingQaSid ? sessions?.get(existingQaSid) : undefined;
-    const isFirstClassWorkspaceSession = Boolean(
-      existingQaSid && existingLive && existingLive.header?.origin !== 'side' && existingLive.header?.origin !== 'subagent'
-    );
+    options?: {
+      readonly sessionId?: string;
+      readonly text?: string;
+      readonly title?: string;
+      readonly isolationOverride?: IsolationOverride;
+      readonly forwardPmAttachments?: boolean;
+    } & QuickQaGuardHooks
+  ): Promise<CodingDispatchResult> {
+    return this.withWorkspaceLock(archiveId, async () => {
+      const fail = (
+        code: string,
+        error: string,
+        hint: string,
+        needsConfirmation = false
+      ): CodingDispatchResult => ({
+        ok: false,
+        code,
+        error,
+        hint,
+        ...(needsConfirmation ? { needsConfirmation: true } : {})
+      });
 
-    let targetSessionId: string | null = null;
-    let usedWorktree = false;
-    if (isFirstClassWorkspaceSession && existingQaSid && sessionController) {
-      const promoted = await this.followupCodingSession(
-        ws,
-        archiveId,
-        existingQaSid,
-        '已由只读调研转入正式开发工位，现解除只读限制，请基于以上调研继续落地实施。',
-        activeTasks,
-        {
-          title: qa.title,
-          beforePrompt: () => onLiftReadOnlyGuard?.(existingQaSid)
+      const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
+      if (!sessionController) {
+        return fail(
+          'SESSION_CONTROLLER_UNAVAILABLE',
+          'DSH sessionController 服务不可用，无法原位转正只读调研会话',
+          '请稍后重试或重新加载插件。'
+        );
+      }
+
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (!meta) {
+        return fail('ARCHIVE_NOT_FOUND', 'PM 项目档案不存在，无法转正调研会话', '请重新绑定项目档案后重试。');
+      }
+      const requestedSid = options?.sessionId?.trim() ?? '';
+      const targetSid = requestedSid || meta.quickQaSessionId || '';
+      if (!targetSid) {
+        return fail(
+          'QA_SESSION_NOT_FOUND',
+          '当前没有可转正的只读调研会话',
+          '请先发起只读调研；已有正式工位请直接用 followup_desk 续接。'
+        );
+      }
+      const activeQuickQa = meta.quickQaSessionId === targetSid;
+      const tracked = meta.dispatchedSessions?.[targetSid];
+      const trackedQa = tracked?.kind === 'qa';
+      if (!activeQuickQa && !trackedQa) {
+        if (tracked?.kind === 'desk') {
+          return fail(
+            'TARGET_ALREADY_DESK',
+            '目标会话已经是正式工位，无需重复转正',
+            '请直接用 followup_desk 向该工位追加指令。'
+          );
         }
-      );
-      if (!promoted.ok) {
-        throw new Error(`${promoted.error} ${promoted.hint}`);
+        return fail(
+          'TARGET_NOT_QUICK_QA',
+          '目标会话不属于只读调研记录，无法转正',
+          '请从当前桌旁调研或历史只读调研记录中选择目标会话。'
+        );
       }
-      this.store.setQuickQa(archiveId, null);
-      this.store.setQuickQaSessionId(archiveId, null);
-      targetSessionId = promoted.sessionId;
-      usedWorktree = promoted.usedWorktree;
-    } else {
-      const transcript = qa.logs
-        .map((m) => `${m.role === 'user' ? '用户' : '问答'}：${m.text}`)
-        .join('\n');
-      const promptText = `由桌旁「简单问答」升格为正式开发工位。\n主题：${qa.title}\n\n背景对话：\n${transcript}\n\n请基于以上讨论继续在工作区落地实施。`;
-      const dispatched = await this.dispatchCodingSession(ws, archiveId, qa.title, promptText, activeTasks);
-      if (!dispatched.ok) {
-        throw new Error(`${dispatched.error} ${dispatched.hint}`);
-      }
-      this.store.setQuickQa(archiveId, null);
-      this.store.setQuickQaSessionId(archiveId, null);
-      targetSessionId = dispatched.sessionId;
-      usedWorktree = dispatched.usedWorktree;
-    }
 
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
-    this.store.appendPmMessage(
-      archiveId,
-      ws.name,
-      {
-        role: 'sys',
-        text: targetSessionId
-          ? `只读调研「${qa.title}」已转入正式开发工位 \`${targetSessionId.slice(0, 8)}\`${usedWorktree ? '（独立 Worktree）' : ''}。`
-          : `只读调研「${qa.title}」已关闭。`
-      },
-      prefs.pmRollover
-    );
-    return { sessionId: targetSessionId, title: qa.title, usedWorktree };
+      if (options?.ensureReadOnlySessionLive) {
+        let liveReady = false;
+        try {
+          liveReady = await options.ensureReadOnlySessionLive(targetSid);
+        } catch {
+          liveReady = false;
+        }
+        if (!liveReady) {
+          return fail(
+            'QA_SESSION_UNAVAILABLE',
+            '原只读调研会话无法恢复为可执行会话，已中止转正且未创建替代空会话',
+            '请确认该会话未被删除或在 DSH 侧栏打开原会话后重试；也可重新发起只读调研。'
+          );
+        }
+      }
+
+      const agents = this.ctx.get<HostAgentsService>('agents');
+      const sessions = this.ctx.get<HostSessionsService>('sessions');
+      const liveSession = sessions?.get(targetSid) ?? agents?.get(targetSid)?.session;
+      if (!liveSession) {
+        return fail(
+          'QA_SESSION_UNAVAILABLE',
+          '找不到原只读调研会话的活跃实例，无法原位转正',
+          '请重新加载插件或从 DSH 侧栏打开原会话后重试，不会另建空会话。'
+        );
+      }
+      const origin = liveSession.header?.origin;
+      if (liveSession.header?.parentSession || origin === 'side' || origin === 'subagent') {
+        return fail(
+          'QA_SESSION_NOT_FIRST_CLASS',
+          '该只读调研会话不是工作区一级会话，无法在不丢上下文的前提下转为工位',
+          '请保留该会话为只读历史，并基于新调研会话使用 start_quick_qa 后转正。'
+        );
+      }
+      const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
+      const wsEntity = wsReg?.get(ws.workspaceId);
+      if (wsEntity && !wsEntity.sessionIds.includes(targetSid)) {
+        return fail(
+          'QA_SESSION_NOT_IN_WORKSPACE',
+          '原只读调研会话不在当前工作区的会话列表中，转正后无法成为可见工位',
+          '请确认工作区绑定，或在当前工作区重新发起只读调研。'
+        );
+      }
+
+      const configuredTitle = options?.title?.trim();
+      const title = (
+        (activeQuickQa
+          ? meta.quickQa?.title?.trim() || configuredTitle || tracked?.title?.trim()
+          : configuredTitle || tracked?.title?.trim()) || '开发任务'
+      ).slice(0, 60);
+      const promptText = buildPromotionPrompt(options?.text);
+      const baselineUserSeq = await this.readLatestHumanUserSeq(targetSid);
+
+      const prefs = this.store.resolveEffectivePreferences(archiveId);
+      const effectivePolicy = options?.isolationOverride ?? prefs.isolation;
+      const resolvedTasks = resolveActiveTasks(activeTasks);
+      const otherOccupied = collectOtherOccupiedDeskIds(
+        resolvedTasks,
+        meta,
+        wsEntity?.sessionIds,
+        targetSid
+      );
+      const existingWt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
+        liveSession,
+        ws.path,
+        archiveId
+      );
+      let usedWorktree = Boolean(existingWt);
+      let worktreeBranch = existingWt?.branch;
+      let worktreeReused = Boolean(existingWt);
+      const controller = new AbortController();
+
+      if (!existingWt && otherOccupied.length > 0) {
+        if (effectivePolicy === 'ask') {
+          return fail(
+            'ISOLATION_CONFIRMATION_REQUIRED',
+            `当前工作区已有 ${otherOccupied.length} 个其他在岗或待查阅工位，且并行隔离策略为「询问（ask）」，已中止转正，未发送编码指令。`,
+            '请向用户确认：为该调研会话转正并补建独立 Git Worktree（重调传 isolationMode="worktree"），或显式共享主工作区（传入 isolationMode="shared"）。',
+            true
+          );
+        }
+        if (effectivePolicy === 'worktree') {
+          const wtRes = await this.worktreeOrchestrator.ensureIsolatedWorktreeForSession(
+            targetSid,
+            liveSession,
+            title,
+            ws.path,
+            controller.signal,
+            archiveId
+          );
+          if (!wtRes.ok) {
+            return fail(
+              wtRes.code,
+              wtRes.reason,
+              `${wtRes.hint} 调研会话保持只读且未发送任何编码指令。`
+            );
+          }
+          usedWorktree = true;
+          worktreeBranch = wtRes.branch;
+          worktreeReused = wtRes.reused;
+        }
+      }
+
+      let transition: ReturnType<PmStore['promoteQuickQaToDesk']>;
+      try {
+        transition = this.store.promoteQuickQaToDesk(archiveId, targetSid, {
+          title,
+          ...(baselineUserSeq !== undefined ? { reportAfterUserSeq: baselineUserSeq } : {})
+        });
+      } catch (err) {
+        return fail(
+          'QA_PROMOTION_PERSIST_FAILED',
+          `转正状态持久化失败：${err instanceof Error ? err.message : String(err)}`,
+          '未发送任何编码指令，只读调研会话保持原身份；请检查归档目录写权限后重试。'
+        );
+      }
+
+      let restoreReadOnlyGuard: (() => void) | undefined;
+      try {
+        restoreReadOnlyGuard = options?.liftReadOnlyGuard?.(targetSid);
+      } catch (err) {
+        try {
+          this.store.rollbackQuickQaPromotion(archiveId, targetSid, transition.previous);
+        } catch {
+          // keep desk role if rollback itself fails; do not mount both roles
+        }
+        return fail(
+          'READONLY_GUARD_RELEASE_FAILED',
+          `解除只读限制失败：${err instanceof Error ? err.message : String(err)}`,
+          '未发送任何编码指令；请检查会话 guard 状态后重试。'
+        );
+      }
+
+      await sessionController
+        .rename({ sessionId: targetSid, title: title.slice(0, 60) })
+        .catch(() => undefined);
+
+      let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
+      try {
+        forwardedAttachments = await sendPromptWithPmAttachments(
+          this.ctx,
+          sessionController,
+          targetSid,
+          promptText,
+          controller.signal,
+          {
+            pmSessionId: meta.pmSessionId ?? null,
+            forwardAttachments: Boolean(options?.forwardPmAttachments)
+          }
+        );
+      } catch (err) {
+        let rolledBack = true;
+        try {
+          this.store.rollbackQuickQaPromotion(archiveId, targetSid, transition.previous);
+        } catch {
+          rolledBack = false;
+        }
+        let guardRestored = true;
+        if (rolledBack) {
+          try {
+            restoreReadOnlyGuard?.();
+          } catch {
+            guardRestored = false;
+          }
+          await sessionController
+            .rename({ sessionId: targetSid, title: `[调研] ${title}`.slice(0, 60) })
+            .catch(() => undefined);
+        }
+        return fail(
+          'SESSION_PROMPT_FAILED',
+          `转正后发送改造指令失败：${err instanceof Error ? err.message : String(err)}`,
+          !rolledBack
+            ? '元数据回滚失败，系统保留工位记录；请检查归档状态后重试，避免重复转正。'
+            : !guardRestored
+              ? '已回滚为只读调研元数据，但只读限制恢复失败；请重新加载插件后继续查看该调研。'
+              : '已回滚为只读调研会话，原上下文未丢失；请检查目标会话状态后重试。'
+        );
+      }
+
+      const rolloverPrefs = this.store.resolveEffectivePreferences(archiveId);
+      this.store.appendPmMessage(
+        archiveId,
+        ws.name,
+        {
+          role: 'sys',
+          text: `只读调研「${title}」已原位转入正式开发工位 \`${targetSid.slice(0, 8)}\`${usedWorktree ? '（独立 Worktree）' : ''}。`
+        },
+        rolloverPrefs.pmRollover
+      );
+      return {
+        ok: true,
+        sessionId: targetSid,
+        title,
+        promotedFromQa: true,
+        usedWorktree,
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+        ...(worktreeReused !== undefined ? { worktreeReused } : {}),
+        ...(forwardedAttachments ? { forwardedAttachments } : {})
+      };
+    });
   }
 
   public async commitPendingNote(

@@ -251,6 +251,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       for (const l of leaders) {
         if (l.pmSessionId) hiddenSessions.add(l.pmSessionId);
         if (l.quickQaSessionId) hiddenSessions.add(l.quickQaSessionId);
+        for (const qaSid of l.quickQaSessionIds ?? []) hiddenSessions.add(qaSid);
       }
 
       const subagentsByParent = new Map<string, number>();
@@ -317,6 +318,18 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
             worktree: hostMatch?.worktree
           });
         }
+      }
+
+      // Preserve Host-persisted unread desks (including QA→desk promotions) when the live DSH
+      // hooks have not rehydrated their completion state yet after a restart.
+      const liveTaskIds = new Set(liveTasks.map((t) => t.id));
+      for (const hostTask of snapshot.tasks) {
+        const sid = hostTask.sessionId ?? hostTask.id;
+        if (liveTaskIds.has(sid)) continue;
+        if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
+        if (hostTask.status === 'done' && locallyReadIds.includes(sid)) continue;
+        liveTaskIds.add(sid);
+        liveTasks.push({ ...hostTask });
       }
 
       return liveTasks;
