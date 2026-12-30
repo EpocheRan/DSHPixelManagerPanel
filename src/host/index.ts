@@ -2033,7 +2033,11 @@ export function apply(ctx: HostContext): void {
           archiveId: { type: 'string' },
           isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
           mutationClass: { type: 'string', enum: ['readonly', 'independent_artifact', 'repo_mutation'] },
-          forwardAttachments: { type: 'boolean' }
+          forwardAttachments: {
+            type: 'boolean',
+            description:
+              'Defaults to true. Automatically forwards images/files from the current user turn, or falls back to the latest user-uploaded attachment batch in this PM conversation when the current turn has none. Pass false to send text-only.'
+          }
         },
         required: ['action'],
         additionalProperties: false

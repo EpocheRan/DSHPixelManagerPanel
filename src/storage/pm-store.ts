@@ -7,6 +7,7 @@ import { cleanRealSessionTitle } from '../contracts/session-title.js';
 import { buildGitSubprocessEnv } from '../host/git-env.js';
 import {
   ArchiveDigestSchema,
+  PmAttachmentBatchSchema,
   PmGovernanceStateSchema,
   PmHistorySegmentSchema,
   PmMetaSchema,
@@ -18,6 +19,7 @@ import {
   type ChatMessage,
   type OutputTruncationState,
   type PendingNoteTarget,
+  type PmAttachmentBatch,
   type PmDeliverableItem,
   type PmDispatchedSessionRecord,
   type PmGovernanceState,
@@ -291,6 +293,96 @@ function mergeDispatchedSessions(
       .sort((a, b) => b[1].dispatchedAt.localeCompare(a[1].dispatchedAt))
       .slice(0, 50)
   );
+}
+
+const MAX_PERSISTED_PM_ATTACHMENT_BATCHES = 8;
+const MAX_PM_ROTATION_PARENTS = 8;
+
+function areAttachmentBatchesEquivalent(a: PmAttachmentBatch, b: PmAttachmentBatch): boolean {
+  if (
+    a.sourceSessionId !== b.sourceSessionId ||
+    a.sourceTurn !== b.sourceTurn ||
+    a.sourceSeq !== b.sourceSeq ||
+    a.images.length !== b.images.length ||
+    a.files.length !== b.files.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.images.length; i += 1) {
+    if (a.images[i]?.attachmentId !== b.images[i]?.attachmentId) return false;
+  }
+  for (let i = 0; i < a.files.length; i += 1) {
+    if (a.files[i]?.attachmentId !== b.files[i]?.attachmentId) return false;
+  }
+  return true;
+}
+
+function isIncomingBatchNewer(existing: PmAttachmentBatch, incoming: PmAttachmentBatch): boolean {
+  if (existing.sourceSessionId === incoming.sourceSessionId) {
+    if (typeof existing.sourceSeq === 'number' && typeof incoming.sourceSeq === 'number') {
+      if (incoming.sourceSeq !== existing.sourceSeq) {
+        return incoming.sourceSeq > existing.sourceSeq;
+      }
+      return !areAttachmentBatchesEquivalent(existing, incoming);
+    }
+  }
+  if (incoming.capturedAt !== existing.capturedAt) {
+    return incoming.capturedAt > existing.capturedAt;
+  }
+  return !areAttachmentBatchesEquivalent(existing, incoming);
+}
+
+function prunePmAttachmentBatches(
+  batches: Readonly<Record<string, PmAttachmentBatch>>,
+  keepSessionIds: readonly (string | null | undefined)[] = []
+): Record<string, PmAttachmentBatch> {
+  const entries = Object.entries(batches);
+  if (entries.length <= MAX_PERSISTED_PM_ATTACHMENT_BATCHES) {
+    return { ...batches };
+  }
+  const pinned = new Set(keepSessionIds.filter((id): id is string => Boolean(id)));
+  const sorted = entries.sort((a, b) => {
+    const aPin = pinned.has(a[0]) ? 1 : 0;
+    const bPin = pinned.has(b[0]) ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    return b[1].capturedAt.localeCompare(a[1].capturedAt);
+  });
+  return Object.fromEntries(sorted.slice(0, MAX_PERSISTED_PM_ATTACHMENT_BATCHES));
+}
+
+function mergePmAttachmentBatches(
+  target: PmMeta['pmAttachmentBatches'],
+  source: PmMeta['pmAttachmentBatches'],
+  keepSessionId: string | null
+): Record<string, PmAttachmentBatch> | undefined {
+  const merged: Record<string, PmAttachmentBatch> = { ...(target ?? {}) };
+  for (const [sid, incoming] of Object.entries(source ?? {})) {
+    const current = merged[sid];
+    if (!current || isIncomingBatchNewer(current, incoming)) {
+      merged[sid] = incoming;
+    }
+  }
+  if (Object.keys(merged).length === 0) return undefined;
+  return prunePmAttachmentBatches(merged, [keepSessionId]);
+}
+
+function mergeRotationParents(
+  target: Readonly<Record<string, string>> | undefined,
+  source: Readonly<Record<string, string>> | undefined
+): Record<string, string> | undefined {
+  const entries: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const [child, parent] of [...Object.entries(source ?? {}), ...Object.entries(target ?? {})]) {
+    if (!child || !parent || child === parent) continue;
+    if (seen.has(child)) {
+      const idx = entries.findIndex(([k]) => k === child);
+      if (idx >= 0) entries.splice(idx, 1);
+    }
+    seen.add(child);
+    entries.push([child, parent]);
+  }
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries.slice(-MAX_PM_ROTATION_PARENTS));
 }
 
 function mergeReadyWorktrees(
@@ -1092,6 +1184,25 @@ export class PmStore {
       }
     }
 
+    const mergedAttachmentBatches = mergePmAttachmentBatches(
+      targetMeta.pmAttachmentBatches,
+      sourceMeta.pmAttachmentBatches,
+      chosenPm
+    );
+    const mergedRotationParents = mergeRotationParents(
+      targetMeta.pmGovernance?.rotationParents,
+      sourceMeta.pmGovernance?.rotationParents
+    );
+    const baseGovernance = targetMeta.pmGovernance ?? sourceMeta.pmGovernance;
+    const mergedGovernance = baseGovernance
+      ? {
+          ...baseGovernance,
+          ...(mergedRotationParents ? { rotationParents: mergedRotationParents } : {})
+        }
+      : mergedRotationParents
+        ? { rotationParents: mergedRotationParents }
+        : undefined;
+
     const mergedTarget: PmMeta = {
       ...targetMeta,
       archiveId: targetMeta.archiveId,
@@ -1129,9 +1240,8 @@ export class PmStore {
       ...(mergedDispatchedSessionIds.length > 0 ? { dispatchedSessionIds: mergedDispatchedSessionIds } : {}),
       ...(archivedPmSessions.length > 0 ? { archivedPmSessions } : {}),
       ...(Object.keys(mergedLifecycles).length > 0 ? { sessionLifecycles: mergedLifecycles } : {}),
-      ...(targetMeta.pmGovernance ?? sourceMeta.pmGovernance
-        ? { pmGovernance: targetMeta.pmGovernance ?? sourceMeta.pmGovernance }
-        : {}),
+      ...(mergedGovernance ? { pmGovernance: mergedGovernance } : {}),
+      ...(mergedAttachmentBatches ? { pmAttachmentBatches: mergedAttachmentBatches } : {}),
       ...(targetMeta.workRound ?? sourceMeta.workRound
         ? { workRound: targetMeta.workRound ?? sourceMeta.workRound }
         : {}),
@@ -1948,6 +2058,47 @@ export class PmStore {
     });
   }
 
+  public recordPmAttachmentBatch(
+    archiveId: string,
+    pmSessionId: string,
+    batch: PmAttachmentBatch
+  ): PmMeta | null {
+    const cleanSid = pmSessionId.trim();
+    if (!cleanSid) return null;
+    if (batch.images.length === 0 && batch.files.length === 0) return null;
+    const valid = assertValidContract(
+      PmAttachmentBatchSchema,
+      batch,
+      `PmAttachmentBatch(${archiveId}:${cleanSid})`
+    );
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const prev = meta.pmAttachmentBatches?.[cleanSid];
+    if (prev) {
+      if (prev.sourceSessionId === valid.sourceSessionId) {
+        if (typeof prev.sourceSeq === 'number' && typeof valid.sourceSeq === 'number') {
+          if (valid.sourceSeq < prev.sourceSeq) {
+            return meta;
+          }
+          if (valid.sourceSeq === prev.sourceSeq && areAttachmentBatchesEquivalent(prev, valid)) {
+            return meta;
+          }
+        } else if (areAttachmentBatchesEquivalent(prev, valid)) {
+          return meta;
+        }
+      }
+    }
+    const nextBatches = prunePmAttachmentBatches(
+      { ...(meta.pmAttachmentBatches ?? {}), [cleanSid]: valid },
+      [cleanSid, meta.pmSessionId]
+    );
+    return this.saveMeta({
+      ...meta,
+      pmAttachmentBatches: nextBatches,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
   public commitPmRotation(
     archiveId: string,
     input: {
@@ -1959,6 +2110,7 @@ export class PmStore {
       readonly handoffBrief: string;
       readonly segmentSummary: string;
       readonly rolloverReasonText: string;
+      readonly inheritedAttachmentBatch?: PmAttachmentBatch | null;
       readonly nowIso?: string;
     }
   ): PmMeta {
@@ -1973,6 +2125,12 @@ export class PmStore {
     const previousPmSessionIds = (meta.previousPmSessionIds ?? []).filter(
       (id) => id !== input.newSessionId && !archivedPmSessions.includes(id)
     );
+    const rotationParents = mergeRotationParents(
+      input.oldSessionId && input.oldSessionId !== input.newSessionId
+        ? { [input.newSessionId]: input.oldSessionId }
+        : undefined,
+      meta.pmGovernance?.rotationParents
+    );
     const nextGov: PmGovernanceState = assertValidContract(
       PmGovernanceStateSchema,
       {
@@ -1981,10 +2139,34 @@ export class PmStore {
         rotationReason: input.reason,
         consecutiveFailures: 0,
         inflightTargetSessionId: null,
-        handoffBrief: input.handoffBrief
+        handoffBrief: input.handoffBrief,
+        ...(rotationParents ? { rotationParents } : {})
       },
       `PmGovernance(${archiveId})`
     );
+    const candidateBatch =
+      input.inheritedAttachmentBatch ??
+      (input.oldSessionId ? meta.pmAttachmentBatches?.[input.oldSessionId] : undefined);
+    const validInheritedBatch =
+      candidateBatch && (candidateBatch.images.length > 0 || candidateBatch.files.length > 0)
+        ? assertValidContract(
+            PmAttachmentBatchSchema,
+            candidateBatch,
+            `PmAttachmentBatch(${archiveId}:${input.newSessionId})`
+          )
+        : undefined;
+    const nextAttachmentBatches = validInheritedBatch
+      ? prunePmAttachmentBatches(
+          {
+            ...(meta.pmAttachmentBatches ?? {}),
+            ...(input.oldSessionId && !meta.pmAttachmentBatches?.[input.oldSessionId]
+              ? { [input.oldSessionId]: validInheritedBatch }
+              : {}),
+            [input.newSessionId]: validInheritedBatch
+          },
+          [input.newSessionId, input.oldSessionId]
+        )
+      : meta.pmAttachmentBatches;
 
     const saved = this.saveMeta({
       ...meta,
@@ -1993,6 +2175,7 @@ export class PmStore {
       previousPmSessionIds,
       archivedPmSessions,
       pmGovernance: nextGov,
+      ...(nextAttachmentBatches ? { pmAttachmentBatches: nextAttachmentBatches } : {}),
       updatedAt: nowIso
     });
 
