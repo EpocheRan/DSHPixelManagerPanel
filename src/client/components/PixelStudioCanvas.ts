@@ -12,6 +12,13 @@ import {
 } from '../desk-lifecycle.js';
 import { renderIcon } from '../icons.js';
 import { isUnreadDoneTask, taskVisualStatus } from '../session-selectors.js';
+import {
+  computeTaskElapsedMs,
+  formatWorkerTimerText,
+  resolveWorkerTimerTier,
+  type ClockAnchor,
+  type WorkerTimerDisplayMode
+} from '../task-timer.js';
 import type { ActiveTarget, ReactElementLike, ReactRuntime } from '../types.js';
 import {
   buildWorktreePaletteMap,
@@ -238,6 +245,7 @@ function drawSeatedChar(
     status: string;
     isWorking: boolean;
     raiseHand: boolean;
+    suppressRunningDot?: boolean;
   },
   f: number
 ): void {
@@ -290,7 +298,7 @@ function drawSeatedChar(
     px(ctx2d, x + 10, cy + 0, 1, 1, '#1a1608');
   } else if (opts.raiseHand || opts.status === 'done') {
     drawGreenDoneBubble(ctx2d, x + 7, cy - 5);
-  } else if (opts.status === 'running') {
+  } else if (opts.status === 'running' && !opts.suppressRunningDot) {
     const on = Math.floor(f / 22) % 2 === 0;
     px(ctx2d, x + 8, cy - 1, 2, 2, on ? '#34d399' : '#1b7a58');
   }
@@ -303,7 +311,8 @@ function drawStandingQuickQa(
   f: number,
   isSelected: boolean,
   isHover: boolean,
-  qaStatus: 'running' | 'done' | 'error'
+  qaStatus: 'running' | 'done' | 'error',
+  suppressThinkingBubble = false
 ): void {
   if (isSelected || isHover) {
     px(ctx2d, x - 2, y - 6, 12, 24, 'rgba(56, 189, 248, 0.2)');
@@ -332,13 +341,121 @@ function drawStandingQuickQa(
     px(ctx2d, x + 1, y - 6, 7, 7, '#ef4444');
     px(ctx2d, x + 4, y - 5, 1, 3, '#ffffff');
     px(ctx2d, x + 4, y - 1, 1, 1, '#ffffff');
-  } else {
+  } else if (!suppressThinkingBubble) {
     px(ctx2d, x - 1, y - 4, 8, 4, '#e0f2fe');
     const d = Math.floor(f / 26) % 3;
     px(ctx2d, x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
     px(ctx2d, x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
     px(ctx2d, x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
   }
+}
+
+interface QueuedTimerCapsule {
+  readonly kind: 'worker' | 'qa';
+  readonly anchorX: number;
+  readonly anchorBottomY: number;
+  readonly stemPx: number;
+  readonly ultra: boolean;
+  readonly text: string;
+  readonly elapsedMs: number;
+}
+
+function drawTimerCapsulesOverlay(
+  ctx2d: CanvasRenderingContext2D,
+  queue: readonly QueuedTimerCapsule[],
+  scale: number,
+  dpr: number,
+  f: number,
+  canvasCssW: number
+): void {
+  if (queue.length === 0) return;
+  const pulse = Math.floor(f / 14) % 2 === 0;
+  const baseFontSize = scale <= 1.5 ? 8.5 : scale <= 1.85 ? 9.5 : 11;
+  const basePillH = scale <= 1.5 ? 12 : scale <= 1.85 ? 14 : 15;
+  const dotSize = scale <= 1.5 ? 2 : 3;
+  const padX = scale <= 1.5 ? 3 : 4;
+  const innerGap = scale <= 1.5 ? 2 : 3;
+
+  ctx2d.save();
+  ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx2d.textBaseline = 'middle';
+  ctx2d.textAlign = 'left';
+
+  let lastFont = '';
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i]!;
+    const fontSize = item.kind === 'qa' && item.ultra ? Math.max(8, baseFontSize - 0.8) : baseFontSize;
+    const pillH = item.kind === 'qa' && item.ultra ? Math.max(11, basePillH - 1) : basePillH;
+    const nextFont = `700 ${fontSize}px ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace`;
+    if (nextFont !== lastFont) {
+      ctx2d.font = nextFont;
+      lastFont = nextFont;
+    }
+
+    let bgColor: string;
+    let borderColor: string;
+    let dotColor: string;
+    let textColor: string;
+    if (item.kind === 'qa') {
+      bgColor = 'rgba(8, 22, 36, 0.92)';
+      borderColor = 'rgba(56, 189, 248, 0.58)';
+      dotColor = pulse ? '#38bdf8' : '#0284c7';
+      textColor = '#e0f2fe';
+    } else {
+      const tier = resolveWorkerTimerTier(item.elapsedMs);
+      if (tier === 'hot') {
+        bgColor = 'rgba(30, 14, 18, 0.92)';
+        borderColor = 'rgba(248, 113, 113, 0.58)';
+        dotColor = pulse ? '#f87171' : '#991b1b';
+        textColor = '#fecaca';
+      } else if (tier === 'warm') {
+        bgColor = 'rgba(28, 22, 10, 0.92)';
+        borderColor = 'rgba(251, 191, 36, 0.52)';
+        dotColor = pulse ? '#fbbf24' : '#92400e';
+        textColor = '#fde68a';
+      } else {
+        bgColor = 'rgba(11, 16, 28, 0.90)';
+        borderColor = 'rgba(52, 211, 153, 0.44)';
+        dotColor = pulse ? '#34d399' : '#0f766e';
+        textColor = '#f1f5f9';
+      }
+    }
+
+    const textW = Math.ceil(ctx2d.measureText(item.text).width);
+    const pillW = textW + padX * 2 + dotSize + innerGap;
+    const cx = Math.round(item.anchorX * scale);
+    const bottomY = Math.round(item.anchorBottomY * scale);
+    const maxX = Math.max(2, Math.floor(canvasCssW - pillW - 2));
+    const x = Math.min(maxX, Math.max(2, Math.round(cx - pillW / 2)));
+    const y = Math.max(2, Math.round(bottomY - pillH));
+
+    if (item.stemPx > 0) {
+      ctx2d.fillStyle = borderColor;
+      ctx2d.fillRect(cx, y + pillH, 1, Math.round(item.stemPx));
+    }
+
+    // Crisp pixel-cut corner capsule
+    ctx2d.fillStyle = bgColor;
+    ctx2d.fillRect(x + 1, y, pillW - 2, pillH);
+    ctx2d.fillRect(x, y + 1, pillW, pillH - 2);
+
+    // 1px pixel-stepped border
+    ctx2d.fillStyle = borderColor;
+    ctx2d.fillRect(x + 1, y, pillW - 2, 1);
+    ctx2d.fillRect(x + 1, y + pillH - 1, pillW - 2, 1);
+    ctx2d.fillRect(x, y + 1, 1, pillH - 2);
+    ctx2d.fillRect(x + pillW - 1, y + 1, 1, pillH - 2);
+
+    // Pulsing square LED dot
+    const dotY = Math.round(y + (pillH - dotSize) / 2);
+    ctx2d.fillStyle = dotColor;
+    ctx2d.fillRect(x + padX, dotY, dotSize, dotSize);
+
+    // Tabular monospace text
+    ctx2d.fillStyle = textColor;
+    ctx2d.fillText(item.text, x + padX + dotSize + innerGap, Math.round(y + pillH / 2) + 0.5);
+  }
+  ctx2d.restore();
 }
 
 const QA_STEP_X = 11;
@@ -645,11 +762,14 @@ export interface PixelStudioCanvasProps {
   readonly tasks: readonly OfficeTask[];
   readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
   readonly worktreePalettes?: WorktreePaletteMap;
+  readonly clockAnchor?: ClockAnchor | null;
+  readonly timerDisplayMode?: WorkerTimerDisplayMode;
   readonly activeTarget: ActiveTarget | null;
   readonly loading?: boolean;
   readonly pixelScale: number;
   readonly showWorkbench: boolean;
   readonly onScaleChange: (scale: number) => void;
+  readonly onTimerDisplayModeChange?: (mode: WorkerTimerDisplayMode) => void;
   readonly onToggleWorkbench: () => void;
   readonly onSelectTarget: (target: ActiveTarget) => void;
   readonly onOpenNativeSession: (sessionId: string) => void;
@@ -663,6 +783,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
     const canvasRef = React.useRef<HTMLCanvasElement>(null);
     const hitboxesRef = React.useRef<readonly Hitbox[]>([]);
     const hoveredRef = React.useRef<Hitbox | null>(null);
+    const hoverTimerRef = React.useRef<HTMLSpanElement>(null);
     const mapSizeRef = React.useRef<{ w: number; h: number }>({ w: 480, h: 320 });
     const requestRedrawRef = React.useRef<(() => void) | null>(null);
 
@@ -853,6 +974,10 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
         const hovered = hoveredRef.current;
         const frameWorktreePalettes = cur.worktreePalettes ?? lay.worktreePalettes;
+        const timerMode: WorkerTimerDisplayMode = cur.timerDisplayMode ?? 'always';
+        const timerQueue: QueuedTimerCapsule[] = [];
+        let hoveredRunningElapsedMs: number | null = null;
+        let hoveredRunningPrefix = '已运行 ';
 
         for (const group of lay.groups) {
           const {
@@ -943,6 +1068,13 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
           const rowStrideY = 62;
           if (hasQuickQa) {
+            const runningQaByRow = new Map<number, number>();
+            standingQas.forEach((qa, qIdx) => {
+              if ((qa.status ?? 'done') === 'running' && qa.timer) {
+                const qRow = Math.floor(qIdx / maxQaPerRow);
+                runningQaByRow.set(qRow, (runningQaByRow.get(qRow) ?? 0) + 1);
+              }
+            });
             standingQas.forEach((qa, qIdx) => {
               const qRow = Math.floor(qIdx / maxQaPerRow);
               const qCol = qIdx % maxQaPerRow;
@@ -956,6 +1088,18 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? cur.activeTarget.sessionId === qa.sessionId
                   : qIdx === standingQas.length - 1);
               const qaHover = hovered?.type === 'qa' && hovered.id === qaHitId;
+              const qaStatus = qa.status ?? 'done';
+              const qaElapsedMs =
+                qaStatus === 'running' && qa.timer
+                  ? computeTaskElapsedMs(qa.timer, cur.clockAnchor, now)
+                  : null;
+              if (qaHover && qaElapsedMs !== null) {
+                hoveredRunningElapsedMs = qaElapsedMs;
+                hoveredRunningPrefix = '已运行 ';
+              }
+              const showQaTimer =
+                qaElapsedMs !== null &&
+                (timerMode === 'always' || (timerMode === 'hover' && qaHover));
               drawStandingQuickQa(
                 ctx2d,
                 qx,
@@ -963,8 +1107,22 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                 f + idx * 19 + qIdx * 11,
                 qaSel,
                 qaHover,
-                qa.status ?? 'done'
+                qaStatus,
+                showQaTimer
               );
+              if (showQaTimer && qaElapsedMs !== null) {
+                const hasMultiRunningInRow = (runningQaByRow.get(qRow) ?? 0) >= 2;
+                const upperTier = hasMultiRunningInRow && qCol % 2 === 1;
+                timerQueue.push({
+                  kind: 'qa',
+                  anchorX: qx + (qCol === 0 ? 5.5 : 4),
+                  anchorBottomY: upperTier ? qy - 9.5 : qy - 1.5,
+                  stemPx: upperTier ? 8 * scale : 0,
+                  ultra: hasMultiRunningInRow,
+                  text: formatWorkerTimerText(qaElapsedMs, hasMultiRunningInRow ? 'ultra' : 'pill', scale),
+                  elapsedMs: qaElapsedMs
+                });
+              }
             });
           } else {
             px(ctx2d, lx + 25, ly + 20, 7, 4, 'rgba(255,255,255,0.03)');
@@ -1049,6 +1207,18 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                 ctx2d.restore();
               }
             } else if (task) {
+              const isTaskRunning = task.status === 'running' && task.read !== true;
+              const taskElapsedMs =
+                isTaskRunning && task.timer
+                  ? computeTaskElapsedMs(task.timer, cur.clockAnchor, now)
+                  : null;
+              if (tHover && taskElapsedMs !== null) {
+                hoveredRunningElapsedMs = taskElapsedMs;
+                hoveredRunningPrefix = '已运行 ';
+              }
+              const showTaskTimer =
+                taskElapsedMs !== null &&
+                (timerMode === 'always' || (timerMode === 'hover' && tHover));
               drawSeatedChar(
                 ctx2d,
                 dx + 5,
@@ -1061,7 +1231,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   accent: leader.accent,
                   status: taskVisualStatus(task),
                   isWorking: task.status === 'running',
-                  raiseHand: isUnreadDoneTask(task)
+                  raiseHand: isUnreadDoneTask(task),
+                  suppressRunningDot: showTaskTimer
                 },
                 f + sIdx * 17
               );
@@ -1076,6 +1247,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               if (task.subagents > 0) {
                 drawSubagentPapers(ctx2d, dx + 12, dy + 16, task.subagents);
               }
+              if (showTaskTimer && taskElapsedMs !== null) {
+                timerQueue.push({
+                  kind: 'worker',
+                  anchorX: dx + 8.5,
+                  anchorBottomY: dy - 1,
+                  stemPx: 0,
+                  ultra: false,
+                  text: formatWorkerTimerText(taskElapsedMs, 'pill', scale),
+                  elapsedMs: taskElapsedMs
+                });
+              }
             } else {
               px(ctx2d, dx + 5, dy + 7, 7, 5, '#25222f');
               drawMiniMonitor(ctx2d, dx + 4, dy + 11, 'empty', leader.accent, f);
@@ -1084,6 +1266,13 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         }
 
         ctx2d.restore();
+        drawTimerCapsulesOverlay(ctx2d, timerQueue, scale, dpr, f, lay.targetCssW);
+        if (hoverTimerRef.current && hoveredRunningElapsedMs !== null) {
+          const nextHoverText = `${hoveredRunningPrefix}${formatWorkerTimerText(hoveredRunningElapsedMs, 'full', scale)}`;
+          if (hoverTimerRef.current.textContent !== nextHoverText) {
+            hoverTimerRef.current.textContent = nextHoverText;
+          }
+        }
         const hasActiveDismissal = Boolean(
           cur.dismissingReadTasks && Object.keys(cur.dismissingReadTasks).length > 0
         );
@@ -1145,7 +1334,16 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
 
     React.useEffect(() => {
       requestRedrawRef.current?.();
-    }, [props.leaders, props.tasks, props.dismissingReadTasks, props.activeTarget, props.pixelScale, props.worktreePalettes]);
+    }, [
+      props.leaders,
+      props.tasks,
+      props.dismissingReadTasks,
+      props.activeTarget,
+      props.pixelScale,
+      props.worktreePalettes,
+      props.clockAnchor,
+      props.timerDisplayMode
+    ]);
 
     const hitTest = (clientX: number, clientY: number): Hitbox | null => {
       const canvas = canvasRef.current;
@@ -1257,12 +1455,19 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           standingQas[standingQas.length - 1]!;
         const last = matchedQa.logs[matchedQa.logs.length - 1];
         const preview = last?.text ?? '';
+        const qaStatus = matchedQa.status ?? 'done';
         const qaStatusLabel =
-          matchedQa.status === 'running'
+          qaStatus === 'running'
             ? '调研中'
-            : matchedQa.status === 'error'
+            : qaStatus === 'error'
               ? '异常'
               : '已完成';
+        const qaElapsed = computeTaskElapsedMs(
+          matchedQa.timer,
+          props.clockAnchor,
+          getNowMs(),
+          qaStatus !== 'running'
+        );
         return h(
           'div',
           { className: 'pm-studio-hover-card', style },
@@ -1275,7 +1480,16 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               renderIcon(React, 'message', 13, '#38bdf8'),
               `简单问答 · ${qaStatusLabel}`
             ),
-            h('span', { style: { color: '#686876', fontSize: '10.5px' } }, leader.short)
+            qaElapsed !== null
+              ? h(
+                  'span',
+                  {
+                    ref: qaStatus === 'running' ? hoverTimerRef : undefined,
+                    className: `pm-studio-timer-chip ${qaStatus === 'running' ? 'qa' : 'muted'}`
+                  },
+                  `${qaStatus === 'running' ? '已运行 ' : '耗时 '}${formatWorkerTimerText(qaElapsed, 'full', props.pixelScale)}`
+                )
+              : h('span', { style: { color: '#686876', fontSize: '10.5px' } }, leader.short)
           ),
           h('div', { style: { fontWeight: 500, marginBottom: '4px' } }, matchedQa.title),
           h(
@@ -1292,6 +1506,31 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         const task = props.tasks.find((t) => t.id === hit.id);
         if (!task) return null;
         const sm = statusMeta(task.status, task.read === true);
+        const isRunningTask = task.status === 'running' && task.read !== true;
+        const isPausedTask = task.status === 'confirm';
+        const taskElapsed = computeTaskElapsedMs(
+          task.timer,
+          props.clockAnchor,
+          getNowMs(),
+          !isRunningTask
+        );
+        const timerPrefix = isRunningTask
+          ? '已运行 '
+          : isPausedTask
+            ? '已暂停 '
+            : task.read === true
+              ? '上轮 '
+              : task.status === 'done'
+                ? '总耗时 '
+                : '耗时 ';
+        const timerToneClass = isRunningTask
+          ? (() => {
+              const tier = taskElapsed !== null ? resolveWorkerTimerTier(taskElapsed) : 'normal';
+              return tier === 'hot' ? 'hot' : tier === 'warm' ? 'warm' : '';
+            })()
+          : isPausedTask
+            ? 'paused'
+            : 'muted';
         return h(
           'div',
           { className: 'pm-studio-hover-card', style },
@@ -1303,7 +1542,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 } },
               renderIcon(React, sm.icon, 14, sm.color),
               h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, task.title)
-            )
+            ),
+            taskElapsed !== null
+              ? h(
+                  'span',
+                  {
+                    ref: isRunningTask ? hoverTimerRef : undefined,
+                    className: `pm-studio-timer-chip${timerToneClass ? ` ${timerToneClass}` : ''}`
+                  },
+                  `${timerPrefix}${formatWorkerTimerText(taskElapsed, 'full', props.pixelScale)}`
+                )
+              : null
           ),
           h(
             'div',
@@ -1348,7 +1597,16 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                 ? h('span', { className: 'pm-studio-ph-tag ok' }, '待合并')
                 : t.status === 'done'
                   ? h('span', { className: 'pm-studio-ph-tag ok' }, '刚完成')
-                  : null;
+                  : (() => {
+                      const runEl = computeTaskElapsedMs(t.timer, props.clockAnchor, getNowMs());
+                      return runEl !== null
+                        ? h(
+                            'span',
+                            { className: 'pm-studio-timer-chip' },
+                            formatWorkerTimerText(runEl, 'full', props.pixelScale)
+                          )
+                        : null;
+                    })();
         return h(
           'div',
           { key: t.id, className: `pm-studio-hover-row st-${t.status}` },
@@ -1453,6 +1711,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       { label: '中', value: 1.75 },
       { label: '大', value: 2.15 }
     ];
+    const currentTimerMode: WorkerTimerDisplayMode = props.timerDisplayMode ?? 'always';
+    const nextTimerMode: WorkerTimerDisplayMode =
+      currentTimerMode === 'always' ? 'hover' : currentTimerMode === 'hover' ? 'off' : 'always';
+    const timerModeTitle =
+      currentTimerMode === 'always'
+        ? '头顶计时：常显（点击切换仅悬停）'
+        : currentTimerMode === 'hover'
+          ? '头顶计时：仅悬停（点击切换隐藏）'
+          : '头顶计时：已隐藏（点击切换常显）';
+    const timerIconColor =
+      currentTimerMode === 'always' ? '#34d399' : currentTimerMode === 'hover' ? '#38bdf8' : 'currentColor';
 
     return h(
       React.Fragment,
@@ -1469,6 +1738,19 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         h(
           'div',
           { className: 'pm-studio-header-right' },
+          props.onTimerDisplayModeChange
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-btn sm',
+                  title: timerModeTitle,
+                  'aria-label': timerModeTitle,
+                  onClick: () => props.onTimerDisplayModeChange?.(nextTimerMode)
+                },
+                renderIcon(React, 'clock', 13, timerIconColor)
+              )
+            : null,
           h(
             'div',
             { className: 'pm-studio-seg', role: 'group', 'aria-label': '缩放比例' },

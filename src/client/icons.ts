@@ -33,7 +33,8 @@ export type IconName =
   | 'folder'
   | 'restore'
   | 'trash'
-  | 'panelRight';
+  | 'panelRight'
+  | 'clock';
 
 export function renderIcon(
   React: ReactRuntime,
@@ -267,6 +268,13 @@ export function renderIcon(
         svgProps,
         h('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }),
         h('line', { x1: 15, y1: 3, x2: 15, y2: 21 })
+      );
+    case 'clock':
+      return h(
+        'svg',
+        svgProps,
+        h('circle', { cx: 12, cy: 12, r: 9 }),
+        h('polyline', { points: '12 7 12 12 15.5 14' })
       );
   }
 }

@@ -1,4 +1,11 @@
-import type { OfficeTask, PmLeader, PmPreferences, TaskStatus } from '../contracts/office-panel.schema.js';
+import type {
+  OfficeTask,
+  PmLeader,
+  PmPreferences,
+  TaskStatus,
+  TaskTimerState
+} from '../contracts/office-panel.schema.js';
+import { cleanRealSessionTitle, formatFallbackSessionTitle } from '../contracts/session-title.js';
 import type { CompactSessionList, CompactSessionStatusList } from './session-selectors.js';
 import type { ActiveTarget } from './types.js';
 
@@ -20,6 +27,8 @@ export interface SynthesizeDeskTasksInput {
   readonly locallyReadIds: readonly string[];
   readonly activeTarget: ActiveTarget | null;
   readonly globalPreferences?: PmPreferences;
+  /** Optional local start epoch ms (server-calibrated) for desks that flipped to running before Host SSE arrived. */
+  readonly optimisticRunningStarts?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -30,7 +39,17 @@ export interface SynthesizeDeskTasksInput {
  * flagged `read`, which suppresses the green completion hand.
  */
 export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly OfficeTask[] {
-  const { leaders, hostTasks, workspaces, sessions, statuses, locallyReadIds, activeTarget, globalPreferences } = input;
+  const {
+    leaders,
+    hostTasks,
+    workspaces,
+    sessions,
+    statuses,
+    locallyReadIds,
+    activeTarget,
+    globalPreferences,
+    optimisticRunningStarts
+  } = input;
   const leaderByWsId = new Map(leaders.map((leader) => [leader.workspaceId, leader]));
   const hostTaskById = new Map(hostTasks.map((task) => [task.sessionId ?? task.id, task]));
   const archivedSet = new Set(workspaces.archivedSessionIds ?? []);
@@ -106,15 +125,38 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
             ? 'running'
             : 'done';
 
-      const cleanTitle = (summary.displayTitle || summary.title || '').trim();
-      const fallbackTitle = `会话 ${sid.replace(/^session-/, '').slice(0, 8)}`;
-      const taskTitle = hostMatch?.taskTitle?.trim();
+      const taskTitle = cleanRealSessionTitle(hostMatch?.taskTitle);
+      const clientTitle = cleanRealSessionTitle(summary.displayTitle) ?? cleanRealSessionTitle(summary.title);
+      const hostTitle = cleanRealSessionTitle(hostMatch?.title);
+      const fallbackTitle = formatFallbackSessionTitle(sid);
       const seatOrder = leader.deskSeatOrder?.[sid] ?? hostMatch?.seatOrder;
+
+      let resolvedTimer: TaskTimerState | undefined = hostMatch?.timer;
+      if (status === 'running') {
+        if (!resolvedTimer || resolvedTimer.runningSinceMs === undefined || resolvedTimer.paused) {
+          const optimisticStart = optimisticRunningStarts?.get(sid);
+          if (optimisticStart !== undefined) {
+            resolvedTimer = {
+              startedAtMs: optimisticStart,
+              runningSinceMs: optimisticStart,
+              accumulatedMs: 0,
+              source: 'dispatch'
+            };
+          }
+        }
+      } else if (status === 'confirm' && resolvedTimer && !resolvedTimer.paused) {
+        resolvedTimer = {
+          startedAtMs: resolvedTimer.startedAtMs,
+          accumulatedMs: resolvedTimer.accumulatedMs,
+          paused: true,
+          ...(resolvedTimer.source ? { source: resolvedTimer.source } : {})
+        };
+      }
 
       liveTasks.push({
         id: sid,
         pmId: leader.id,
-        title: taskTitle || cleanTitle || fallbackTitle,
+        title: taskTitle ?? clientTitle ?? hostTitle ?? fallbackTitle,
         ...(taskTitle ? { taskTitle } : {}),
         ...(typeof seatOrder === 'number' && Number.isFinite(seatOrder) ? { seatOrder } : {}),
         status,
@@ -137,21 +179,33 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
         ...(hostMatch?.handoffSuggested ? { handoffSuggested: true } : {}),
         ...(hostMatch?.contextRatio !== undefined ? { contextRatio: hostMatch.contextRatio } : {}),
         ...(hostMatch?.compactionCount !== undefined ? { compactionCount: hostMatch.compactionCount } : {}),
+        ...(resolvedTimer ? { timer: resolvedTimer } : {}),
         worktree: hostMatch?.worktree
       });
     }
   }
 
   // Preserve Host-persisted unread/active desks (including QA→desk promotions) when live DSH
-  // hooks have not rehydrated their completion state yet after a restart.
+  // hooks have not rehydrated their completion state yet after a restart. Always merge any
+  // real title already known by DSH client `useSessions()` so preserved tasks never show
+  // stale `会话 <id>` placeholders.
   const liveTaskIds = new Set(liveTasks.map((t) => t.id));
   for (const hostTask of hostTasks) {
     const sid = hostTask.sessionId ?? hostTask.id;
     if (liveTaskIds.has(sid)) continue;
     if (hiddenSessions.has(sid) || archivedSet.has(sid)) continue;
     if (hostTask.status === 'done' && readSet.has(sid)) continue;
+    const summary = sessions.byId[sid];
+    const taskTitle = cleanRealSessionTitle(hostTask.taskTitle);
+    const clientTitle = cleanRealSessionTitle(summary?.displayTitle) ?? cleanRealSessionTitle(summary?.title);
+    const hostTitle = cleanRealSessionTitle(hostTask.title);
+    const resolvedTitle = taskTitle ?? clientTitle ?? hostTitle ?? formatFallbackSessionTitle(sid);
     liveTaskIds.add(sid);
-    liveTasks.push({ ...hostTask });
+    liveTasks.push({
+      ...hostTask,
+      title: resolvedTitle,
+      ...(taskTitle ? { taskTitle } : {})
+    });
   }
 
   return liveTasks;

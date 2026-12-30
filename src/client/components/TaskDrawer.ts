@@ -19,11 +19,15 @@ import {
   DRAWER_FILTERS_COLLAPSE_MAX_WIDTH,
   DRAWER_SEARCH_ICON_MAX_WIDTH
 } from '../task-drawer-layout.js';
+import {
+  clampDrawerExpandedHeight,
+  computeDrawerMaxExpandedHeight,
+  DRAWER_DEFAULT_EXPANDED_HEIGHT,
+  DRAWER_MIN_HEIGHT,
+  loadLegacyDrawerHeight,
+  saveLegacyDrawerHeight
+} from '../studio-ui-state.js';
 
-const DRAWER_MIN = 44;
-const DRAWER_DEFAULT_OPEN = 250;
-const DRAWER_FALLBACK_MAX = 480;
-const STORAGE_KEY_HEIGHT = 'dsh-pixel-pm-drawer-height';
 const SCOPE_WORKSPACE_MAX_CHARS = 10;
 const SCOPE_WORKSPACE_TRUNCATION_MARKS = /[~…]+$/u;
 
@@ -68,6 +72,12 @@ export interface TaskDrawerProps {
   readonly tasks: readonly OfficeTask[];
   readonly worktreePalettes?: WorktreePaletteMap;
   readonly activePmId: string | null;
+  readonly drawerExpanded?: boolean;
+  readonly drawerExpandedHeight?: number;
+  readonly onDrawerLayoutChange?: (next: {
+    readonly expanded: boolean;
+    readonly expandedHeight: number;
+  }) => void;
   readonly markingReadIds?: readonly string[];
   readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
   readonly actionError?: string | null;
@@ -79,15 +89,15 @@ export interface TaskDrawerProps {
   readonly onFocusMergeBranch: (pmId: string, branch: string) => void;
 }
 
-function loadSavedHeight(): number {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_HEIGHT);
-    const val = raw ? Number(raw) : NaN;
-    if (Number.isFinite(val) && val >= 120 && val <= 900) return val;
-  } catch {
-    // ignore storage restriction
+function readViewportHeightFallback(): number | null {
+  if (
+    typeof window !== 'undefined' &&
+    Number.isFinite(window.innerHeight) &&
+    window.innerHeight > DRAWER_MIN_HEIGHT
+  ) {
+    return window.innerHeight;
   }
-  return DRAWER_DEFAULT_OPEN;
+  return null;
 }
 
 export function createTaskDrawer(React: ReactRuntime) {
@@ -102,16 +112,44 @@ export function createTaskDrawer(React: ReactRuntime) {
     const filterMenuRef = React.useRef<HTMLDivElement>(null);
     const filterRegionRef = React.useRef<HTMLDivElement>(null);
     const pendingSearchFocusRef = React.useRef<boolean>(false);
-    const [height, setHeight] = React.useState<number>(DRAWER_MIN);
-    const [lastExpandedHeight, setLastExpandedHeight] = React.useState<number>(() => loadSavedHeight());
+    const dragCleanupRef = React.useRef<(() => void) | null>(null);
+    const isControlledExpanded = typeof props.drawerExpanded === 'boolean';
+    const isControlledHeight = typeof props.drawerExpandedHeight === 'number';
+    const [internalExpanded, setInternalExpanded] = React.useState<boolean>(false);
+    const [internalLastExpandedHeight, setInternalLastExpandedHeight] = React.useState<number>(() =>
+      isControlledHeight ? props.drawerExpandedHeight! : loadLegacyDrawerHeight()
+    );
+    const [dragHeight, setDragHeight] = React.useState<number | null>(null);
     const [dragging, setDragging] = React.useState<boolean>(false);
+    const [containerHeight, setContainerHeight] = React.useState<number | null>(() =>
+      readViewportHeightFallback()
+    );
     const [scope, setScope] = React.useState<'all' | 'current'>('all');
     const [statusFilter, setStatusFilter] = React.useState<'all' | TaskStatus>('all');
     const [search, setSearch] = React.useState<string>('');
     const [filtersOpen, setFiltersOpen] = React.useState<boolean>(false);
     const [searchOpen, setSearchOpen] = React.useState<boolean>(false);
 
-    const expanded = height > DRAWER_MIN + 14;
+    const savedExpanded = isControlledExpanded ? props.drawerExpanded! : internalExpanded;
+    const savedExpandedHeight = isControlledHeight
+      ? props.drawerExpandedHeight!
+      : internalLastExpandedHeight;
+    const effectiveMaxHeight = computeDrawerMaxExpandedHeight(containerHeight);
+    const clampedExpandedHeight = clampDrawerExpandedHeight(savedExpandedHeight, containerHeight);
+    const height =
+      dragHeight !== null
+        ? Math.max(DRAWER_MIN_HEIGHT, Math.min(effectiveMaxHeight, Math.round(dragHeight)))
+        : savedExpanded
+          ? clampedExpandedHeight
+          : DRAWER_MIN_HEIGHT;
+    const expanded = dragHeight !== null ? height > DRAWER_MIN_HEIGHT + 14 : savedExpanded;
+
+    React.useEffect(() => {
+      return () => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+      };
+    }, []);
 
     // 折叠抽屉时收起所有浮层，避免再次展开时旧浮层突然弹出。
     React.useEffect(() => {
@@ -120,15 +158,36 @@ export function createTaskDrawer(React: ReactRuntime) {
       setSearchOpen(false);
     }, [expanded]);
 
-    // 宽度跨过断点（拖拽分栏 / 窗口缩放）时，收起不再适用的浮层：
-    // 变宽后「筛选」按钮与搜索 icon 都会被 CSS 容器查询隐藏。
+    const measureContainerHeight = (): number | null => {
+      const parentH = drawerRef.current?.parentElement?.clientHeight ?? 0;
+      if (parentH > DRAWER_MIN_HEIGHT) return parentH;
+      return readViewportHeightFallback();
+    };
+
+    // 宽度跨过断点（拖拽分栏 / 窗口缩放）时，收起不再适用的浮层，并同步父容器高度以便动态 clamp 展开高度。
     React.useEffect(() => {
       const el = drawerRef.current;
-      if (!el || typeof ResizeObserver === 'undefined') return;
-      // 抽屉以 left/right 0 贴合左侧工作室容器，容器宽度即抽屉宽度；
+      const syncContainerHeight = () => {
+        const nextH = measureContainerHeight();
+        setContainerHeight((prev) => (prev === nextH ? prev : nextH));
+      };
+      syncContainerHeight();
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('resize', syncContainerHeight);
+      }
+      if (!el || typeof ResizeObserver === 'undefined') {
+        return () => {
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('resize', syncContainerHeight);
+          }
+        };
+      }
+      // 抽屉以 left/right 0 贴合左侧工作室容器，容器宽高即抽屉可用区域；
       // 观察持久存在的父容器，拖拽分栏 / 窗口缩放时都能可靠收到回调。
       const observed = el.parentElement ?? el;
       const observer = new ResizeObserver(() => {
+        syncContainerHeight();
         // 用浮点宽度与 CSS 容器查询的 used width 对齐，避免 0.x 像素断点带上 JS/CSS 判断不一致。
         const width =
           drawerRef.current?.getBoundingClientRect().width ?? observed.getBoundingClientRect().width;
@@ -145,7 +204,12 @@ export function createTaskDrawer(React: ReactRuntime) {
         if (width > DRAWER_SEARCH_ICON_MAX_WIDTH) setSearchOpen(false);
       });
       observer.observe(observed);
-      return () => observer.disconnect();
+      return () => {
+        observer.disconnect();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('resize', syncContainerHeight);
+        }
+      };
     }, []);
 
     // 窄屏搜索 icon 展开后聚焦输入框；清空 / Escape 收起后把焦点还给 icon。
@@ -194,68 +258,81 @@ export function createTaskDrawer(React: ReactRuntime) {
       [props.worktreePalettes, props.tasks]
     );
 
-    const getMaxHeight = (): number => {
-      const parentH = drawerRef.current?.parentElement?.clientHeight ?? 0;
-      if (parentH > 120) {
-        return Math.max(180, Math.round((parentH - DRAWER_MIN) * 0.85));
+    const commitDrawerLayout = (
+      nextExpanded: boolean,
+      nextExpandedHeight: number,
+      persistLegacyInUncontrolled: boolean
+    ) => {
+      if (!isControlledExpanded) {
+        setInternalExpanded(nextExpanded);
       }
-      return DRAWER_FALLBACK_MAX;
-    };
-
-    const clampExpanded = (nextH: number): number => {
-      return Math.max(120, Math.min(getMaxHeight(), Math.round(nextH)));
-    };
-
-    const persistExpanded = (nextH: number) => {
-      const clamped = clampExpanded(nextH);
-      setLastExpandedHeight(clamped);
-      try {
-        localStorage.setItem(STORAGE_KEY_HEIGHT, String(clamped));
-      } catch {
-        // ignore
+      if (!isControlledHeight) {
+        setInternalLastExpandedHeight(nextExpandedHeight);
+      }
+      if (props.onDrawerLayoutChange) {
+        props.onDrawerLayoutChange({
+          expanded: nextExpanded,
+          expandedHeight: nextExpandedHeight
+        });
+      } else if (persistLegacyInUncontrolled) {
+        saveLegacyDrawerHeight(nextExpandedHeight);
       }
     };
 
     const toggleExpand = () => {
       if (expanded) {
-        persistExpanded(height);
-        setHeight(DRAWER_MIN);
+        commitDrawerLayout(false, savedExpandedHeight, true);
       } else {
-        setHeight(clampExpanded(lastExpandedHeight));
+        commitDrawerLayout(true, savedExpandedHeight, false);
       }
     };
 
     const selectScope = (nextScope: 'all' | 'current') => {
       setScope(nextScope);
       if (!expanded) {
-        setHeight(clampExpanded(lastExpandedHeight));
+        commitDrawerLayout(true, savedExpandedHeight, false);
       }
     };
 
     const handleDragStart = (ev: MouseEvent) => {
       ev.preventDefault();
+      dragCleanupRef.current?.();
       const startY = ev.clientY;
       const startH = height;
-      const maxH = getMaxHeight();
+      const measuredContainerH = measureContainerHeight();
+      const maxH = computeDrawerMaxExpandedHeight(measuredContainerH);
       let latestH = startH;
+      let moved = false;
       setDragging(true);
+      setDragHeight(startH);
 
       const onMove = (moveEv: MouseEvent) => {
         const delta = startY - moveEv.clientY;
-        latestH = Math.max(DRAWER_MIN, Math.min(maxH, Math.round(startH + delta)));
-        setHeight(latestH);
+        if (delta !== 0) moved = true;
+        latestH = Math.max(DRAWER_MIN_HEIGHT, Math.min(maxH, Math.round(startH + delta)));
+        setDragHeight(latestH);
       };
-      const onUp = () => {
-        setDragging(false);
+      const cleanup = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        if (latestH > DRAWER_MIN + 28) {
-          persistExpanded(latestH);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+      const onUp = () => {
+        cleanup();
+        setDragging(false);
+        setDragHeight(null);
+        if (!moved) return;
+        if (latestH > DRAWER_MIN_HEIGHT + 28) {
+          const snapped = clampDrawerExpandedHeight(latestH, measureContainerHeight());
+          commitDrawerLayout(true, snapped, true);
         } else {
-          setHeight(DRAWER_MIN);
+          commitDrawerLayout(false, savedExpandedHeight, false);
         }
       };
 
+      dragCleanupRef.current = cleanup;
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
     };
@@ -305,7 +382,7 @@ export function createTaskDrawer(React: ReactRuntime) {
       statusFilter === 'all' ? '筛选' : `筛选（当前：${activeFilterLabel}，${counts[statusFilter]} 项）`;
     // 默认展开高度 250px 下菜单向下完整容纳于抽屉内；高度低于默认值时改为向上展开，
     // 避免菜单越过抽屉底边被左侧容器裁切。
-    const filterMenuOpensUp = height < DRAWER_DEFAULT_OPEN;
+    const filterMenuOpensUp = height < DRAWER_DEFAULT_EXPANDED_HEIGHT;
 
     const trimmedSearch = search.trim();
     const trimmedSearchChars = Array.from(trimmedSearch);

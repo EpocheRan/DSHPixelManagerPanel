@@ -1,9 +1,16 @@
 import type {
   OfficeTask,
   PendingNoteTarget,
-  StudioSnapshot
+  StudioSnapshot,
+  StudioUiState
 } from '../../contracts/office-panel.schema.js';
 import * as api from '../api.js';
+import {
+  loadStudioUiState,
+  normalizeStudioScale,
+  sanitizePersistedDrawerHeight,
+  saveStudioUiState
+} from '../studio-ui-state.js';
 import {
   compareTasksByStableSeatOrder,
   shouldAcceptSnapshotRevision,
@@ -27,6 +34,12 @@ import {
 } from '../session-selectors.js';
 import { markTaskReadEverywhere } from '../read-state.js';
 import { synthesizeDeskTasks } from '../task-synthesis.js';
+import {
+  createClockAnchor,
+  estimateServerNowMs,
+  type ClockAnchor,
+  type WorkerTimerDisplayMode
+} from '../task-timer.js';
 import { createPixelStudioCanvas } from './PixelStudioCanvas.js';
 import { createPmWorkbench } from './PmWorkbench.js';
 import { createTaskDrawer } from './TaskDrawer.js';
@@ -56,6 +69,19 @@ let cachedStudioSnapshot: StudioSnapshot | null = null;
 let cachedActiveTarget: ActiveTarget | null = readSavedActiveTarget();
 
 const WB_WIDTH_KEY = 'dsh.pixel-studio.wb-width';
+const TIMER_MODE_KEY = 'dsh.pixel-studio.timer-mode';
+
+function readInitialTimerDisplayMode(): WorkerTimerDisplayMode {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(TIMER_MODE_KEY) : null;
+    if (raw === 'always' || raw === 'hover' || raw === 'off') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'always';
+}
 
 function readInitialWorkbenchWidth(): number {
   try {
@@ -80,7 +106,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const rootRef = React.useRef<HTMLDivElement>(null);
     const [snapshot, setSnapshot] = React.useState<StudioSnapshot | null>(() => cachedStudioSnapshot);
     const [activeTarget, setActiveTargetState] = React.useState<ActiveTarget | null>(() => cachedActiveTarget);
-    const [pixelScale, setPixelScale] = React.useState<number>(1.75);
+    const [studioUiState, setStudioUiState] = React.useState<StudioUiState>(() => loadStudioUiState());
+    const studioUiStateRef = React.useRef<StudioUiState>(studioUiState);
+    studioUiStateRef.current = studioUiState;
+    const [timerDisplayMode, setTimerDisplayMode] = React.useState<WorkerTimerDisplayMode>(() =>
+      readInitialTimerDisplayMode()
+    );
     const [showWorkbench, setShowWorkbench] = React.useState<boolean>(true);
     const [workbenchWidth, setWorkbenchWidth] = React.useState<number>(() => readInitialWorkbenchWidth());
     const [rootWidth, setRootWidth] = React.useState<number>(0);
@@ -111,6 +142,23 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     const clientSeatOrderRef = React.useRef<Map<string, Map<string, number>>>(
       new Map<string, Map<string, number>>()
     );
+    const clockAnchorRef = React.useRef<ClockAnchor | null>(
+      cachedStudioSnapshot?.serverTimeMs !== undefined
+        ? createClockAnchor(cachedStudioSnapshot.serverTimeMs)
+        : null
+    );
+    const optimisticRunningStartsRef = React.useRef<Map<string, number>>(new Map<string, number>());
+
+    const handleTimerDisplayModeChange = React.useCallback((nextMode: WorkerTimerDisplayMode) => {
+      setTimerDisplayMode(nextMode);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(TIMER_MODE_KEY, nextMode);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }, []);
 
     React.useEffect(() => {
       return () => {
@@ -243,6 +291,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           hostInstanceId: next.hostInstanceId,
           revision: next.revision
         };
+        if (typeof next.serverTimeMs === 'number' && Number.isFinite(next.serverTimeMs)) {
+          clockAnchorRef.current = createClockAnchor(next.serverTimeMs);
+        }
         if (typeof next.revision === 'number') latestRevisionRef.current = next.revision;
         cachedStudioSnapshot = next;
         setSnapshot(next);
@@ -443,6 +494,23 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         return mergeDismissingAndSort(fallbackTasks);
       }
       const leaderById = new Map(leaders.map((l) => [l.id, l]));
+      const hostTaskById = new Map(snapshot.tasks.map((t) => [t.sessionId ?? t.id, t]));
+      const optimisticMap = optimisticRunningStartsRef.current;
+      const estimatedNowMs = Math.floor(estimateServerNowMs(clockAnchorRef.current));
+      for (const [sid, summary] of Object.entries(sessSnap.byId)) {
+        const st = statusSnap?.byId[sid];
+        const isRunning = Boolean(st?.running ?? summary.running) && !st?.pending && !st?.failed;
+        const hostTimer = hostTaskById.get(sid)?.timer;
+        if (isRunning) {
+          if (hostTimer && hostTimer.runningSinceMs !== undefined && !hostTimer.paused) {
+            optimisticMap.delete(sid);
+          } else if (!optimisticMap.has(sid)) {
+            optimisticMap.set(sid, estimatedNowMs);
+          }
+        } else {
+          optimisticMap.delete(sid);
+        }
+      }
       const synthesized = synthesizeDeskTasks({
         leaders,
         hostTasks: snapshot.tasks,
@@ -451,7 +519,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         statuses: statusSnap,
         locallyReadIds,
         activeTarget,
-        globalPreferences: snapshot.globalPreferences
+        globalPreferences: snapshot.globalPreferences,
+        optimisticRunningStarts: optimisticMap
       }).map((t) => {
         const leader = leaderById.get(t.pmId);
         const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);
@@ -655,6 +724,38 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         });
     };
 
+    const handleScaleChange = React.useCallback((nextScale: number) => {
+      const normalized = normalizeStudioScale(nextScale);
+      if (normalized === null) return;
+      const current = studioUiStateRef.current;
+      if (current.pixelScale === normalized) return;
+      const saved = saveStudioUiState(
+        { ...current, pixelScale: normalized },
+        { syncLegacyDrawerHeight: false }
+      );
+      studioUiStateRef.current = saved;
+      setStudioUiState(saved);
+    }, []);
+
+    const handleDrawerLayoutChange = React.useCallback(
+      (patch: { readonly expanded: boolean; readonly expandedHeight: number }) => {
+        const current = studioUiStateRef.current;
+        const nextExpandedHeight =
+          sanitizePersistedDrawerHeight(patch.expandedHeight) ?? current.drawerExpandedHeight;
+        const saved = saveStudioUiState(
+          {
+            ...current,
+            drawerExpanded: patch.expanded,
+            drawerExpandedHeight: nextExpandedHeight
+          },
+          { syncLegacyDrawerHeight: true }
+        );
+        studioUiStateRef.current = saved;
+        setStudioUiState(saved);
+      },
+      []
+    );
+
     const dismissingReadIds = React.useMemo(
       () => Object.keys(dismissingReadTasks),
       [dismissingReadTasks]
@@ -671,11 +772,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           tasks,
           dismissingReadTasks,
           worktreePalettes,
+          clockAnchor: clockAnchorRef.current,
+          timerDisplayMode,
           activeTarget,
           loading: snapshot === null,
-          pixelScale,
+          pixelScale: studioUiState.pixelScale,
           showWorkbench,
-          onScaleChange: setPixelScale,
+          onScaleChange: handleScaleChange,
+          onTimerDisplayModeChange: handleTimerDisplayModeChange,
           onToggleWorkbench: () => setShowWorkbench((v) => !v),
           onSelectTarget: (target) => {
             setActiveTarget(target);
@@ -696,6 +800,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           tasks,
           worktreePalettes,
           activePmId: activeLeader?.id ?? null,
+          drawerExpanded: studioUiState.drawerExpanded,
+          drawerExpandedHeight: studioUiState.drawerExpandedHeight,
+          onDrawerLayoutChange: handleDrawerLayoutChange,
           markingReadIds,
           dismissingReadTasks,
           actionError: drawerActionError,

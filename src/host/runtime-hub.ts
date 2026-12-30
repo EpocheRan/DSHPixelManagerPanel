@@ -14,6 +14,11 @@ import {
   type TaskStatus
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
+import {
+  cleanRealSessionTitle,
+  resolveTaskDisplayTitle,
+  summarizePromptAsTempTitle
+} from '../contracts/session-title.js';
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
@@ -26,6 +31,7 @@ import {
 } from './workspace-archive-governor.js';
 import { listAvailableModels, readLivePmModelSelection } from './model-catalog.js';
 import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
+import { SessionTimerTracker } from './session-timer-tracker.js';
 import type {
   HostAgentDefaultModelService,
   HostAgentsService,
@@ -38,6 +44,7 @@ import type {
   HostSession,
   HostSessionControllerService,
   HostSessionEvent,
+  HostSessionProjectionsService,
   HostSessionQueryService,
   HostSessionStatusService,
   HostSessionSummary,
@@ -48,6 +55,43 @@ import type {
 } from './dsh-types.js';
 import { extractTurnDeliverables } from './deliverable-engine.js';
 import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
+
+function extractTitleFromProjectionValues(values?: Readonly<Record<string, unknown>>): string | undefined {
+  if (!values || typeof values !== 'object') return undefined;
+  const direct = cleanRealSessionTitle(typeof values['title'] === 'string' ? values['title'] : undefined);
+  if (direct) return direct;
+  const snap = values['titleSnapshot'];
+  if (snap && typeof snap === 'object') {
+    const snapTitle = (snap as { readonly title?: unknown }).title;
+    const cleaned = cleanRealSessionTitle(typeof snapTitle === 'string' ? snapTitle : undefined);
+    if (cleaned) return cleaned;
+  }
+  return undefined;
+}
+
+function extractFirstPromptFromProjectionValues(values?: Readonly<Record<string, unknown>>): string | undefined {
+  if (!values || typeof values !== 'object') return undefined;
+  const titleInput = values['titleInput'];
+  if (!titleInput || typeof titleInput !== 'object') return undefined;
+  const first = (titleInput as { readonly first?: unknown }).first;
+  if (!first || typeof first !== 'object') return undefined;
+  const text = (first as { readonly text?: unknown }).text;
+  return summarizePromptAsTempTitle(typeof text === 'string' ? text : undefined);
+}
+
+function extractTitleFromSessionSummary(summary?: HostSessionSummary): string | undefined {
+  if (!summary) return undefined;
+  return (
+    extractTitleFromProjectionValues(summary.projections?.values) ??
+    cleanRealSessionTitle(summary.title) ??
+    cleanRealSessionTitle(summary.displayTitle)
+  );
+}
+
+function extractFirstPromptFromSessionSummary(summary?: HostSessionSummary): string | undefined {
+  if (!summary) return undefined;
+  return extractFirstPromptFromProjectionValues(summary.projections?.values);
+}
 
 export interface WorkerSettledPayload {
   readonly archiveId: string;
@@ -283,6 +327,7 @@ export class RuntimeHub {
   private readonly pausedSessions = new Set<string>();
   private readonly errorSessions = new Map<string, string>();
   private readonly completedSessions = new Set<string>();
+  private readonly sessionTimers = new SessionTimerTracker();
   private readonly subagentCounts = new Map<string, number>();
   private readonly sessionTitles = new Map<string, string>();
   private readonly currentTaskTitles = new Map<string, { readonly title: string; readonly userSeq: number }>();
@@ -290,9 +335,13 @@ export class RuntimeHub {
   private readonly taskTitleInflight = new Map<string, number>();
   /** Latest human prompt observed directly on `session/event` (never requires a log read). */
   private readonly lastHumanPrompt = new Map<string, { readonly text: string; readonly seq: number }>();
+  private readonly firstHumanPrompt = new Map<string, string>();
   private readonly previousHumanPrompt = new Map<string, string>();
   /** Sessions whose one bounded tail scan for a title prompt already ran. */
   private readonly titleTailReadAttempted = new Set<string>();
+  /** Sessions whose one-shot `sessionQuery.readTitleSnapshots` hydration already ran or is inflight. */
+  private readonly titleQueryAttempted = new Set<string>();
+  private readonly titleQueryInflight = new Set<string>();
   /**
    * Worktrees a session has ever entered, keyed by path/branch. A running
    * session can temporarily move to another worktree while still editing an
@@ -441,6 +490,50 @@ export class RuntimeHub {
       return 'unknown';
     };
 
+    // Subscribe to DSH live session projections (`title`, `titleSnapshot`, `titleInput`) so
+    // auto-generated titles and user renames broadcast immediately without waiting for polling.
+    try {
+      const projectionsSvc = this.ctx.get<HostSessionProjectionsService>('sessionProjections');
+      if (typeof projectionsSvc?.onChanged === 'function') {
+        disposers.push(
+          projectionsSvc.onChanged((session, key, value, seq) => {
+            if (!session?.id || session.header?.origin === 'subagent') return;
+            if (key === 'title' && typeof value === 'string') {
+              if (this.recordRealSessionTitle(session.id, value)) {
+                this.scheduleBroadcast();
+              }
+              return;
+            }
+            if (key === 'titleSnapshot' && value && typeof value === 'object') {
+              const rec = value as {
+                readonly title?: unknown;
+                readonly source?: { readonly kind?: unknown };
+              };
+              const nextTitle = typeof rec.title === 'string' ? rec.title : undefined;
+              const clearSeq = rec.source?.kind === 'user' && typeof seq === 'number' ? seq : undefined;
+              if (this.recordRealSessionTitle(session.id, nextTitle, { clearTaskTitleIfUserRenameSeq: clearSeq })) {
+                this.scheduleBroadcast();
+              }
+              return;
+            }
+            if (key === 'titleInput' && value && typeof value === 'object') {
+              const first = (value as { readonly first?: { readonly text?: unknown } }).first;
+              const text = typeof first?.text === 'string' ? first.text : undefined;
+              if (
+                this.recordPromptSummary(session.id, text) &&
+                !this.sessionTitles.has(session.id) &&
+                !this.currentTaskTitles.has(session.id)
+              ) {
+                this.scheduleBroadcast();
+              }
+            }
+          })
+        );
+      }
+    } catch {
+      // Optional service
+    }
+
     on('session/event', (rawSession, rawEvent) => {
       const sess = rawSession as HostSession | undefined;
       const ev = rawEvent as HostSessionEvent | undefined;
@@ -505,11 +598,27 @@ export class RuntimeHub {
                     ? '任务被阻断终止'
                     : '任务执行异常结束';
             this.runningSessions.delete(sess.id);
+            this.pausedSessions.delete(sess.id);
+            this.sessionTimers.onError(sess.id, ev.time);
             this.errorSessions.set(sess.id, errMsg);
             void this.notifyDispatchedWorkerSettled(sess.id, errMsg);
             this.scheduleBroadcast();
           }
         }
+      }
+
+      if (ev.type === 'session/title' && sess.header?.origin !== 'subagent') {
+        const nextTitle = typeof ev.data?.['title'] === 'string' ? ev.data['title'].trim() : '';
+        const sourceKind = (ev.data?.['source'] as { readonly kind?: unknown } | undefined)?.kind;
+        const evSeq = typeof ev.seq === 'number' ? ev.seq : undefined;
+        if (
+          this.recordRealSessionTitle(sess.id, nextTitle, {
+            clearTaskTitleIfUserRenameSeq: sourceKind === 'user' ? evSeq : undefined
+          })
+        ) {
+          this.scheduleBroadcast();
+        }
+        return;
       }
 
       if (sess.header?.origin === 'side' || sess.header?.origin === 'subagent') return;
@@ -518,6 +627,8 @@ export class RuntimeHub {
         // suppress the next genuinely new result.
         this.cancelPendingSettle(sess.id);
         this.completedSessions.delete(sess.id);
+        this.pausedSessions.delete(sess.id);
+        this.sessionTimers.onTurnStart(sess.id, ev.time);
         this.clearReadFlagForSession(sess.id);
         this.scheduleBroadcast();
         return;
@@ -527,6 +638,8 @@ export class RuntimeHub {
         if (Number.isFinite(turn) && turn >= 0) {
           this.completedTurns.set(sess.id, Math.max(this.completedTurns.get(sess.id) ?? 0, Math.floor(turn)));
         }
+        this.pausedSessions.delete(sess.id);
+        this.sessionTimers.onTurnEnd(sess.id, ev.time);
         // Do not clear the read flag here: turn/end may be delivered just
         // after the user acknowledged this very turn. The snapshot compares
         // completedTurn against the persisted read turn instead, so only a
@@ -549,14 +662,6 @@ export class RuntimeHub {
         );
         return;
       }
-      if (ev.type === 'session/title') {
-        const nextTitle = typeof ev.data?.['title'] === 'string' ? ev.data['title'].trim() : '';
-        if (nextTitle) {
-          this.sessionTitles.set(sess.id, nextTitle);
-          this.scheduleBroadcast();
-        }
-        return;
-      }
       if (ev.type !== 'user/message') return;
       const text = extractTextFromUserEvent(ev);
       if (!text) return;
@@ -565,7 +670,11 @@ export class RuntimeHub {
       const userSeq = typeof ev.seq === 'number' ? ev.seq : 0;
       const previous = this.lastHumanPrompt.get(sess.id)?.text;
       this.lastHumanPrompt.set(sess.id, { text, seq: userSeq });
+      this.recordPromptSummary(sess.id, text);
       if (previous !== undefined) this.previousHumanPrompt.set(sess.id, previous);
+      if (!this.sessionTitles.has(sess.id) && !this.currentTaskTitles.has(sess.id)) {
+        this.scheduleBroadcast();
+      }
       void this.generateTaskTitleFromPrompt(sess.id, text, userSeq, previous);
     });
 
@@ -601,8 +710,16 @@ export class RuntimeHub {
       const sid = summary?.sessionId ?? summary?.id;
       if (!sid) return;
       this.captureSessionHistoryById(sid);
-      if (summary?.title) this.sessionTitles.set(sid, summary.title);
-      if (summary?.running) this.runningSessions.add(sid);
+      const summaryTitle = extractTitleFromSessionSummary(summary);
+      if (summaryTitle) this.recordRealSessionTitle(sid, summaryTitle);
+      const summaryPrompt = extractFirstPromptFromSessionSummary(summary);
+      if (summaryPrompt) this.recordPromptSummary(sid, summaryPrompt);
+      const live = this.ctx.get<HostSessionsService>('sessions')?.get(sid);
+      if (live) this.captureLiveSessionTitle(live);
+      if (summary?.running) {
+        this.runningSessions.add(sid);
+        this.rehydrateSessionTimer(sid, true);
+      }
       if (summary?.updatedAt) this.sessionUpdatedAt.set(sid, summary.updatedAt);
       if (summary?.createdAt) this.sessionCreatedAt.set(sid, summary.createdAt);
       if (summary?.archived) this.archivedSessions.add(sid);
@@ -611,6 +728,10 @@ export class RuntimeHub {
       else if (summary?.pinned === false) this.pinnedSessions.delete(sid);
       if (summary?.blank) this.blankSessions.add(sid);
       else if (summary?.blank === false) this.blankSessions.delete(sid);
+      if (!this.sessionTitles.has(sid) && !summary?.blank) {
+        this.titleQueryAttempted.delete(sid);
+        void this.hydrateMissingSessionTitles([sid]);
+      }
       this.scheduleBroadcast();
     });
 
@@ -621,6 +742,7 @@ export class RuntimeHub {
       this.pausedSessions.delete(sid);
       this.errorSessions.delete(sid);
       this.completedSessions.delete(sid);
+      this.sessionTimers.delete(sid);
       this.subagentCounts.delete(sid);
       this.currentTaskTitles.delete(sid);
       this.taskTitleAttemptedSeq.delete(sid);
@@ -629,6 +751,7 @@ export class RuntimeHub {
       this.lastHumanPrompt.delete(sid);
       this.previousHumanPrompt.delete(sid);
       this.titleTailReadAttempted.delete(sid);
+      this.titleQueryAttempted.delete(sid);
       this.sessionWorktreeHistory.delete(sid);
       this.completedTurns.delete(sid);
       this.waitGuard?.unlockSession(sid, 'session_removed');
@@ -641,14 +764,19 @@ export class RuntimeHub {
       const wasRunning = this.runningSessions.has(sid);
       if (running) {
         this.cancelPendingSettle(sid);
-        this.captureSessionHistoryById(sid);
         this.runningSessions.add(sid);
+        this.captureSessionHistoryById(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
+        if (!this.pausedSessions.has(sid)) {
+          this.sessionTimers.onRunningObserved(sid);
+        }
         this.clearReadFlagForSession(sid);
         void this.refreshCurrentTaskTitle(sid);
       } else {
         this.runningSessions.delete(sid);
+        this.pausedSessions.delete(sid);
+        this.sessionTimers.onTurnEnd(sid);
         if (wasRunning && !this.errorSessions.has(sid)) {
           this.completedSessions.add(sid);
           this.scheduleTurnSettled(sid);
@@ -703,11 +831,18 @@ export class RuntimeHub {
       if (sid) {
         this.archivedSessions.add(sid);
         this.pinnedSessions.delete(sid);
+        this.sessionTimers.delete(sid);
       }
     });
     on('workspace/session-unarchiving', (rawReq) => {
       const sid = (rawReq as { readonly sessionId?: string } | undefined)?.sessionId;
-      if (sid) this.archivedSessions.delete(sid);
+      if (!sid) return;
+      this.archivedSessions.delete(sid);
+      this.titleQueryAttempted.delete(sid);
+      if (!this.sessionTitles.has(sid)) {
+        void this.hydrateMissingSessionTitles([sid]);
+      }
+      this.scheduleBroadcast();
     });
     disposers.push(this.archiveGovernor.registerNativeHooks(this.createWorkspaceStateProvider()));
 
@@ -715,6 +850,8 @@ export class RuntimeHub {
       if (typeof sid !== 'string') return;
       this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
+      this.pausedSessions.delete(sid);
+      this.sessionTimers.onError(sid);
       const errText = typeof message === 'string' && message ? message : '执行出错';
       this.errorSessions.set(sid, errText);
       void this.notifyDispatchedWorkerSettled(sid, errText);
@@ -726,6 +863,7 @@ export class RuntimeHub {
       const sid = p?.agent?.id;
       if (!sid) return;
       this.pausedSessions.add(sid);
+      this.sessionTimers.onPaused(sid);
       this.scheduleBroadcast();
     });
 
@@ -734,6 +872,7 @@ export class RuntimeHub {
       const sid = p?.agent?.id;
       if (!sid) return;
       this.pausedSessions.delete(sid);
+      this.sessionTimers.onResumed(sid);
       this.scheduleBroadcast();
     });
 
@@ -743,11 +882,17 @@ export class RuntimeHub {
       if (!sid) return;
       if (p?.status === 'running') {
         this.cancelPendingSettle(sid);
-        this.captureSessionHistoryById(sid);
         const wasRunning = this.runningSessions.has(sid);
+        const wasPaused = this.pausedSessions.delete(sid);
         this.runningSessions.add(sid);
+        this.captureSessionHistoryById(sid);
         this.errorSessions.delete(sid);
         this.completedSessions.delete(sid);
+        if (wasPaused) {
+          this.sessionTimers.onResumed(sid);
+        } else {
+          this.sessionTimers.onRunningObserved(sid);
+        }
         this.clearReadFlagForSession(sid);
         if (!wasRunning) {
           void this.refreshCurrentTaskTitle(sid);
@@ -756,6 +901,8 @@ export class RuntimeHub {
       } else if (p?.status === 'idle') {
         const wasRunning = this.runningSessions.has(sid);
         this.runningSessions.delete(sid);
+        this.pausedSessions.delete(sid);
+        this.sessionTimers.onTurnEnd(sid);
         if (this.waitGuard) {
           const pmMeta = this.store.findMetaByPmSessionId(sid);
           if (pmMeta) {
@@ -781,6 +928,8 @@ export class RuntimeHub {
       if (!sid) return;
       this.cancelPendingSettle(sid);
       this.runningSessions.delete(sid);
+      this.pausedSessions.delete(sid);
+      this.sessionTimers.onError(sid);
       if (this.waitGuard) {
         const pmMeta = this.store.findMetaByPmSessionId(sid);
         if (pmMeta) {
@@ -834,10 +983,11 @@ export class RuntimeHub {
       this.scheduleBroadcast();
     });
     on('workspace/session-deleted', (req) => {
-      if (this.waitGuard) {
-        for (const sid of extractRequestSessionIds(req)) {
-          this.waitGuard.unlockSession(sid, 'session_deleted');
-        }
+      for (const sid of extractRequestSessionIds(req)) {
+        this.sessionTitles.delete(sid);
+        this.firstHumanPrompt.delete(sid);
+        this.titleQueryAttempted.delete(sid);
+        this.waitGuard?.unlockSession(sid, 'session_deleted');
       }
       this.scheduleBroadcast();
     });
@@ -908,6 +1058,7 @@ export class RuntimeHub {
         clearTimeout(timer);
       }
       this.pendingSettleTimers.clear();
+      this.sessionTimers.clear();
       for (const dispose of disposers) {
         try {
           dispose();
@@ -939,13 +1090,186 @@ export class RuntimeHub {
     return job;
   }
 
+  private recordRealSessionTitle(
+    sessionId: string,
+    rawTitle: string | null | undefined,
+    options?: { readonly clearTaskTitleIfUserRenameSeq?: number }
+  ): boolean {
+    const nextTitle = cleanRealSessionTitle(rawTitle);
+    if (!nextTitle) return false;
+    let changed = this.sessionTitles.get(sessionId) !== nextTitle;
+    this.sessionTitles.set(sessionId, nextTitle);
+    this.titleQueryAttempted.delete(sessionId);
+    if (options?.clearTaskTitleIfUserRenameSeq !== undefined) {
+      const curTask = this.currentTaskTitles.get(sessionId);
+      if (curTask && options.clearTaskTitleIfUserRenameSeq > curTask.userSeq) {
+        this.currentTaskTitles.delete(sessionId);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private recordPromptSummary(sessionId: string, rawText: string | null | undefined): boolean {
+    const summary = summarizePromptAsTempTitle(rawText);
+    if (!summary) return false;
+    if (this.firstHumanPrompt.has(sessionId)) return false;
+    this.firstHumanPrompt.set(sessionId, summary);
+    return true;
+  }
+
+  public rememberSessionTitle(sessionId: string, title: string): void {
+    if (this.recordRealSessionTitle(sessionId, title)) {
+      this.scheduleBroadcast();
+    }
+  }
+
+  private captureLiveSessionTitle(liveSession: HostSession): boolean {
+    let changed = false;
+    try {
+      const projectionsSvc = this.ctx.get<HostSessionProjectionsService>('sessionProjections');
+      const res = projectionsSvc?.getProjections?.(liveSession, ['title', 'titleSnapshot', 'titleInput']);
+      if (res && 'values' in res && res.values) {
+        const projTitle = extractTitleFromProjectionValues(res.values);
+        if (projTitle && this.recordRealSessionTitle(liveSession.id, projTitle)) {
+          changed = true;
+        }
+        const projPrompt = extractFirstPromptFromProjectionValues(res.values);
+        if (projPrompt && this.recordPromptSummary(liveSession.id, projPrompt)) {
+          changed = true;
+        }
+      }
+    } catch {
+      // Optional service
+    }
+    if (!this.sessionTitles.has(liveSession.id) || !this.firstHumanPrompt.has(liveSession.id)) {
+      try {
+        const events = liveSession.snapshotEvents?.() ?? [];
+        if (!this.sessionTitles.has(liveSession.id)) {
+          for (let i = events.length - 1; i >= 0; i -= 1) {
+            const ev = events[i];
+            if (ev?.type === 'session/title') {
+              const t = typeof ev.data?.['title'] === 'string' ? ev.data['title'] : undefined;
+              if (this.recordRealSessionTitle(liveSession.id, t)) {
+                changed = true;
+              }
+              break;
+            }
+          }
+        }
+        if (!this.firstHumanPrompt.has(liveSession.id)) {
+          for (const ev of events) {
+            if (ev?.type === 'user/message') {
+              const text = extractTextFromUserEvent(ev);
+              if (text && this.recordPromptSummary(liveSession.id, text)) {
+                changed = true;
+                break;
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    return changed;
+  }
+
+  private async hydrateMissingSessionTitles(sessionIds: readonly string[]): Promise<void> {
+    if (this.disposed) return;
+    const sessionQuery = this.ctx.get<HostSessionQueryService>('sessionQuery');
+    if (!sessionQuery || typeof sessionQuery.readTitleSnapshots !== 'function') return;
+    const targets = [
+      ...new Set(
+        sessionIds.filter(
+          (sid): sid is string =>
+            Boolean(sid) &&
+            !this.sessionTitles.has(sid) &&
+            !this.blankSessions.has(sid) &&
+            !this.titleQueryAttempted.has(sid) &&
+            !this.titleQueryInflight.has(sid)
+        )
+      )
+    ];
+    if (targets.length === 0) return;
+    for (const sid of targets) {
+      this.titleQueryAttempted.add(sid);
+      this.titleQueryInflight.add(sid);
+    }
+    try {
+      const ac = new AbortController();
+      const snaps = await sessionQuery.readTitleSnapshots(targets, ac.signal);
+      if (this.disposed) return;
+      let changed = false;
+      for (const snap of snaps) {
+        const sid = snap.sessionId ?? snap.header?.id;
+        const title = snap.title?.title;
+        if (sid && title && this.recordRealSessionTitle(sid, title)) {
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.scheduleBroadcast();
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      for (const sid of targets) {
+        this.titleQueryInflight.delete(sid);
+      }
+    }
+  }
+
+  public resolveSessionTitle(
+    sessionId: string,
+    options?: {
+      readonly archiveId?: string;
+      readonly meta?: PmMeta | null;
+      readonly liveSession?: HostSession;
+      readonly includeFallback?: boolean;
+    }
+  ): string {
+    if (options?.liveSession && !this.sessionTitles.has(sessionId)) {
+      this.captureLiveSessionTitle(options.liveSession);
+    }
+    const meta =
+      options?.meta ??
+      (options?.archiveId
+        ? this.store.getMetaByArchiveId(options.archiveId)
+        : this.store.findDispatchedSession(sessionId)?.meta ?? null);
+    const dispatchedTitle =
+      meta?.dispatchedSessions?.[sessionId]?.title ??
+      (meta ? this.store.getStandingQuickQas(meta).find((q) => q.sessionId === sessionId)?.title : undefined) ??
+      (meta?.quickQaSessionId === sessionId ? meta.quickQa?.title : undefined);
+    const promptSummary = this.lastHumanPrompt.get(sessionId)?.text ?? this.firstHumanPrompt.get(sessionId);
+    const currentTaskTitle = this.currentTaskTitles.get(sessionId)?.title;
+    const sessionTitle = this.sessionTitles.get(sessionId);
+    if (options?.includeFallback === false) {
+      return (
+        cleanRealSessionTitle(currentTaskTitle) ??
+        cleanRealSessionTitle(sessionTitle) ??
+        cleanRealSessionTitle(dispatchedTitle) ??
+        summarizePromptAsTempTitle(promptSummary) ??
+        ''
+      );
+    }
+    return resolveTaskDisplayTitle({
+      sessionId,
+      currentTaskTitle,
+      sessionTitle,
+      dispatchedTitle,
+      promptSummary
+    });
+  }
+
   private async hydrateLiveSessions(): Promise<void> {
-    // Rebuild worktree ownership from live (in-memory) session logs before any
+    // Rebuild worktree ownership & titles from live (in-memory) session logs before any
     // await so the first snapshot after a hot reload already knows about a
-    // running session that switched worktrees / edits an older branch.
+    // running session that switched worktrees / edits an older branch or has a live title.
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     for (const liveSession of sessionsSvc?.list() ?? []) {
       this.captureSessionWorktreeHistory(liveSession);
+      this.captureLiveSessionTitle(liveSession);
     }
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
 
@@ -970,8 +1294,14 @@ export class RuntimeHub {
           const sid = item.sessionId ?? item.id;
           if (!sid) continue;
           summaryById.set(sid, item);
-          if (item.title) this.sessionTitles.set(sid, item.title);
-          if (item.running) this.runningSessions.add(sid);
+          const itemTitle = extractTitleFromSessionSummary(item);
+          if (itemTitle) this.recordRealSessionTitle(sid, itemTitle);
+          const itemPrompt = extractFirstPromptFromSessionSummary(item);
+          if (itemPrompt) this.recordPromptSummary(sid, itemPrompt);
+          if (item.running) {
+            this.runningSessions.add(sid);
+            this.rehydrateSessionTimer(sid, true);
+          }
           if (item.updatedAt) this.sessionUpdatedAt.set(sid, item.updatedAt);
           if (item.createdAt) this.sessionCreatedAt.set(sid, item.createdAt);
           if (item.archived) this.archivedSessions.add(sid);
@@ -1002,34 +1332,31 @@ export class RuntimeHub {
       }
     }
 
-    // Only hydrate titles for archived historical PM sessions (previousPmSessionIds) that
-    // are not already in memory; never bulk-scan workspace sessions via sessionQuery.
-    const sessionQuery = this.ctx.get<HostSessionQueryService>('sessionQuery');
-    if (sessionQuery) {
-      const archivedPmIds = [
-        ...new Set(
-          this.store
-            .listAllMetas()
-            .flatMap((meta) => meta.previousPmSessionIds ?? [])
-            .filter((sessionId): sessionId is string => Boolean(sessionId) && !this.sessionTitles.has(sessionId))
-        )
-      ];
-      if (archivedPmIds.length > 0) {
-        try {
-          const ac = new AbortController();
-          const snaps = await sessionQuery.readTitleSnapshots(archivedPmIds, ac.signal);
-          for (const snap of snaps) {
-            const sid = snap.sessionId ?? snap.header?.id;
-            const title = snap.title?.title;
-            if (sid && title) {
-              this.sessionTitles.set(sid, title);
-            }
-          }
-        } catch {
-          // Non-fatal
+    // Hydrate titles for historical PM sessions (previousPmSessionIds) and any currently active /
+    // seated / dispatched non-archived sessions still missing from sessionTitles (bounded set;
+    // never bulk-scans cold archived sessions).
+    const allMetas = this.store.listAllMetas();
+    const candidateTitleIds: string[] = [];
+    for (const meta of allMetas) {
+      for (const prevPm of meta.previousPmSessionIds ?? []) {
+        if (prevPm) candidateTitleIds.push(prevPm);
+      }
+      if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
+      for (const card of meta.readyWorktrees) {
+        if (card.status === 'pending' && card.sourceSessionId) {
+          candidateTitleIds.push(card.sourceSessionId);
         }
       }
+      for (const [sid, lc] of Object.entries(meta.sessionLifecycles ?? {})) {
+        if (!lc.archivedAt) candidateTitleIds.push(sid);
+      }
+      for (const sid of Object.keys(meta.dispatchedSessions ?? {})) {
+        if (!this.archivedSessions.has(sid)) candidateTitleIds.push(sid);
+      }
     }
+    for (const sid of this.runningSessions) candidateTitleIds.push(sid);
+    for (const sid of this.completedSessions) candidateTitleIds.push(sid);
+    await this.hydrateMissingSessionTitles(candidateTitleIds);
 
     if (this.disposed) return;
     this.waitGuard?.reconcileFromStore((sid) => this.isSessionLiveRunning(sid));
@@ -1059,6 +1386,26 @@ export class RuntimeHub {
     if (worktreePath) entry.paths.add(normalizeFsPath(worktreePath));
   }
 
+  private rehydrateSessionTimer(sessionId: string, isActive: boolean, nowMs = Date.now()): void {
+    const live = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
+    let events: readonly HostSessionEvent[] = [];
+    if (live && typeof live.snapshotEvents === 'function') {
+      try {
+        events = live.snapshotEvents();
+      } catch {
+        events = [];
+      }
+    }
+    const dispatchedAtIso = this.store.findDispatchedSession(sessionId)?.record.dispatchedAt;
+    const liveAgentStatus = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status;
+    const isPaused = this.pausedSessions.has(sessionId) || liveAgentStatus === 'paused';
+    this.sessionTimers.rehydrateFromEvents(sessionId, events, isActive, {
+      ...(dispatchedAtIso ? { dispatchedAtIso } : {}),
+      isPaused,
+      nowMs
+    });
+  }
+
   private captureSessionHistoryById(sessionId: string): void {
     const live = this.ctx.get<HostSessionsService>('sessions')?.get(sessionId);
     if (live) this.captureSessionWorktreeHistory(live);
@@ -1071,6 +1418,12 @@ export class RuntimeHub {
     } catch {
       return;
     }
+    const isActive = this.runningSessions.has(session.id) || this.pausedSessions.has(session.id);
+    const dispatchedAtIso = this.store.findDispatchedSession(session.id)?.record.dispatchedAt;
+    this.sessionTimers.rehydrateFromEvents(session.id, events, isActive, {
+      ...(dispatchedAtIso ? { dispatchedAtIso } : {}),
+      isPaused: this.pausedSessions.has(session.id)
+    });
     for (const ev of events) {
       if (!ev.type) continue;
       if (ev.type === 'turn/end') {
@@ -1228,7 +1581,11 @@ export class RuntimeHub {
       path: wsPath
     });
     const liveSession = sessions?.get(sessionId);
-    const title = this.sessionTitles.get(sessionId) ?? `会话 ${sessionId.slice(0, 8)}`;
+    const title = this.resolveSessionTitle(sessionId, {
+      archiveId: bundle.meta.archiveId,
+      meta: bundle.meta,
+      liveSession
+    });
 
     // 1. If running in a Git Worktree, create/update a Branch Acceptance Card inside PM stream
     const wt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
@@ -1475,8 +1832,12 @@ export class RuntimeHub {
     const recent = extractRecentHumanPrompts(events);
     if (!recent) return;
     this.lastHumanPrompt.set(sessionId, { text: recent.latestText, seq: recent.userSeq });
+    this.recordPromptSummary(sessionId, recent.latestText);
     if (recent.previousText !== undefined) {
       this.previousHumanPrompt.set(sessionId, recent.previousText);
+    }
+    if (!this.sessionTitles.has(sessionId) && !this.currentTaskTitles.has(sessionId)) {
+      this.scheduleBroadcast();
     }
     await this.generateTaskTitleFromPrompt(
       sessionId,
@@ -1714,13 +2075,16 @@ export class RuntimeHub {
       }
 
       if (this.workerSettledHandler) {
+        const resolvedReportTitle =
+          cleanRealSessionTitle(record.title) ??
+          this.resolveSessionTitle(sessionId, { archiveId: meta.archiveId, meta, liveSession });
         await this.workerSettledHandler({
           archiveId: meta.archiveId,
           workspaceId: meta.workspaceId,
           workspaceName: meta.workspaceName,
           sessionId,
           kind: record.kind,
-          title: record.title,
+          title: resolvedReportTitle,
           outputText,
           ...(errorMsg ? { errorMsg } : {}),
           ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {}),
@@ -1838,6 +2202,7 @@ export class RuntimeHub {
           if (qaSid) {
             void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
             this.completedSessions.delete(qaSid);
+            this.sessionTimers.delete(qaSid);
             this.waitGuard?.unlockSession(qaSid, 'manual_close', {
               archiveId: meta.archiveId,
               clearPersisted: true
@@ -1857,6 +2222,7 @@ export class RuntimeHub {
       if (qaSid) {
         void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
         this.completedSessions.delete(qaSid);
+        this.sessionTimers.delete(qaSid);
         this.waitGuard?.unlockSession(qaSid, 'manual_close', {
           archiveId: meta.archiveId,
           clearPersisted: true
@@ -2003,8 +2369,7 @@ export class RuntimeHub {
         (wt && ((wt.committedFiles ?? 0) > 0 || (wt.dirtyFiles ?? 0) > 0)) ||
           meta.readyWorktrees.some((card) => card.status === 'pending' && card.sourceSessionId === sid)
       );
-      const shortId = sid.replace(/^session-/, '').slice(0, 8);
-      const title = this.currentTaskTitles.get(sid)?.title ?? this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
+      const title = this.resolveSessionTitle(sid, { archiveId, meta, liveSession });
       const createdAtMs = this.sessionCreatedAt.get(sid);
 
       return {
@@ -2193,15 +2558,24 @@ export class RuntimeHub {
       const gitCapability = this.worktreeOrchestrator.getCachedWorkspaceGitCapability(ws.path, () => {
         this.scheduleBroadcast();
       });
-      const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => ({
-        ...qa,
-        status:
+      const snapshotNowMs = Date.now();
+      const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => {
+        const qaStatus =
           qa.sessionId && this.runningSessions.has(qa.sessionId)
             ? ('running' as const)
             : qa.sessionId && this.errorSessions.has(qa.sessionId)
               ? ('error' as const)
-              : (qa.status ?? ('done' as const))
-      }));
+              : (qa.status ?? ('done' as const));
+        if (qa.sessionId && qaStatus === 'running' && !this.sessionTimers.get(qa.sessionId)) {
+          this.rehydrateSessionTimer(qa.sessionId, true, snapshotNowMs);
+        }
+        const qaTimer = qa.sessionId ? this.sessionTimers.get(qa.sessionId) : undefined;
+        return {
+          ...qa,
+          status: qaStatus,
+          ...(qaTimer ? { timer: qaTimer } : {})
+        };
+      });
       const latestStandingQuickQa = liveStandingQuickQas[liveStandingQuickQas.length - 1] ?? null;
       leaders.push({
         id: pmId,
@@ -2328,13 +2702,26 @@ export class RuntimeHub {
         );
         const enrichedWt = wt ? { ...wt, waitingMerge: hasPendingMerge } : undefined;
 
-        const shortId = sid.replace(/^session-/, '').slice(0, 8);
-        const generatedTaskTitle = this.currentTaskTitles.get(sid)?.title;
-        const sessionTitle = this.sessionTitles.get(sid) ?? `会话 ${shortId}`;
-        const title = generatedTaskTitle ?? sessionTitle;
+        const generatedTaskTitle = cleanRealSessionTitle(this.currentTaskTitles.get(sid)?.title);
+        const title = this.resolveSessionTitle(sid, {
+          archiveId: bundle.meta.archiveId,
+          meta: bundle.meta,
+          liveSession
+        });
+        if (!this.sessionTitles.has(sid) && !this.blankSessions.has(sid)) {
+          void this.hydrateMissingSessionTitles([sid]);
+        }
         const updatedTs = this.sessionUpdatedAt.get(sid);
         const seatOrder = seatOrderMap[sid];
         const ctxObs = this.contextGovernor.getSessionObservation(sid);
+        if (status === 'running' && !this.sessionTimers.get(sid)) {
+          if (isWtCreating && !this.runningSessions.has(sid) && liveAgent?.status !== 'running') {
+            this.sessionTimers.markDispatched(sid, nowMs);
+          } else {
+            this.rehydrateSessionTimer(sid, true, nowMs);
+          }
+        }
+        const taskTimer = this.sessionTimers.get(sid);
 
         wsTasks.push({
           id: sid,
@@ -2354,6 +2741,7 @@ export class RuntimeHub {
           errorMsg: isError ? resolvedErrorMsg : undefined,
           question: isConfirm ? '该工位正在等待你的审批或回复，点击进入会话处理。' : undefined,
           worktree: enrichedWt,
+          ...(taskTimer ? { timer: taskTimer } : {}),
           logs: []
         });
       }
@@ -2371,6 +2759,7 @@ export class RuntimeHub {
       {
         revision: this.revision,
         hostInstanceId: this.hostInstanceId,
+        serverTimeMs: Date.now(),
         dshVersion: profileCtx?.runtimeVersion ?? '0.4.0-rc.1',
         globalPreferences: this.store.getGlobalPreferences(),
         availableModels: this.availableModels,
@@ -2642,13 +3031,27 @@ export class RuntimeHub {
     // freshly seated desk is visible immediately while DSH emits its next status event.
     this.errorSessions.delete(sessionId);
     this.completedSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
     this.runningSessions.add(sessionId);
+    this.sessionTimers.markDispatched(sessionId);
     this.clearReadFlagForSession(sessionId);
+  }
+
+  public markDispatchedSessionStarting(sessionId: string): void {
+    if (!sessionId) return;
+    this.sessionTimers.markDispatched(sessionId);
+  }
+
+  public clearSessionTimer(sessionId: string): void {
+    if (!sessionId) return;
+    this.sessionTimers.delete(sessionId);
   }
 
   public async retryErrorTask(sessionId: string): Promise<StudioSnapshot> {
     const controller = this.ctx.get<HostSessionControllerService>('sessionController');
     this.errorSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
+    this.sessionTimers.markDispatched(sessionId);
     if (controller) {
       const ac = new AbortController();
       await controller

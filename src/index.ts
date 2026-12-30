@@ -21,8 +21,11 @@ export {
   PromptBudgetEntrySchema,
   QuickQaSessionSchema,
   RepoSourceRefSchema,
+  StudioScalePresetSchema,
   StudioSnapshotSchema,
+  StudioUiStateSchema,
   TaskStatusSchema,
+  TaskTimerStateSchema,
   UnboundArchiveSummarySchema,
   WorkRoundStateSchema,
   WorkspaceSessionLifecycleSchema,
@@ -50,8 +53,11 @@ export {
   type PromptBudgetEntry,
   type QuickQaSession,
   type RepoSourceRef,
+  type StudioScalePreset,
   type StudioSnapshot,
+  type StudioUiState,
   type TaskStatus,
+  type TaskTimerState,
   type UnboundArchiveSummary,
   type WorkRoundState,
   type WorkspaceSessionLifecycle,
@@ -127,6 +133,17 @@ export {
 } from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
+export { SessionTimerTracker, type RehydrateTimerOptions } from './host/session-timer-tracker.js';
+export {
+  computeTaskElapsedMs,
+  createClockAnchor,
+  estimateServerNowMs,
+  formatWorkerTimerText,
+  resolveWorkerTimerTier,
+  type ClockAnchor,
+  type WorkerTimerDisplayMode,
+  type WorkerTimerTier
+} from './client/task-timer.js';
 export {
   DEFAULT_PM_TOOL_POLICY,
   QA_DENY_WRITE_TOOLS,
@@ -136,3 +153,13 @@ export {
   type QuickQaToolPolicyResolution
 } from './host/tool-policy.js';
 export { READ_EXIT_CADENCE } from './client/desk-lifecycle.js';
+export {
+  DEFAULT_STUDIO_UI_STATE,
+  DRAWER_FALLBACK_MAX_HEIGHT,
+  DRAWER_MAX_SAVED_HEIGHT,
+  DRAWER_MIN_EXPANDED_HEIGHT,
+  LEGACY_DRAWER_HEIGHT_STORAGE_KEY,
+  STUDIO_DEFAULT_SCALE,
+  STUDIO_SCALE_PRESETS,
+  STUDIO_UI_STATE_STORAGE_KEY
+} from './client/studio-ui-state.js';

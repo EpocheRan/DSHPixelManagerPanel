@@ -25,6 +25,29 @@ export const ChatMessageSchema = Type.Object({
 
 export type ChatMessage = Static<typeof ChatMessageSchema>;
 
+export const TaskTimerStateSchema = Type.Object({
+  /** Initial start epoch ms (Host clock) of the current execution turn (including prewarm). */
+  startedAtMs: Type.Integer({ minimum: 0 }),
+  /** Start epoch ms (Host clock) of the active running segment; omitted when paused or settled. */
+  runningSinceMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Accumulated active execution duration (ms) from prior segments in the current turn. */
+  accumulatedMs: Type.Integer({ minimum: 0 }),
+  /** Settlement epoch ms (Host clock) when the turn ended (done/error). */
+  endedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** True while execution is frozen awaiting user confirmation or manual pause. */
+  paused: Type.Optional(Type.Boolean()),
+  /** Provenance of the timing anchor for diagnostics and rehydration. */
+  source: Type.Optional(
+    Type.Union([
+      Type.Literal('turn_start'),
+      Type.Literal('dispatch'),
+      Type.Literal('rehydrated')
+    ])
+  )
+});
+
+export type TaskTimerState = Static<typeof TaskTimerStateSchema>;
+
 export const QuickQaSessionSchema = Type.Object({
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   title: Type.String({ minLength: 1, maxLength: 80 }),
@@ -36,6 +59,7 @@ export const QuickQaSessionSchema = Type.Object({
       Type.Literal('error')
     ])
   ),
+  timer: Type.Optional(TaskTimerStateSchema),
   logs: Type.Array(ChatMessageSchema)
 });
 
@@ -133,6 +157,7 @@ export const OfficeTaskSchema = Type.Object({
   choices: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   errorMsg: Type.Optional(Type.String({ minLength: 1 })),
   worktree: Type.Optional(WorktreeInfoSchema),
+  timer: Type.Optional(TaskTimerStateSchema),
   logs: Type.Array(ChatMessageSchema)
 });
 
@@ -643,6 +668,8 @@ export type ContextGovernanceDecision = Static<typeof ContextGovernanceDecisionS
 export const StudioSnapshotSchema = Type.Object({
   revision: Type.Integer({ minimum: 0 }),
   hostInstanceId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Host epoch ms when this snapshot was built, used for client monotonic clock calibration. */
+  serverTimeMs: Type.Optional(Type.Integer({ minimum: 0 })),
   dshVersion: Type.String({ minLength: 1 }),
   globalPreferences: PmPreferencesSchema,
   availableModels: Type.Optional(Type.Array(AvailableModelOptionSchema)),
@@ -662,3 +689,20 @@ export const MarkTaskReadResponseSchema = Type.Object({
 });
 
 export type MarkTaskReadResponse = Static<typeof MarkTaskReadResponseSchema>;
+
+export const StudioScalePresetSchema = Type.Union([
+  Type.Literal(1.45),
+  Type.Literal(1.75),
+  Type.Literal(2.15)
+]);
+
+export type StudioScalePreset = Static<typeof StudioScalePresetSchema>;
+
+export const StudioUiStateSchema = Type.Object({
+  version: Type.Literal(1),
+  pixelScale: StudioScalePresetSchema,
+  drawerExpanded: Type.Boolean(),
+  drawerExpandedHeight: Type.Integer({ minimum: 120, maximum: 900 })
+});
+
+export type StudioUiState = Static<typeof StudioUiStateSchema>;
