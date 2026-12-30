@@ -21,6 +21,7 @@ const clientEntries = [
   'src/client/provider-icons.data.ts',
   'src/client/provider-icons.mapping.ts',
   'src/client/provider-icons.ts',
+  'src/client/task-drawer-layout.ts',
   'src/client/styles.ts',
   'src/client/worktree-palette.ts',
   'src/client/api.ts',

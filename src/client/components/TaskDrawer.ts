@@ -15,6 +15,10 @@ import {
   resolveWorktreePalette,
   type WorktreePaletteMap
 } from '../worktree-palette.js';
+import {
+  DRAWER_FILTERS_COLLAPSE_MAX_WIDTH,
+  DRAWER_SEARCH_ICON_MAX_WIDTH
+} from '../task-drawer-layout.js';
 
 const DRAWER_MIN = 44;
 const DRAWER_DEFAULT_OPEN = 250;
@@ -92,14 +96,86 @@ export function createTaskDrawer(React: ReactRuntime) {
   return function TaskDrawer(props: TaskDrawerProps): ReactElementLike {
     const drawerRef = React.useRef<HTMLDivElement>(null);
     const searchInputRef = React.useRef<HTMLInputElement>(null);
+    const searchIconRef = React.useRef<HTMLButtonElement>(null);
+    const filterToggleRef = React.useRef<HTMLButtonElement>(null);
+    const filterMenuRef = React.useRef<HTMLDivElement>(null);
+    const filterRegionRef = React.useRef<HTMLDivElement>(null);
+    const pendingSearchFocusRef = React.useRef<boolean>(false);
     const [height, setHeight] = React.useState<number>(DRAWER_MIN);
     const [lastExpandedHeight, setLastExpandedHeight] = React.useState<number>(() => loadSavedHeight());
     const [dragging, setDragging] = React.useState<boolean>(false);
     const [scope, setScope] = React.useState<'all' | 'current'>('all');
     const [statusFilter, setStatusFilter] = React.useState<'all' | TaskStatus>('all');
     const [search, setSearch] = React.useState<string>('');
+    const [filtersOpen, setFiltersOpen] = React.useState<boolean>(false);
+    const [searchOpen, setSearchOpen] = React.useState<boolean>(false);
 
     const expanded = height > DRAWER_MIN + 14;
+
+    // 折叠抽屉时收起所有浮层，避免再次展开时旧浮层突然弹出。
+    React.useEffect(() => {
+      if (expanded) return;
+      setFiltersOpen(false);
+      setSearchOpen(false);
+    }, [expanded]);
+
+    // 宽度跨过断点（拖拽分栏 / 窗口缩放）时，收起不再适用的浮层：
+    // 变宽后「筛选」按钮与搜索 icon 都会被 CSS 容器查询隐藏。
+    React.useEffect(() => {
+      const el = drawerRef.current;
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      // 抽屉以 left/right 0 贴合左侧工作室容器，容器宽度即抽屉宽度；
+      // 观察持久存在的父容器，拖拽分栏 / 窗口缩放时都能可靠收到回调。
+      const observed = el.parentElement ?? el;
+      const observer = new ResizeObserver(() => {
+        const width = drawerRef.current?.clientWidth || observed.clientWidth;
+        if (width > DRAWER_FILTERS_COLLAPSE_MAX_WIDTH) setFiltersOpen(false);
+        if (width > DRAWER_SEARCH_ICON_MAX_WIDTH) setSearchOpen(false);
+      });
+      observer.observe(observed);
+      return () => observer.disconnect();
+    }, []);
+
+    // 窄屏搜索 icon 展开后聚焦输入框；清空 / Escape 收起后把焦点还给 icon。
+    React.useEffect(() => {
+      if (searchOpen) {
+        const input = searchInputRef.current;
+        if (!input) return;
+        input.focus();
+        try {
+          input.setSelectionRange(input.value.length, input.value.length);
+        } catch {
+          // ignore non-text selection restriction
+        }
+        return;
+      }
+      if (!pendingSearchFocusRef.current) return;
+      pendingSearchFocusRef.current = false;
+      searchIconRef.current?.focus();
+    }, [searchOpen]);
+
+    // 筛选菜单打开时聚焦当前选中项，保证键盘用户可直接用方向键切换。
+    React.useEffect(() => {
+      if (!filtersOpen) return;
+      const menu = filterMenuRef.current;
+      const target =
+        menu?.querySelector<HTMLButtonElement>('.pm-studio-filter-option.active') ??
+        menu?.querySelector<HTMLButtonElement>('.pm-studio-filter-option');
+      target?.focus();
+    }, [filtersOpen]);
+
+    // 点击工具栏筛选区域之外时收起菜单（不抢走目标元素的焦点）。
+    React.useEffect(() => {
+      if (!filtersOpen) return;
+      const onMouseDown = (ev: MouseEvent) => {
+        const region = filterRegionRef.current;
+        const target = ev.target as Node | null;
+        if (region && target && !region.contains(target)) setFiltersOpen(false);
+      };
+      document.addEventListener('mousedown', onMouseDown);
+      return () => document.removeEventListener('mousedown', onMouseDown);
+    }, [filtersOpen]);
+
     const activeLeader = props.leaders.find((l) => l.id === props.activePmId) ?? props.leaders[0] ?? null;
     const worktreePalettes = React.useMemo(
       () => props.worktreePalettes ?? buildWorktreePaletteMap(props.tasks),
@@ -210,6 +286,83 @@ export function createTaskDrawer(React: ReactRuntime) {
       })
       .sort((a, b) => compareTasksByStableSeatOrder(a, b, leaderIndexById));
 
+    const activeFilterLabel = statusFilter === 'all' ? '全部' : STATUS_META[statusFilter].label;
+    const activeFilterColor = statusFilter === 'all' ? '#9b9ba8' : STATUS_META[statusFilter].color;
+    const activeFilterIcon = statusFilter === 'all' ? null : STATUS_META[statusFilter].iconName;
+    const filterToggleLabel =
+      statusFilter === 'all' ? '筛选' : `筛选（当前：${activeFilterLabel}，${counts[statusFilter]} 项）`;
+    // 默认展开高度 250px 下菜单向下完整容纳于抽屉内；高度低于默认值时改为向上展开，
+    // 避免菜单越过抽屉底边被左侧容器裁切。
+    const filterMenuOpensUp = height < 250;
+
+    const trimmedSearch = search.trim();
+    const trimmedSearchChars = Array.from(trimmedSearch);
+    const searchShort = trimmedSearchChars.length > 18
+      ? `${trimmedSearchChars.slice(0, 18).join('')}…`
+      : trimmedSearch;
+    const searchIconTitle = trimmedSearch ? `搜索任务或项目（当前关键词：${searchShort}）` : '搜索任务或项目';
+    const searchIconAriaLabel = trimmedSearch ? '搜索任务或项目（已启用关键词筛选）' : '搜索任务或项目';
+
+    // 与 CSS 容器查询共用 task-drawer-layout.ts 的断点；事件发生时实时读取抽屉宽度。
+    const isSearchIconLayout = (): boolean => {
+      const width = drawerRef.current?.clientWidth ?? 0;
+      return width > 0 && width <= DRAWER_SEARCH_ICON_MAX_WIDTH;
+    };
+
+    const closeFilters = (restoreFocus: boolean) => {
+      setFiltersOpen(false);
+      if (restoreFocus) filterToggleRef.current?.focus();
+    };
+
+    const selectFilter = (key: 'all' | TaskStatus) => {
+      setStatusFilter(key);
+      closeFilters(true);
+    };
+
+    const handleFilterMenuKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeFilters(true);
+        return;
+      }
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp' && ev.key !== 'Home' && ev.key !== 'End') return;
+      const menu = filterMenuRef.current;
+      if (!menu) return;
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('.pm-studio-filter-option'));
+      if (items.length === 0) return;
+      ev.preventDefault();
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+      let nextIndex = 0;
+      if (ev.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+      else if (ev.key === 'ArrowUp') nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
+      else if (ev.key === 'End') nextIndex = items.length - 1;
+      items[nextIndex]?.focus();
+    };
+
+    const handleSearchKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (isSearchIconLayout()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSearch('');
+        pendingSearchFocusRef.current = true;
+        setSearchOpen(false);
+        return;
+      }
+      if (search) setSearch('');
+    };
+
+    const clearSearch = () => {
+      setSearch('');
+      if (isSearchIconLayout()) {
+        pendingSearchFocusRef.current = true;
+        setSearchOpen(false);
+      } else {
+        searchInputRef.current?.focus();
+      }
+    };
+
     const countWorktreePeers = (pmId: string, branch: string): number =>
       props.tasks.filter((t) => t.pmId === pmId && !t.read && t.worktree?.branch === branch).length;
 
@@ -304,56 +457,158 @@ export function createTaskDrawer(React: ReactRuntime) {
             null,
             h(
               'div',
-              { className: 'pm-studio-drawer-toolbar' },
+              {
+                className: 'pm-studio-drawer-toolbar',
+                'data-search-open': searchOpen ? 'true' : 'false'
+              },
               h(
                 'div',
-                { className: 'pm-studio-drawer-filters' },
-                ...FILTER_DEFS.map((item) =>
-                  h(
-                    'button',
-                    {
-                      key: item.key,
-                      type: 'button',
-                      className: `pm-studio-st-tab${statusFilter === item.key ? ' active' : ''}`,
-                      onClick: () => setStatusFilter(item.key)
-                    },
-                    item.iconName ? renderIcon(React, item.iconName, 12, item.color) : null,
-                    h('span', null, item.label),
-                    h('span', { className: 'pm-studio-st-cnt' }, String(counts[item.key]))
+                { className: 'pm-studio-drawer-filters', ref: filterRegionRef },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    ref: filterToggleRef,
+                    className: `pm-studio-filter-toggle${filtersOpen ? ' open' : ''}${
+                      statusFilter !== 'all' ? ' active' : ''
+                    }`,
+                    title: filterToggleLabel,
+                    'aria-label': filterToggleLabel,
+                    'aria-haspopup': 'menu',
+                    'aria-expanded': filtersOpen ? 'true' : 'false',
+                    'aria-controls': 'pm-studio-filter-menu',
+                    onClick: () => setFiltersOpen((open) => !open)
+                  },
+                  renderIcon(React, 'filter', 12),
+                  h('span', { className: 'pm-studio-filter-toggle-label' }, '筛选'),
+                  activeFilterIcon
+                    ? h(
+                        'span',
+                        { className: 'pm-studio-filter-toggle-chip' },
+                        renderIcon(React, activeFilterIcon, 11, activeFilterColor),
+                        h('span', { className: 'pm-studio-filter-toggle-chip-name' }, activeFilterLabel),
+                        h(
+                          'span',
+                          { className: 'pm-studio-filter-toggle-chip-cnt' },
+                          String(counts[statusFilter])
+                        )
+                      )
+                    : null
+                ),
+                h(
+                  'div',
+                  { className: 'pm-studio-drawer-filter-tabs' },
+                  ...FILTER_DEFS.map((item) =>
+                    h(
+                      'button',
+                      {
+                        key: item.key,
+                        type: 'button',
+                        className: `pm-studio-st-tab${statusFilter === item.key ? ' active' : ''}`,
+                        'aria-pressed': statusFilter === item.key ? 'true' : 'false',
+                        onClick: () => setStatusFilter(item.key)
+                      },
+                      item.iconName ? renderIcon(React, item.iconName, 12, item.color) : null,
+                      h('span', null, item.label),
+                      h('span', { className: 'pm-studio-st-cnt' }, String(counts[item.key]))
+                    )
                   )
-                )
+                ),
+                filtersOpen
+                  ? h(
+                      'div',
+                      {
+                        className: `pm-studio-filter-menu${filterMenuOpensUp ? ' open-up' : ''}`,
+                        id: 'pm-studio-filter-menu',
+                        role: 'menu',
+                        'aria-label': '按状态筛选',
+                        ref: filterMenuRef,
+                        onKeyDown: handleFilterMenuKeyDown
+                      },
+                      ...FILTER_DEFS.map((item) =>
+                        h(
+                          'button',
+                          {
+                            key: item.key,
+                            type: 'button',
+                            role: 'menuitemradio',
+                            'aria-checked': statusFilter === item.key ? 'true' : 'false',
+                            tabIndex: statusFilter === item.key ? 0 : -1,
+                            className: `pm-studio-filter-option${statusFilter === item.key ? ' active' : ''}`,
+                            onClick: () => selectFilter(item.key),
+                            onBlur: (ev: FocusEvent) => {
+                              const next = ev.relatedTarget as Node | null;
+                              // 点击「筛选」按钮关闭菜单时，焦点先回到同区域的按钮；
+                              // 此处不抢先关闭，交由按钮自身的 onClick 完成 toggle，避免“关了又开”。
+                              if (next === filterToggleRef.current) return;
+                              if (!filterMenuRef.current?.contains(next)) setFiltersOpen(false);
+                            }
+                          },
+                          item.iconName ? renderIcon(React, item.iconName, 12, item.color) : null,
+                          h('span', { className: 'pm-studio-filter-option-label' }, item.label),
+                          h('span', { className: 'pm-studio-st-cnt' }, String(counts[item.key])),
+                          h(
+                            'span',
+                            { className: 'pm-studio-filter-option-check', 'aria-hidden': 'true' },
+                            statusFilter === item.key ? renderIcon(React, 'check', 11, '#9bb8ff') : null
+                          )
+                        )
+                      )
+                    )
+                  : null
               ),
               h(
                 'div',
-                { className: 'pm-studio-search' },
-                renderIcon(React, 'search', 12, '#686876'),
-                h('input', {
-                  ref: searchInputRef,
-                  type: 'text',
-                  value: search,
-                  placeholder: '搜索任务或项目...',
-                  onChange: (ev: { target: { value: string } }) => setSearch(ev.target.value),
-                  onKeyDown: (ev: KeyboardEvent) => {
-                    if (ev.key === 'Escape' && search) {
-                      setSearch('');
-                    }
-                  }
-                }),
-                search
-                  ? h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'pm-studio-search-clear',
-                        title: '清空搜索',
-                        onClick: () => {
-                          setSearch('');
-                          searchInputRef.current?.focus();
-                        }
-                      },
-                      renderIcon(React, 'close', 11)
-                    )
-                  : null
+                { className: 'pm-studio-search-area' },
+                h(
+                  'div',
+                  { className: 'pm-studio-search', role: 'search' },
+                  renderIcon(React, 'search', 12, '#686876'),
+                  h('input', {
+                    id: 'pm-studio-task-search-input',
+                    ref: searchInputRef,
+                    type: 'text',
+                    value: search,
+                    placeholder: '搜索任务或项目...',
+                    'aria-label': '搜索任务或项目',
+                    autoComplete: 'off',
+                    spellCheck: false,
+                    onChange: (ev: { target: { value: string } }) => setSearch(ev.target.value),
+                    onKeyDown: handleSearchKeyDown,
+                    onBlur: () => setSearchOpen(false)
+                  }),
+                  search
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pm-studio-search-clear',
+                          title: '清空搜索',
+                          'aria-label': '清空搜索',
+                          onMouseDown: (ev: MouseEvent) => ev.preventDefault(),
+                          onClick: clearSearch
+                        },
+                        renderIcon(React, 'close', 11)
+                      )
+                    : null
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    ref: searchIconRef,
+                    className: `pm-studio-search-icon${search ? ' active' : ''}`,
+                    title: searchIconTitle,
+                    'aria-label': searchIconAriaLabel,
+                    'aria-expanded': searchOpen ? 'true' : 'false',
+                    'aria-controls': 'pm-studio-task-search-input',
+                    onClick: () => setSearchOpen(true)
+                  },
+                  renderIcon(React, 'search', 13),
+                  search
+                    ? h('span', { className: 'pm-studio-search-icon-dot', 'aria-hidden': 'true' })
+                    : null
+                )
               )
             ),
             props.actionError
