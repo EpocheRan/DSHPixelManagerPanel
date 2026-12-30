@@ -28,3 +28,12 @@
 - [x] 4.3 补 OpenSpec `proposal.md` + `specs/pixel-office-pm/spec.md`（Requirement + Scenario）
 - [x] 4.4 同步 `docs/delivery/IMPLEMENTATION-GUIDE.md`、`docs/architecture/DESIGN-PHILOSOPHY.md`、`docs/records/DECISION-LOG.md`
 - [x] 4.5 运行 `pnpm verify` 6/6 与 `scripts/test-task-drawer-toolbar-layout.mjs` 真实浏览器回归，构建并提交
+
+## 5. 独立审查回归修正
+
+- [x] 5.1 搜索浮层：输入框与清空按钮之间 `Tab` 移动不再触发失焦收起（`relatedTarget` 仍在搜索壳体则保持展开）；清空按钮可经 `Tab` 聚焦并以 `Enter`/`Space` 触发；点击搜索框图标/内边距聚焦输入框；`Escape` 在清空按钮上同样生效
+- [x] 5.2 筛选区域：焦点离开整个筛选区域才关闭菜单；`Shift+Tab` 回到「筛选」按钮时菜单保持展开且 `Escape` 仍可关闭；拉宽跨断点时若焦点在菜单内则交给当前可见的选中筛选标签
+- [x] 5.3 输入与反馈：IME 组合输入期间忽略 `Escape`；纯空白查询不参与过滤、不点亮 icon 激活反馈；激活 icon 的 `aria-label` 与 `title` 同含当前关键词；激活菜单项计数改用 `#9b9ba8`；「全部」菜单项留图标占位对齐
+- [x] 5.4 断点与计数边界：JS 改用 `getBoundingClientRect().width` 与 CSS 容器查询浮点宽度对齐；新增 3 位计数夹具（120/12/8/5/95）验证 661/680/900 内联与 660 折叠均不溢出
+- [x] 5.5 截图与文档：补激活搜索 icon、200px 筛选选中截图；OpenSpec/文档措辞与实现对齐（「全部」无状态图标、按钮用 `aria-label` + chip、菜单项用 `aria-checked`、e2e 既有漂移）
+- [x] 5.6 重跑 `pnpm verify` 6/6、真实浏览器回归与 `test-worktree-palette.mjs`，重新合并与构建

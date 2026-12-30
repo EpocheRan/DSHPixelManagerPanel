@@ -1,5 +1,7 @@
 import {
+  DRAWER_FILTER_CHIP_TEXT_HIDE_MAX_WIDTH,
   DRAWER_FILTERS_COLLAPSE_MAX_WIDTH,
+  DRAWER_FILTER_LABEL_HIDE_MAX_WIDTH,
   DRAWER_SEARCH_ICON_MAX_WIDTH
 } from './task-drawer-layout.js';
 
@@ -706,6 +708,17 @@ export const STUDIO_CSS = `
   font-weight: 600;
 }
 
+.pm-studio-filter-option.active .pm-studio-st-cnt {
+  color: #9b9ba8;
+}
+
+.pm-studio-filter-option-icon-spacer {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
 .pm-studio-filter-option-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -774,8 +787,8 @@ export const STUDIO_CSS = `
   color: #686876;
   cursor: pointer;
   padding: 0;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 4px;
   flex-shrink: 0;
   display: inline-flex;
@@ -878,13 +891,13 @@ export const STUDIO_CSS = `
 }
 
 /* 超窄兜底：保留「筛选」图标按钮与选中态反馈计数，只收起文字，避免横向溢出。 */
-@container pm-drawer (max-width: 240px) {
+@container pm-drawer (max-width: ${DRAWER_FILTER_LABEL_HIDE_MAX_WIDTH}px) {
   .pm-studio-filter-toggle-label {
     display: none;
   }
 }
 
-@container pm-drawer (max-width: 200px) {
+@container pm-drawer (max-width: ${DRAWER_FILTER_CHIP_TEXT_HIDE_MAX_WIDTH}px) {
   .pm-studio-filter-toggle-chip-name {
     display: none;
   }

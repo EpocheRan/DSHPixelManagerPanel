@@ -323,6 +323,22 @@ const tasks = [
   }
 ];
 
+// 3 位计数夹具：全部 120 / 报错 12 / 待确认 8 / 刚完成 5 / 工作中 95。
+// 用于验证 660px 折叠阈值在更宽计数文案下仍能给动态搜索留出 ≥150px 且不换行、不横向溢出。
+const manyTasks = Array.from({ length: 120 }, (_, index) => {
+  const status = index >= 115 ? 'done' : index >= 107 ? 'confirm' : index >= 95 ? 'error' : 'running';
+  return {
+    id: `many-${index + 1}`,
+    pmId: leader.id,
+    sessionId: `sess-many-${index + 1}`,
+    title: `批量筛选验证任务 ${index + 1}`,
+    status,
+    updatedAt: '2026-12-29T12:10:00.000Z',
+    progress: '批量验证',
+    subagents: 0
+  };
+});
+
 const CASES = [
   { id: 'case-wide', width: 900, label: 'Wide · 900px — 全部 5 项筛选 + 动态搜索（最大 280px）同上行' },
   { id: 'case-default', width: 680, label: 'Default wide · 680px — 1440 窗口默认抽屉宽度，搜索随空间收缩' },
@@ -330,6 +346,11 @@ const CASES = [
   { id: 'case-threshold', width: 370, label: 'Threshold · 370px — 搜索仍为输入框（低于 360px 才收成 icon）' },
   { id: 'case-narrow', width: 340, label: 'Narrow · 340px — 「筛选」按钮 + 搜索 icon，搜索点击后整行浮层展开' },
   { id: 'case-ultra', width: 200, label: 'Ultra narrow · 200px — 仅保图标与选中计数，零横向溢出' },
+  {
+    id: 'case-counts',
+    width: 661,
+    label: '3-digit counts · 661px — 全部 120 / 报错 12 / 待确认 8 / 刚完成 5 / 工作中 95'
+  },
   { id: 'case-resize', width: 900, label: 'Resize probe · 900px — 动态跨断点验证' }
 ];
 
@@ -346,7 +367,7 @@ import { createTaskDrawer } from '/dist/client/components/TaskDrawer.js';
 import { STUDIO_CSS } from '/dist/client/styles.js';
 document.getElementById('studio-style').textContent = STUDIO_CSS;
 
-const data = ${JSON.stringify({ leader, tasks, cases: CASES })};
+const data = ${JSON.stringify({ leader, tasks, manyTasks, cases: CASES })};
 const h = MiniReact.createElement;
 const Drawer = createTaskDrawer(MiniReact);
 const baseProps = {
@@ -362,7 +383,8 @@ const baseProps = {
 
 for (const c of data.cases) {
   const host = document.getElementById('mount-' + c.id);
-  MiniReact.mount(host, () => h(Drawer, baseProps));
+  const props = c.id === 'case-counts' ? { ...baseProps, tasks: data.manyTasks } : baseProps;
+  MiniReact.mount(host, () => h(Drawer, props));
   const head = host.querySelector('.pm-studio-drawer-head');
   if (head) head.click();
 }
@@ -416,14 +438,6 @@ window.__T = {
     stage.style.width = width + 'px';
     return width;
   },
-  type(caseId, value) {
-    const input = el(caseId, '.pm-studio-search input');
-    if (!input) throw new Error('Missing search input in ' + caseId);
-    input.focus();
-    input.value = value;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    return input.value;
-  },
   rowIds(caseId) {
     return all(caseId, '.pm-studio-task-row').map((node) => node.getAttribute('data-task-id'));
   },
@@ -437,6 +451,10 @@ window.__T = {
       role: node.getAttribute('role'),
       visible: vis(node),
       hasSvg: Boolean(node.querySelector('svg[aria-hidden="true"]')),
+      countColor: (() => {
+        const count = node.querySelector('.pm-studio-st-cnt');
+        return count ? getComputedStyle(count).color : null;
+      })(),
       rect: (() => {
         const r = node.getBoundingClientRect();
         return { left: r.left, right: r.right, width: r.width };
@@ -460,7 +478,6 @@ window.__T = {
     const stageRect = stage.getBoundingClientRect();
     const drawer = el(caseId, '.pm-studio-drawer');
     const toolbar = el(caseId, '.pm-studio-drawer-toolbar');
-    const filterRegion = el(caseId, '.pm-studio-drawer-filters');
     const tabs = all(caseId, '.pm-studio-st-tab');
     const toggle = el(caseId, '.pm-studio-filter-toggle');
     const search = el(caseId, '.pm-studio-search');
@@ -531,6 +548,8 @@ window.__T = {
       toggleAria: toggle.getAttribute('aria-label'),
       toggleTitle: toggle.getAttribute('title'),
       toggleExpanded: toggle.getAttribute('aria-expanded'),
+      toggleHasPopup: toggle.getAttribute('aria-haspopup'),
+      toggleControls: toggle.getAttribute('aria-controls'),
       toggleOpen: toggle.classList.contains('open'),
       toggleActive: toggle.classList.contains('active'),
       toggleChipVisible: Boolean(toggleChip) && vis(toggleChip),
@@ -557,6 +576,7 @@ window.__T = {
       iconAria: icon.getAttribute('aria-label'),
       iconTitle: icon.getAttribute('title'),
       iconExpanded: icon.getAttribute('aria-expanded'),
+      iconControls: icon.getAttribute('aria-controls'),
       iconActive: icon.classList.contains('active'),
       iconDotVisible: vis(el(caseId, '.pm-studio-search-icon-dot')),
       menuVisible: vis(menu),
@@ -610,8 +630,7 @@ window.__T = {
       svgCount: svgs.length,
       allSvgHidden: svgs.every((node) => node.getAttribute('aria-hidden') === 'true'),
       imgCount: toolbar.querySelectorAll('img, image, [src], [href]').length,
-      emoji: emojiRe.test(toolbar.innerText || ''),
-      filterRegionWidth: Math.round(filterRegion.getBoundingClientRect().width * 10) / 10
+      emoji: emojiRe.test(toolbar.innerText || '')
     };
   }
 };
@@ -749,7 +768,7 @@ async function main() {
 
     const activeInfo = () => evalJs(`window.__T.activeInfo()`);
 
-    const pressKey = async (key) => {
+    const pressKey = async (key, modifiers = 0) => {
       const meta = {
         Enter: { code: 'Enter', vk: 13 },
         Escape: { code: 'Escape', vk: 27 },
@@ -766,6 +785,7 @@ async function main() {
         code: meta.code,
         windowsVirtualKeyCode: meta.vk,
         nativeVirtualKeyCode: meta.vk,
+        modifiers,
         ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {})
       });
       await send('Input.dispatchKeyEvent', {
@@ -773,7 +793,8 @@ async function main() {
         key,
         code: meta.code,
         windowsVirtualKeyCode: meta.vk,
-        nativeVirtualKeyCode: meta.vk
+        nativeVirtualKeyCode: meta.vk,
+        modifiers
       });
       await flush();
     };
@@ -786,6 +807,18 @@ async function main() {
     const realClick = async (selector) => {
       const point = await evalJs(
         `(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return null; const r = node.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+      );
+      assert(point, `Missing real click target: ${selector}`);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await flush();
+    };
+
+    // 点击元素内部指定偏移（用于验证点击搜索框图标/内边距不收起浮层）。
+    const realClickAt = async (selector, offsetX) => {
+      const point = await evalJs(
+        `(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return null; const r = node.getBoundingClientRect(); return { x: r.left + ${offsetX}, y: r.top + r.height / 2 }; })()`
       );
       assert(point, `Missing real click target: ${selector}`);
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
@@ -814,7 +847,7 @@ async function main() {
     await send('Runtime.enable');
     await send('Emulation.setDeviceMetricsOverride', {
       width: 1000,
-      height: 2800,
+      height: 3200,
       deviceScaleFactor: 1.5,
       mobile: false
     });
@@ -879,6 +912,7 @@ async function main() {
     const initialCaseIds = ['case-wide', 'case-default', 'case-medium', 'case-threshold', 'case-narrow', 'case-ultra'];
     const initial = {};
     for (const id of initialCaseIds) initial[id] = await measure(id);
+    const countsInitial = await measure('case-counts');
 
     assert(initial['case-wide'].visibleTabCount === 5 && !initial['case-wide'].toggleVisible, 'wide: all 5 tabs must be visible and toggle hidden');
     assert(initial['case-wide'].searchVisible && !initial['case-wide'].iconVisible, 'wide: dynamic search input must be visible, icon hidden');
@@ -903,6 +937,8 @@ async function main() {
     assert(!initial['case-narrow'].overlay, 'narrow 340: search overlay must start closed');
     assert(initial['case-narrow'].iconAria === '搜索任务或项目', `narrow 340: icon aria-label mismatch: ${initial['case-narrow'].iconAria}`);
     assert(initial['case-narrow'].iconTitle === '搜索任务或项目', `narrow 340: icon title mismatch: ${initial['case-narrow'].iconTitle}`);
+    assert(initial['case-narrow'].iconExpanded === 'false', 'narrow 340: search icon aria-expanded must start false');
+    assert(initial['case-narrow'].iconControls === 'pm-studio-task-search-input', 'narrow 340: search icon aria-controls must point at the search input');
 
     assert(initial['case-ultra'].toggleVisible && initial['case-ultra'].iconVisible, 'ultra 200: expected 筛选 button + search icon');
     assert(initial['case-ultra'].toggleLabelVisible === false, 'ultra 200: toggle label text should collapse to icons only');
@@ -915,8 +951,26 @@ async function main() {
       assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-1', 'task-2', 'task-3', 'task-4', 'task-5', 'task-6']), `${id}: initial rows changed`);
       assert(!m.clearVisible, `${id}: clear button must be hidden without a query`);
       assert(m.activeInfo === null, `${id}: no control should be focused initially`);
+      assert(m.toggleTitle === '筛选', `${id}: toggle title must start as 筛选, got ${m.toggleTitle}`);
       assert(m.toggleAria === (m.toggleChipVisible ? `筛选（当前：全部，6 项）` : '筛选') || m.toggleVisible === false, `${id}: unexpected initial toggle aria-label ${m.toggleAria}`);
     }
+
+    // 3 位计数夹具：661px 仍应完整内联 5 项筛选与动态搜索、无换行、无横向溢出。
+    assert(
+      countsInitial.visibleTabCount === 5 && countsInitial.tabsVisible && !countsInitial.toggleVisible,
+      '3-digit counts: 661px must stay in the inline wide layout'
+    );
+    assert(
+      JSON.stringify(countsInitial.tabs.filter((tab) => tab.visible).map((tab) => tab.text)) ===
+        JSON.stringify(['全部120', '报错12', '待确认8', '刚完成5', '工作中95']),
+      `3-digit counts: visible tab counts mismatch: ${JSON.stringify(countsInitial.tabs)}`
+    );
+    assert(countsInitial.searchVisible && countsInitial.searchWidth >= 150, `3-digit counts: 661px search must keep >=150px, got ${countsInitial.searchWidth}`);
+    assert(
+      countsInitial.rowCount === 120 && countsInitial.rowIds.includes('many-1') && countsInitial.rowIds.includes('many-120'),
+      `3-digit counts: expected 120 many-task rows (rows=${countsInitial.rowCount} first=${countsInitial.rowIds[0]} last=${countsInitial.rowIds[countsInitial.rowIds.length - 1]})`
+    );
+    assertLayout(countsInitial, '3-digit counts at 661px');
     console.log('[PASS] 1. Initial responsive matrix: wide / default / compact / threshold / icon / ultra layouts verified.');
 
     await captureCase('case-wide', 'task-drawer-toolbar-wide-900.png');
@@ -932,6 +986,27 @@ async function main() {
       console.log('[SCREENSHOT] task-drawer-toolbar-matrix.png (full matrix)');
     }
 
+    // 3 位计数夹具跨断点：661（内联）→ 660（折叠）→ 680 / 900（内联），全程不换行、不横向溢出。
+    const countsResize = async (width) => {
+      await T(`setWidth('case-counts', ${width})`);
+      await flush();
+      await sleep(55);
+      return measure('case-counts');
+    };
+    let countsCase = await countsResize(660);
+    assert(countsCase.toggleVisible && !countsCase.tabsVisible, '3-digit counts 660: filters must collapse at the breakpoint');
+    assert(countsCase.searchVisible && countsCase.searchWidth === 280, `3-digit counts 660: search must expand to 280px, got ${countsCase.searchWidth}`);
+    assert(countsCase.rowCount === 120, '3-digit counts 660: rows must stay intact');
+    assertLayout(countsCase, '3-digit counts 660 compact');
+    countsCase = await countsResize(680);
+    assert(countsCase.tabsVisible && countsCase.searchVisible, '3-digit counts 680: full tabs expected');
+    assert(countsCase.searchWidth >= 150, `3-digit counts 680: search must stay >=150px, got ${countsCase.searchWidth}`);
+    assertLayout(countsCase, '3-digit counts 680');
+    countsCase = await countsResize(900);
+    assert(Math.abs(countsCase.searchWidth - 280) <= 1, `3-digit counts 900: search must hit 280px max, got ${countsCase.searchWidth}`);
+    assertLayout(countsCase, '3-digit counts 900');
+    console.log('[PASS] 1b. 3-digit filter counts (120/12/8/5/95): inline at 661/680/900, compact at 660, zero overflow.');
+
     // ---------- 2. Narrow: 筛选按钮 keyboard / expand / select / feedback / counts / state ----------
     await T(`focus('case-narrow', '.pm-studio-filter-toggle')`);
     await flush();
@@ -941,7 +1016,18 @@ async function main() {
     let m = await measure('case-narrow');
     assert(m.menuVisible && m.menuRole === 'menu' && m.menuAria === '按状态筛选', 'narrow: Enter on 筛选 button must open the filter menu');
     assert(m.toggleExpanded === 'true' && m.toggleOpen === true, 'narrow: open menu must expose aria-expanded=true and open style');
-    assert(m.options.length === 5 && m.options.every((o) => o.role === 'menuitemradio' && o.visible && o.hasSvg), 'narrow: filter menu must expose 5 visible SVG menuitemradio options');
+    assert(m.toggleHasPopup === 'menu' && m.toggleControls === 'pm-studio-filter-menu', 'narrow: 筛选 button must expose aria-haspopup=menu and aria-controls');
+    assert(
+      m.options.length === 5 &&
+        m.options.every((o) => o.role === 'menuitemradio' && o.visible && o.checked !== null) &&
+        m.options.slice(1).every((o) => o.hasSvg),
+      'narrow: filter menu must expose 5 visible menuitemradio options with 4 status SVG icons'
+    );
+    assert(m.options[0].hasSvg, 'narrow: checked 全部 must render its check SVG');
+    assert(
+      m.options[0].countColor === 'rgb(155, 155, 168)' && m.options[1].countColor === 'rgb(104, 104, 118)',
+      `narrow: active option count must use the readable active color, got active=${m.options[0].countColor} inactive=${m.options[1].countColor}`
+    );
     assert(JSON.stringify(m.options.map((o) => `${o.label}${o.count}`)) === JSON.stringify(['全部6', '报错1', '待确认1', '刚完成1', '工作中3']), `narrow: filter menu counts changed: ${JSON.stringify(m.options)}`);
     assert(m.options[0].checked === 'true' && m.options[0].tabIndex === '0', 'narrow: 全部 must be the checked roving item initially');
     assert(m.options.slice(1).every((o) => o.checked === 'false' && o.tabIndex === '-1'), 'narrow: non-active options must keep aria-checked=false and tabindex=-1');
@@ -960,6 +1046,10 @@ async function main() {
 
     await pressKey('ArrowDown');
     assert((await activeInfo())?.text.startsWith('报错'), `narrow: ArrowDown must move focus to 报错, got ${JSON.stringify(await activeInfo())}`);
+    await pressKey('ArrowUp');
+    assert((await activeInfo())?.text.startsWith('全部'), 'narrow: ArrowUp must move focus back to 全部');
+    await pressKey('ArrowDown');
+    assert((await activeInfo())?.text.startsWith('报错'), 'narrow: second ArrowDown must move focus to 报错');
     await pressKey('End');
     assert((await activeInfo())?.text.startsWith('工作中'), 'narrow: End must focus last option');
     await pressKey('Home');
@@ -1008,7 +1098,15 @@ async function main() {
     assert(m.options.find((o) => o.label === '全部')?.checked === 'false', 'narrow: 全部 must no longer be checked');
     assert(m.options.find((o) => o.label === '报错')?.count === '1', 'narrow: 报错 count must survive collapse/expand');
     assert(m.activeInfo?.text.startsWith('报错'), 'narrow: reopened menu must focus the active option');
+    // Shift+Tab 回到「筛选」按钮：菜单保持打开；此时 Escape 仍必须关闭菜单并把焦点留在按钮。
+    await pressKey('Tab', 8);
+    m = await measure('case-narrow');
+    assert(m.menuVisible, 'narrow: Shift+Tab to the toggle must keep the menu open');
+    assert(m.activeInfo?.cls.includes('pm-studio-filter-toggle'), `narrow: Shift+Tab must land on 筛选 button, got ${JSON.stringify(m.activeInfo)}`);
     await pressKey('Escape');
+    m = await measure('case-narrow');
+    assert(!m.menuVisible, 'narrow: Escape on 筛选 button must close an open menu');
+    assert(m.toggleExpanded === 'false' && m.activeInfo?.cls.includes('pm-studio-filter-toggle'), 'narrow: Escape from toggle must close and keep focus on the toggle');
     await flush();
 
     // Outside click closes the menu without losing the active filter.
@@ -1042,8 +1140,14 @@ async function main() {
     assert(!m.iconVisible && m.dataSearchOpen === 'true', 'narrow search: icon must hide while overlay is open');
     assert(m.activeInfo?.tag === 'INPUT' && m.activeInfo.id === 'pm-studio-task-search-input', `narrow search: overlay must focus the input, got ${JSON.stringify(m.activeInfo)}`);
     assert(m.searchAria === '搜索任务或项目' && m.searchRole === 'search', 'narrow search: overlay input must keep aria-label and role=search');
+    assert(m.iconExpanded === 'true', 'narrow search: icon aria-expanded must be true while overlay is open');
     assert(Math.abs(m.searchLeft - (m.toolbarLeft + 8)) <= 1.5 && Math.abs(m.searchRight - (m.toolbarRight - 8)) <= 1.5, `narrow search: overlay must span the toolbar row, got left=${m.searchLeft} right=${m.searchRight}`);
     assertLayout(m, 'narrow search overlay open', { overlay: true });
+
+    // Clicking the search shell's icon/padding (not the input) must keep the overlay focused instead of collapsing it.
+    await realClickAt('#case-narrow .pm-studio-search', 3);
+    m = await measure('case-narrow');
+    assert(m.overlay === true && m.activeInfo?.tag === 'INPUT', `narrow search: clicking shell padding must keep overlay and focus input, got ${JSON.stringify(m.activeInfo)}`);
 
     await insertText('修复');
     m = await measure('case-narrow');
@@ -1057,6 +1161,36 @@ async function main() {
     assertLayout(m, 'narrow search overlay typed', { overlay: true });
     await captureCase('case-narrow', 'task-drawer-toolbar-narrow-search-overlay.png');
 
+    // IME composition: Escape cancels the candidate, so it must not clear the query or collapse the overlay.
+    await evalJs(`(() => {
+      const input = document.querySelector('#case-narrow .pm-studio-search input');
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true }));
+    })()`);
+    await flush();
+    m = await measure('case-narrow');
+    assert(m.overlay === true && m.inputValue === '修复', 'narrow search: IME composing Escape must not clear or collapse the search');
+    assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-1', 'task-4']), 'narrow search: IME composing Escape must keep filtered rows');
+
+    // Keyboard: Tab from the input must reach 清空搜索 without closing the overlay; Enter then clears and collapses.
+    await pressKey('Tab');
+    m = await measure('case-narrow');
+    assert(m.overlay === true && m.searchVisible, 'narrow search: Tab to the clear button must keep the overlay open');
+    assert(m.activeInfo?.cls.includes('pm-studio-search-clear'), `narrow search: Tab must focus 清空搜索, got ${JSON.stringify(m.activeInfo)}`);
+    assert(m.inputValue === '修复' && JSON.stringify(m.rowIds) === JSON.stringify(['task-1', 'task-4']), 'narrow search: Tab to clear must keep the query and rows');
+    await pressKey('Enter');
+    m = await measure('case-narrow');
+    assert(m.inputValue === '' && m.rowCount === 6, 'narrow search: Enter on 清空搜索 must clear the query and restore rows');
+    assert(!m.overlay && m.iconVisible && m.activeInfo?.cls.includes('pm-studio-search-icon'), `narrow search: keyboard clear must collapse and focus the icon, got ${JSON.stringify(m.activeInfo)}`);
+    assert(m.iconExpanded === 'false', 'narrow search: icon aria-expanded must reset after keyboard clear');
+
+    // Reopen via icon, type again and clear with a real mouse click (mousedown preventDefault keeps focus, click clears).
+    await T(`click('case-narrow', '.pm-studio-search-icon')`);
+    await flush();
+    await insertText('修复');
+    m = await measure('case-narrow');
+    assert(m.overlay === true && m.inputValue === '修复', 'narrow search: overlay must reopen for mouse-clear coverage');
+    assertLayout(m, 'narrow search overlay before mouse clear', { overlay: true });
     // Real mouse click on 清空搜索: mousedown preventDefault keeps focus, then clears and collapses.
     await realClick('#case-narrow .pm-studio-search-clear');
     await sleep(80);
@@ -1080,9 +1214,10 @@ async function main() {
     assert(!m.overlay && !m.searchVisible && m.iconVisible, 'narrow search: blur must collapse the overlay');
     assert(m.iconActive && m.iconDotVisible, 'narrow search: icon must show active feedback while a query is preserved');
     assert(JSON.stringify(m.rowIds) === JSON.stringify(['task-2']), 'narrow search: blur must keep the query filtering results');
-    assert(m.iconAria === '搜索任务或项目（已启用关键词筛选）', `narrow search: active icon aria-label mismatch: ${m.iconAria}`);
-    assert(m.iconTitle.includes('侧栏'), `narrow search: active icon tooltip must expose the query, got ${m.iconTitle}`);
+    assert(m.iconAria === '搜索任务或项目（当前关键词：侧栏）', `narrow search: active icon aria-label must include the query, got ${m.iconAria}`);
+    assert(m.iconTitle === '搜索任务或项目（当前关键词：侧栏）', `narrow search: active icon title must include the query, got ${m.iconTitle}`);
     assertLayout(m, 'narrow search blurred with query');
+    await captureCase('case-narrow', 'task-drawer-toolbar-narrow-search-active-icon.png');
 
     // Reopen from icon: query is preserved and caret is at the end; Escape clears + collapses + returns focus to icon.
     await T(`click('case-narrow', '.pm-studio-search-icon')`);
@@ -1105,6 +1240,25 @@ async function main() {
     await pressKey('Escape');
     m = await measure('case-narrow');
     assert(m.overlay === false && m.iconVisible && m.activeInfo?.cls.includes('pm-studio-search-icon'), 'narrow search: Escape on empty query must collapse and refocus icon');
+
+    // Whitespace-only query: clear button appears, but filtering/active feedback must treat it as empty.
+    await pressKey('Enter');
+    await insertText('   ');
+    m = await measure('case-narrow');
+    assert(m.overlay === true && m.inputValue === '   ' && m.rowCount === 6, 'narrow search: whitespace-only query must not filter rows');
+    await T(`blur('case-narrow', '.pm-studio-search input')`);
+    await sleep(80);
+    m = await measure('case-narrow');
+    assert(!m.overlay && m.iconVisible && m.rowCount === 6, 'narrow search: whitespace-only blur must collapse without filtering');
+    assert(!m.iconActive && !m.iconDotVisible, 'narrow search: whitespace-only query must not mark the icon active');
+    assert(m.iconAria === '搜索任务或项目' && m.iconTitle === '搜索任务或项目', `narrow search: whitespace-only icon labels must stay neutral, got aria=${m.iconAria} title=${m.iconTitle}`);
+    await T(`click('case-narrow', '.pm-studio-search-icon')`);
+    await flush();
+    m = await measure('case-narrow');
+    assert(m.overlay === true && m.inputValue === '   ', 'narrow search: whitespace-only query should be preserved for editing');
+    await pressKey('Escape');
+    m = await measure('case-narrow');
+    assert(m.inputValue === '' && !m.overlay && m.activeInfo?.cls.includes('pm-studio-search-icon'), 'narrow search: Escape must clear whitespace and return focus to icon');
     console.log('[PASS] 3. Narrow search: icon keyboard open, real typing/filtering, clear, blur, Escape, focus return & active feedback.');
 
     // ---------- 4. Wide: inline tabs + dynamic search ----------
@@ -1195,6 +1349,11 @@ async function main() {
     assert(m.searchVisible && m.searchWidth < 280 && m.searchWidth >= 260, `resize 680: search must shrink dynamically, got ${m.searchWidth}`);
     assertLayout(m, 'resize 680');
 
+    // 浮点宽度：CSS 容器查询按 used width 判定，JS 也必须用浮点宽度，避免 0.5px 断点带出现“CSS 已宽屏、JS 仍按折叠处理”。
+    m = await resize(DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 0.5);
+    assert(m.tabsVisible && !m.toggleVisible && m.searchVisible, `resize ${DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 0.5}: fractional width above collapse breakpoint must keep full tabs`);
+    assertLayout(m, 'resize fractional just above filter breakpoint');
+
     m = await resize(DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 1);
     assert(m.tabsVisible && !m.toggleVisible && m.searchVisible, `resize ${DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 1}: full tabs expected just above collapse breakpoint`);
     assert(m.searchWidth >= 150, `resize ${DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 1}: search must stay >= 150px, got ${m.searchWidth}`);
@@ -1208,6 +1367,10 @@ async function main() {
     assert(m.searchVisible && !m.iconVisible && m.toggleVisible, `resize ${DRAWER_SEARCH_ICON_MAX_WIDTH + 1}: search input must remain just above icon breakpoint`);
     assert(m.searchWidth >= 150, `resize ${DRAWER_SEARCH_ICON_MAX_WIDTH + 1}: search must stay >= 150px, got ${m.searchWidth}`);
     assertLayout(m, 'resize just above search breakpoint');
+
+    m = await resize(DRAWER_SEARCH_ICON_MAX_WIDTH + 0.5);
+    assert(m.searchVisible && !m.iconVisible && m.toggleVisible, `resize ${DRAWER_SEARCH_ICON_MAX_WIDTH + 0.5}: fractional width above icon breakpoint must keep the input`);
+    assertLayout(m, 'resize fractional just above search breakpoint');
 
     m = await resize(DRAWER_SEARCH_ICON_MAX_WIDTH);
     assert(m.iconVisible && !m.searchVisible && m.toggleVisible, `resize ${DRAWER_SEARCH_ICON_MAX_WIDTH}: search must collapse to icon at the breakpoint`);
@@ -1233,11 +1396,15 @@ async function main() {
     await flush();
     m = await measure('case-resize');
     assert(m.menuVisible, 'resize 560: filter menu must open');
-    m = await resize(900);
-    assert(!m.menuVisible, 'resize 900: widening must close the compact filter menu');
-    assert(m.tabsVisible && m.activeTabText === '报错1' && JSON.stringify(m.rowIds) === JSON.stringify(['task-4']), 'resize 900: filter state must survive widening');
+    m = await resize(DRAWER_FILTERS_COLLAPSE_MAX_WIDTH + 0.5);
+    assert(!m.menuVisible, 'resize 660.5: widening past the filter breakpoint must close the compact filter menu');
+    assert(m.tabsVisible && m.activeTabText === '报错1' && JSON.stringify(m.rowIds) === JSON.stringify(['task-4']), 'resize 660.5: filter state must survive widening');
+    assert(
+      m.activeInfo?.cls.includes('pm-studio-st-tab') && m.activeInfo.text === '报错1',
+      `resize 660.5: focus inside the closed menu must move to the visible active tab, got ${JSON.stringify(m.activeInfo)}`
+    );
 
-    for (const width of [660, 420, 370, 361, 360, 320, 240, 200]) {
+    for (const width of [660.5, 660, 420, 370, 361, 360, 320, 240, 200]) {
       m = await resize(width);
       if (width > DRAWER_FILTERS_COLLAPSE_MAX_WIDTH) {
         assert(m.tabsVisible && !m.toggleVisible, `resize active ${width}: tabs expected`);
@@ -1351,6 +1518,7 @@ async function main() {
     );
     assert(m.toggleAria === '筛选（当前：报错，1 项）', `ultra: toggle aria-label must keep full feedback, got ${m.toggleAria}`);
     assertLayout(m, 'ultra filter active');
+    await captureCase('case-ultra', 'task-drawer-toolbar-ultra-200-filter-active.png');
     await T(`click('case-ultra', '.pm-studio-search-icon')`);
     await flush();
     m = await measure('case-ultra');
