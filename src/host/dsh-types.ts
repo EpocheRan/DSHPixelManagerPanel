@@ -268,6 +268,12 @@ export interface HostSessionQueryService {
       };
     }[]
   >;
+  readSession?(sessionId: string): Promise<
+    | {
+        readonly events?: readonly HostSessionEvent[];
+      }
+    | undefined
+  >;
 }
 
 interface HostWorktreeSessionState {

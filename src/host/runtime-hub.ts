@@ -55,6 +55,10 @@ import type {
   HostWorktreesService,
   WorkspaceRegistryService
 } from './dsh-types.js';
+import {
+  eventHasHumanAttachmentPart,
+  extractLatestHumanAttachmentBatch
+} from './attachment-forwarder.js';
 import { extractTurnDeliverables } from './deliverable-engine.js';
 import {
   AUTO_CONTINUE_SOURCE_KIND,
@@ -857,6 +861,18 @@ export class RuntimeHub {
               const nowMs = Date.now();
               this.pmSessionGovernor?.recordUserMessage(pmMeta.archiveId, nowMs);
               this.archiveGovernor.recordUserMessage(pmMeta.archiveId, nowMs);
+              if (eventHasHumanAttachmentPart(ev)) {
+                try {
+                  const snapshot = typeof sess.snapshotEvents === 'function' ? sess.snapshotEvents() : [];
+                  const sourceEvents = snapshot.length > 0 ? snapshot : [ev];
+                  const batch = extractLatestHumanAttachmentBatch(sourceEvents, sess.id);
+                  if (batch) {
+                    this.store.recordPmAttachmentBatch(pmMeta.archiveId, sess.id, batch);
+                  }
+                } catch {
+                  // Best-effort incremental attachment cache update
+                }
+              }
             }
           } else if (ev.type === 'compaction/end') {
             const data = ev.data ?? {};

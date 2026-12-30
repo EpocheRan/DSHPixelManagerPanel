@@ -349,10 +349,67 @@ export const PmGovernanceStateSchema = Type.Object({
   consecutiveFailures: Type.Optional(Type.Integer({ minimum: 0 })),
   nextRetryAt: Type.Optional(Type.String({ minLength: 1 })),
   inflightTargetSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
-  handoffBrief: Type.Optional(Type.String())
+  handoffBrief: Type.Optional(Type.String()),
+  /** Directed rotation lineage map (newSessionId -> predecessorSessionId) for cross-segment continuity. */
+  rotationParents: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), Type.String({ minLength: 1 }))
+  )
 });
 
 export type PmGovernanceState = Static<typeof PmGovernanceStateSchema>;
+
+const PmImageAttachmentRefSchema = Type.Object({
+  attachmentId: Type.String({ minLength: 1 }),
+  mediaType: Type.String({ minLength: 1 }),
+  bytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  width: Type.Optional(Type.Integer({ minimum: 0 })),
+  height: Type.Optional(Type.Integer({ minimum: 0 })),
+  name: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+const PmFileAttachmentRefSchema = Type.Object({
+  attachmentId: Type.String({ minLength: 1 }),
+  name: Type.String({ minLength: 1 }),
+  bytes: Type.Optional(Type.Integer({ minimum: 0 }))
+});
+
+export const PmAttachmentBatchSchema = Type.Object({
+  /** PM session ID where the user originally uploaded this attachment batch. */
+  sourceSessionId: Type.String({ minLength: 1 }),
+  /** 1-based human user turn ordinal within sourceSessionId when known. */
+  sourceTurn: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** Latest durable session event seq among human user messages in this batch. */
+  sourceSeq: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** ISO timestamp when this attachment batch was captured. */
+  capturedAt: Type.String({ minLength: 1 }),
+  images: Type.Array(PmImageAttachmentRefSchema),
+  files: Type.Array(PmFileAttachmentRefSchema)
+});
+
+export type PmAttachmentBatch = Static<typeof PmAttachmentBatchSchema>;
+
+export const ForwardedAttachmentSourceSchema = Type.Union([
+  Type.Literal('current_turn'),
+  Type.Literal('prior_turn'),
+  Type.Literal('prior_segment')
+]);
+
+export type ForwardedAttachmentSource = Static<typeof ForwardedAttachmentSourceSchema>;
+
+export const ForwardedAttachmentsSummarySchema = Type.Object({
+  images: Type.Integer({ minimum: 0 }),
+  files: Type.Integer({ minimum: 0 }),
+  skippedImages: Type.Integer({ minimum: 0 }),
+  skippedFiles: Type.Integer({ minimum: 0 }),
+  source: Type.Optional(ForwardedAttachmentSourceSchema),
+  sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  sourceTurn: Type.Optional(Type.Integer({ minimum: 1 })),
+  sourceSeq: Type.Optional(Type.Integer({ minimum: 0 })),
+  turnsAgo: Type.Optional(Type.Integer({ minimum: 0 })),
+  warning: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+export type ForwardedAttachmentsSummary = Static<typeof ForwardedAttachmentsSummarySchema>;
 
 export const WorkRoundStateSchema = Type.Object({
   roundId: Type.String({ minLength: 1 }),
@@ -534,6 +591,10 @@ export const PmMetaSchema = Type.Object({
   archivedPmSessions: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   /** PM segment rotation governance state (CAS + backoff). */
   pmGovernance: Type.Optional(PmGovernanceStateSchema),
+  /** Persisted latest human-uploaded attachment batch per PM session ID (survives restart/reload/rotation). */
+  pmAttachmentBatches: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), PmAttachmentBatchSchema)
+  ),
   /** Work-round clock state (5h gap starts new round, 30m grace sweeps previous round). */
   workRound: Type.Optional(WorkRoundStateSchema),
   /** Per-session lifecycle state (acknowledgment, last touch, mission end, archival source). */
