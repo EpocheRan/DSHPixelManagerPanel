@@ -340,9 +340,10 @@ async function testDeskExitZeroAndSettingsSeparation() {
     assert(settingsSrc.includes("data-pref-group': 'desk'") || settingsSrc.includes("'data-pref-group': 'desk'"), 'Settings must have dedicated desk exit group');
     assert(settingsSrc.includes("'data-pref-group': 'archive'"), 'Settings must have dedicated archive group');
     assert(settingsSrc.includes("'data-pref-group': 'pm'"), 'Settings must have dedicated pm group');
-    assert(!settingsSrc.includes("'data-pref-group': 'schedule'"), 'Schedule must be folded into PM group, not separate archive-blocking section');
-    assert(settingsSrc.includes('虚拟工作室 · 小人离场'), 'Settings must title desk exit section clearly');
-    assert(settingsSrc.includes('左侧栏 · 旧会话自动归档'), 'Settings must title sidebar archive section clearly');
+    assert(settingsSrc.includes("'data-pref-group': 'schedule'"), 'Schedule must be its own clean section');
+    assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '虚拟工作室')"), 'Settings must title desk exit section cleanly as 虚拟工作室');
+    assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '旧会话自动归档')"), 'Settings must title archive section cleanly as 旧会话自动归档');
+    assert(settingsSrc.includes("h('span', { className: 'pm-settings-sec-title' }, '上班作息')"), 'Settings must title schedule section cleanly as 上班作息');
     assert(settingsSrc.includes("{ value: 0, label: '立即撤下' }"), 'Settings must offer 立即撤下 (0m) for desk exit');
     assert(settingsSrc.includes("label: '完结后多久自动归档'"), 'Settings must offer per-session post-completion auto-archive timing');
     assert(settingsSrc.includes("label: '离岗多久算收工换段'"), 'workRoundGapHours must be labeled for PM offwork rollover');

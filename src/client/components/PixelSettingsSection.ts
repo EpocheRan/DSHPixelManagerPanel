@@ -383,16 +383,6 @@ export function createPixelSettingsSection(React: ReactRuntime) {
     const deskControls = PREF_CONTROLS.filter((c) => c.group === 'desk');
     const archiveControls = PREF_CONTROLS.filter((c) => c.group === 'archive');
     const pmControls = PREF_CONTROLS.filter((c) => c.group === 'pm');
-    const pmLeadControls = pmControls.filter(
-      (c) =>
-        c.key === 'contextPolicy' ||
-        c.key === 'maxAutoContinuations' ||
-        c.key === 'pmRollover' ||
-        c.key === 'workRoundGapHours'
-    );
-    const pmTailControls = pmControls.filter(
-      (c) => c.key === 'reportStyle' || c.key === 'pmToolPolicy'
-    );
 
     const renderPrefRow = (ctrl: PrefControlDef) => {
       const effective = globalPrefs[ctrl.key] ?? ctrl.defaultValue;
@@ -491,31 +481,31 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 })
               )
             ),
-            // 2. 虚拟工作室 · 小人离场
+            // 2. 虚拟工作室
             h(
               'section',
               { className: 'pm-settings-section', 'data-pref-group': 'desk' },
               h(
                 'div',
                 { className: 'pm-settings-sec-hd' },
-                h('span', { className: 'pm-settings-sec-title' }, '虚拟工作室 · 小人离场'),
+                h('span', { className: 'pm-settings-sec-title' }, '虚拟工作室'),
                 h('span', { className: 'pm-settings-sec-sub' }, '只管像素画布里小人何时撤下，不影响侧栏会话归档')
               ),
               h('div', { className: 'pm-settings-card' }, ...deskControls.map(renderPrefRow))
             ),
-            // 3. 左侧栏 · 旧会话自动归档
+            // 3. 旧会话自动归档
             h(
               'section',
               { className: 'pm-settings-section', 'data-pref-group': 'archive' },
               h(
                 'div',
                 { className: 'pm-settings-sec-hd' },
-                h('span', { className: 'pm-settings-sec-title' }, '左侧栏 · 旧会话自动归档'),
+                h('span', { className: 'pm-settings-sec-title' }, '旧会话自动归档'),
                 h('span', { className: 'pm-settings-sec-sub' }, '按单条会话独立计时，把 PM 派出且已完成无欠账的旧会话自动收进 DSH 归档')
               ),
               h('div', { className: 'pm-settings-card' }, ...archiveControls.map(renderPrefRow))
             ),
-            // 4. PM 自身行为（含收工换段与上班作息排班）
+            // 4. PM 自身行为
             h(
               'section',
               { className: 'pm-settings-section', 'data-pref-group': 'pm' },
@@ -523,19 +513,90 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
-                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 接棒、收工换段与作息排班、汇报和工具权限')
+                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 接棒、收工换段、汇报和工具权限')
               ),
               h(
                 'div',
                 { className: 'pm-settings-card' },
-                ...pmLeadControls.map(renderPrefRow),
+                ...pmControls.map(renderPrefRow),
+                h(
+                  'div',
+                  {
+                    key: 'pmHistorySegmentBanner',
+                    className: 'pm-studio-pref-row pm-settings-row',
+                    'data-pref-key': 'pmHistorySegmentBanner'
+                  },
+                  h(
+                    'div',
+                    { className: 'pm-studio-pref-label-col' },
+                    h('span', { className: 'pm-studio-pref-name' }, 'PM 历史分段提示条'),
+                    h(
+                      'span',
+                      { className: 'pm-studio-pref-desc' },
+                      '对话过长自动分段时在顶部显示上一段摘要提示；隐藏后不删除历史，仍可在「项目状态 → 历史 PM 分段」与右侧时间轴查看'
+                    )
+                  ),
+                  h(
+                    'div',
+                    {
+                      className: 'pm-studio-pb-seg',
+                      role: 'group',
+                      'aria-label': 'PM 历史分段提示条'
+                    },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${!historyBannerDismissed ? ' active' : ''}`,
+                        'aria-pressed': !historyBannerDismissed ? 'true' : 'false',
+                        'data-pm-segment-pref': 'show',
+                        onClick: () => {
+                          const saved = setPmHistorySegmentBannerDismissed(false);
+                          setHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
+                          flashNotice('已保存');
+                        }
+                      },
+                      '显示'
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `pm-studio-pb-seg-btn${historyBannerDismissed ? ' active' : ''}`,
+                        'aria-pressed': historyBannerDismissed ? 'true' : 'false',
+                        'data-pm-segment-pref': 'hide',
+                        onClick: () => {
+                          const saved = setPmHistorySegmentBannerDismissed(true);
+                          setHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
+                          flashNotice('已保存');
+                        }
+                      },
+                      '隐藏'
+                    )
+                  )
+                )
+              )
+            ),
+            // 5. 上班作息（独立排班板块，专职服务 PM 收工换段与休息日手开建议停表）
+            h(
+              'section',
+              { className: 'pm-settings-section', 'data-pref-group': 'schedule' },
+              h(
+                'div',
+                { className: 'pm-settings-sec-hd' },
+                h('span', { className: 'pm-settings-sec-title' }, '上班作息'),
+                h('span', { className: 'pm-settings-sec-sub' }, '设置工作日与上下班时间，用于 PM 收工换段与休息日手开建议停表')
+              ),
+              h(
+                'div',
+                { className: 'pm-settings-card' },
                 h(
                   'div',
                   { className: 'pm-studio-pref-row pm-settings-row', 'data-pref-key': 'workSchedulePreset' },
                   h(
                     'div',
                     { className: 'pm-studio-pref-label-col' },
-                    h('span', { className: 'pm-studio-pref-name' }, '上班作息 · 快捷班次'),
+                    h('span', { className: 'pm-studio-pref-name' }, '快捷班次'),
                     h('span', { className: 'pm-studio-pref-desc' }, '一键套用常见排班，用于 PM 收工换段与休息日手开建议停表')
                   ),
                   h(
@@ -663,63 +724,6 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                   'div',
                   { className: 'pm-studio-pref-schedule-note' },
                   summarizeWorkSchedule(effectiveWorkDays, effectiveStartHour, effectiveEndHour)
-                ),
-                ...pmTailControls.map(renderPrefRow),
-                h(
-                  'div',
-                  {
-                    key: 'pmHistorySegmentBanner',
-                    className: 'pm-studio-pref-row pm-settings-row',
-                    'data-pref-key': 'pmHistorySegmentBanner'
-                  },
-                  h(
-                    'div',
-                    { className: 'pm-studio-pref-label-col' },
-                    h('span', { className: 'pm-studio-pref-name' }, 'PM 历史分段提示条'),
-                    h(
-                      'span',
-                      { className: 'pm-studio-pref-desc' },
-                      '对话过长自动分段时在顶部显示上一段摘要提示；隐藏后不删除历史，仍可在「项目状态 → 历史 PM 分段」与右侧时间轴查看'
-                    )
-                  ),
-                  h(
-                    'div',
-                    {
-                      className: 'pm-studio-pb-seg',
-                      role: 'group',
-                      'aria-label': 'PM 历史分段提示条'
-                    },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: `pm-studio-pb-seg-btn${!historyBannerDismissed ? ' active' : ''}`,
-                        'aria-pressed': !historyBannerDismissed ? 'true' : 'false',
-                        'data-pm-segment-pref': 'show',
-                        onClick: () => {
-                          const saved = setPmHistorySegmentBannerDismissed(false);
-                          setHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
-                          flashNotice('已保存');
-                        }
-                      },
-                      '显示'
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: `pm-studio-pb-seg-btn${historyBannerDismissed ? ' active' : ''}`,
-                        'aria-pressed': historyBannerDismissed ? 'true' : 'false',
-                        'data-pm-segment-pref': 'hide',
-                        onClick: () => {
-                          const saved = setPmHistorySegmentBannerDismissed(true);
-                          setHistoryBannerDismissed(Boolean(saved.pmHistorySegmentBannerDismissed));
-                          flashNotice('已保存');
-                        }
-                      },
-                      '隐藏'
-                    )
-                  )
                 )
               )
             )
