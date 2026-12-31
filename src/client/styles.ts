@@ -2483,18 +2483,6 @@ body[data-ds-dark-theme] .pm-studio-minimap,
   color: #dbeafe;
 }
 
-.pm-studio-btn.ok {
-  background: rgba(52, 211, 153, 0.14);
-  border-color: rgba(52, 211, 153, 0.42);
-  color: #6ee7b7;
-  font-weight: 500;
-}
-
-.pm-studio-btn.ok:hover {
-  background: rgba(52, 211, 153, 0.24);
-  color: #d1fae5;
-}
-
 .pm-studio-btn.sm {
   height: 24px;
   padding: 0 8px;
@@ -3055,83 +3043,6 @@ body[data-ds-dark-theme] .pm-studio-minimap,
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.pm-studio-summary-box {
-  background: var(--dsw-alias-bg-layer-1, #1e1e23);
-  border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
-  border-radius: 10px;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.pm-studio-headline {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, #efefef);
-  line-height: 1.5;
-}
-
-.pm-studio-stream-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.pm-studio-stream-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-2, #24242a);
-  border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
-  min-width: 0;
-}
-
-.pm-studio-stream-row.merge-ready {
-  background: rgba(27, 36, 32, 0.92);
-  border-color: rgba(52, 211, 153, 0.3);
-}
-
-.pm-studio-stream-row-left {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.pm-studio-stream-row-title {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary, #e8e8e8);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.pm-studio-stream-row-desc {
-  font-size: 11.5px;
-  color: var(--dsw-alias-label-secondary, #909098);
-  line-height: 1.45;
-}
-
-.pm-studio-wt-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10.5px;
-  background: rgba(52, 211, 153, 0.14);
-  border: 1px solid rgba(52, 211, 153, 0.34);
-  color: #6ee7b7;
 }
 
 .pm-studio-inbox-list {
