@@ -7,14 +7,12 @@ import type {
   PmAutoFeedbackEvent,
   PmDeliverableItem,
   PmHistorySegment,
-  PmHistorySegmentDetailResponse,
   PmLeader,
   PmPreferences,
   TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
 import {
-  fetchHistorySegmentDetail,
   fetchLeaderColdData,
   SSE_RETRY_STATUS_MESSAGE,
   type DeliverableOpenApiResponse
@@ -307,19 +305,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         return trimmed;
       });
     }, []);
-    const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
-    const [historySegmentDetails, setHistorySegmentDetails] = React.useState<
-      Readonly<
-        Record<
-          string,
-          {
-            readonly loading: boolean;
-            readonly loaded: boolean;
-            readonly detail?: PmHistorySegmentDetailResponse;
-          }
-        >
-      >
-    >({});
     const [lightPreviewItem, setLightPreviewItem] = React.useState<PmDeliverableItem | null>(null);
     const [coldLeader, setColdLeader] = React.useState<{
       readonly pmId: string;
@@ -328,16 +313,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     } | null>(null);
 
     React.useEffect(() => {
-      if (typeof window === 'undefined' || (!activeNoticePopover && !historyDrawerSegmentId)) return;
+      if (typeof window === 'undefined' || !activeNoticePopover) return;
       const onKey = (ev: KeyboardEvent) => {
-        if (ev.key === 'Escape') {
-          if (historyDrawerSegmentId) setHistoryDrawerSegmentId(null);
-          else if (activeNoticePopover) setActiveNoticePopover(null);
+        if (ev.key === 'Escape' && activeNoticePopover) {
+          setActiveNoticePopover(null);
         }
       };
       window.addEventListener('keydown', onKey);
       return () => window.removeEventListener('keydown', onKey);
-    }, [activeNoticePopover, historyDrawerSegmentId]);
+    }, [activeNoticePopover]);
 
     React.useEffect(() => {
       if (typeof document === 'undefined' || !activeNoticePopover) return;
@@ -415,10 +399,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     }, [activeNoticePopover, visibleFeedbackEvents.length]);
 
     // #10 Cold-Hot Snapshot Separation: lazy-hydrate projectFile/memoryFile/recentAutoArchivedItems
-    // when hot SSE stripped them and the user opens 项目状态 or the history drawer.
+    // when hot SSE stripped them and the user opens 项目状态.
     React.useEffect(() => {
       if (!leader) return;
-      const needsColdView = tab === 'status' || Boolean(historyDrawerSegmentId);
+      const needsColdView = tab === 'status';
       if (!needsColdView) return;
       const missingCold =
         leader.projectFile === undefined ||
@@ -447,7 +431,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       leader?.memoryFile,
       leader?.recentAutoArchivedItems,
       tab,
-      historyDrawerSegmentId,
       coldLeader
     ]);
 
@@ -459,51 +442,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
     const chronologicalHistorySegments = leader ? buildUnifiedHistorySegments(leader) : [];
     const historySegmentRows = leader ? normalizeHistorySegmentRows(leader) : [];
-    const selectedHistorySegment =
-      historyDrawerSegmentId && chronologicalHistorySegments.length > 0
-        ? (chronologicalHistorySegments.find(
-            (s) => s.key === historyDrawerSegmentId || s.segmentId === historyDrawerSegmentId
-          ) ?? chronologicalHistorySegments[chronologicalHistorySegments.length - 1]!)
-        : null;
-
-    React.useEffect(() => {
-      if (!leader || !selectedHistorySegment || typeof fetch !== 'function') return;
-      const cacheKey = `${leader.id}:${selectedHistorySegment.key}`;
-      const existing = historySegmentDetails[cacheKey];
-      if (existing && (existing.loading || existing.loaded)) return;
-      let cancelled = false;
-      setHistorySegmentDetails((prev) => ({
-        ...prev,
-        [cacheKey]: { loading: true, loaded: false }
-      }));
-      void fetchHistorySegmentDetail(leader.id, {
-        segmentId: selectedHistorySegment.segmentId,
-        sessionId: selectedHistorySegment.sourceSessionId
-      })
-        .then((detail) => {
-          if (cancelled) return;
-          setHistorySegmentDetails((prev) => ({
-            ...prev,
-            [cacheKey]: { loading: false, loaded: true, detail }
-          }));
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setHistorySegmentDetails((prev) => ({
-            ...prev,
-            [cacheKey]: { loading: false, loaded: true }
-          }));
-        });
-      return () => {
-        cancelled = true;
-      };
-    }, [
-      leader?.id,
-      selectedHistorySegment?.key,
-      selectedHistorySegment?.segmentId,
-      selectedHistorySegment?.sourceSessionId,
-      historySegmentDetails
-    ]);
 
     const recentAutoArchivedAll = effectiveRecentAutoArchivedItems.filter(
       (item) => item.kind !== 'pm'
@@ -523,8 +461,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setShowRecovery(false);
       setSegDividerOpen(false);
       setActiveNoticePopover(null);
-      setHistoryDrawerSegmentId(null);
-      setHistorySegmentDetails({});
       setLightPreviewItem(null);
       setHistoryRestoringSessionId(null);
       setHistoryPage(1);
@@ -1508,19 +1444,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           null,
                           h('strong', null, seg.periodTitle),
                           seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'pm-studio-btn sm',
-                            'data-pm-segment-open-drawer': seg.segmentId ?? seg.key,
-                            onClick: () => {
-                              setActiveNoticePopover(null);
-                              setHistoryDrawerSegmentId(seg.key);
-                            }
-                          },
-                          '查看全文'
                         )
                       ),
                       h('div', { style: { marginTop: '2px' } }, seg.summary)
@@ -1696,19 +1619,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     null,
                     h('strong', null, seg.periodTitle),
                     seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'pm-studio-btn sm primary',
-                      'data-pm-segment-open-drawer': seg.segmentId ?? seg.key,
-                      onClick: () => {
-                        setActiveNoticePopover(null);
-                        setHistoryDrawerSegmentId(seg.key);
-                      }
-                    },
-                    '查看全文'
                   )
                 ),
                 h('div', { style: { marginTop: '2px' } }, seg.summary)
@@ -1721,127 +1631,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
       const activePopoverBody = renderPopoverContent();
       const totalConflicts = chatBannerPendingMerges.reduce((sum, c) => sum + (c.conflicts > 0 ? c.conflicts : 0), 0);
-
-      const renderHistoryReadonlyDrawer = (): ReactElementLike | null => {
-        if (!selectedHistorySegment || priorSegments.length === 0) return null;
-        const selected = selectedHistorySegment;
-        const detailEntry = historySegmentDetails[`${leader.id}:${selected.key}`];
-        const effectiveMessages =
-          detailEntry?.detail && detailEntry.detail.messages.length > 0
-            ? detailEntry.detail.messages
-            : selected.messages;
-        const effectiveSummary = detailEntry?.detail?.summary?.trim() || selected.summary;
-        const canSwitch = Boolean(
-          selected.sessionId &&
-            props.onSwitchPmSession &&
-            selected.sessionId !== leader.pmSessionId
-        );
-        return h(
-          'div',
-          {
-            className: 'pm-studio-history-drawer',
-            role: 'dialog',
-            'aria-label': `历史分段只读回看：${selected.periodTitle}`,
-            'data-pm-history-drawer': 'true',
-            'data-pm-history-segment-id': selected.segmentId ?? selected.key
-          },
-          h(
-            'div',
-            { className: 'pm-studio-history-drawer-head' },
-            h(
-              'div',
-              { className: 'pm-studio-history-drawer-title' },
-              renderIcon(React, 'clock', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
-              h('span', null, `历史分段只读回看 · ${selected.periodTitle}`)
-            ),
-            h(
-              'div',
-              { className: 'pm-studio-history-drawer-actions' },
-              canSwitch
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'pm-studio-btn sm primary',
-                      disabled: props.busy,
-                      'data-pm-history-switch-session': selected.sessionId,
-                      onClick: () => {
-                        if (selected.sessionId) {
-                          props.onSwitchPmSession?.(leader.id, selected.sessionId);
-                          setHistoryDrawerSegmentId(null);
-                        }
-                      }
-                    },
-                    '切换至该历史会话'
-                  )
-                : null,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'pm-studio-dlv-act-btn',
-                  title: '关闭历史分段回看 (Esc)',
-                  'aria-label': '关闭历史分段回看',
-                  'data-pm-history-drawer-close': 'true',
-                  onClick: () => setHistoryDrawerSegmentId(null)
-                },
-                renderIcon(React, 'close', 12, 'currentColor')
-              )
-            )
-          ),
-          priorSegments.length > 1
-            ? h(
-                'div',
-                { className: 'pm-studio-history-drawer-tabs' },
-                ...priorSegments.map((seg) =>
-                  h(
-                    'button',
-                    {
-                      key: seg.key,
-                      type: 'button',
-                      className: `pm-studio-switcher-pill${seg.key === selected.key ? ' active' : ''}`,
-                      onClick: () => setHistoryDrawerSegmentId(seg.key)
-                    },
-                    seg.periodTitle
-                  )
-                )
-              )
-            : null,
-          h(
-            'div',
-            { className: 'pm-studio-history-drawer-summary' },
-            selected.rolloverReason ? h('span', { className: 'pm-studio-sec-badge' }, selected.rolloverReason) : null,
-            h('span', null, effectiveSummary)
-          ),
-          h(
-            'div',
-            { className: 'pm-studio-history-drawer-messages' },
-            effectiveMessages.length > 0
-              ? effectiveMessages.map((msg, idx) =>
-                  h(
-                    'div',
-                    {
-                      key: msg.id ?? `hmsg-${idx}`,
-                      className: `pm-studio-history-msg role-${msg.role}`
-                    },
-                    h(
-                      'div',
-                      { className: 'pm-studio-history-msg-role' },
-                      msg.role === 'user' ? '用户' : msg.role === 'ai' ? 'PM' : msg.role === 'err' ? '异常' : '系统'
-                    ),
-                    h('div', { className: 'pm-studio-history-msg-text' }, msg.text)
-                  )
-                )
-              : h(
-                  'div',
-                  { className: 'pm-studio-history-empty' },
-                  detailEntry?.loading
-                    ? '正在加载该历史分段的完整对话记录...'
-                    : '该分段未缓存在线消息正文；若需查阅完整原生记录，请点击右上角「切换至该历史会话」。'
-                )
-          )
-        );
-      };
 
       const renderCompactStrip = () => {
         if (!useCompactCapsuleStrip && feedbackEvents.length === 0) return null;
@@ -2020,18 +1809,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             return [...normalizedPrior, currentSeg];
           })(),
           milestones: leader.recentMessageEnvelopes,
-          onSelectHistorySegment: (segId) => {
-            setActiveNoticePopover(null);
-            setHistoryDrawerSegmentId(segId);
-          },
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
           onOpenNativeSession: props.onOpenNativeSession,
           onRetryResolve: () => props.onRecoverPmSession(leader.id),
           onSessionMissing: () => props.onRecoverPmSession(leader.id)
-        }),
-        renderHistoryReadonlyDrawer()
+        })
       );
     };
 

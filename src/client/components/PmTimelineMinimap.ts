@@ -9,7 +9,6 @@ export interface PmTimelineMinimapProps {
   readonly timeline?: readonly PmHistorySegment[];
   /** Structured PM kernel milestones (6B lightweight rail — zero assistant DOM scraping). */
   readonly milestones?: readonly PmMessageEnvelope[];
-  readonly onSelectHistorySegment?: (segmentId: string) => void;
   /** Optional shared DOM mutation bus from NativeConversationHost so only 1 MutationObserver is mounted. */
   readonly subscribeDomMutations?: (listener: () => void) => () => void;
 }
@@ -210,7 +209,7 @@ function collectMinimapNodes(
   const visibleRows = rows.filter((row) => !isHiddenFlowRow(row));
   const nodes: MinimapNode[] = [];
 
-  // 1. Prior archived rollover segments (click opens readonly history drawer)
+  // 1. Prior archived rollover segments (orange dash & hover preview; click is no-op)
   if (timeline.length > 1) {
     const topAnchor = visibleRows[0] ?? (root.querySelector('[data-chat-flow]') as HTMLElement | null);
     for (let s = 0; s < timeline.length - 1; s += 1) {
@@ -589,17 +588,12 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
       .map((env) => `${env.id}:${env.topic}:${env.title}`)
       .join('|');
 
-    const onSelectHistorySegmentRef = React.useRef(props.onSelectHistorySegment);
-    onSelectHistorySegmentRef.current = props.onSelectHistorySegment;
     const subscribeDomMutationsRef = React.useRef(props.subscribeDomMutations);
     subscribeDomMutationsRef.current = props.subscribeDomMutations;
 
     const jumpToNode = React.useCallback(
       (node: MinimapNode) => {
-        if (node.kind === 'segment' && node.segmentId && onSelectHistorySegmentRef.current) {
-          setActiveId(node.id);
-          setExpanded(false);
-          onSelectHistorySegmentRef.current(node.segmentId);
+        if (node.kind === 'segment' && node.segmentId) {
           return;
         }
         const root = props.containerRef.current;

@@ -90,22 +90,6 @@ mod.assertValidContract(
   },
   'DeliverablePreviewResponse'
 );
-mod.assertValidContract(
-  mod.PmHistorySegmentDetailResponseSchema,
-  {
-    ok: true,
-    pmId: 'pm-a',
-    segmentKey: 'seg-1',
-    sessionId: 'sess-old-1',
-    source: 'merged',
-    summary: '完成历史分段统一收口',
-    messages: [
-      { id: 'm-1', role: 'user', text: '排查历史分段问题', timestamp: new Date().toISOString() },
-      { id: 'm-2', role: 'ai', text: '已定位并修复', timestamp: new Date().toISOString() }
-    ]
-  },
-  'PmHistorySegmentDetailResponse'
-);
 
 const res = mod.computeBentoPodLayouts(sampleLeaders, sampleTasks, {
   podW: 132,
