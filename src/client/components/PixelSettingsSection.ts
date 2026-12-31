@@ -23,9 +23,12 @@ interface PrefControlDef {
   readonly key: ScalarPrefKey;
   readonly label: string;
   readonly hint?: string;
-  readonly control: 'segmented' | 'select';
+  readonly control: 'segmented' | 'select' | 'number';
   readonly defaultValue?: string | number;
-  readonly options: readonly { readonly value: string | number; readonly label: string }[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly unit?: string;
+  readonly options?: readonly { readonly value: string | number; readonly label: string }[];
 }
 
 const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
@@ -76,16 +79,12 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     group: 'desk',
     key: 'maxConcurrentDesks',
     label: '最大并发工位',
-    hint: '单个项目同时在工位运行的马仔上限，超出后自动按优先级进入排队队列，完工即自动补位',
-    control: 'segmented',
+    hint: '单个项目同时在工位运行的马仔上限（1–12 个），超出后自动按优先级进入排队队列，完工即自动补位',
+    control: 'number',
     defaultValue: 6,
-    options: [
-      { value: 2, label: '2 个' },
-      { value: 4, label: '4 个' },
-      { value: 6, label: '6 个' },
-      { value: 8, label: '8 个' },
-      { value: 12, label: '12 个' }
-    ]
+    min: 1,
+    max: 12,
+    unit: '个'
   },
   {
     group: 'desk',
@@ -281,6 +280,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
     const [loading, setLoading] = React.useState<boolean>(true);
     const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
     const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+    const [numberDrafts, setNumberDrafts] = React.useState<Readonly<Record<string, string>>>({});
     const noticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const flashNotice = React.useCallback((text: string) => {
@@ -391,6 +391,23 @@ export function createPixelSettingsSection(React: ReactRuntime) {
 
     const renderPrefRow = (ctrl: PrefControlDef) => {
       const effective = globalPrefs[ctrl.key] ?? ctrl.defaultValue;
+      const options = ctrl.options ?? [];
+      const commitNumberDraft = (rawText: string) => {
+        const min = ctrl.min ?? 1;
+        const max = ctrl.max ?? 99;
+        const fallback = typeof ctrl.defaultValue === 'number' ? ctrl.defaultValue : min;
+        const parsed = Number.parseInt(rawText.trim(), 10);
+        const clamped = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+        setNumberDrafts((cur) => {
+          if (!(ctrl.key in cur)) return cur;
+          const next = { ...cur };
+          delete next[ctrl.key];
+          return next;
+        });
+        if (clamped !== effective) {
+          applyPatch({ [ctrl.key]: clamped } as Partial<PmPreferences>);
+        }
+      };
       return h(
         'div',
         { key: ctrl.key, className: 'pm-studio-pref-row pm-settings-row', 'data-pref-key': ctrl.key },
@@ -400,35 +417,73 @@ export function createPixelSettingsSection(React: ReactRuntime) {
           h('span', { className: 'pm-studio-pref-name' }, ctrl.label),
           ctrl.hint ? h('span', { className: 'pm-studio-pref-desc' }, ctrl.hint) : null
         ),
-        ctrl.control === 'segmented'
+        ctrl.control === 'number'
           ? h(
               'div',
-              { className: 'pm-studio-pb-seg', role: 'group', 'aria-label': ctrl.label },
-              ...ctrl.options.map((o) =>
-                h(
-                  'button',
-                  {
-                    key: String(o.value),
-                    type: 'button',
-                    className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
-                    'aria-pressed': effective === o.value ? 'true' : 'false',
-                    'data-pref-option': `${ctrl.key}:${String(o.value)}`,
-                    onClick: () => applyPatch({ [ctrl.key]: o.value } as Partial<PmPreferences>)
-                  },
-                  o.label
+              { className: 'pm-studio-num-wrap' },
+              h('input', {
+                type: 'number',
+                className: 'pm-studio-num-input',
+                'data-pref-number-input': ctrl.key,
+                'aria-label': ctrl.label,
+                min: ctrl.min,
+                max: ctrl.max,
+                step: 1,
+                inputMode: 'numeric',
+                value: numberDrafts[ctrl.key] ?? String(effective ?? ctrl.defaultValue ?? ''),
+                onChange: (ev: { target: { value: string } }) => {
+                  const val = ev.target.value;
+                  setNumberDrafts((cur) => ({ ...cur, [ctrl.key]: val }));
+                },
+                onBlur: (ev: { target: { value: string } }) => {
+                  commitNumberDraft(ev.target.value);
+                },
+                onKeyDown: (ev: { key: string; target: { value: string; blur?: () => void } }) => {
+                  if (ev.key === 'Enter') {
+                    commitNumberDraft(ev.target.value);
+                    ev.target.blur?.();
+                  } else if (ev.key === 'Escape') {
+                    setNumberDrafts((cur) => {
+                      if (!(ctrl.key in cur)) return cur;
+                      const next = { ...cur };
+                      delete next[ctrl.key];
+                      return next;
+                    });
+                    ev.target.blur?.();
+                  }
+                }
+              }),
+              ctrl.unit ? h('span', { className: 'pm-studio-num-unit' }, ctrl.unit) : null
+            )
+          : ctrl.control === 'segmented'
+            ? h(
+                'div',
+                { className: 'pm-studio-pb-seg', role: 'group', 'aria-label': ctrl.label },
+                ...options.map((o) =>
+                  h(
+                    'button',
+                    {
+                      key: String(o.value),
+                      type: 'button',
+                      className: `pm-studio-pb-seg-btn${effective === o.value ? ' active' : ''}`,
+                      'aria-pressed': effective === o.value ? 'true' : 'false',
+                      'data-pref-option': `${ctrl.key}:${String(o.value)}`,
+                      onClick: () => applyPatch({ [ctrl.key]: o.value } as Partial<PmPreferences>)
+                    },
+                    o.label
+                  )
                 )
               )
-            )
-          : h(
-              'select',
-              {
-                className: 'pm-studio-select',
-                value: String(effective ?? ''),
-                onChange: (ev: { target: { value: string } }) =>
-                  applyPatch({ [ctrl.key]: ev.target.value } as Partial<PmPreferences>)
-              },
-              ...ctrl.options.map((o) => h('option', { key: String(o.value), value: String(o.value) }, o.label))
-            )
+            : h(
+                'select',
+                {
+                  className: 'pm-studio-select',
+                  value: String(effective ?? ''),
+                  onChange: (ev: { target: { value: string } }) =>
+                    applyPatch({ [ctrl.key]: ev.target.value } as Partial<PmPreferences>)
+                },
+                ...options.map((o) => h('option', { key: String(o.value), value: String(o.value) }, o.label))
+              )
       );
     };
 

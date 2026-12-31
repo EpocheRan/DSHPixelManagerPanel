@@ -3396,6 +3396,42 @@ body[data-ds-dark-theme] .pm-studio-minimap,
   color: #fde68a;
 }
 
+.pm-studio-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pm-studio-num-input {
+  width: 68px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.14));
+  background: var(--dsw-alias-bg-base, #16161b);
+  color: var(--dsw-alias-label-primary, #e4e4ec);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+  padding: 0 8px;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-studio-num-input:hover {
+  border-color: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.26));
+}
+
+.pm-studio-num-input:focus {
+  border-color: var(--dsw-alias-state-business-primary, #4e8ef7);
+}
+
+.pm-studio-num-unit {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary, #8c8c9c);
+  white-space: nowrap;
+}
+
 .pm-studio-pref-row-model {
   flex-direction: column;
   align-items: stretch;
