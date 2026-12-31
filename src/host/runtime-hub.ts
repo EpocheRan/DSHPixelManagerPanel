@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  PmHistorySegmentDetailResponseSchema,
   StudioSnapshotSchema,
   type ArchiveDigest,
   type AvailableModelOption,
@@ -9,6 +10,7 @@ import {
   type PmAutoFeedbackEvent,
   type PmDeliverableItem,
   type PmHistorySegment,
+  type PmHistorySegmentDetailResponse,
   type PmLeader,
   type PmMessageEnvelope,
   type PmMessageOrigin,
@@ -98,6 +100,7 @@ import {
   derivePmBranchFromWorktreePath,
   extractFirstPromptFromProjectionValues,
   extractFirstPromptFromSessionSummary,
+  extractHistoryMessagesFromEvents,
   extractLatestAssistantTurnOutput,
   extractRawUserMessageText,
   extractRecentHumanPrompts,
@@ -106,7 +109,8 @@ import {
   extractTitleFromSessionSummary,
   isAutoContinueUserEvent,
   normalizeFsPath,
-  sanitizeTaskTitle
+  sanitizeTaskTitle,
+  summarizeHistoryMessages
 } from './session-event-utils.js';
 import type { WorktreeOrchestrator } from './worktree-orchestrator.js';
 
@@ -2241,6 +2245,9 @@ export class RuntimeHub {
         for (const prevPm of meta.previousPmSessionIds ?? []) {
           if (prevPm) candidateTitleIds.push(prevPm);
         }
+        for (const archivedPm of (meta.archivedPmSessions ?? []).slice(-12)) {
+          if (archivedPm) candidateTitleIds.push(archivedPm);
+        }
         if (meta.unboundAt !== null || meta.mergedIntoArchiveId) continue;
         for (const card of meta.readyWorktrees) {
           if (card.status === 'pending' && card.sourceSessionId) {
@@ -3508,6 +3515,144 @@ export class RuntimeHub {
         current: sessionId === meta.pmSessionId
       };
     });
+  }
+
+  public async readPmHistorySegmentDetail(params: {
+    readonly pmId: string;
+    readonly archiveId: string;
+    readonly workspaceName: string;
+    readonly segmentId?: string;
+    readonly sessionId?: string;
+  }): Promise<PmHistorySegmentDetailResponse> {
+    const meta = this.store.getMetaByArchiveId(params.archiveId);
+    const segments = this.store.readTimeline(params.archiveId, params.workspaceName);
+    const requestedSegmentId = params.segmentId?.trim() || undefined;
+    const requestedSessionId = params.sessionId?.trim() || undefined;
+
+    const allowedSessionIds = new Set<string>(
+      [
+        meta?.pmSessionId,
+        ...(meta?.previousPmSessionIds ?? []),
+        ...(meta?.archivedPmSessions ?? []),
+        ...segments.map((seg) => seg.pmSessionId)
+      ].filter((id): id is string => Boolean(id))
+    );
+
+    const matchedSegment =
+      (requestedSegmentId ? segments.find((seg) => seg.id === requestedSegmentId) : undefined) ??
+      (requestedSessionId
+        ? [...segments].reverse().find((seg) => seg.pmSessionId === requestedSessionId)
+        : undefined);
+
+    const candidateSessionId = requestedSessionId ?? matchedSegment?.pmSessionId ?? null;
+    const effectiveSessionId =
+      candidateSessionId && allowedSessionIds.has(candidateSessionId) ? candidateSessionId : null;
+
+    let windowStartMs: number | undefined;
+    let windowEndMs: number | undefined;
+    if (effectiveSessionId && matchedSegment) {
+      const sharedSegments = segments
+        .filter((seg) => seg.pmSessionId === effectiveSessionId)
+        .sort((a, b) => {
+          const am = Date.parse(a.createdAt);
+          const bm = Date.parse(b.createdAt);
+          if (Number.isFinite(am) && Number.isFinite(bm) && am !== bm) return am - bm;
+          return 0;
+        });
+      if (sharedSegments.length > 1) {
+        const idx = sharedSegments.findIndex((seg) => seg.id === matchedSegment.id);
+        if (idx >= 0) {
+          if (idx > 0) {
+            const parsedStart = Date.parse(sharedSegments[idx]!.createdAt);
+            if (Number.isFinite(parsedStart)) windowStartMs = parsedStart;
+          }
+          const nextShared = sharedSegments[idx + 1];
+          if (nextShared) {
+            const parsedEnd = Date.parse(nextShared.createdAt);
+            if (Number.isFinite(parsedEnd)) windowEndMs = parsedEnd;
+          }
+        }
+      }
+    }
+
+    let nativeEvents: readonly HostSessionEvent[] = [];
+    if (effectiveSessionId) {
+      const sessions = this.ctx.get<HostSessionsService>('sessions');
+      const liveSession = sessions?.get(effectiveSessionId);
+      if (liveSession) {
+        try {
+          if (typeof liveSession.readEvents === 'function') {
+            nativeEvents = (await liveSession.readEvents()) ?? [];
+          } else if (typeof liveSession.snapshotEvents === 'function') {
+            nativeEvents = liveSession.snapshotEvents() ?? [];
+          }
+        } catch {
+          nativeEvents = [];
+        }
+      }
+      if (nativeEvents.length === 0) {
+        const sessionQuery = this.ctx.get<HostSessionQueryService>('sessionQuery');
+        if (sessionQuery && typeof sessionQuery.readSession === 'function') {
+          try {
+            const snap = await sessionQuery.readSession(effectiveSessionId);
+            if (Array.isArray(snap?.events)) {
+              nativeEvents = snap.events;
+            }
+          } catch {
+            nativeEvents = [];
+          }
+        }
+      }
+    }
+
+    const nativeMessages =
+      nativeEvents.length > 0
+        ? extractHistoryMessagesFromEvents(nativeEvents, {
+            ...(windowStartMs !== undefined ? { startMs: windowStartMs } : {}),
+            ...(windowEndMs !== undefined ? { endMs: windowEndMs } : {}),
+            maxMessages: 120
+          })
+        : [];
+    const timelineMessages = matchedSegment?.messages ?? [];
+
+    const seenKeys = new Set<string>();
+    const combined: Array<{ readonly msg: ChatMessage; readonly order: number; readonly ts: number }> = [];
+    let order = 0;
+    for (const msg of [...nativeMessages, ...timelineMessages]) {
+      const dedupeKey = `${msg.role}:${msg.text.trim()}`;
+      if (!msg.text.trim() || seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      const parsedTs = msg.timestamp ? Date.parse(msg.timestamp) : NaN;
+      combined.push({
+        msg,
+        order: order++,
+        ts: Number.isFinite(parsedTs) ? parsedTs : Number.MAX_SAFE_INTEGER
+      });
+    }
+    combined.sort((a, b) => (a.ts !== b.ts ? a.ts - b.ts : a.order - b.order));
+    const messages = combined.map((entry) => entry.msg).slice(-120);
+
+    const source =
+      nativeMessages.length > 0 && timelineMessages.length > 0
+        ? 'merged'
+        : nativeMessages.length > 0
+          ? 'native_session'
+          : 'timeline_archive';
+    const summary = matchedSegment?.summary?.trim() || summarizeHistoryMessages(messages);
+
+    return assertValidContract(
+      PmHistorySegmentDetailResponseSchema,
+      {
+        ok: true,
+        pmId: params.pmId,
+        segmentKey: matchedSegment?.id ?? requestedSegmentId ?? effectiveSessionId ?? 'unknown',
+        sessionId: effectiveSessionId,
+        source,
+        ...(summary ? { summary } : {}),
+        messages
+      },
+      `PmHistorySegmentDetailResponse(${params.pmId})`
+    );
   }
 
   public buildSnapshot(opts?: { readonly forceReconcile?: boolean }): StudioSnapshot {

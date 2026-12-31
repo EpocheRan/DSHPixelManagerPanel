@@ -1,4 +1,10 @@
-import type { ArchiveDigestItem, PmLeader } from '../contracts/office-panel.schema.js';
+import type {
+  ArchiveDigestItem,
+  ChatMessage,
+  PmHistorySegment,
+  PmLeader,
+  PmSessionHistoryOption
+} from '../contracts/office-panel.schema.js';
 import { renderIcon } from './icons.js';
 import type { ReactElementLike, ReactRuntime } from './types.js';
 
@@ -17,9 +23,19 @@ export interface PaginatedSlice<T> {
 
 export interface HistorySegmentRow {
   readonly key: string;
+  readonly segmentId: string | null;
+  readonly dateLabel: string;
+  readonly title: string;
   readonly periodTitle: string;
   readonly summary: string;
+  readonly rolloverReason?: string;
+  /** Switchable non-current historical PM session ID (null when read-only or same as current session). */
   readonly sessionId: string | null;
+  /** Underlying DSH session ID for on-demand read-only message loading (may equal current session for shared logical segments). */
+  readonly sourceSessionId: string | null;
+  readonly createdAt: string;
+  readonly createdAtMs: number;
+  readonly messages: readonly ChatMessage[];
 }
 
 export function clampPage(
@@ -101,43 +117,294 @@ function formatShortDateLabel(iso?: string): string | null {
   return `${mm}/${dd}`;
 }
 
-export function normalizeHistorySegmentRows(leader: PmLeader): readonly HistorySegmentRow[] {
+function formatTimeHm(iso?: string): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const date = new Date(ms);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mi = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mi}`;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function stripLeadingDateLabel(title: string, dateLabel?: string | null): string {
+  let cleaned = title.trim();
+  if (!cleaned) return '';
+  const patterns: RegExp[] = [];
+  const label = dateLabel?.trim();
+  if (label) {
+    const slashOrDash = label.replace(/\//g, '[/-]');
+    patterns.push(new RegExp(`^(?:${escapeRegExp(label)}|${slashOrDash})(?:\\s*[·•—–:-]\\s*|\\s+)`, 'u'));
+    patterns.push(new RegExp(`^(?:${escapeRegExp(label)}|${slashOrDash})$`, 'u'));
+  }
+  patterns.push(/^\d{1,2}[/-]\d{1,2}(?:\s*[·•—–:-]\s*|\s+)/u);
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    const prev = cleaned;
+    for (const re of patterns) {
+      cleaned = cleaned.replace(re, '').trim();
+    }
+    if (cleaned === prev) break;
+  }
+  return cleaned || title.trim();
+}
+
+function extractShortRolloverTag(reason?: string): string | null {
+  const text = reason?.trim();
+  if (!text) return null;
+  if (/跨天|跨日/.test(text)) return '跨天';
+  if (/收工/.test(text)) return '收工';
+  if (/高水位|紧急/.test(text)) return '高水位';
+  if (/长对话|对话较长/.test(text)) return '长对话';
+  if (/迁移/.test(text)) return '存量迁移';
+  if (/衔接|换段/.test(text)) return '后台衔接';
+  return text.slice(0, 6);
+}
+
+function isLegacyMigrationSegment(seg: PmHistorySegment): boolean {
+  return seg.id.startsWith('seg-legacy-') || seg.rolloverReason === '存量迁移归档';
+}
+
+interface DraftHistorySegment {
+  readonly key: string;
+  readonly segmentId: string | null;
+  readonly dateLabel: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly rolloverReason?: string;
+  readonly sessionId: string | null;
+  readonly sourceSessionId: string | null;
+  readonly createdAt: string;
+  readonly createdAtMs: number;
+  readonly origIdx: number;
+  readonly messages: readonly ChatMessage[];
+}
+
+function formatBasePeriodTitle(dateLabel: string, title: string): string {
+  const cleanTitle = stripLeadingDateLabel(title, dateLabel) || '工作时段';
+  return dateLabel ? `${dateLabel} · ${cleanTitle}` : cleanTitle;
+}
+
+/**
+ * Single authoritative model for ALL historical PM segment surfaces (readonly drawer,
+ * status table, top divider banner, compact capsule, and timeline minimap).
+ *
+ * Returns items in deterministic chronological ascending order (oldest -> newest),
+ * with deduplicated sessions, repaired legacy timestamps, date-deduplicated titles,
+ * and same-day twin disambiguation.
+ */
+export function buildUnifiedHistorySegments(leader: PmLeader): readonly HistorySegmentRow[] {
   const timeline = leader.timeline ?? [];
-  const segmentBySessionId = new Map<string, (typeof timeline)[number]>();
-  for (const seg of timeline) {
-    if (seg.pmSessionId) {
-      segmentBySessionId.set(seg.pmSessionId, seg);
+  const rawPriorTimeline = timeline.length > 1 ? timeline.slice(0, -1) : [];
+
+  const optionBySessionId = new Map<string, PmSessionHistoryOption>();
+  for (const opt of leader.pmSessionHistory ?? []) {
+    if (opt.sessionId) {
+      optionBySessionId.set(opt.sessionId, opt);
     }
   }
 
-  const historyOptions = (leader.pmSessionHistory ?? []).filter((opt) => !opt.current);
-  if (historyOptions.length > 0) {
-    return historyOptions.map((option) => {
-      const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
-      const matchedSeg = segmentBySessionId.get(option.sessionId);
-      const datePrefix = matchedSeg?.dateLabel || formatShortDateLabel(option.updatedAt);
-      const baseTitle =
-        option.title?.trim() || matchedSeg?.title?.trim() || `历史分段 (${shortId})`;
-      const periodTitle =
-        datePrefix && !baseTitle.startsWith(datePrefix)
-          ? `${datePrefix} · ${baseTitle}`
-          : baseTitle;
-      return {
-        key: option.sessionId,
-        periodTitle,
-        summary: matchedSeg?.summary?.trim() || '历史 PM 分段已只读留存，可点击回看此段。',
-        sessionId: option.sessionId
-      };
+  // Drop empty legacy migration stubs when a richer non-legacy segment already carries the same pmSessionId.
+  const nonLegacySessionIds = new Set<string>();
+  for (const seg of rawPriorTimeline) {
+    if (!isLegacyMigrationSegment(seg) && seg.pmSessionId) {
+      nonLegacySessionIds.add(seg.pmSessionId);
+    }
+  }
+  const priorTimeline = rawPriorTimeline.filter((seg) => {
+    if (
+      isLegacyMigrationSegment(seg) &&
+      seg.messages.length === 0 &&
+      seg.pmSessionId &&
+      nonLegacySessionIds.has(seg.pmSessionId)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const sessionUsageCount = new Map<string, number>();
+  let minNonLegacyMs = Number.POSITIVE_INFINITY;
+  for (const seg of priorTimeline) {
+    if (seg.pmSessionId) {
+      sessionUsageCount.set(seg.pmSessionId, (sessionUsageCount.get(seg.pmSessionId) ?? 0) + 1);
+    }
+    if (!isLegacyMigrationSegment(seg)) {
+      const parsed = Date.parse(seg.createdAt);
+      if (Number.isFinite(parsed) && parsed < minNonLegacyMs) {
+        minNonLegacyMs = parsed;
+      }
+    }
+  }
+
+  const drafts: DraftHistorySegment[] = [];
+  const matchedSessionIds = new Set<string>();
+  let origCounter = 0;
+
+  for (const seg of priorTimeline) {
+    const idx = origCounter++;
+    const matchedOption = seg.pmSessionId ? optionBySessionId.get(seg.pmSessionId) : undefined;
+    if (seg.pmSessionId) {
+      matchedSessionIds.add(seg.pmSessionId);
+    }
+
+    const legacy = isLegacyMigrationSegment(seg);
+    const parsedSegMs = Date.parse(seg.createdAt);
+    const parsedOptMs = matchedOption?.updatedAt ? Date.parse(matchedOption.updatedAt) : NaN;
+
+    let effectiveIso = seg.createdAt;
+    let createdAtMs = Number.isFinite(parsedSegMs) ? parsedSegMs : idx;
+    let dateLabel = seg.dateLabel?.trim() || formatShortDateLabel(seg.createdAt) || '';
+
+    if (legacy) {
+      if (Number.isFinite(parsedOptMs) && (!Number.isFinite(parsedSegMs) || parsedOptMs < parsedSegMs)) {
+        createdAtMs = parsedOptMs;
+        effectiveIso = matchedOption!.updatedAt!;
+        dateLabel = formatShortDateLabel(effectiveIso) ?? dateLabel;
+      } else if (
+        Number.isFinite(minNonLegacyMs) &&
+        (!Number.isFinite(parsedSegMs) || parsedSegMs >= minNonLegacyMs)
+      ) {
+        // Legacy migration stamped migration day after older real segments; clamp before earliest non-legacy segment.
+        createdAtMs = minNonLegacyMs - (idx + 1) * 60_000;
+        dateLabel = '存量';
+      }
+    }
+
+    const useNativeOptionTitle = Boolean(
+      matchedOption &&
+        !matchedOption.current &&
+        matchedOption.title?.trim() &&
+        seg.pmSessionId &&
+        sessionUsageCount.get(seg.pmSessionId) === 1
+    );
+    const rawBaseTitle = useNativeOptionTitle
+      ? matchedOption!.title!.trim()
+      : seg.title?.trim() || matchedOption?.title?.trim() || '工作时段';
+    const cleanTitle = stripLeadingDateLabel(rawBaseTitle, dateLabel) || '工作时段';
+
+    const switchableSessionId =
+      seg.pmSessionId && seg.pmSessionId !== leader.pmSessionId ? seg.pmSessionId : null;
+    const summary =
+      seg.summary?.trim() ||
+      (switchableSessionId ? '历史 PM 分段已只读留存，可点击回看此段。' : '前文已自动衔接并只读留存。');
+
+    drafts.push({
+      key: seg.id,
+      segmentId: seg.id,
+      dateLabel,
+      title: cleanTitle,
+      summary,
+      ...(seg.rolloverReason ? { rolloverReason: seg.rolloverReason } : {}),
+      sessionId: switchableSessionId,
+      sourceSessionId: seg.pmSessionId ?? null,
+      createdAt: effectiveIso,
+      createdAtMs,
+      origIdx: idx,
+      messages: seg.messages
     });
   }
 
-  const priorSegments = timeline.slice(0, -1);
-  return priorSegments.map((seg) => ({
-    key: seg.id,
-    periodTitle: seg.dateLabel ? `${seg.dateLabel} · ${seg.title}` : seg.title,
-    summary: seg.summary?.trim() || '前文已自动衔接并只读留存。',
-    sessionId: null
+  for (const option of leader.pmSessionHistory ?? []) {
+    if (option.current || !option.sessionId || matchedSessionIds.has(option.sessionId)) continue;
+    const idx = origCounter++;
+    const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
+    const dateLabel = formatShortDateLabel(option.updatedAt) ?? '';
+    const rawBaseTitle = option.title?.trim() || `历史分段 (${shortId})`;
+    const cleanTitle = stripLeadingDateLabel(rawBaseTitle, dateLabel) || `历史分段 (${shortId})`;
+    const parsedOptMs = option.updatedAt ? Date.parse(option.updatedAt) : NaN;
+    const createdAtMs = Number.isFinite(parsedOptMs)
+      ? parsedOptMs
+      : Number.isFinite(minNonLegacyMs)
+        ? minNonLegacyMs - (idx + 1) * 60_000
+        : -1_000_000 + idx;
+
+    drafts.push({
+      key: option.sessionId,
+      segmentId: null,
+      dateLabel,
+      title: cleanTitle,
+      summary: '历史 PM 分段已只读留存，可点击回看此段。',
+      sessionId: option.sessionId !== leader.pmSessionId ? option.sessionId : null,
+      sourceSessionId: option.sessionId,
+      createdAt: option.updatedAt ?? '',
+      createdAtMs,
+      origIdx: idx,
+      messages: []
+    });
+  }
+
+  // Chronological ascending order (oldest -> newest).
+  drafts.sort((a, b) => (a.createdAtMs !== b.createdAtMs ? a.createdAtMs - b.createdAtMs : a.origIdx - b.origIdx));
+
+  // Disambiguate identical periodTitle twins deterministically.
+  const baseTitles = drafts.map((d) => formatBasePeriodTitle(d.dateLabel, d.title));
+  const groups = new Map<string, number[]>();
+  baseTitles.forEach((label, i) => {
+    const list = groups.get(label) ?? [];
+    list.push(i);
+    groups.set(label, list);
+  });
+
+  const resolvedTitles = [...baseTitles];
+  const resolvedRawTitles = drafts.map((d) => d.title);
+  for (const [, indices] of groups) {
+    if (indices.length <= 1) continue;
+    const reasonTags = indices.map((i) => extractShortRolloverTag(drafts[i]!.rolloverReason));
+    const hasDistinctReasons =
+      reasonTags.every((t): t is string => Boolean(t)) && new Set(reasonTags).size === indices.length;
+    if (hasDistinctReasons) {
+      indices.forEach((i, pos) => {
+        const tag = reasonTags[pos]!;
+        const titleWithTag = `${drafts[i]!.title}（${tag}）`;
+        resolvedRawTitles[i] = titleWithTag;
+        resolvedTitles[i] = drafts[i]!.dateLabel ? `${drafts[i]!.dateLabel} · ${titleWithTag}` : titleWithTag;
+      });
+      continue;
+    }
+
+    const hmTags = indices.map((i) => formatTimeHm(drafts[i]!.createdAt));
+    const hasDistinctHm =
+      hmTags.every((t): t is string => Boolean(t)) && new Set(hmTags).size === indices.length;
+    if (hasDistinctHm) {
+      indices.forEach((i, pos) => {
+        const hm = hmTags[pos]!;
+        resolvedTitles[i] = drafts[i]!.dateLabel
+          ? `${drafts[i]!.dateLabel} ${hm} · ${drafts[i]!.title}`
+          : `${hm} · ${drafts[i]!.title}`;
+      });
+      continue;
+    }
+
+    indices.forEach((i, pos) => {
+      const seqTitle = `${drafts[i]!.title} #${pos + 1}`;
+      resolvedRawTitles[i] = seqTitle;
+      resolvedTitles[i] = drafts[i]!.dateLabel ? `${drafts[i]!.dateLabel} · ${seqTitle}` : seqTitle;
+    });
+  }
+
+  return drafts.map((d, i) => ({
+    key: d.key,
+    segmentId: d.segmentId,
+    dateLabel: d.dateLabel,
+    title: resolvedRawTitles[i]!,
+    periodTitle: resolvedTitles[i]!,
+    summary: d.summary,
+    ...(d.rolloverReason ? { rolloverReason: d.rolloverReason } : {}),
+    sessionId: d.sessionId,
+    sourceSessionId: d.sourceSessionId,
+    createdAt: d.createdAt,
+    createdAtMs: d.createdAtMs,
+    messages: d.messages
   }));
+}
+
+export function normalizeHistorySegmentRows(leader: PmLeader): readonly HistorySegmentRow[] {
+  return [...buildUnifiedHistorySegments(leader)].reverse();
 }
 
 export interface StatusPaginationProps {

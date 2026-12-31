@@ -1896,6 +1896,22 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'GET' && subPath === '/pm/history-segment') {
+            const pmIdParam = url.searchParams.get('pmId') ?? '';
+            const segmentIdParam = url.searchParams.get('segmentId') ?? undefined;
+            const sessionIdParam = url.searchParams.get('sessionId') ?? undefined;
+            const { ws, leader, archiveId } = findWorkspaceAndLeader(pmIdParam);
+            const detail = await runtimeHub.readPmHistorySegmentDetail({
+              pmId: leader.id,
+              archiveId,
+              workspaceName: ws.name,
+              ...(segmentIdParam ? { segmentId: segmentIdParam } : {}),
+              ...(sessionIdParam ? { sessionId: sessionIdParam } : {})
+            });
+            sendJson(res, 200, detail);
+            return;
+          }
+
           if (method === 'GET' && subPath === '/events') {
             const wantsDelta = url.searchParams.get('delta') === '1';
             const initialSnapshot = stripDuplicateLeaderChat(runtimeHub.getSnapshot());
@@ -1930,7 +1946,11 @@ export function apply(ctx: HostContext): void {
               return;
             }
             const knownSessionIds = new Set(
-              [before.pmSessionId, ...(before.previousPmSessionIds ?? [])].filter(Boolean)
+              [
+                before.pmSessionId,
+                ...(before.previousPmSessionIds ?? []),
+                ...(before.archivedPmSessions ?? [])
+              ].filter(Boolean)
             );
             if (!knownSessionIds.has(sessionId)) {
               sendJson(res, 400, { error: '目标会话不属于当前 PM 档案的历史会话' });

@@ -6,12 +6,19 @@ import type {
   PendingNoteTarget,
   PmAutoFeedbackEvent,
   PmDeliverableItem,
+  PmHistorySegment,
+  PmHistorySegmentDetailResponse,
   PmLeader,
   PmPreferences,
   TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
-import { fetchLeaderColdData, SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
+import {
+  fetchHistorySegmentDetail,
+  fetchLeaderColdData,
+  SSE_RETRY_STATUS_MESSAGE,
+  type DeliverableOpenApiResponse
+} from '../api.js';
 import { renderIcon, type IconName } from '../icons.js';
 import { getLeaderStandingQuickQas } from '../task-synthesis.js';
 import {
@@ -21,6 +28,7 @@ import {
 } from '../studio-ui-state.js';
 import {
   STATUS_TABLE_PAGE_SIZE,
+  buildUnifiedHistorySegments,
   clampPage,
   classifyArchiveReasonTone,
   filterAutoArchiveItems,
@@ -249,6 +257,18 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const noticeStripAnchorRef = React.useRef<HTMLDivElement | null>(null);
     const [dismissedFeedbackIds, setDismissedFeedbackIds] = React.useState<readonly string[]>([]);
     const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
+    const [historySegmentDetails, setHistorySegmentDetails] = React.useState<
+      Readonly<
+        Record<
+          string,
+          {
+            readonly loading: boolean;
+            readonly loaded: boolean;
+            readonly detail?: PmHistorySegmentDetailResponse;
+          }
+        >
+      >
+    >({});
     const [lightPreviewItem, setLightPreviewItem] = React.useState<PmDeliverableItem | null>(null);
     const [coldLeader, setColdLeader] = React.useState<{
       readonly pmId: string;
@@ -363,7 +383,54 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const effectiveRecentAutoArchivedItems =
       leader?.recentAutoArchivedItems ?? hydratedCold?.recentAutoArchivedItems ?? [];
 
+    const chronologicalHistorySegments = leader ? buildUnifiedHistorySegments(leader) : [];
     const historySegmentRows = leader ? normalizeHistorySegmentRows(leader) : [];
+    const selectedHistorySegment =
+      historyDrawerSegmentId && chronologicalHistorySegments.length > 0
+        ? (chronologicalHistorySegments.find(
+            (s) => s.key === historyDrawerSegmentId || s.segmentId === historyDrawerSegmentId
+          ) ?? chronologicalHistorySegments[chronologicalHistorySegments.length - 1]!)
+        : null;
+
+    React.useEffect(() => {
+      if (!leader || !selectedHistorySegment || typeof fetch !== 'function') return;
+      const cacheKey = `${leader.id}:${selectedHistorySegment.key}`;
+      const existing = historySegmentDetails[cacheKey];
+      if (existing && (existing.loading || existing.loaded)) return;
+      let cancelled = false;
+      setHistorySegmentDetails((prev) => ({
+        ...prev,
+        [cacheKey]: { loading: true, loaded: false }
+      }));
+      void fetchHistorySegmentDetail(leader.id, {
+        segmentId: selectedHistorySegment.segmentId,
+        sessionId: selectedHistorySegment.sourceSessionId
+      })
+        .then((detail) => {
+          if (cancelled) return;
+          setHistorySegmentDetails((prev) => ({
+            ...prev,
+            [cacheKey]: { loading: false, loaded: true, detail }
+          }));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setHistorySegmentDetails((prev) => ({
+            ...prev,
+            [cacheKey]: { loading: false, loaded: true }
+          }));
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [
+      leader?.id,
+      selectedHistorySegment?.key,
+      selectedHistorySegment?.segmentId,
+      selectedHistorySegment?.sourceSessionId,
+      historySegmentDetails
+    ]);
+
     const recentAutoArchivedAll = effectiveRecentAutoArchivedItems.filter(
       (item) => item.kind !== 'pm'
     );
@@ -384,6 +451,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setActiveNoticePopover(null);
       setDismissedFeedbackIds([]);
       setHistoryDrawerSegmentId(null);
+      setHistorySegmentDetails({});
       setLightPreviewItem(null);
       setHistoryRestoringSessionId(null);
       setHistoryPage(1);
@@ -1374,11 +1442,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             })
           : null;
 
-      const priorSegments = (leader.timeline ?? []).slice(0, -1);
+      const priorSegments = chronologicalHistorySegments;
       const historyDividerEl = (() => {
           if (priorSegments.length === 0 || isHistoryBannerDismissed) return null;
           const latestPrior = priorSegments[priorSegments.length - 1]!;
-          const segmentTitle = `上一段对话摘要 · ${latestPrior.dateLabel} ${latestPrior.title}`;
+          const segmentTitle = `上一段对话摘要 · ${latestPrior.periodTitle}`;
           const segmentHint = `对话过长自动分段，旧消息仍保留（共 ${priorSegments.length} 段）`;
           return h(
             'div',
@@ -1430,14 +1498,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   ...priorSegments.slice(-3).map((seg) =>
                     h(
                       'div',
-                      { key: seg.id, className: 'pm-studio-seg-drawer-row' },
+                      { key: seg.key, className: 'pm-studio-seg-drawer-row' },
                       h(
                         'div',
                         { className: 'pm-studio-seg-drawer-row-head' },
                         h(
                           'span',
                           null,
-                          h('strong', null, `${seg.dateLabel} · ${seg.title}`),
+                          h('strong', null, seg.periodTitle),
                           seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null
                         ),
                         h(
@@ -1445,16 +1513,16 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           {
                             type: 'button',
                             className: 'pm-studio-btn sm',
-                            'data-pm-segment-open-drawer': seg.id,
+                            'data-pm-segment-open-drawer': seg.segmentId ?? seg.key,
                             onClick: () => {
                               setActiveNoticePopover(null);
-                              setHistoryDrawerSegmentId(seg.id);
+                              setHistoryDrawerSegmentId(seg.key);
                             }
                           },
                           '查看全文'
                         )
                       ),
-                      h('div', { style: { marginTop: '2px' } }, seg.summary || '前文已自动衔接并只读留存。')
+                      h('div', { style: { marginTop: '2px' } }, seg.summary)
                     )
                   )
                 )
@@ -1621,14 +1689,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             ...priorSegments.slice(-4).map((seg) =>
               h(
                 'div',
-                { key: seg.id, className: 'pm-studio-seg-drawer-row' },
+                { key: seg.key, className: 'pm-studio-seg-drawer-row' },
                 h(
                   'div',
                   { className: 'pm-studio-seg-drawer-row-head' },
                   h(
                     'span',
                     null,
-                    h('strong', null, `${seg.dateLabel} · ${seg.title}`),
+                    h('strong', null, seg.periodTitle),
                     seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null
                   ),
                   h(
@@ -1636,16 +1704,16 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     {
                       type: 'button',
                       className: 'pm-studio-btn sm primary',
-                      'data-pm-segment-open-drawer': seg.id,
+                      'data-pm-segment-open-drawer': seg.segmentId ?? seg.key,
                       onClick: () => {
                         setActiveNoticePopover(null);
-                        setHistoryDrawerSegmentId(seg.id);
+                        setHistoryDrawerSegmentId(seg.key);
                       }
                     },
                     '查看全文'
                   )
                 ),
-                h('div', { style: { marginTop: '2px' } }, seg.summary || '前文已自动衔接并只读留存。')
+                h('div', { style: { marginTop: '2px' } }, seg.summary)
               )
             )
           );
@@ -1657,23 +1725,27 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       const totalConflicts = chatBannerPendingMerges.reduce((sum, c) => sum + (c.conflicts > 0 ? c.conflicts : 0), 0);
 
       const renderHistoryReadonlyDrawer = (): ReactElementLike | null => {
-        if (!historyDrawerSegmentId || priorSegments.length === 0) return null;
-        const selected =
-          priorSegments.find((s) => s.id === historyDrawerSegmentId) ??
-          priorSegments[priorSegments.length - 1]!;
+        if (!selectedHistorySegment || priorSegments.length === 0) return null;
+        const selected = selectedHistorySegment;
+        const detailEntry = historySegmentDetails[`${leader.id}:${selected.key}`];
+        const effectiveMessages =
+          detailEntry?.detail && detailEntry.detail.messages.length > 0
+            ? detailEntry.detail.messages
+            : selected.messages;
+        const effectiveSummary = detailEntry?.detail?.summary?.trim() || selected.summary;
         const canSwitch = Boolean(
-          selected.pmSessionId &&
+          selected.sessionId &&
             props.onSwitchPmSession &&
-            selected.pmSessionId !== leader.pmSessionId
+            selected.sessionId !== leader.pmSessionId
         );
         return h(
           'div',
           {
             className: 'pm-studio-history-drawer',
             role: 'dialog',
-            'aria-label': `历史分段只读回看：${selected.title}`,
+            'aria-label': `历史分段只读回看：${selected.periodTitle}`,
             'data-pm-history-drawer': 'true',
-            'data-pm-history-segment-id': selected.id
+            'data-pm-history-segment-id': selected.segmentId ?? selected.key
           },
           h(
             'div',
@@ -1682,7 +1754,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               'div',
               { className: 'pm-studio-history-drawer-title' },
               renderIcon(React, 'clock', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
-              h('span', null, `历史分段只读回看 · ${selected.dateLabel} ${selected.title}`)
+              h('span', null, `历史分段只读回看 · ${selected.periodTitle}`)
             ),
             h(
               'div',
@@ -1694,10 +1766,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                       type: 'button',
                       className: 'pm-studio-btn sm primary',
                       disabled: props.busy,
-                      'data-pm-history-switch-session': selected.pmSessionId,
+                      'data-pm-history-switch-session': selected.sessionId,
                       onClick: () => {
-                        if (selected.pmSessionId) {
-                          props.onSwitchPmSession?.(leader.id, selected.pmSessionId);
+                        if (selected.sessionId) {
+                          props.onSwitchPmSession?.(leader.id, selected.sessionId);
                           setHistoryDrawerSegmentId(null);
                         }
                       }
@@ -1727,12 +1799,12 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   h(
                     'button',
                     {
-                      key: seg.id,
+                      key: seg.key,
                       type: 'button',
-                      className: `pm-studio-switcher-pill${seg.id === selected.id ? ' active' : ''}`,
-                      onClick: () => setHistoryDrawerSegmentId(seg.id)
+                      className: `pm-studio-switcher-pill${seg.key === selected.key ? ' active' : ''}`,
+                      onClick: () => setHistoryDrawerSegmentId(seg.key)
                     },
-                    `${seg.dateLabel} · ${seg.title}`
+                    seg.periodTitle
                   )
                 )
               )
@@ -1741,13 +1813,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             'div',
             { className: 'pm-studio-history-drawer-summary' },
             selected.rolloverReason ? h('span', { className: 'pm-studio-sec-badge' }, selected.rolloverReason) : null,
-            h('span', null, selected.summary || '前文已自动衔接并只读留存。')
+            h('span', null, effectiveSummary)
           ),
           h(
             'div',
             { className: 'pm-studio-history-drawer-messages' },
-            selected.messages.length > 0
-              ? selected.messages.map((msg, idx) =>
+            effectiveMessages.length > 0
+              ? effectiveMessages.map((msg, idx) =>
                   h(
                     'div',
                     {
@@ -1765,7 +1837,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               : h(
                   'div',
                   { className: 'pm-studio-history-empty' },
-                  '该分段未缓存在线消息正文；若需查阅完整原生记录，请点击右上角「切换至该历史会话」。'
+                  detailEntry?.loading
+                    ? '正在加载该历史分段的完整对话记录...'
+                    : '该分段未缓存在线消息正文；若需查阅完整原生记录，请点击右上角「切换至该历史会话」。'
                 )
           )
         );
@@ -1924,7 +1998,29 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
           role: 'pm',
-          timeline: leader.timeline,
+          timeline: (() => {
+            const rawTimeline = leader.timeline ?? [];
+            const activeSeg = rawTimeline[rawTimeline.length - 1];
+            if (priorSegments.length === 0) return rawTimeline;
+            const normalizedPrior: PmHistorySegment[] = priorSegments.map((seg) => ({
+              id: seg.segmentId ?? seg.key,
+              dateLabel: seg.dateLabel || '历史',
+              title: seg.title,
+              summary: seg.summary,
+              ...(seg.rolloverReason ? { rolloverReason: seg.rolloverReason } : {}),
+              ...(seg.sourceSessionId ? { pmSessionId: seg.sourceSessionId } : {}),
+              createdAt: seg.createdAt || new Date(seg.createdAtMs).toISOString(),
+              messages: [...seg.messages]
+            }));
+            const currentSeg: PmHistorySegment = activeSeg ?? {
+              id: 'seg-current-live',
+              dateLabel: '今日',
+              title: '当前段',
+              createdAt: new Date().toISOString(),
+              messages: []
+            };
+            return [...normalizedPrior, currentSeg];
+          })(),
           milestones: leader.recentMessageEnvelopes,
           onSelectHistorySegment: (segId) => {
             setActiveNoticePopover(null);

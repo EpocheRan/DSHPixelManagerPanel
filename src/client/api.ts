@@ -4,6 +4,7 @@ import type {
   LeaderColdDataResponse,
   MarkTaskReadResponse,
   PendingNoteTarget,
+  PmHistorySegmentDetailResponse,
   PmPreferences,
   StudioSnapshot,
   StudioSnapshotDelta,
@@ -60,6 +61,23 @@ export async function fetchLeaderColdData(pmId: string): Promise<LeaderColdDataR
     throw new Error(`Failed to fetch leader cold data (${res.status})`);
   }
   return (await res.json()) as LeaderColdDataResponse;
+}
+
+export async function fetchHistorySegmentDetail(
+  pmId: string,
+  params: { readonly segmentId?: string | null; readonly sessionId?: string | null }
+): Promise<PmHistorySegmentDetailResponse> {
+  const qs = new URLSearchParams({ pmId });
+  if (params.segmentId) qs.set('segmentId', params.segmentId);
+  if (params.sessionId) qs.set('sessionId', params.sessionId);
+  const res = await fetch(`${API_BASE}/pm/history-segment?${qs.toString()}`, {
+    method: 'GET',
+    credentials: 'same-origin'
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch history segment detail (${res.status})`);
+  }
+  return (await res.json()) as PmHistorySegmentDetailResponse;
 }
 
 export const SSE_RETRY_STATUS_MESSAGE = 'SSE 连接重试中';
