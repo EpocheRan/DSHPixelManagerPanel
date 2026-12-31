@@ -808,6 +808,8 @@ async function runBrowserE2E() {
         const headRect = head.getBoundingClientRect();
         const topRect = wbTop.getBoundingClientRect();
         const tabsRect = wbTabs.getBoundingClientRect();
+        const firstTabRect = tabBtns[0].getBoundingClientRect();
+        const lastTabRect = tabBtns[tabBtns.length - 1].getBoundingClientRect();
         const strip = document.querySelector('[data-pm-notice-strip="true"]');
         const chatHost = document.querySelector('.pm-studio-native-host');
         const hr = host.getBoundingClientRect();
@@ -819,7 +821,13 @@ async function runBrowserE2E() {
           tabsRightMargin: Math.round(headRect.right - tabsRect.right),
           tabsCenterDeltaY: Math.abs((tabsRect.top + tabsRect.height / 2) - (topRect.top + topRect.height / 2)),
           tabsH: Math.round(tabsRect.height),
-          tabsSingleRow: tabBtns.length === 2 && Math.abs(tabBtns[0].getBoundingClientRect().top - tabBtns[1].getBoundingClientRect().top) <= 1,
+          tabsInsets: {
+            top: Number((firstTabRect.top - tabsRect.top).toFixed(2)),
+            bottom: Number((tabsRect.bottom - firstTabRect.bottom).toFixed(2)),
+            left: Number((firstTabRect.left - tabsRect.left).toFixed(2)),
+            right: Number((tabsRect.right - lastTabRect.right).toFixed(2))
+          },
+          tabsSingleRow: tabBtns.length === 2 && Math.abs(firstTabRect.top - lastTabRect.top) <= 1,
           tabsNotClipped: tabBtns.every((b) => b.scrollWidth <= b.clientWidth + 1),
           stripH: Math.round(strip.getBoundingClientRect().height),
           topChromeH: Math.round(cr.top - hr.top),
@@ -844,7 +852,13 @@ async function runBrowserE2E() {
         );
       }
       assert.ok(metrics.tabsCenterDeltaY <= 1.5, `PM tabs must vertically align with title, deltaY=${metrics.tabsCenterDeltaY}`);
-      assert.ok(metrics.tabsH <= 30 && metrics.tabsSingleRow && metrics.tabsNotClipped, `PM tabs must stay single-row & unclipped: ${JSON.stringify(metrics)}`);
+      assert.ok(metrics.tabsH <= 28 && metrics.tabsSingleRow && metrics.tabsNotClipped, `PM tabs must stay compact single-row & unclipped: ${JSON.stringify(metrics)}`);
+      assert.ok(
+        Math.abs(metrics.tabsInsets.top - metrics.tabsInsets.left) <= 0.5 &&
+          Math.abs(metrics.tabsInsets.bottom - metrics.tabsInsets.left) <= 0.5 &&
+          Math.abs(metrics.tabsInsets.right - metrics.tabsInsets.left) <= 0.5,
+        `PM tabs outer card insets must be equal on all 4 sides: ${JSON.stringify(metrics.tabsInsets)}`
+      );
       assert.ok(metrics.stripH <= 36, `Notice strip must be <= 36px, got ${metrics.stripH}px`);
       assert.ok(metrics.topChromeH <= 112, `Total top chrome (incl. SSE banner!) must be <= 112px, got ${metrics.topChromeH}px`);
       assert.ok(metrics.chatH >= 680, `Chat reading area must remain spacious (>= 680px in 800px viewport), got ${metrics.chatH}px`);

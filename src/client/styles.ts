@@ -4415,6 +4415,7 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
 }
 
 .pm-studio-wb-head[data-pm-wb-head-compact="true"] {
+  box-sizing: border-box;
   flex-direction: row;
   align-items: center;
   justify-content: flex-start;
@@ -4436,7 +4437,9 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
 .pm-studio-wb-head[data-pm-wb-head-compact="true"] .pm-studio-wb-tabs {
   flex: 0 0 auto;
   flex-shrink: 0;
-  height: 28px;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 0;
   padding: 2px;
   gap: 2px;
   border-radius: 8px;
@@ -4445,9 +4448,16 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
 }
 
 .pm-studio-wb-head[data-pm-wb-head-compact="true"] .pm-studio-tab {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 22px;
+  min-height: 0;
+  margin: 0;
   padding: 0 9px;
   font-size: 11.5px;
+  line-height: 1;
   border-radius: 6px;
   white-space: nowrap;
   flex-shrink: 0;

@@ -646,6 +646,11 @@ async function runBrowserLayoutTests(screenshotDir) {
           const topRect = top.getBoundingClientRect();
           const tabsRect = tabs.getBoundingClientRect();
           const btnRects = tabBtns.map((b) => b.getBoundingClientRect());
+          const tabsStyle = getComputedStyle(tabs);
+          const insetTop = btnRects[0].top - tabsRect.top;
+          const insetBottom = tabsRect.bottom - btnRects[0].bottom;
+          const insetLeft = btnRects[0].left - tabsRect.left;
+          const insetRight = tabsRect.right - btnRects[btnRects.length - 1].right;
           return {
             id,
             expectTruncated,
@@ -655,8 +660,15 @@ async function runBrowserLayoutTests(screenshotDir) {
             rightSpace: Math.round(headRect.right - tabsRect.right),
             tabsInsideHead: tabsRect.left >= headRect.left && tabsRect.right <= headRect.right + 0.5,
             sameRow: Math.abs((topRect.top + topRect.height / 2) - (tabsRect.top + tabsRect.height / 2)) <= 1.5,
+            tabsBoxSizing: tabsStyle.boxSizing,
             tabsHeight: Math.round(tabsRect.height),
             tabsWidth: Math.round(tabsRect.width),
+            tabsInsets: {
+              top: Number(insetTop.toFixed(2)),
+              bottom: Number(insetBottom.toFixed(2)),
+              left: Number(insetLeft.toFixed(2)),
+              right: Number(insetRight.toFixed(2))
+            },
             tabsSingleRow: btnRects.length === 2 && Math.abs(btnRects[0].top - btnRects[1].top) <= 1,
             tabsNotClipped: tabBtns.every((b) => b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().height <= 24),
             titleTruncated: Boolean(titleSpan && titleSpan.scrollWidth > titleSpan.clientWidth),
@@ -707,7 +719,14 @@ async function runBrowserLayoutTests(screenshotDir) {
       assert(m.tabsGap >= 6 && m.tabsGap <= 20, `${key}: tabs must sit right next to title (6..20px), got ${m.tabsGap}px`);
       assert(m.tabsInsideHead, `${key}: tabs exceeded header bounds`);
       assert(m.sameRow, `${key}: title and tabs must vertically center align`);
-      assert(m.tabsHeight <= 30 && m.tabsSingleRow && m.tabsNotClipped, `${key}: tabs wrapped or clipped: ${JSON.stringify(m)}`);
+      assert(m.tabsBoxSizing === 'border-box', `${key}: tabs container must enforce box-sizing: border-box, got ${m.tabsBoxSizing}`);
+      assert(m.tabsHeight <= 28 && m.tabsSingleRow && m.tabsNotClipped, `${key}: tabs wrapped, too tall or clipped: ${JSON.stringify(m)}`);
+      assert(
+        Math.abs(m.tabsInsets.top - m.tabsInsets.left) <= 0.5 &&
+          Math.abs(m.tabsInsets.bottom - m.tabsInsets.left) <= 0.5 &&
+          Math.abs(m.tabsInsets.right - m.tabsInsets.left) <= 0.5,
+        `${key}: tabs outer card inset must be uniform on all 4 sides, got ${JSON.stringify(m.tabsInsets)}`
+      );
       assert(JSON.stringify(m.tabLabels) === JSON.stringify(['对话', '项目状态']), `${key}: unexpected tab labels ${JSON.stringify(m.tabLabels)}`);
       if (m.expectTruncated) {
         assert(m.titleTruncated, `${key}: long project title must truncate cleanly on narrow width`);
