@@ -1215,6 +1215,8 @@ export const PmMetaSchema = Type.Object({
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelSelection: Type.Optional(Type.Union([ModelSelectionSchema, Type.Null()])),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** Quick Q&A session IDs whose standing card was explicitly closed by the user (never auto-restored). */
+  quickQaClosedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   dispatchedSessions: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), PmDispatchedSessionRecordSchema)
   ),

@@ -368,6 +368,11 @@ export function closeQuickQa(
   return postJson('/quick-qa/close', { pmId, ...(sessionId ? { sessionId } : {}) });
 }
 
+/** Report that the user is actively viewing a read-only Quick Q&A session (open / visible / scroll / focus). */
+export function reportQuickQaViewing(sessionId: string): Promise<{ ok: boolean }> {
+  return postJson('/quick-qa/viewing', { sessionId });
+}
+
 interface PromoteQuickQaResponse {
   readonly ok: boolean;
   readonly promoted?: {

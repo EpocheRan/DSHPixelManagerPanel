@@ -28,6 +28,7 @@ const clientEntries = [
   'src/client/worktree-palette.ts',
   'src/client/merge-ui-state.ts',
   'src/client/api.ts',
+  'src/client/session-viewing.ts',
   'src/client/desk-lifecycle.ts',
   'src/client/task-timer.ts',
   'src/client/sidebar-right-bridge.ts',
