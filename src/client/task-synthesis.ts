@@ -349,7 +349,35 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
     });
   }
 
-  return liveTasks;
+  // Collapse superseded handoff ancestor sessions when their newer child worker is also present
+  // so clicking "查看" on a task always targets the latest active worker session.
+  const leaderByPmId = new Map(leaders.map((leader) => [leader.id, leader]));
+  const presentLiveKeys = new Set(liveTasks.map((t) => `${t.pmId}::${t.sessionId ?? t.id}`));
+  const collapsedTasks = liveTasks.filter((t) => {
+    const lc = leaderByPmId.get(t.pmId)?.sessionLifecycles;
+    if (!lc) return true;
+    let cur = t.sessionId ?? t.id;
+    const seen = new Set<string>([cur]);
+    for (let hop = 0; hop < 12; hop += 1) {
+      const next = lc[cur]?.handoffChildSessionId;
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      if (presentLiveKeys.has(`${t.pmId}::${next}`)) {
+        return false;
+      }
+      cur = next;
+    }
+    return true;
+  });
+
+  // Preserve non-blocking queued overflow tasks projected from Host TaskFacade (no sessionId yet).
+  for (const hostTask of hostTasks) {
+    if (hostTask.status === 'queued') {
+      collapsedTasks.push(hostTask);
+    }
+  }
+
+  return collapsedTasks;
 }
 
 /** Resolve standing Quick Q&A assistants for a leader (preferring `quickQas[]` over legacy single slot). */

@@ -561,7 +561,7 @@ function buildLayoutCache(
   const gridW = gridCols * POD_W + (gridCols - 1) * POD_GAP_X;
   const gridStartX = Math.max(PAD_X, Math.floor((logicalW - gridW) / 2));
 
-  const deskTasks = tasks.filter((t) => t.kind !== 'qa');
+  const deskTasks = tasks.filter((t) => t.kind !== 'qa' && t.status !== 'queued');
   const qaTasksAll = tasks.filter((t) => t.kind === 'qa');
 
   const bento = computeBentoPodLayoutsCore(leaders, deskTasks, {
@@ -1149,7 +1149,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                 qaTaskById.get(qaHitId) ?? (qa.sessionId ? qaTaskById.get(qa.sessionId) : undefined);
               const rawQaStatus = matchedQaTask?.status ?? qa.status ?? 'done';
               const isQaRead = matchedQaTask ? matchedQaTask.read === true : qa.read === true;
-              const qaStatus = rawQaStatus === 'done' && isQaRead ? 'idle' : rawQaStatus;
+              const qaStatus =
+                rawQaStatus === 'queued' || (rawQaStatus === 'done' && isQaRead) ? 'idle' : rawQaStatus;
               const qaElapsedMs =
                 qaStatus === 'running' && qa.timer
                   ? computeTaskElapsedMs(qa.timer, cur.clockAnchor, now)
@@ -1495,6 +1496,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         if (status === 'error') return { icon: 'alert' as const, color: '#f87171', label: '报错' };
         if (status === 'confirm') return { icon: 'help' as const, color: '#facc15', label: '待确认' };
         if (status === 'done') return { icon: 'checkCircle' as const, color: '#34d399', label: '刚完成' };
+        if (status === 'queued') return { icon: 'clock' as const, color: '#fb923c', label: '排队中' };
         return { icon: 'activity' as const, color: '#5b8def', label: '工作中' };
       };
 

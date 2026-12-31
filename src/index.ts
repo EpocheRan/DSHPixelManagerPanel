@@ -12,6 +12,7 @@ export {
   ForwardedAttachmentSourceSchema,
   ForwardedAttachmentsSummarySchema,
   HandoffPacketSchema,
+  LeaderColdDataResponseSchema,
   OfficeTaskSchema,
   OutputTruncationPhaseSchema,
   OutputTruncationSourceSchema,
@@ -66,6 +67,7 @@ export {
   type ForwardedAttachmentSource,
   type ForwardedAttachmentsSummary,
   type HandoffPacket,
+  type LeaderColdDataResponse,
   type OfficeTask,
   type OutputTruncationPhase,
   type OutputTruncationSource,
@@ -112,6 +114,7 @@ export { assertValidContract } from './contracts/validator.js';
 export {
   applyStudioSnapshotDelta,
   computeStudioSnapshotDelta,
+  stripColdLeaderFields,
   stripDuplicateLeaderChat
 } from './contracts/snapshot-delta.js';
 export {
@@ -203,6 +206,12 @@ export {
   type ContractSnapshotView,
   type IncrementalContractPromptResult
 } from './host/contract-registry.js';
+export {
+  collapseHandoffTaskChains,
+  projectQueuedTasks,
+  resolveLatestHandoffSessionId,
+  type QueuedTaskProjectionItem
+} from './host/task-facade.js';
 export {
   ChildActivityTracker,
   DEFAULT_LOCAL_AGENT_MISSING_GRACE_MS,

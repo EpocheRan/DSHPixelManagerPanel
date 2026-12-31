@@ -58,6 +58,7 @@ import {
 import { type DispatchPriority, ResourceGovernor } from './resource-governor.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { SseBroker } from './sse-broker.js';
+import { projectQueuedTasks } from './task-facade.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
 import { WorkspaceArchiveGovernor } from './workspace-archive-governor.js';
 import { WorktreeOrchestrator } from './worktree-orchestrator.js';
@@ -189,15 +190,20 @@ export function apply(ctx: HostContext): void {
     messageEngine.onPmTurnSettled(archiveId, succeeded);
   });
   runtimeHub.setLeaderKernelProjectionProvider((archiveId) => {
+    const meta = store.getMetaByArchiveId(archiveId);
+    const pmId = meta?.workspaceId ? `pm-${meta.workspaceId}` : '';
     const prefs = store.resolveEffectivePreferences(archiveId);
     const envelopes = messageEngine.listEnvelopes(archiveId, 20);
+    const queuedItems = resourceGovernor.listPendingDispatches<QueuedDeskDispatchRequest>(archiveId);
+    const queuedTasks = pmId && queuedItems.length > 0 ? projectQueuedTasks(pmId, queuedItems) : [];
     return {
       ...(envelopes.length > 0 ? { recentMessageEnvelopes: envelopes } : {}),
       contractRev: contractRegistry.getContractRev(archiveId),
       resourceSummary: resourceGovernor.getResourceSummary(archiveId, {
         maxConcurrentDesks: prefs.maxConcurrentDesks,
         pendingMessages: messageEngine.countPending(archiveId)
-      })
+      }),
+      ...(queuedTasks.length > 0 ? { queuedTasks } : {})
     };
   });
 
@@ -1855,6 +1861,22 @@ export function apply(ctx: HostContext): void {
                 pendingMessages: messageEngine.countPending(archiveId)
               }),
               queuedItems
+            });
+            return;
+          }
+
+          if (method === 'GET' && subPath === '/leader-cold') {
+            const pmIdParam = url.searchParams.get('pmId') ?? '';
+            const { leader, archiveId } = findWorkspaceAndLeader(pmIdParam);
+            const meta = store.getMetaByArchiveId(archiveId);
+            sendJson(res, 200, {
+              ok: true,
+              pmId: leader.id,
+              projectFile: store.readManagedFile(archiveId, 'project.md'),
+              memoryFile: store.readManagedFile(archiveId, 'memory.md'),
+              timeline: leader.timeline ?? [],
+              recentAutoArchivedItems: meta?.recentAutoArchivedItems ?? [],
+              archiveDigest: leader.archiveDigest ?? null
             });
             return;
           }

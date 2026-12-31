@@ -51,7 +51,8 @@ const STATUS_META: Record<
   error: { label: '报错', iconName: 'alert', color: '#f87171' },
   confirm: { label: '待确认', iconName: 'help', color: '#facc15' },
   done: { label: '刚完成', iconName: 'checkCircle', color: '#34d399' },
-  running: { label: '工作中', iconName: 'activity', color: '#5b8def' }
+  running: { label: '工作中', iconName: 'activity', color: '#5b8def' },
+  queued: { label: '排队中', iconName: 'clock', color: '#fb923c' }
 };
 
 const FILTER_DEFS: readonly {
@@ -64,7 +65,8 @@ const FILTER_DEFS: readonly {
   { key: 'error', label: '报错', iconName: 'alert', color: '#f87171' },
   { key: 'confirm', label: '待确认', iconName: 'help', color: '#facc15' },
   { key: 'done', label: '刚完成', iconName: 'checkCircle', color: '#34d399' },
-  { key: 'running', label: '工作中', iconName: 'activity', color: '#5b8def' }
+  { key: 'running', label: '工作中', iconName: 'activity', color: '#5b8def' },
+  { key: 'queued', label: '排队中', iconName: 'clock', color: '#fb923c' }
 ];
 
 export interface TaskDrawerProps {
@@ -352,7 +354,8 @@ export function createTaskDrawer(React: ReactRuntime) {
       error: visibleTasks.filter((t) => t.status === 'error').length,
       confirm: visibleTasks.filter((t) => t.status === 'confirm').length,
       done: visibleTasks.filter((t) => t.status === 'done' && !dismissingMap[t.id]).length,
-      running: visibleTasks.filter((t) => t.status === 'running').length
+      running: visibleTasks.filter((t) => t.status === 'running').length,
+      queued: visibleTasks.filter((t) => t.status === 'queued').length
     };
 
     const q = search.trim().toLowerCase();
@@ -861,7 +864,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                               : ''
                         }`,
                         onClick: () => {
-                          if (!isDismissing) props.onSelectTask(task);
+                          if (!isDismissing && task.status !== 'queued') props.onSelectTask(task);
                         }
                       },
                       h(
@@ -917,7 +920,17 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 renderIcon(React, 'branch', 10),
                                 h('span', null, task.worktree.branch)
                               )
-                            : task.kind === 'qa'
+                            : task.status === 'queued'
+                              ? h(
+                                  'span',
+                                  {
+                                    className: 'pm-studio-doc-chip',
+                                    title: '已达到项目并发上限，有空席后自动拉起'
+                                  },
+                                  renderIcon(React, 'clock', 10, '#fb923c'),
+                                  h('span', null, `排队 #${task.queuePosition ?? 1}`)
+                                )
+                              : task.kind === 'qa'
                               ? h(
                                   'span',
                                   {

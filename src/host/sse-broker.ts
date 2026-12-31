@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { StudioSnapshot } from '../contracts/office-panel.schema.js';
-import { computeStudioSnapshotDelta } from '../contracts/snapshot-delta.js';
+import { computeStudioSnapshotDelta, stripColdLeaderFields } from '../contracts/snapshot-delta.js';
 
 const DEFAULT_SSE_HEARTBEAT_INTERVAL_MS = 20_000;
 
@@ -94,6 +94,8 @@ export class SseBroker {
       detachListeners
     });
 
+    const wireSnapshot = wantsDelta ? stripColdLeaderFields(initialSnapshot) : initialSnapshot;
+
     if (
       !this.lastBroadcastSnapshot ||
       this.lastBroadcastSnapshot.hostInstanceId !== initialSnapshot.hostInstanceId ||
@@ -103,7 +105,7 @@ export class SseBroker {
     }
 
     try {
-      res.write(`retry: 800\n\nevent: snapshot\ndata: ${JSON.stringify(initialSnapshot)}\n\n`);
+      res.write(`retry: 800\n\nevent: snapshot\ndata: ${JSON.stringify(wireSnapshot)}\n\n`);
     } catch {
       removeClient();
     }
@@ -127,11 +129,17 @@ export class SseBroker {
     }
     const delta =
       hasDeltaCandidate && prevSnapshot
-        ? computeStudioSnapshotDelta(prevSnapshot, snapshot)
+        ? computeStudioSnapshotDelta(
+            stripColdLeaderFields(prevSnapshot),
+            stripColdLeaderFields(snapshot)
+          )
         : null;
     const deltaFrame = delta ? `event: snapshot_delta\ndata: ${JSON.stringify(delta)}\n\n` : null;
     let fullFrame: string | null = null;
-    const getFullFrame = () => {
+    const getFullFrame = (forDeltaClient: boolean) => {
+      if (forDeltaClient) {
+        return `event: snapshot\ndata: ${JSON.stringify(stripColdLeaderFields(snapshot))}\n\n`;
+      }
       if (fullFrame === null) {
         fullFrame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
       }
@@ -150,7 +158,7 @@ export class SseBroker {
         state.lastRevision === prevSnapshot.revision &&
         state.hostInstanceId === prevSnapshot.hostInstanceId;
       try {
-        client.write(useDelta ? deltaFrame : getFullFrame());
+        client.write(useDelta ? deltaFrame : getFullFrame(state.delta));
         state.lastRevision = snapshot.revision;
         state.hostInstanceId = snapshot.hostInstanceId;
       } catch {

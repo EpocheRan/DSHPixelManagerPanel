@@ -1,6 +1,7 @@
 import type {
   AvailableModelOption,
   DeliverablePreviewResponse,
+  LeaderColdDataResponse,
   MarkTaskReadResponse,
   PendingNoteTarget,
   PmPreferences,
@@ -48,6 +49,17 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshot> {
     throw new Error(`Failed to fetch snapshot (${res.status})`);
   }
   return (await res.json()) as StudioSnapshot;
+}
+
+export async function fetchLeaderColdData(pmId: string): Promise<LeaderColdDataResponse> {
+  const res = await fetch(`${API_BASE}/leader-cold?pmId=${encodeURIComponent(pmId)}`, {
+    method: 'GET',
+    credentials: 'same-origin'
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch leader cold data (${res.status})`);
+  }
+  return (await res.json()) as LeaderColdDataResponse;
 }
 
 export const SSE_RETRY_STATUS_MESSAGE = 'SSE 连接重试中';

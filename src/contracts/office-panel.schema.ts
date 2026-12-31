@@ -4,7 +4,8 @@ export const TaskStatusSchema = Type.Union([
   Type.Literal('error'),
   Type.Literal('confirm'),
   Type.Literal('done'),
-  Type.Literal('running')
+  Type.Literal('running'),
+  Type.Literal('queued')
 ]);
 
 export type TaskStatus = Static<typeof TaskStatusSchema>;
@@ -257,6 +258,18 @@ export const OfficeTaskSchema = Type.Object({
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   /** Task source role: seated coding desk ('desk', default) or standing Quick Q&A ('qa'). */
   kind: Type.Optional(Type.Union([Type.Literal('desk'), Type.Literal('qa')])),
+  /** 1-based queue position when status === 'queued' (non-blocking concurrency overflow). */
+  queuePosition: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** Scheduling priority when status === 'queued'. */
+  queuePriority: Type.Optional(
+    Type.Union([
+      Type.Literal('p0_rescue'),
+      Type.Literal('p1_task'),
+      Type.Literal('p2_background')
+    ])
+  ),
+  /** Number of worker handoffs folded into this high-level task (sessionId always points to latest worker). */
+  handoffChainCount: Type.Optional(Type.Integer({ minimum: 0 })),
   status: TaskStatusSchema,
   /** Completed result already acknowledged as read (kept visible only while selected). */
   read: Type.Optional(Type.Boolean()),
@@ -718,6 +731,18 @@ export const ResourceSnapshotSummarySchema = Type.Object({
 });
 
 export type ResourceSnapshotSummary = Static<typeof ResourceSnapshotSummarySchema>;
+
+export const LeaderColdDataResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  pmId: Type.String({ minLength: 1 }),
+  projectFile: Type.Optional(Type.String()),
+  memoryFile: Type.Optional(Type.String()),
+  timeline: Type.Optional(Type.Array(PmHistorySegmentSchema)),
+  recentAutoArchivedItems: Type.Optional(Type.Array(ArchiveDigestItemSchema)),
+  archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()]))
+});
+
+export type LeaderColdDataResponse = Static<typeof LeaderColdDataResponseSchema>;
 
 export const DeliverablePreviewContentKindSchema = Type.Union([
   Type.Literal('html'),

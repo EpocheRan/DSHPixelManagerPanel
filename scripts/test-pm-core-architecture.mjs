@@ -652,6 +652,28 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
     assert.equal(resBeforeDrain.resources.queuedDispatches, 2);
     assert.equal(resBeforeDrain.queuedItems[0].title, '紧急修复线上崩溃');
 
+    // #10 Cold-Hot Snapshot Separation: /leader-cold endpoint returns full projectFile & memoryFile
+    await callApi('POST', '/file/save', {
+      pmId,
+      fileName: 'project.md',
+      content: '# 核心约定\n- 严禁绕过契约校验\n'
+    });
+    const coldRes = await callApi('GET', `/leader-cold?pmId=${encodeURIComponent(pmId)}`);
+    assert.equal(coldRes.status, 200, 'GET /leader-cold must return 200');
+    assert.equal(coldRes.json.pmId, pmId);
+    assert(
+      typeof coldRes.json.projectFile === 'string' && coldRes.json.projectFile.includes('核心约定'),
+      'GET /leader-cold must hydrate full projectFile'
+    );
+    assert(Array.isArray(coldRes.json.recentAutoArchivedItems), 'GET /leader-cold must return recentAutoArchivedItems');
+
+    // #15 Snapshot exposes queued tasks so TaskDrawer renders "排队中" rows immediately
+    const snapQueued = (await callApi('GET', '/snapshot')).json;
+    const queuedSnapTasks = snapQueued.tasks.filter((t) => t.status === 'queued');
+    assert.equal(queuedSnapTasks.length, 2, 'Snapshot must project 2 queued tasks while cap=1');
+    assert.equal(queuedSnapTasks[0].title, '紧急修复线上崩溃', 'Queued task #1 must be p0_rescue');
+    assert.equal(queuedSnapTasks[0].queuePosition, 1);
+
     // Finish desk #1 -> auto-drains highest-priority queued task (#3 p0_rescue) immediately!
     const sess1 = sessionsById.get(d1.sessionId);
     sess1.pushEvent('assistant/message', {
@@ -687,6 +709,201 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log('[PASS] 7. Non-blocking priority dispatch queue (#9) & coding desk contract pack (#12) E2E verified');
+}
+
+// ============================================================================
+// 8. Final 4 Items: TaskFacade (#15), Mode-Aware Banners (#13),
+//    6B Structured Milestone Rail (#6), Cold-Hot SSE Strip (#10)
+// ============================================================================
+{
+  // 8a. TaskFacade handoff chain collapse (A -> B -> C collapses to 1 row pointing to C)
+  const lifecycles = {
+    'sess-a': {
+      sessionId: 'sess-a',
+      kind: 'desk',
+      archiveId: 'arch-1',
+      status: 'handoff',
+      handoffChildSessionId: 'sess-b',
+      createdAt: '2026-12-31T01:00:00Z'
+    },
+    'sess-b': {
+      sessionId: 'sess-b',
+      kind: 'desk',
+      archiveId: 'arch-1',
+      status: 'handoff',
+      handoffChildSessionId: 'sess-c',
+      createdAt: '2026-12-31T01:10:00Z'
+    },
+    'sess-c': {
+      sessionId: 'sess-c',
+      kind: 'desk',
+      archiveId: 'arch-1',
+      status: 'active',
+      createdAt: '2026-12-31T01:20:00Z'
+    }
+  };
+  assert.deepEqual(pkg.resolveLatestHandoffSessionId('sess-a', lifecycles), { sessionId: 'sess-c', hops: 2 });
+  assert.deepEqual(pkg.resolveLatestHandoffSessionId('sess-b', lifecycles), { sessionId: 'sess-c', hops: 1 });
+  assert.deepEqual(pkg.resolveLatestHandoffSessionId('sess-c', lifecycles), { sessionId: 'sess-c', hops: 0 });
+
+  const collapsed = pkg.collapseHandoffTaskChains(
+    [
+      {
+        id: 'sess-a',
+        pmId: 'pm-ws1',
+        title: '重写支付引擎',
+        status: 'done',
+        progress: '已交接给下一棒',
+        sessionId: 'sess-a',
+        seatOrder: 100
+      },
+      {
+        id: 'sess-b',
+        pmId: 'pm-ws1',
+        title: '重写支付引擎 (续)',
+        status: 'done',
+        progress: '再次交接',
+        sessionId: 'sess-b',
+        seatOrder: 200
+      },
+      {
+        id: 'sess-c',
+        pmId: 'pm-ws1',
+        title: '重写支付引擎 (最新)',
+        status: 'running',
+        progress: '正在跑回归测试',
+        sessionId: 'sess-c',
+        seatOrder: 300
+      }
+    ],
+    new Map([['pm-ws1', lifecycles]])
+  );
+  assert.equal(collapsed.length, 1, '3-hop handoff chain must collapse into 1 high-level task row');
+  assert.equal(collapsed[0].sessionId, 'sess-c', 'Clicking 查看 must always target newest worker sess-c');
+  assert.equal(collapsed[0].seatOrder, 100, 'Collapsed row must preserve earliest seatOrder');
+  assert.equal(collapsed[0].handoffChainCount, 2, 'A -> B -> C represents 2 handoff hops');
+
+  // 8b. Queued task projection + client synthesizeDeskTasks pass-through
+  const queued = pkg.projectQueuedTasks('pm-ws1', [
+    {
+      queueId: 'q-1',
+      archiveId: 'arch-1',
+      priority: 'p0_rescue',
+      enqueuedAt: '2026-12-31T02:00:00Z',
+      payload: { title: '排队急救任务' }
+    }
+  ]);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].status, 'queued');
+  assert.equal(queued[0].queuePosition, 1);
+  assert.equal(queued[0].queuePriority, 'p0_rescue');
+
+  const synthMod = await import(pathToFileURL(path.join(ROOT, 'dist', 'client', 'task-synthesis.js')).href);
+  const synthesized = synthMod.synthesizeDeskTasks({
+    leaders: [
+      {
+        id: 'pm-ws1',
+        name: 'Demo',
+        workspaceId: 'ws1',
+        workspacePath: '/tmp/demo',
+        archiveId: 'arch-1',
+        accent: '#5b8def',
+        shirt: '#3a66c4',
+        hair: '#2a2232',
+        skin: '#f3c6a5',
+        sessionLifecycles: lifecycles
+      }
+    ],
+    hostTasks: [...collapsed, ...queued],
+    workspaces: {
+      phase: 'ready',
+      items: [{ workspaceId: 'ws1', sessionIds: ['sess-a', 'sess-c'] }],
+      archivedSessionIds: []
+    },
+    sessions: {
+      byId: {
+        'sess-a': { displayTitle: '旧工位A', running: false, blank: false },
+        'sess-c': { displayTitle: '新工位C', running: true, blank: false }
+      }
+    },
+    statuses: null,
+    locallyReadIds: [],
+    activeTarget: null
+  });
+  assert.equal(
+    synthesized.some((t) => t.id === 'sess-a'),
+    false,
+    'Client synthesizeDeskTasks must collapse handed-off ancestor sess-a'
+  );
+  assert.equal(
+    synthesized.some((t) => t.id === 'sess-c' && t.status === 'running'),
+    true,
+    'Client synthesizeDeskTasks must keep latest handoff target sess-c'
+  );
+  assert.equal(
+    synthesized.some((t) => t.status === 'queued' && t.queuePosition === 1),
+    true,
+    'Client synthesizeDeskTasks must preserve queued tasks for TaskDrawer'
+  );
+
+  // 8c. Cold-Hot SSE strip (#10) strips projectFile / memoryFile / recentAutoArchivedItems / chat
+  const stripped = pkg.stripColdLeaderFields({
+    schemaVersion: 1,
+    generatedAt: '2026-12-31T02:00:00Z',
+    leaders: [
+      {
+        id: 'pm-ws1',
+        name: 'Demo',
+        workspaceId: 'ws1',
+        workspacePath: '/tmp/demo',
+        archiveId: 'arch-1',
+        accent: '#5b8def',
+        shirt: '#3a66c4',
+        hair: '#2a2232',
+        skin: '#f3c6a5',
+        contractRev: 3,
+        projectFile: '# Huge project.md '.repeat(200),
+        memoryFile: '# Huge memory.md '.repeat(200),
+        recentAutoArchivedItems: [
+          {
+            sessionId: 'old-1',
+            kind: 'desk',
+            title: 'Old',
+            archivedAt: '2026-12-30T00:00:00Z',
+            reason: 'auto'
+          }
+        ]
+      }
+    ],
+    tasks: [],
+    unboundArchives: []
+  });
+  assert.equal(stripped.leaders[0].contractRev, 3, 'Hot snapshot must preserve contractRev');
+  assert.equal(stripped.leaders[0].projectFile, undefined, 'Hot snapshot must strip projectFile');
+  assert.equal(stripped.leaders[0].memoryFile, undefined, 'Hot snapshot must strip memoryFile');
+  assert.equal(
+    stripped.leaders[0].recentAutoArchivedItems,
+    undefined,
+    'Hot snapshot must strip recentAutoArchivedItems'
+  );
+
+  // 8d. Static checks for #13 mode-aware banners & #6B structured milestone rail
+  const wbSrc = fs.readFileSync(path.join(ROOT, 'src', 'client', 'components', 'PmWorkbench.ts'), 'utf8');
+  assert(
+    wbSrc.includes('chatBannerPendingMerges') && wbSrc.includes("effectiveMergePolicy === 'auto_green'"),
+    'PmWorkbench must apply mode-aware merge banner gating (auto_green vs confirm)'
+  );
+  assert(
+    wbSrc.includes('fetchLeaderColdData') && wbSrc.includes('milestones: leader.recentMessageEnvelopes'),
+    'PmWorkbench must lazy-hydrate cold data and pass structured milestones to NativeSessionPane'
+  );
+  const mmSrc = fs.readFileSync(path.join(ROOT, 'src', 'client', 'components', 'PmTimelineMinimap.ts'), 'utf8');
+  assert(
+    mmSrc.includes('useStructuredLightMode') && mmSrc.includes('data-pm-minimap-source'),
+    'PmTimelineMinimap must support 6B structured lightweight milestone mode'
+  );
+
+  console.log('[PASS] 8. TaskFacade (#15), Mode-Aware Banners (#13), 6B Milestone Rail (#6), Cold-Hot Strip (#10) verified');
 }
 
 console.log('\n[PASS] All PM Core Architecture Redesign tests passed.');

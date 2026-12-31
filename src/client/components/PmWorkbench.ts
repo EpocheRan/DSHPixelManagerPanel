@@ -1,6 +1,7 @@
 import type {
   AvailableModelOption,
   DeliverablePreviewResponse,
+  LeaderColdDataResponse,
   OfficeTask,
   PendingNoteTarget,
   PmAutoFeedbackEvent,
@@ -10,7 +11,7 @@ import type {
   TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
-import { SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
+import { fetchLeaderColdData, SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
 import { renderIcon, type IconName } from '../icons.js';
 import { getLeaderStandingQuickQas } from '../task-synthesis.js';
 import {
@@ -249,6 +250,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [activeNoticePopover, setActiveNoticePopover] = React.useState<NoticePopoverKind | null>(null);
     const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
     const [lightPreviewItem, setLightPreviewItem] = React.useState<PmDeliverableItem | null>(null);
+    const [coldLeader, setColdLeader] = React.useState<{
+      readonly pmId: string;
+      readonly contractRev?: number;
+      readonly data: LeaderColdDataResponse;
+    } | null>(null);
 
     React.useEffect(() => {
       if (typeof window === 'undefined' || (!activeNoticePopover && !historyDrawerSegmentId)) return;
@@ -265,8 +271,51 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const leader = props.leader;
     const target = props.activeTarget;
 
+    // #10 Cold-Hot Snapshot Separation: lazy-hydrate projectFile/memoryFile/recentAutoArchivedItems
+    // when hot SSE stripped them and the user opens 项目状态 or the history drawer.
+    React.useEffect(() => {
+      if (!leader) return;
+      const needsColdView = tab === 'status' || Boolean(historyDrawerSegmentId);
+      if (!needsColdView) return;
+      const missingCold =
+        leader.projectFile === undefined ||
+        leader.memoryFile === undefined ||
+        leader.recentAutoArchivedItems === undefined;
+      if (!missingCold) return;
+      if (coldLeader && coldLeader.pmId === leader.id && coldLeader.contractRev === leader.contractRev) {
+        return;
+      }
+      let cancelled = false;
+      void fetchLeaderColdData(leader.id)
+        .then((data) => {
+          if (cancelled) return;
+          setColdLeader({ pmId: leader.id, contractRev: leader.contractRev, data });
+        })
+        .catch(() => {
+          // Best-effort lazy hydration; keep UI responsive if offline
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [
+      leader?.id,
+      leader?.contractRev,
+      leader?.projectFile,
+      leader?.memoryFile,
+      leader?.recentAutoArchivedItems,
+      tab,
+      historyDrawerSegmentId,
+      coldLeader
+    ]);
+
+    const hydratedCold = leader && coldLeader?.pmId === leader.id ? coldLeader.data : null;
+    const effectiveProjectFile = leader?.projectFile ?? hydratedCold?.projectFile;
+    const effectiveMemoryFile = leader?.memoryFile ?? hydratedCold?.memoryFile;
+    const effectiveRecentAutoArchivedItems =
+      leader?.recentAutoArchivedItems ?? hydratedCold?.recentAutoArchivedItems ?? [];
+
     const historySegmentRows = leader ? normalizeHistorySegmentRows(leader) : [];
-    const recentAutoArchivedAll = (leader?.recentAutoArchivedItems ?? []).filter(
+    const recentAutoArchivedAll = effectiveRecentAutoArchivedItems.filter(
       (item) => item.kind !== 'pm'
     );
     const filteredAutoArchived = filterAutoArchiveItems(recentAutoArchivedAll, archiveQuery);
@@ -290,6 +339,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setHistoryPage(1);
       setArchivePage(1);
       setArchiveQuery('');
+      setColdLeader(null);
     }, [leader?.id]);
 
     React.useEffect(() => {
@@ -820,16 +870,31 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             !busyBranches.has(w.branch) &&
             !(w.sourceSessionId !== undefined && busySessionIds.has(w.sourceSessionId))))
     );
+    // #13 Mode-aware merge banner gating:
+    // - Under auto_green (silent auto-merge), suppress clean zero-conflict banners in chat stream;
+    //   only true conflicts / dirty blockers / in-progress conflict resolution surface for intervention.
+    // - Under confirm (manual mode), keep full manual confirmation banners visible.
+    const effectiveMergePolicy =
+      leader.prefOverrides?.mergePolicy ?? props.globalPreferences?.mergePolicy ?? 'auto_green';
+    const chatBannerPendingMerges =
+      effectiveMergePolicy === 'auto_green'
+        ? pendingMerges.filter(
+            (w) =>
+              w.conflicts > 0 ||
+              (w.dirtyBlockers?.length ?? 0) > 0 ||
+              w.conflictResolving === true
+          )
+        : pendingMerges;
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];
 
     const renderChatTab = () => {
       const mergeBannerEl =
-        pendingMerges.length > 0
+        chatBannerPendingMerges.length > 0
           ? h(
               'div',
               { className: 'pm-studio-merge-banner' },
-              ...pendingMerges.map((card) => {
+              ...chatBannerPendingMerges.map((card) => {
                 const cardDomId = `pm-merge-${card.branch}`;
                 const isMerging =
                   props.pendingBranchAction?.kind === 'merge' &&
@@ -1490,7 +1555,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       };
 
       const activePopoverBody = renderPopoverContent();
-      const totalConflicts = pendingMerges.reduce((sum, c) => sum + (c.conflicts > 0 ? c.conflicts : 0), 0);
+      const totalConflicts = chatBannerPendingMerges.reduce((sum, c) => sum + (c.conflicts > 0 ? c.conflicts : 0), 0);
 
       const renderHistoryReadonlyDrawer = (): ReactElementLike | null => {
         if (!historyDrawerSegmentId || priorSegments.length === 0) return null;
@@ -1632,7 +1697,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     onClick: () => togglePopover('merge')
                   },
                   renderIcon(React, 'branch', 12, totalConflicts > 0 ? '#f59e0b' : '#a78bfa'),
-                  h('span', null, totalConflicts > 0 ? `待合并 ${pendingMerges.length}（冲突）` : `待合并 ${pendingMerges.length}`)
+                  h(
+                    'span',
+                    null,
+                    totalConflicts > 0
+                      ? `待合并 ${chatBannerPendingMerges.length}（冲突）`
+                      : `待合并 ${chatBannerPendingMerges.length}`
+                  )
                 )
               : null,
             useCompactCapsuleStrip && truncationBannerEl
@@ -1776,6 +1847,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           headline: `${leader.name} · 项目经理`,
           role: 'pm',
           timeline: leader.timeline,
+          milestones: leader.recentMessageEnvelopes,
           onSelectHistorySegment: (segId) => {
             setActiveNoticePopover(null);
             setHistoryDrawerSegmentId(segId);
@@ -1799,7 +1871,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           return;
         }
         setOpenFile(fileName);
-        setFileDraft(fileName === 'project.md' ? leader.projectFile ?? '' : leader.memoryFile ?? '');
+        setFileDraft(fileName === 'project.md' ? effectiveProjectFile ?? '' : effectiveMemoryFile ?? '');
       };
 
       const activeLeaderTasks = leaderTasks.filter((t) => t.read !== true);
@@ -1830,7 +1902,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         }
         return null;
       };
-      const goalLine = extractProjectGoalLine(leader.projectFile);
+      const goalLine = extractProjectGoalLine(effectiveProjectFile);
 
       const formatBytes = (text: string | undefined): string => {
         const len = (text ?? '').length;
@@ -2268,7 +2340,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     h(
                       'div',
                       { className: 'pm-studio-sec-right' },
-                      h('span', { className: 'pm-studio-sec-badge' }, formatBytes(leader.projectFile)),
+                      h('span', { className: 'pm-studio-sec-badge' }, formatBytes(effectiveProjectFile)),
                       h('span', { style: { fontSize: '11px', color: '#93c5fd' } }, openFile === 'project.md' ? '收起' : '编辑')
                     )
                   ),
@@ -2312,7 +2384,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     h(
                       'div',
                       { className: 'pm-studio-sec-right' },
-                      h('span', { className: 'pm-studio-sec-badge' }, formatBytes(leader.memoryFile)),
+                      h('span', { className: 'pm-studio-sec-badge' }, formatBytes(effectiveMemoryFile)),
                       h('span', { style: { fontSize: '11px', color: '#93c5fd' } }, openFile === 'memory.md' ? '收起' : '编辑')
                     )
                   ),

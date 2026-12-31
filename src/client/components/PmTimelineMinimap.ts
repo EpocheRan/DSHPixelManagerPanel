@@ -1,4 +1,4 @@
-import type { PmHistorySegment } from '../../contracts/office-panel.schema.js';
+import type { PmHistorySegment, PmMessageEnvelope } from '../../contracts/office-panel.schema.js';
 import { renderIcon } from '../icons.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 
@@ -6,6 +6,8 @@ export interface PmTimelineMinimapProps {
   readonly containerRef: { current: HTMLDivElement | null };
   readonly sessionId: string;
   readonly timeline?: readonly PmHistorySegment[];
+  /** Structured PM kernel milestones (6B lightweight rail) to avoid heavy assistant DOM scraping. */
+  readonly milestones?: readonly PmMessageEnvelope[];
   readonly onSelectHistorySegment?: (segmentId: string) => void;
   /** Optional shared DOM mutation bus from NativeConversationHost so only 1 MutationObserver is mounted. */
   readonly subscribeDomMutations?: (listener: () => void) => () => void;
@@ -289,7 +291,40 @@ function computeLayout(root: HTMLElement): MinimapLayout {
   return { compact, bandTopPx, bandMaxHeightPx, popMaxWidthPx, rightPx };
 }
 
-function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegment[]): MinimapNode[] {
+function milestoneTopicLabel(topic: PmMessageEnvelope['topic']): string {
+  switch (topic) {
+    case 'worker_done':
+      return '完工';
+    case 'qa_done':
+      return '调研';
+    case 'branch_merged':
+      return '合并';
+    case 'branch_blocked':
+      return '冲突';
+    case 'worker_truncated':
+      return '截断';
+    case 'worker_error':
+      return '异常';
+    case 'direct_override_done':
+      return '直聊';
+  }
+}
+
+function formatMilestoneDateLabel(createdAt: string, fallbackDate: string): string {
+  const d = new Date(createdAt);
+  if (Number.isNaN(d.getTime())) return fallbackDate;
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function collectMinimapNodes(
+  root: HTMLElement,
+  timeline: readonly PmHistorySegment[],
+  milestones: readonly PmMessageEnvelope[] = []
+): MinimapNode[] {
   const latestSeg = timeline[timeline.length - 1];
   const fallbackDate = latestSeg?.dateLabel ?? '今日';
   const rows = Array.from(root.querySelectorAll('[data-chat-flow-kind]')).filter(
@@ -298,6 +333,8 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
 
   const visibleRows = rows.filter((row) => !isHiddenFlowRow(row));
   const nodes: MinimapNode[] = [];
+  const structuredMilestones = milestones;
+  const useStructuredLightMode = structuredMilestones.length > 0;
 
   // Include prior archived rollover segments (before latest segment) as top-level segment anchors
   if (timeline.length > 1) {
@@ -346,26 +383,27 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
       const bubble = row.querySelector('[data-message-bubble]');
       const promptText = collapseText(extractCleanElementText(bubble ?? row), 84) || `第 ${turnSeq} 轮提问`;
 
-      // Look ahead for the best visible PM reply snippet before the next user/compaction row:
-      // skip internal context/trigger rows, prefer substantive reply prose, and fall back to
-      // deduplicated structured status + duration (e.g. "已完成 · 用时 15秒").
+      // 6B lightweight mode: when structured kernel milestones are present, skip heavy
+      // nested assistant-DOM text scraping lookahead and keep user anchors ultra-light.
       let replySnippet = '';
       let fallbackStatusSnippet = '';
-      for (let j = i + 1; j < visibleRows.length; j += 1) {
-        const nextRow = visibleRows[j];
-        if (!nextRow) continue;
-        const nextKind = nextRow.getAttribute('data-chat-flow-kind');
-        if (nextKind === 'user' || nextKind === 'steering' || nextKind === 'compaction' || nextKind === 'manual-compaction') {
-          break;
-        }
-        const preview = extractRowReplyPreview(nextRow, promptText);
-        if (!preview.text) continue;
-        if (!preview.isStatusOnly) {
-          replySnippet = preview.text;
-          break;
-        }
-        if (!fallbackStatusSnippet) {
-          fallbackStatusSnippet = preview.text;
+      if (!useStructuredLightMode) {
+        for (let j = i + 1; j < visibleRows.length; j += 1) {
+          const nextRow = visibleRows[j];
+          if (!nextRow) continue;
+          const nextKind = nextRow.getAttribute('data-chat-flow-kind');
+          if (nextKind === 'user' || nextKind === 'steering' || nextKind === 'compaction' || nextKind === 'manual-compaction') {
+            break;
+          }
+          const preview = extractRowReplyPreview(nextRow, promptText);
+          if (!preview.text) continue;
+          if (!preview.isStatusOnly) {
+            replySnippet = preview.text;
+            break;
+          }
+          if (!fallbackStatusSnippet) {
+            fallbackStatusSnippet = preview.text;
+          }
         }
       }
 
@@ -382,8 +420,31 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
     }
   }
 
-  // If no visible user turns exist yet (e.g. only PM summaries/greetings in DOM), index visible assistant rows
-  if (turnSeq === 0) {
+  // 6B structured milestones: project recent structured PM kernel milestones directly (chronological)
+  if (useStructuredLightMode) {
+    const recent = structuredMilestones.slice(0, 12).reverse();
+    for (let m = 0; m < recent.length; m += 1) {
+      const env = recent[m];
+      if (!env) continue;
+      const title = collapseText(env.title || env.summary, 72);
+      if (!title) continue;
+      const rawSub = env.title && env.summary && env.summary !== env.title ? env.summary : '';
+      const sub = rawSub ? collapseText(rawSub, 64) : undefined;
+      nodes.push({
+        id: `ms-${env.id}`,
+        kind: 'reply',
+        indexLabel: milestoneTopicLabel(env.topic),
+        dateLabel: formatMilestoneDateLabel(env.createdAt, fallbackDate),
+        title,
+        subtext: sub,
+        domEl: null,
+        ratioFallback: recent.length > 1 ? (m + 1) / recent.length : 1
+      });
+    }
+  }
+
+  // If no visible user turns or structured milestones exist yet, index visible assistant rows
+  if (turnSeq === 0 && !useStructuredLightMode) {
     let replySeq = 0;
     for (let i = 0; i < visibleRows.length; i += 1) {
       const row = visibleRows[i];
@@ -587,6 +648,8 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
     expandedRef.current = expanded;
     const timelineRef = React.useRef<readonly PmHistorySegment[]>(props.timeline ?? []);
     timelineRef.current = props.timeline ?? [];
+    const milestonesRef = React.useRef<readonly PmMessageEnvelope[]>(props.milestones ?? []);
+    milestonesRef.current = props.milestones ?? [];
 
     const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const flashTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -639,6 +702,10 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         }:${last?.id ?? ''}:${last?.text.length ?? 0}`;
       })
       .join('|');
+    const milestonesKey = (props.milestones ?? [])
+      .slice(0, 16)
+      .map((env) => `${env.id}:${env.topic}:${env.title}`)
+      .join('|');
 
     const onSelectHistorySegmentRef = React.useRef(props.onSelectHistorySegment);
     onSelectHistorySegmentRef.current = props.onSelectHistorySegment;
@@ -660,7 +727,9 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
         const scrollEl = findScrollContainer(root);
         const liveNode =
           nodesRef.current.find((n) => n.id === node.id && n.domEl?.isConnected) ??
-          collectMinimapNodes(root, timelineRef.current).find((n) => n.id === node.id && n.domEl?.isConnected) ??
+          collectMinimapNodes(root, timelineRef.current, milestonesRef.current).find(
+            (n) => n.id === node.id && n.domEl?.isConnected
+          ) ??
           node;
         const targetEl = liveNode.domEl && liveNode.domEl.isConnected ? liveNode.domEl : null;
 
@@ -858,7 +927,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
             : nextLayout
         );
 
-        const nextNodes = collectMinimapNodes(root, timelineRef.current);
+        const nextNodes = collectMinimapNodes(root, timelineRef.current, milestonesRef.current);
         const changed = !sameMinimapNodes(nodesRef.current, nextNodes);
         nodesRef.current = nextNodes;
         if (changed) {
@@ -927,7 +996,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
           currentScrollEl.removeEventListener('scrollend', updateActiveOnScroll);
         }
       };
-    }, [props.sessionId, timelineKey]);
+    }, [props.sessionId, timelineKey, milestonesKey]);
 
     if (props.containerRef.current && props.containerRef.current !== observedRootRef.current && rebindRef.current) {
       queueMicrotask(() => {
@@ -967,12 +1036,15 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
 
     if (nodes.length === 0) return null;
 
+    const hasStructuredMilestones = nodes.some((n) => n.id.startsWith('ms-'));
+
     return h(
       'nav',
       {
         className: `pm-studio-minimap${layout.compact ? ' compact' : ''}${expanded ? ' expanded' : ''}`,
         'data-pm-minimap': 'true',
         'data-pm-minimap-compact': layout.compact ? 'true' : 'false',
+        'data-pm-minimap-source': hasStructuredMilestones ? 'structured' : 'dom',
         'data-pm-minimap-count': String(nodes.length),
         'aria-label': '对话快速跳转',
         style: {

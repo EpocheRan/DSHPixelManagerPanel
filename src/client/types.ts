@@ -1,4 +1,4 @@
-import type { PmHistorySegment } from '../contracts/office-panel.schema.js';
+import type { PmHistorySegment, PmMessageEnvelope } from '../contracts/office-panel.schema.js';
 
 export interface ReactElementLike {
   readonly type: unknown;
@@ -201,6 +201,7 @@ export interface EmbeddedConversationSlotProps {
   readonly headline?: string;
   readonly role?: EmbeddedConversationRole;
   readonly timeline?: readonly PmHistorySegment[];
+  readonly milestones?: readonly PmMessageEnvelope[];
   readonly onSelectHistorySegment?: (segmentId: string) => void;
   readonly nativeCapabilities?: EmbeddedNativeCapabilities;
   readonly useSession: <T>(

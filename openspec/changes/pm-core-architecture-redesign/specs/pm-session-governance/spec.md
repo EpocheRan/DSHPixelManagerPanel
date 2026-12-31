@@ -41,3 +41,25 @@ Host MUST 提供 `ContractRegistry` 统一管理项目活白板、约定（`proj
 #### Scenario: 流式吐字期间不再挂载 characterData 监听
 - **WHEN** 客户端挂载 PM 嵌入式原生对话容器
 - **THEN** `MutationObserver.observe` 参数固定为 `childList: true, subtree: true, characterData: false`，流式输出不触发字符级观察回调，新增历史脏消息与系统节点仍由 `childList` 增量过滤隐藏
+
+### Requirement: 后台高层任务解耦（TaskFacade）、排队态投影与交接链最新马仔路由
+Host MUST 通过 `TaskFacade` 统一归并工位任务与非阻塞并发排队任务：存在 `handoffChildSessionId` 交接链的工位 MUST 折叠为同一条高层任务并始终将活跃 `sessionId` 指向链尾最新马仔；超并发上限的排队项 MUST 以 `status='queued'` 直接投影进既有任务表数据流，前端 `TaskDrawer` 保持原版紧凑表样式不变、仅新增 `排队中` 状态展示与筛选，且排队任务不占用像素办公室在岗工位。
+
+#### Scenario: 交接链折叠与排队任务直接进入原版紧凑任务表
+- **WHEN** 任务 A 经交接生成新马仔会话 `sess-2` 且项目内另有 1 条超并发上限的排队任务 `q_1`
+- **THEN** `TaskFacade` 将任务 A 折叠为单条记录且 `sessionId='sess-2'`（点击「查看」始终打开最新马仔），同时输出 `status='queued'` 的排队任务供既有 `TaskDrawer` 展示与筛选
+
+### Requirement: 对话顶栏横幅按自动与手动策略精准分流
+PM 对话顶栏横幅 MUST 严格遵循有效偏好策略分流：在自动合并模式（`mergePolicy='auto_green'`）下仅展示存在冲突、主仓脏阻断或解冲突中的待合并卡片，隐藏无冲突的常规手动确认横幅；在手动合并模式（`mergePolicy='confirm'`）下保留完整合并确认卡片；在自动归档或自动切段静默模式下不主动弹出干扰性横幅，而在手动模式下保留对应操作入口。
+
+#### Scenario: auto_green 隐藏无冲突合并确认条，confirm 模式完整保留
+- **WHEN** 工作区存在 1 张零冲突待合并卡片且 `mergePolicy='auto_green'`
+- **THEN** PM 对话顶栏不渲染常规手动合并横幅；当用户将策略切为 `confirm` 或卡片出现冲突/脏阻断时立即渲染对应合并/解冲突操作卡
+
+### Requirement: 窄屏常驻的极轻结构化里程碑条（6B）与纯后端冷热快照分离
+PM 对话右侧里程碑条 MUST 优先消费结构化数据源（历史切段、`recentMessageEnvelopes` 与轻量用户轮次锚点）并在窄分屏下持续可见，不再对助手回复正文执行重度 DOM 文本爬取；Host 高频 SSE 推送 MUST 经 `stripColdLeaderFields` 剥离冷大字段（`projectFile`、`memoryFile`、`recentAutoArchivedItems` 等）以降低序列化与传输开销，并提供 `GET /api/pixel-office-pm/leader-cold` 供客户端按需懒加载且不改变既有「项目状态」页布局。
+
+#### Scenario: 高频 SSE 剥离冷字段并通过 leader-cold 接口按需补齐
+- **WHEN** 客户端建立 SSE 增量订阅并在需要时请求 `GET /api/pixel-office-pm/leader-cold?pmId=<id>`
+- **THEN** 高频 SSE 帧不含 `projectFile`、`memoryFile` 与 `recentAutoArchivedItems` 等冷大块，且按需接口返回对应项目的完整冷数据供既有面板无缝渲染
+

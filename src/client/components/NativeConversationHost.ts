@@ -1,4 +1,4 @@
-import type { PmHistorySegment } from '../../contracts/office-panel.schema.js';
+import type { PmHistorySegment, PmMessageEnvelope } from '../../contracts/office-panel.schema.js';
 import type {
   ClientContext,
   ClientSessionReference,
@@ -870,6 +870,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             containerRef,
             sessionId: props.sessionId,
             timeline: props.timeline,
+            milestones: props.milestones,
             onSelectHistorySegment: props.onSelectHistorySegment,
             subscribeDomMutations
           })
@@ -883,6 +884,7 @@ export interface NativeSessionPaneProps {
   readonly headline: string;
   readonly role?: EmbeddedConversationRole;
   readonly timeline?: readonly PmHistorySegment[];
+  readonly milestones?: readonly PmMessageEnvelope[];
   readonly onSelectHistorySegment?: (segmentId: string) => void;
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
@@ -990,6 +992,18 @@ function timelineSignature(timeline?: readonly PmHistorySegment[]): string {
   return signature;
 }
 
+function milestonesSignature(milestones?: readonly PmMessageEnvelope[]): string {
+  if (!milestones || milestones.length === 0) return '';
+  let signature = '';
+  const limit = Math.min(milestones.length, 16);
+  for (let i = 0; i < limit; i += 1) {
+    const env = milestones[i];
+    if (!env) continue;
+    signature += `${env.id}\u0001${env.topic}\u0001${env.title}\u0002`;
+  }
+  return signature;
+}
+
 /**
  * Native conversation props are mostly stable references from DSH slots.
  * Compare the render-relevant fields (and a compact timeline signature) so an
@@ -1011,7 +1025,8 @@ function nativeSessionPanePropsEqual(
     return false;
   }
   if (previous.keepAliveLimit !== next.keepAliveLimit) return false;
-  return timelineSignature(previous.timeline) === timelineSignature(next.timeline);
+  if (timelineSignature(previous.timeline) !== timelineSignature(next.timeline)) return false;
+  return milestonesSignature(previous.milestones) === milestonesSignature(next.milestones);
 }
 
 export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext) {
@@ -1352,6 +1367,7 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
           headline: props.headline,
           role: props.role ?? 'desk',
           timeline: props.timeline,
+          ...(props.milestones ? { milestones: props.milestones } : {}),
           ...(props.onSelectHistorySegment ? { onSelectHistorySegment: props.onSelectHistorySegment } : {})
         })
       )

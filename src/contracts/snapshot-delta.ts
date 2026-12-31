@@ -70,6 +70,34 @@ export function stripDuplicateLeaderChat(snapshot: StudioSnapshot): StudioSnapsh
 }
 
 /**
+ * Strip cold, large leader blobs (`projectFile`, `memoryFile`, `recentAutoArchivedItems`)
+ * from high-frequency hot SSE frames so 30+ session bursts never repeatedly serialize/diff
+ * multi-KB text documents; clients lazily fetch them via `GET /leader-cold?pmId=...`.
+ */
+export function stripColdLeaderFields(snapshot: StudioSnapshot): StudioSnapshot {
+  const base = stripDuplicateLeaderChat(snapshot);
+  let changed = false;
+  const leaders = base.leaders.map((leader) => {
+    if (
+      leader.projectFile !== undefined ||
+      leader.memoryFile !== undefined ||
+      leader.recentAutoArchivedItems !== undefined
+    ) {
+      changed = true;
+      const {
+        projectFile: _pf,
+        memoryFile: _mf,
+        recentAutoArchivedItems: _archived,
+        ...hotLeader
+      } = leader;
+      return hotLeader as PmLeader;
+    }
+    return leader;
+  });
+  return changed ? { ...base, leaders } : base;
+}
+
+/**
  * Compute an incremental SSE delta from `prev` to `next`.
  * Returns `null` when a full snapshot frame must be sent (host restart, revision reset,
  * or newly added workspace leader).
