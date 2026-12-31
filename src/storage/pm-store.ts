@@ -2409,7 +2409,8 @@ export class PmStore {
 
   public removeQuickQa(
     archiveId: string,
-    sessionId?: string
+    sessionId?: string,
+    options?: { readonly closedByUser?: boolean }
   ): { readonly meta: PmMeta; readonly removedSessionId: string | null } {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -2466,9 +2467,53 @@ export class PmStore {
       ...(dispatchedSessions ? { dispatchedSessions } : {}),
       ...(dispatchedSessionIds ? { dispatchedSessionIds } : {}),
       ...(sessionLifecycles ? { sessionLifecycles } : {}),
+      ...(options?.closedByUser && targetSid
+        ? { quickQaClosedSessionIds: uniqueStrings([...(meta.quickQaClosedSessionIds ?? []), targetSid]) }
+        : {}),
       updatedAt: now
     });
     return { meta: saved, removedSessionId: targetSid };
+  }
+
+  /**
+   * Idempotently rebuild the standing Quick Q&A card of a session whose card was auto-dismissed
+   * (idle sweep / mission-ended archival) while the user keeps talking to that session.
+   *
+   * Never resurrects an explicitly user-closed card, an archived session, a promoted desk, or a
+   * session that still has a card, and never creates a second card for the same session.
+   */
+  public restoreQuickQaCard(
+    archiveId: string,
+    sessionId: string,
+    input?: {
+      readonly title?: string;
+      readonly updatedAt?: string;
+      readonly status?: QuickQaSession['status'];
+    }
+  ): { readonly meta: PmMeta; readonly restored: boolean } {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) throw new Error(`Archive not found: ${archiveId}`);
+    const sid = sessionId.trim();
+    if (!sid) return { meta, restored: false };
+    if (this.getStandingQuickQas(meta).some((item) => item.sessionId === sid)) {
+      return { meta, restored: false };
+    }
+    if (meta.quickQaClosedSessionIds?.includes(sid)) return { meta, restored: false };
+    if (!this.isQuickQaSession(meta, sid)) return { meta, restored: false };
+    if (meta.sessionLifecycles?.[sid]?.archivedAt) return { meta, restored: false };
+    const title = (
+      cleanRealSessionTitle(input?.title) ??
+      cleanRealSessionTitle(meta.dispatchedSessions?.[sid]?.title) ??
+      '只读调研'
+    ).slice(0, 80);
+    const saved = this.upsertQuickQa(archiveId, sid, {
+      sessionId: sid,
+      title,
+      updatedAt: input?.updatedAt ?? new Date().toISOString(),
+      ...(input?.status ? { status: input.status } : {}),
+      logs: []
+    });
+    return { meta: saved, restored: true };
   }
 
   public setPmSessionId(

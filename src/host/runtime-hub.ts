@@ -330,6 +330,8 @@ export class RuntimeHub {
   /** Dedup map so best-effort DSH read-sync repair never loops on rejection. */
   private readonly dshSyncRepairAttempted = new Map<string, number>();
   private readonly sessionUpdatedAt = new Map<string, number>();
+  /** Latest timestamp (ms) at which the user was observed actively viewing a read-only Quick Q&A session. */
+  private readonly quickQaViewedAt = new Map<string, number>();
   private readonly sessionCreatedAt = new Map<string, number>();
   private readonly archivedSessions = new Set<string>();
   private readonly pinnedSessions = new Set<string>();
@@ -1560,6 +1562,9 @@ export class RuntimeHub {
         !isAutoContinueUserEvent(ev);
       if (isGenuineHumanDirectOnWorker && userTarget) {
         this.userDirectSessions.add(sess.id);
+        if (userTarget.kind === 'qa') {
+          this.restoreQuickQaCardIfNeeded(userTarget.archiveId, sess.id);
+        }
         this.cancelPendingSettle(sess.id);
         this.cancelTurnEndIdleCheck(sess.id);
         this.completedSessions.delete(sess.id);
@@ -1691,6 +1696,7 @@ export class RuntimeHub {
       this.taskTitleInflight.delete(sid);
       this.sessionCreatedAt.delete(sid);
       this.sessionUpdatedAt.delete(sid);
+      this.quickQaViewedAt.delete(sid);
       this.lastHumanPrompt.delete(sid);
       this.firstHumanPrompt.delete(sid);
       this.previousHumanPrompt.delete(sid);
@@ -3843,6 +3849,44 @@ export class RuntimeHub {
     this.store.syncSoftUnbinds(protectedIds);
   }
 
+  /**
+   * Record that the user is actively viewing a read-only Quick Q&A session (pane open/visible,
+   * scrolling, focus or any real interaction). Viewing counts as activity for both the idle card
+   * sweep and mission-ended archival, so a session being read is never swept away underneath the
+   * user. Only read-only Quick Q&A sessions are tracked; desk behaviour stays untouched.
+   */
+  public reportQuickQaViewing(rawSessionId: string, nowMs = Date.now()): boolean {
+    if (this.disposed) return false;
+    const sessionId = rawSessionId.trim();
+    if (!sessionId) return false;
+    const archiveId = this.resolveArchiveIdForSession(sessionId);
+    if (!archiveId) return false;
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (!meta || !this.store.isQuickQaSession(meta, sessionId)) return false;
+    this.quickQaViewedAt.set(sessionId, nowMs);
+    return true;
+  }
+
+  /**
+   * Re-create a standing Quick Q&A card that was auto-dismissed while the user keeps talking to the
+   * session. Idempotent: the store never duplicates a card and never resurrects user-closed or
+   * archived sessions.
+   */
+  private restoreQuickQaCardIfNeeded(archiveId: string, sessionId: string): boolean {
+    if (this.disposed) return false;
+    if (this.archivedSessions.has(sessionId)) return false;
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    if (!meta) return false;
+    const restored = this.store.restoreQuickQaCard(archiveId, sessionId, {
+      title: this.resolveSessionTitle(sessionId, { archiveId, meta }),
+      updatedAt: new Date().toISOString(),
+      status: 'running'
+    });
+    if (!restored.restored) return false;
+    this.scheduleBroadcast();
+    return true;
+  }
+
   public sweepIdleQuickQa(nowMs = Date.now(), broadcastOnChange = true): boolean {
     if (this.disposed) return false;
     const idleMs = resolveQuickQaIdleDismissMs();
@@ -3862,7 +3906,8 @@ export class RuntimeHub {
           }
           const updatedTs = item.updatedAt ? Date.parse(item.updatedAt) : 0;
           const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
-          const lastActiveMs = Math.max(Number.isFinite(updatedTs) ? updatedTs : 0, activityTs);
+          const viewedTs = qaSid ? (this.quickQaViewedAt.get(qaSid) ?? 0) : 0;
+          const lastActiveMs = Math.max(Number.isFinite(updatedTs) ? updatedTs : 0, activityTs, viewedTs);
           if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
 
           if (qaSid) {
@@ -3889,7 +3934,9 @@ export class RuntimeHub {
         continue;
       }
       const activityTs = qaSid ? (this.sessionUpdatedAt.get(qaSid) ?? 0) : 0;
-      if (activityTs > 0 && nowMs - activityTs < idleMs) continue;
+      const viewedTs = qaSid ? (this.quickQaViewedAt.get(qaSid) ?? 0) : 0;
+      const lastActiveMs = Math.max(activityTs, viewedTs);
+      if (lastActiveMs > 0 && nowMs - lastActiveMs < idleMs) continue;
       if (qaSid) {
         void this.markSessionReadInternal(meta.archiveId, qaSid, { retired: true });
         this.completedSessions.delete(qaSid);
@@ -4436,6 +4483,7 @@ export class RuntimeHub {
     return {
       resolveSessionArchiveId: (sid) => this.resolveArchiveIdForSession(sid),
       getSessionRuntimeView: (archiveId, sid) => buildView(archiveId, sid),
+      getSessionLastViewedAtMs: (sid) => this.quickQaViewedAt.get(sid) ?? 0,
       listWorkspaceSessions: (archiveId) => {
         const meta = this.store.getMetaByArchiveId(archiveId);
         if (!meta?.workspaceId) return [];

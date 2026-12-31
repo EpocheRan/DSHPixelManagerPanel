@@ -2352,7 +2352,8 @@ export function apply(ctx: HostContext): void {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const requestedSessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : undefined;
-            const { removedSessionId } = store.removeQuickQa(archiveId, requestedSessionId);
+            // An explicit 「结束问答」 is a durable user decision: the card must never auto-restore.
+            const { removedSessionId } = store.removeQuickQa(archiveId, requestedSessionId, { closedByUser: true });
             if (removedSessionId) {
               waitGuard.unlockSession(removedSessionId, 'manual_close', {
                 archiveId,
@@ -2362,6 +2363,15 @@ export function apply(ctx: HostContext): void {
               await runtimeHub.markSessionReadForArchive(archiveId, removedSessionId, { retired: true });
             }
             sendJson(res, 200, { ok: true, sessionId: removedSessionId, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/quick-qa/viewing') {
+            const body = await readJsonBody(req);
+            const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : '';
+            // Viewing heartbeats only refresh the activity clock; they never mutate project state.
+            const ok = sessionId ? runtimeHub.reportQuickQaViewing(sessionId) : false;
+            sendJson(res, 200, { ok });
             return;
           }
 

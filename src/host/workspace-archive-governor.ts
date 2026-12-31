@@ -44,6 +44,8 @@ export interface WorkspaceRuntimeStateProvider {
   readonly resolveSessionArchiveId: (sessionId: string) => string | null;
   readonly getSessionRuntimeView: (archiveId: string, sessionId: string) => WorkspaceSessionRuntimeView | null;
   readonly listWorkspaceSessions: (archiveId: string) => readonly WorkspaceSessionRuntimeView[];
+  /** Latest timestamp (ms) at which the user was observed actively viewing the session; 0 when unknown. */
+  readonly getSessionLastViewedAtMs?: (sessionId: string) => number;
   readonly onDigestOrArchiveChanged?: () => void;
 }
 
@@ -428,11 +430,23 @@ export class WorkspaceArchiveGovernor {
             effectiveMissionEnded === 'handed_off' ||
             effectiveMissionEnded === 'qa_done')
         ) {
-          const refMs = Number.isFinite(lastTouchMs)
+          const baseRefMs = Number.isFinite(lastTouchMs)
             ? lastTouchMs
             : Number.isFinite(ackMs)
               ? ackMs
               : NaN;
+          // A read-only Quick Q&A session the user is actively reading must never be archived
+          // underneath them: viewing extends the same countdown as a real touch. Desks are
+          // intentionally unaffected so their existing exit/archival cadence stays identical.
+          const viewedMs = this.store.isQuickQaSession(meta, view.sessionId)
+            ? (provider.getSessionLastViewedAtMs?.(view.sessionId) ?? 0)
+            : 0;
+          const refMs =
+            Number.isFinite(viewedMs) && viewedMs > 0
+              ? Number.isFinite(baseRefMs)
+                ? Math.max(baseRefMs, viewedMs)
+                : viewedMs
+              : baseRefMs;
           const untouchedMs = Number.isFinite(refMs) ? nowMs - refMs : graceMs;
           if (untouchedMs >= graceMs) {
             const isQaDone = effectiveMissionEnded === 'qa_done';

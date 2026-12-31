@@ -10,6 +10,7 @@ import type {
   RenderSlotFn,
   SessionProviderComponent
 } from '../types.js';
+import { findSessionConversationRoot, startSessionViewingReporter } from '../session-viewing.js';
 import { createPmTimelineMinimap } from './PmTimelineMinimap.js';
 
 export const PIXEL_STUDIO_CONV_SLOT = 'pixel.studio.conversation';
@@ -1208,6 +1209,15 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
         }
       };
     }, []);
+
+    // Keep a read-only Quick Q&A session alive while the user is actually reading it: opening the
+    // pane, keeping the tab visible, scrolling and focusing all count as real activity.
+    React.useEffect(() => {
+      const sid = props.sessionId;
+      if ((props.role ?? 'desk') !== 'qa' || !sid) return;
+      const reporter = startSessionViewingReporter(sid, () => findSessionConversationRoot(sid));
+      return () => reporter.dispose();
+    }, [props.role, props.sessionId]);
 
     const targetId = props.sessionId;
     const readyRef = targetId && retained?.sessionId === targetId && readyFor === targetId ? retained : null;
