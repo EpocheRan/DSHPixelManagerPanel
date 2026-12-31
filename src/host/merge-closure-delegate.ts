@@ -398,7 +398,6 @@ export class MergeClosureDelegate {
   }
 
   private appendPmMessage(ws: WorkspaceDescriptor, archiveId: string, text: string): void {
-    const prefs = this.deps.store.resolveEffectivePreferences(archiveId);
-    this.deps.store.appendPmMessage(archiveId, ws.name, { role: 'sys', text }, prefs.pmRollover);
+    this.deps.store.appendPmMessage(archiveId, ws.name, { role: 'sys', text });
   }
 }

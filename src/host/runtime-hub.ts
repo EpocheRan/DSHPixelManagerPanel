@@ -1584,6 +1584,14 @@ export class RuntimeHub {
       }
       const text = extractTextFromUserEvent(ev);
       if (!text) return;
+      // Engine-dispatched follow-ups (conflict closure, gate fixups, PM instructions) continue the
+      // same task: a PM-tracked desk keeps its original title and never gets a prompt-derived one.
+      if (isPmDispatchEcho || this.hasStableTaskTitle(sess.id)) {
+        if (this.currentTaskTitles.delete(sess.id)) {
+          this.scheduleBroadcast();
+        }
+        return;
+      }
       // The event already carries the prompt text. Generate the title from it
       // directly instead of re-reading the whole session log from a snapshot.
       const userSeq = typeof ev.seq === 'number' ? ev.seq : 0;
@@ -2090,6 +2098,14 @@ export class RuntimeHub {
     })();
     this.refreshModelsInflight = job;
     return job;
+  }
+
+  /**
+   * True for sessions PM dispatched (desk / Quick Q&A): their task title is owned by the PM
+   * dispatch and must stay stable across engine follow-ups, conflict closure and gate fixups.
+   */
+  private hasStableTaskTitle(sessionId: string): boolean {
+    return this.store.findDispatchedSession(sessionId) !== null;
   }
 
   private recordRealSessionTitle(
@@ -3281,8 +3297,7 @@ export class RuntimeHub {
       ws.id,
       ws.title,
       wsPath,
-      title,
-      prefs
+      title
     );
   }
 
@@ -3322,6 +3337,7 @@ export class RuntimeHub {
 
   private async refreshCurrentTaskTitle(sessionId: string): Promise<void> {
     if (this.disposed) return;
+    if (this.hasStableTaskTitle(sessionId)) return;
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     const liveSession = sessionsSvc?.get(sessionId);
     if (!liveSession) return;
@@ -3388,6 +3404,12 @@ export class RuntimeHub {
     userSeq: number,
     previousText?: string
   ): Promise<void> {
+    if (this.hasStableTaskTitle(sessionId)) {
+      if (this.currentTaskTitles.delete(sessionId)) {
+        this.scheduleBroadcast();
+      }
+      return;
+    }
     const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
     const liveSession = sessionsSvc?.get(sessionId);
     if (!liveSession) return;

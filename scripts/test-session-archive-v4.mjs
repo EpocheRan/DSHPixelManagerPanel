@@ -441,8 +441,7 @@ async function testWorkerHandoffSuite() {
       ws.workspaceId,
       ws.name,
       repoDir,
-      '画布拖拽优化',
-      store.resolveEffectivePreferences(archiveId)
+      '画布拖拽优化'
     );
     assert(obs?.handoffSuggested === true, 'TC-WK-01/03: desk card must expose handoffSuggested=true');
     assert(compactNowCalls === 0, 'TC-WK-01: plugin must NEVER call compactNow');

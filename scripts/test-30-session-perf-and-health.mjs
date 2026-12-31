@@ -109,7 +109,7 @@ async function main() {
     const pastTime = new Date(Date.now() - 120_000);
     fs.utimesSync(oldSegPath, pastTime, pastTime);
     const beforeOldMtime = fs.statSync(oldSegPath).mtimeMs;
-    store.appendPmMessage(archiveId, ws.name, { role: 'sys', text: '增量追加消息' }, 'ctx_only');
+    store.appendPmMessage(archiveId, ws.name, { role: 'sys', text: '增量追加消息' });
     const afterOldMtime = fs.statSync(oldSegPath).mtimeMs;
     assert(beforeOldMtime === afterOldMtime,
       `appendPmMessage rewrote archived segment file (${beforeOldMtime} -> ${afterOldMtime})`);

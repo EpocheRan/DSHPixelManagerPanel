@@ -289,20 +289,8 @@ export class LegacySessionMigrator {
 
       // 3c. Old PM hidden sessions last (seal summary -> archivedPmSessions -> dispose live handle)
       if (plan.oldPmSessionIds.length > 0) {
-        const oldPmTimestamps: Record<string, string> = {};
-        for (const oldPmId of plan.oldPmSessionIds) {
-          const view = viewById.get(oldPmId);
-          if (typeof view?.createdAtMs === 'number' && Number.isFinite(view.createdAtMs) && view.createdAtMs > 0) {
-            oldPmTimestamps[oldPmId] = new Date(view.createdAtMs).toISOString();
-          }
-        }
-        this.store.archiveOldPmSessions(
-          params.archiveId,
-          params.workspaceName,
-          plan.oldPmSessionIds,
-          nowIso,
-          oldPmTimestamps
-        );
+        // Soft-archive in meta.json only; timeline segments are created exclusively by real rotations.
+        this.store.archiveOldPmSessions(params.archiveId, plan.oldPmSessionIds, nowIso);
         for (const oldPmId of plan.oldPmSessionIds) {
           archivedOldPmSessionIds.push(oldPmId);
           archivedItems.push({

@@ -1959,7 +1959,6 @@ export class WorktreeOrchestrator {
     this.invalidateRepoWorktreeCache(meta?.lastPath);
 
     if (!existing) {
-      const prefs = this.store.resolveEffectivePreferences(archiveId);
       this.store.appendPmMessage(
         archiveId,
         workspaceName,
@@ -1970,8 +1969,7 @@ export class WorktreeOrchestrator {
           }），请确认是否合并到 \`${card.baseBranch}\`。`,
           cardType: 'branch_acceptance',
           branch: card.branch
-        },
-        prefs.pmRollover
+        }
       );
     }
 
@@ -2446,15 +2444,13 @@ export class WorktreeOrchestrator {
             updatedAt: new Date().toISOString()
           });
           this.invalidateRepoWorktreeCache(repoRoot);
-          const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
             archiveId,
             workspaceName,
             {
               role: 'sys',
               text: `检测到分支 \`${branch}\` 已合入 \`${cardBase}\`，已自动同步状态并清理过期验收卡。`
-            },
-            prefs.pmRollover
+            }
           );
           void this.cleanupMergedWorktree(
             repoRoot,
@@ -2791,15 +2787,13 @@ export class WorktreeOrchestrator {
       this.store.upsertReadyWorktree(archiveId, syncedCard);
       this.lastReconcileAt.delete(archiveId);
       this.invalidateRepoWorktreeCache(repoRoot);
-      const prefs = this.store.resolveEffectivePreferences(archiveId);
       this.store.appendPmMessage(
         archiveId,
         workspaceName,
         {
           role: 'sys',
           text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，无需重复合并，已同步状态并清理对应 Worktree。`
-        },
-        prefs.pmRollover
+        }
       );
       return {
         ok: true,
@@ -2849,15 +2843,13 @@ export class WorktreeOrchestrator {
         this.lastReconcileAt.delete(archiveId);
         this.invalidateRepoWorktreeCache(repoRoot);
         if (cardRemoved) {
-          const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
             archiveId,
             workspaceName,
             {
               role: 'sys',
               text: `分支 \`${branch}\` 已不存在且未合入 \`${baseBranch}\`，已自动清理过期验收卡。`
-            },
-            prefs.pmRollover
+            }
           );
         }
       }
@@ -2881,15 +2873,13 @@ export class WorktreeOrchestrator {
         this.lastReconcileAt.delete(archiveId);
         this.invalidateRepoWorktreeCache(repoRoot);
         if (cardRemoved) {
-          const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
             archiveId,
             workspaceName,
             {
               role: 'sys',
               text: `分支 \`${branch}\` 相对 \`${baseBranch}\` 无可合并提交变更，已自动清理过期验收卡。`
-            },
-            prefs.pmRollover
+            }
           );
         }
       }
@@ -3050,15 +3040,13 @@ export class WorktreeOrchestrator {
     this.store.upsertReadyWorktree(archiveId, updated);
     this.lastReconcileAt.delete(archiveId);
     this.invalidateRepoWorktreeCache(repoRoot);
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
       workspaceName,
       {
         role: 'sys',
         text: `已将 \`${branch}\` 合并至 \`${baseBranch}\` 并清理对应 Worktree。`
-      },
-      prefs.pmRollover
+      }
     );
     this.store.appendToManagedFile(
       archiveId,
@@ -3406,15 +3394,13 @@ export class WorktreeOrchestrator {
               updatedAt: new Date().toISOString()
             });
             syncedExternalMerges.push(branch);
-            const prefs = this.store.resolveEffectivePreferences(archiveId);
             this.store.appendPmMessage(
               archiveId,
               workspaceName,
               {
                 role: 'sys',
                 text: `检测到分支 \`${branch}\` 已合入 \`${baseBranch}\`，已同步状态并自动回收对应 Worktree。`
-              },
-              prefs.pmRollover
+              }
             );
           }
 
@@ -3497,15 +3483,13 @@ export class WorktreeOrchestrator {
             updatedAt: new Date().toISOString()
           });
           syncedExternalMerges.push(card.branch);
-          const prefs = this.store.resolveEffectivePreferences(archiveId);
           this.store.appendPmMessage(
             archiveId,
             workspaceName,
             {
               role: 'sys',
               text: `检测到分支 \`${card.branch}\` 已合入 \`${cardBase}\`，已同步状态并归档过期验收卡。`
-            },
-            prefs.pmRollover
+            }
           );
           await this.cleanupMergedWorktree(
             repoRoot,
@@ -4013,15 +3997,13 @@ export class WorktreeOrchestrator {
     });
     this.lastReconcileAt.delete(archiveId);
     this.invalidateRepoWorktreeCache(meta?.lastPath);
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
       workspaceName,
       {
         role: 'sys',
         text: `已暂缓合并分支 \`${branch}\`，代码与 Worktree 保留待后续处理。`
-      },
-      prefs.pmRollover
+      }
     );
     return { ok: true, message: `已保留分支 ${branch}` };
   }
