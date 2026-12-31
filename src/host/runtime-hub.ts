@@ -1478,13 +1478,19 @@ export class RuntimeHub {
     });
 
     on('agent/disposed', (payload) => {
-      if (!this.waitGuard) return;
       const p = payload as { readonly agent?: { readonly id?: string } } | undefined;
       const sid = p?.agent?.id;
       if (!sid) return;
-      const pmMeta = this.store.findMetaByPmSessionId(sid);
-      if (pmMeta) {
-        this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_disposed');
+      const hadRunning = this.runningSessions.delete(sid);
+      const hadPaused = this.pausedSessions.delete(sid);
+      if (this.waitGuard) {
+        const pmMeta = this.store.findMetaByPmSessionId(sid);
+        if (pmMeta) {
+          this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_disposed');
+        }
+      }
+      if (hadRunning || hadPaused) {
+        this.scheduleBroadcast();
       }
     });
 
@@ -4547,12 +4553,20 @@ export class RuntimeHub {
       });
       const latestStandingQuickQa = liveStandingQuickQas[liveStandingQuickQas.length - 1] ?? null;
       const pmSid = bundle.meta.pmSessionId;
+      const pmLiveAgentStatus = pmSid ? agentsSvc?.get(pmSid)?.status : undefined;
+      const pmLivePaused = Boolean(
+        pmSid &&
+          (this.pausedSessions.has(pmSid) ||
+            pmLiveAgentStatus === 'paused' ||
+            pmLiveAgentStatus === 'confirm')
+      );
       const pmLiveRunning = Boolean(
         pmSid &&
           (this.runningSessions.has(pmSid) ||
             this.retryingSessions.has(pmSid) ||
-            agentsSvc?.get(pmSid)?.status === 'running')
+            pmLiveAgentStatus === 'running')
       );
+      const pmSelfRunning = pmLiveRunning && !pmLivePaused;
       const rawPmTruncation = pmSid ? (this.truncationGovernor.getState(pmSid) ?? null) : null;
       const pmTruncation =
         rawPmTruncation && pmLiveRunning && rawPmTruncation.phase !== 'continuing' ? null : rawPmTruncation;
@@ -4616,6 +4630,7 @@ export class RuntimeHub {
         readCompletedSessionIds,
         suggestedRecovery: bundle.suggestedRecovery,
         pmSessionId: bundle.meta.pmSessionId ?? null,
+        ...(pmSelfRunning ? { pmRunning: true } : {}),
         ...(pmTruncation ? { pmTruncation } : {}),
         pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
         ...(() => {

@@ -88,6 +88,7 @@
     "test:chat-pane-option-b": "node scripts/build-bundle.mjs && node scripts/test-pm-chat-pane-option-b.mjs",
     "test:core-arch": "node scripts/build-bundle.mjs && node scripts/test-pm-core-architecture.mjs",
     "test:lifecycle-reconcile": "node scripts/build-bundle.mjs && node scripts/test-engine-lifecycle-reconciliation.mjs",
+    "test:pm-animation": "node scripts/build-bundle.mjs && node scripts/test-pm-solo-thinking-animation.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
