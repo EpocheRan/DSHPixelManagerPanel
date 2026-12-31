@@ -652,38 +652,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   )
                 )
               : null
-          ),
-          standingQas.length > 1
-            ? h(
-                'div',
-                {
-                  className: 'pm-studio-target-switcher',
-                  'data-pm-qa-switcher': 'true'
-                },
-                ...standingQas.map((item, idx) => {
-                  const isCurrent = item.sessionId
-                    ? item.sessionId === targetQaSid
-                    : item === qa;
-                  return h(
-                    'button',
-                    {
-                      key: item.sessionId ?? `qa-${idx}`,
-                      type: 'button',
-                      title: item.title,
-                      className: `pm-studio-switcher-pill${isCurrent ? ' active' : ''}`,
-                      onClick: () =>
-                        props.onSelectTarget({
-                          type: 'qa',
-                          pmId: leader.id,
-                          ...(item.sessionId ? { sessionId: item.sessionId } : {})
-                        })
-                    },
-                    h('span', { className: 'pm-studio-switcher-dot', style: { background: '#38bdf8' } }),
-                    h('span', { className: 'pm-studio-switcher-label' }, item.title)
-                  );
-                })
-              )
-            : null
+          )
         ),
         renderStatusBanner(),
         qa?.truncation?.truncated
@@ -856,43 +825,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           )
         ),
         renderStatusBanner(),
-        (() => {
-          const siblingTasks = props.tasks.filter((t) => t.pmId === leader.id && t.kind !== 'qa');
-          if (siblingTasks.length <= 1) return null;
-          return h(
-            'div',
-            {
-              className: 'pm-studio-target-switcher',
-              'data-pm-desk-switcher': 'true',
-              role: 'navigation',
-              'aria-label': '同项目工位快速切换'
-            },
-            ...siblingTasks.map((item) => {
-              const isCurrent = item.id === task.id;
-              const dotColor =
-                item.status === 'error'
-                  ? '#f87171'
-                  : item.status === 'confirm'
-                    ? '#facc15'
-                    : item.status === 'done'
-                      ? '#34d399'
-                      : '#4e8ef7';
-              return h(
-                'button',
-                {
-                  key: item.id,
-                  type: 'button',
-                  title: item.title,
-                  className: `pm-studio-switcher-pill${isCurrent ? ' active' : ''}`,
-                  'aria-current': isCurrent ? 'page' : undefined,
-                  onClick: () => props.onSelectTarget({ type: 'task', taskId: item.id, pmId: leader.id })
-                },
-                h('span', { className: 'pm-studio-switcher-dot', style: { background: dotColor } }),
-                h('span', { className: 'pm-studio-switcher-label' }, item.title)
-              );
-            })
-          );
-        })(),
         task.truncation?.truncated
           ? h(
               'div',
