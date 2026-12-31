@@ -135,6 +135,7 @@ export interface WorkerSettledPayload {
   readonly worktreeChangedFiles?: number;
   readonly deliverables?: readonly PmDeliverableItem[];
   readonly childActivitySummary?: string;
+  readonly feedbackEpoch?: number;
 }
 
 const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; skin: string }[] = [
@@ -296,6 +297,9 @@ export class RuntimeHub {
   private dshReadBaselineReceived = false;
   /** Bounded rolling ring of structured worker/merge auto-feedback events per archive. */
   private readonly pmFeedbackEvents = new Map<string, PmAutoFeedbackEvent[]>();
+  /** Monotonic per-session epoch bumped on read/promote/new-turn to drop stale async feedback writes. */
+  private feedbackEpochSeq = 0;
+  private readonly sessionFeedbackEpoch = new Map<string, number>();
   /** Worker/QA sessions currently driven by direct user chat bypassing PM. */
   private readonly userDirectSessions = new Set<string>();
   /** Short echo-suppression window so PM's own dispatch/followup prompt is never misclassified as user_direct. */
@@ -769,32 +773,83 @@ export class RuntimeHub {
     this.leaderKernelProjectionProvider = provider;
   }
 
-  public recordPmFeedbackEvent(archiveId: string, event: PmAutoFeedbackEvent): void {
+  private isSessionCurrentlyMarkedRead(meta: PmMeta, sessionId: string): boolean {
+    if (!meta.readCompletedSessionIds.includes(sessionId)) return false;
+    const readTurn = meta.readCompletedSessionTurns?.[sessionId];
+    const latestTurn = this.completedTurns.get(sessionId);
+    return readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn;
+  }
+
+  public getSessionFeedbackEpoch(sessionId: string): number {
+    return this.sessionFeedbackEpoch.get(sessionId.trim()) ?? 0;
+  }
+
+  public recordPmFeedbackEvent(
+    archiveId: string,
+    event: PmAutoFeedbackEvent,
+    options?: { readonly expectedEpoch?: number }
+  ): boolean {
+    const sid = event.sessionId?.trim();
+    if (sid) {
+      if (
+        options?.expectedEpoch !== undefined &&
+        (this.sessionFeedbackEpoch.get(sid) ?? 0) !== options.expectedEpoch
+      ) {
+        return false;
+      }
+      const meta = this.store.getMetaByArchiveId(archiveId);
+      if (meta) {
+        if (this.isSessionCurrentlyMarkedRead(meta, sid)) {
+          return false;
+        }
+        if (
+          event.kind === 'qa_done' &&
+          !this.store.isQuickQaSession(meta, sid) &&
+          meta.dispatchedSessions?.[sid]?.kind === 'desk'
+        ) {
+          return false;
+        }
+      }
+    }
     const existing = this.pmFeedbackEvents.get(archiveId) ?? [];
     const next = [event, ...existing.filter((e) => e.id !== event.id)].slice(0, 10);
     this.pmFeedbackEvents.set(archiveId, next);
     this.scheduleBroadcast();
+    return true;
   }
 
   public clearPmFeedbackEvents(archiveId: string): void {
-    if (!this.pmFeedbackEvents.has(archiveId)) return;
+    const existing = this.pmFeedbackEvents.get(archiveId);
+    if (!existing) return;
+    for (const ev of existing) {
+      if (ev.sessionId) {
+        this.sessionFeedbackEpoch.set(ev.sessionId, ++this.feedbackEpochSeq);
+      }
+    }
     this.pmFeedbackEvents.delete(archiveId);
     this.scheduleBroadcast();
   }
 
-  public clearPmFeedbackEventsForSession(archiveId: string, sessionId: string): boolean {
+  public clearPmFeedbackEventsBySessionId(sessionId: string): boolean {
     const sid = sessionId.trim();
     if (!sid) return false;
-    const existing = this.pmFeedbackEvents.get(archiveId);
-    if (!existing || existing.length === 0) return false;
-    const remaining = existing.filter((e) => e.sessionId !== sid);
-    if (remaining.length === existing.length) return false;
-    if (remaining.length === 0) {
-      this.pmFeedbackEvents.delete(archiveId);
-    } else {
-      this.pmFeedbackEvents.set(archiveId, remaining);
+    this.sessionFeedbackEpoch.set(sid, ++this.feedbackEpochSeq);
+    let removedAny = false;
+    for (const [aid, existing] of this.pmFeedbackEvents.entries()) {
+      const remaining = existing.filter((e) => e.sessionId !== sid);
+      if (remaining.length === existing.length) continue;
+      removedAny = true;
+      if (remaining.length === 0) {
+        this.pmFeedbackEvents.delete(aid);
+      } else {
+        this.pmFeedbackEvents.set(aid, remaining);
+      }
     }
-    return true;
+    return removedAny;
+  }
+
+  public clearPmFeedbackEventsForSession(_archiveId: string, sessionId: string): boolean {
+    return this.clearPmFeedbackEventsBySessionId(sessionId);
   }
 
   public attachHostEvents(): () => void {
@@ -2364,6 +2419,7 @@ export class RuntimeHub {
   private clearReadFlagForSession(sessionId: string): void {
     if (this.disposed) return;
     this.dshSyncRepairAttempted.delete(sessionId);
+    this.clearPmFeedbackEventsBySessionId(sessionId);
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const ws = wsReg?.resolveBySession(sessionId);
     if (!ws) return;
@@ -3039,6 +3095,7 @@ export class RuntimeHub {
     if (!meta.workspaceId) return;
 
     this.reportingSessions.add(sessionId);
+    const feedbackEpoch = this.sessionFeedbackEpoch.get(sessionId) ?? 0;
     try {
       let outputText = '';
       let latestSeq: number | undefined;
@@ -3228,7 +3285,8 @@ export class RuntimeHub {
           ...(contextRatio !== undefined ? { contextRatio } : {}),
           ...(worktreeBranch ? { worktreeBranch, worktreeChangedFiles } : {}),
           ...(capturedDeliverables.length > 0 ? { deliverables: capturedDeliverables } : {}),
-          ...(options?.childActivitySummary ? { childActivitySummary: options.childActivitySummary } : {})
+          ...(options?.childActivitySummary ? { childActivitySummary: options.childActivitySummary } : {}),
+          feedbackEpoch
         });
         // Rule 1 · Acknowledgment: once PM receives the completion report (and no error/truncation),
         // the result counts as delivered/acknowledged so desks enter the 20m standby window
@@ -4034,11 +4092,17 @@ export class RuntimeHub {
           if (!events || events.length === 0) return {};
           const unreadEvents = events.filter((e) => {
             if (!e.sessionId) return true;
-            if (readSet.has(e.sessionId)) return false;
-            if (!bundle.meta.readCompletedSessionIds.includes(e.sessionId)) return true;
-            const readTurn = bundle.meta.readCompletedSessionTurns?.[e.sessionId];
-            const latestTurn = this.completedTurns.get(e.sessionId);
-            return !(readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn);
+            if (readSet.has(e.sessionId) || this.isSessionCurrentlyMarkedRead(bundle.meta, e.sessionId)) {
+              return false;
+            }
+            if (
+              e.kind === 'qa_done' &&
+              !this.store.isQuickQaSession(bundle.meta, e.sessionId) &&
+              bundle.meta.dispatchedSessions?.[e.sessionId]?.kind === 'desk'
+            ) {
+              return false;
+            }
+            return true;
           });
           return unreadEvents.length > 0 ? { recentFeedbackEvents: unreadEvents } : {};
         })(),
@@ -4779,6 +4843,8 @@ export class RuntimeHub {
 
   public markPromotedSessionStandby(sessionId: string): void {
     if (!sessionId) return;
+    // Any pre-promotion QA completion feedback for this session is now superseded by promotion.
+    this.clearPmFeedbackEventsBySessionId(sessionId);
     // Pure promotion sends no prompt and starts no new turn: keep genuinely running pre-existing
     // turns untouched, otherwise clear stale QA completion/error/timer markers without seeding running.
     if (this.runningSessions.has(sessionId)) return;
@@ -4790,6 +4856,7 @@ export class RuntimeHub {
 
   public markDispatchedSessionStarting(sessionId: string): void {
     if (!sessionId) return;
+    this.clearPmFeedbackEventsBySessionId(sessionId);
     this.userDirectSessions.delete(sessionId);
     this.pmDispatchedPendingEcho.set(sessionId, Date.now() + 12_000);
     this.sessionTimers.markDispatched(sessionId);
