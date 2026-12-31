@@ -326,7 +326,13 @@ async function runHostUnitTests() {
     );
     const wbSrc = fs.readFileSync(path.join(ROOT, 'src', 'client', 'components', 'PmWorkbench.ts'), 'utf8');
     assert.ok(!wbSrc.includes('浮层展示 · 不挤压下方对话区'), 'Removed popover hint text must not exist in PmWorkbench.ts');
+    assert.ok(!wbSrc.includes('pm-studio-target-switcher'), 'Removed target switcher bar must not exist in PmWorkbench.ts');
+    assert.ok(!wbSrc.includes('data-pm-desk-switcher'), 'Removed desk switcher attribute must not exist in PmWorkbench.ts');
+    assert.ok(!wbSrc.includes('data-pm-qa-switcher'), 'Removed QA switcher attribute must not exist in PmWorkbench.ts');
     assert.ok(!STUDIO_CSS.includes('.pm-studio-notice-popover-bar'), 'Removed popover bar CSS must not exist in styles.ts');
+    assert.ok(!STUDIO_CSS.includes('.pm-studio-target-switcher'), 'Removed target switcher CSS must not exist in styles.ts');
+    assert.ok(!STUDIO_CSS.includes('.pm-studio-switcher-dot'), 'Removed switcher dot CSS must not exist in styles.ts');
+    assert.ok(!STUDIO_CSS.includes('.pm-studio-switcher-label'), 'Removed switcher label CSS must not exist in styles.ts');
 
     console.log('[PASS] Part 1: Host light-preview security, read-linked feedback clear & zero queue-pollution guard passed.');
   } finally {
@@ -1117,16 +1123,32 @@ async function runBrowserE2E() {
     assert.equal(afterClearBtn.hasCapsule, false, 'Clicking 「清空动态」 must immediately hide feedback capsule');
     assert.ok(afterClearBtn.clearCalls >= 1, 'Clicking 「清空动态」 must invoke onClearFeedbackEvents');
 
-    // 5. Desk & QA single-line quick switchers
+    // 5. Desk & QA views must NOT render horizontal quick-switcher capsule bars, while keeping header & controls intact
     await evalJs(`window.__setTarget({ type: 'task', pmId: 'pm-1', taskId: 'desk-1' })`);
     await new Promise((r) => setTimeout(r, 80));
-    const deskSwH = await evalJs(`Math.round(document.querySelector('[data-pm-desk-switcher="true"]')?.getBoundingClientRect().height || 0)`);
-    assert.ok(deskSwH >= 24 && deskSwH <= 34, `Desk switcher must be compact single-line, got ${deskSwH}px`);
+    const deskState = await evalJs(`({
+      hasDeskSwitcher: Boolean(document.querySelector('[data-pm-desk-switcher="true"]')),
+      hasTargetSwitcher: Boolean(document.querySelector('.pm-studio-target-switcher')),
+      hasHeader: Boolean(document.querySelector('.pm-studio-wb-head')),
+      hasBackBtn: Boolean(document.querySelector('button[aria-label="返回 PM"]'))
+    })`);
+    assert.equal(deskState.hasDeskSwitcher, false, 'Desk view must not render data-pm-desk-switcher bar');
+    assert.equal(deskState.hasTargetSwitcher, false, 'Desk view must not render .pm-studio-target-switcher bar');
+    assert.equal(deskState.hasHeader, true, 'Desk view must retain workbench header');
+    assert.equal(deskState.hasBackBtn, true, 'Desk view must retain back-to-PM button');
 
     await evalJs(`window.__setTarget({ type: 'qa', pmId: 'pm-1', sessionId: 'qa-1' })`);
     await new Promise((r) => setTimeout(r, 80));
-    const qaSwH = await evalJs(`Math.round(document.querySelector('[data-pm-qa-switcher="true"]')?.getBoundingClientRect().height || 0)`);
-    assert.ok(qaSwH >= 24 && qaSwH <= 34, `QA switcher must be compact single-line, got ${qaSwH}px`);
+    const qaState = await evalJs(`({
+      hasQaSwitcher: Boolean(document.querySelector('[data-pm-qa-switcher="true"]')),
+      hasTargetSwitcher: Boolean(document.querySelector('.pm-studio-target-switcher')),
+      hasHeader: Boolean(document.querySelector('.pm-studio-wb-head')),
+      hasBackBtn: Boolean(document.querySelector('button[aria-label="返回 PM"]'))
+    })`);
+    assert.equal(qaState.hasQaSwitcher, false, 'QA view must not render data-pm-qa-switcher bar');
+    assert.equal(qaState.hasTargetSwitcher, false, 'QA view must not render .pm-studio-target-switcher bar');
+    assert.equal(qaState.hasHeader, true, 'QA view must retain workbench header');
+    assert.equal(qaState.hasBackBtn, true, 'QA view must retain back-to-PM button');
 
     // 6. Clean unmount -> zero leaked MutationObservers
     await evalJs(`window.__unmountAll()`);
@@ -1134,7 +1156,7 @@ async function runBrowserE2E() {
     const moAfter = await evalJs(`window.__MO_COUNT`);
     assert.equal(moAfter, 0, `Expected 0 active MutationObservers after unmount, got ${moAfter}`);
 
-    console.log('[PASS] Part 2: Real Chrome E2E verified (top <= 112px, single MO, floating popovers, minimap->history drawer, in-studio light preview, desk/QA switchers).');
+    console.log('[PASS] Part 2: Real Chrome E2E verified (top <= 112px, single MO, floating popovers, minimap->history drawer, in-studio light preview, no desk/QA quick-switcher bar).');
   } finally {
     try { ws?.close(); } catch {}
     chrome.kill();
