@@ -35,8 +35,11 @@ import { LegacySessionMigrator } from './legacy-migration.js';
 import { MessageEngine } from './message-engine.js';
 import {
   ensureLiveAgentModelSelection,
+  formatModelLabel,
   isExternalAgentBridgeProviderInContext,
-  resolvePmOrQaAgentOptions
+  resolvePmOrQaAgentOptions,
+  sameModelSelection,
+  type ResolvedModelSelection
 } from './model-catalog.js';
 import {
   PM_BRIDGE_CONTEXT_SOURCE_KIND,
@@ -834,15 +837,53 @@ export function apply(ctx: HostContext): void {
         throw new Error('agents 服务不可用，无法创建原生 PM 会话');
       }
 
+      const readAgentModelSelection = (
+        agent?: {
+          readonly model?: {
+            current?(): {
+              readonly provider?: string;
+              readonly model?: string;
+              readonly reasoningEffort?: string;
+            } | undefined;
+          };
+        } | null
+      ): ResolvedModelSelection | null => {
+        const cur = agent?.model?.current?.();
+        const provider = cur?.provider?.trim();
+        const model = cur?.model?.trim();
+        if (!provider || !model) return null;
+        const reasoningEffort =
+          typeof cur?.reasoningEffort === 'string' && cur.reasoningEffort.trim()
+            ? cur.reasoningEffort.trim()
+            : undefined;
+        return {
+          provider,
+          model,
+          ...(reasoningEffort ? { reasoningEffort } : {})
+        };
+      };
+
       // Fast path: already live, attached to our controlled PM prompt + resolved tool policy, and has a valid model.
       if (existingId && !forceRecreate) {
         const fastAgent = agents.get(existingId);
-        const fastCur = fastAgent?.model?.current?.();
+        const fastCur = readAgentModelSelection(fastAgent);
         if (
           fastAgent &&
           agentPromptBindings.get(existingId)?.ctx === fastAgent.ctx &&
-          (!fastAgent.model || (fastCur?.provider && fastCur?.model))
+          (!fastAgent.model || fastCur !== null)
         ) {
+          if (kind === 'pm') {
+            ensureLiveAgentModelSelection(fastAgent, undefined, ctx);
+            const liveSel = readAgentModelSelection(fastAgent);
+            const liveLabel = formatModelLabel(liveSel);
+            if (
+              liveSel &&
+              (meta?.pmModelLabel !== liveLabel || !sameModelSelection(meta?.pmModelSelection, liveSel))
+            ) {
+              store.setPmSessionId(archiveId, existingId, liveLabel, liveSel);
+              runtimeHub.notifyChanged();
+            }
+          }
           return { sessionId: existingId, created: false };
         }
       }
@@ -852,23 +893,22 @@ export function apply(ctx: HostContext): void {
         meta,
         inheritFromMeta: kind === 'pm' && !forceRecreate
       });
-      const formatAgentModelLabel = (
-        agent?: { readonly model?: { current?(): { readonly provider?: string; readonly model?: string } | undefined } } | null
-      ): string | null => {
-        const cur = agent?.model?.current?.();
-        return cur?.provider && cur?.model ? `${cur.provider} / ${cur.model}` : null;
-      };
 
       const adoptLiveAgent = (liveAgent: NonNullable<ReturnType<HostAgentsService['get']>>) => {
         if (liveAgent.ctx) {
           attachPmPromptToAgent(liveAgent.ctx, liveAgent.id, archiveId, kind);
         }
-        ensureLiveAgentModelSelection(liveAgent, resolvedModel);
+        ensureLiveAgentModelSelection(liveAgent, resolvedModel, kind === 'pm' ? ctx : undefined);
         // Respect the existing PM session's live model (governed by DSH's native bottom composer);
         // never forcibly override it back to an initial default on adopt/reload.
-        const liveLabel = formatAgentModelLabel(liveAgent);
-        if (kind === 'pm' && liveLabel && meta?.pmModelLabel !== liveLabel) {
-          store.setPmSessionId(archiveId, liveAgent.id, liveLabel);
+        const liveSel = readAgentModelSelection(liveAgent);
+        const liveLabel = formatModelLabel(liveSel);
+        if (
+          kind === 'pm' &&
+          liveSel &&
+          (meta?.pmModelLabel !== liveLabel || !sameModelSelection(meta?.pmModelSelection, liveSel))
+        ) {
+          store.setPmSessionId(archiveId, liveAgent.id, liveLabel, liveSel);
           runtimeHub.notifyChanged();
         }
       };
@@ -894,11 +934,12 @@ export function apply(ctx: HostContext): void {
                   attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
                 }
               });
-              ensureLiveAgentModelSelection(resumed.agent, resolvedModel);
+              ensureLiveAgentModelSelection(resumed.agent, resolvedModel, kind === 'pm' ? ctx : undefined);
               pmAgentHandles.set(resumed.agent.id, resumed);
               if (kind === 'pm') {
-                const resumedLabel = formatAgentModelLabel(resumed.agent);
-                store.setPmSessionId(archiveId, resumed.agent.id, resumedLabel ?? undefined);
+                const resumedSel = readAgentModelSelection(resumed.agent);
+                const resumedLabel = formatModelLabel(resumedSel);
+                store.setPmSessionId(archiveId, resumed.agent.id, resumedLabel ?? undefined, resumedSel ?? undefined);
               } else if (!cleanRequestedId) {
                 store.setQuickQaSessionId(archiveId, resumed.agent.id);
               }
@@ -929,11 +970,26 @@ export function apply(ctx: HostContext): void {
           attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
         }
       });
+      // Record durable `model/selection` on newly created PM sessions so DSH's native bottom composer
+      // immediately reflects the active PM route instead of falling back to global `agentDefaultModel`.
+      if (kind === 'pm' && resolvedModel && typeof handle.agent.model?.select === 'function') {
+        try {
+          handle.agent.model.select({
+            provider: resolvedModel.provider,
+            model: resolvedModel.model,
+            ...(resolvedModel.reasoningEffort ? { reasoningEffort: resolvedModel.reasoningEffort } : {})
+          });
+        } catch {
+          // agentOptions still covers this live agent if recording model/selection fails
+        }
+      }
       const sessionId = handle.agent.id;
       pmAgentHandles.set(sessionId, handle);
 
       if (kind === 'pm') {
-        store.setPmSessionId(archiveId, sessionId, formatAgentModelLabel(handle.agent) ?? modelLabel);
+        const createdSel = readAgentModelSelection(handle.agent) ?? resolvedModel;
+        const createdLabel = formatModelLabel(createdSel) ?? modelLabel;
+        store.setPmSessionId(archiveId, sessionId, createdLabel, createdSel ?? undefined);
       } else {
         store.upsertQuickQa(archiveId, sessionId, {
           sessionId,
@@ -958,6 +1014,7 @@ export function apply(ctx: HostContext): void {
   }): Promise<{
     readonly sessionId: string;
     readonly modelLabel?: string | null;
+    readonly modelSelection?: ResolvedModelSelection | null;
     readonly dispose: () => Promise<void>;
   }> => {
     const agents = ctx.get<HostAgentsService>('agents');
@@ -993,11 +1050,21 @@ export function apply(ctx: HostContext): void {
     }
     pmAgentHandles.set(handle.agent.id, handle);
     const curModel = handle.agent.model?.current?.();
-    const modelLabel =
-      curModel?.provider && curModel?.model ? `${curModel.provider} / ${curModel.model}` : fallbackLabel;
+    const curSelection: ResolvedModelSelection | null =
+      curModel?.provider?.trim() && curModel?.model?.trim()
+        ? {
+            provider: curModel.provider.trim(),
+            model: curModel.model.trim(),
+            ...(typeof curModel.reasoningEffort === 'string' && curModel.reasoningEffort.trim()
+              ? { reasoningEffort: curModel.reasoningEffort.trim() }
+              : {})
+          }
+        : resolvedModel;
+    const modelLabel = formatModelLabel(curSelection) ?? fallbackLabel;
     return {
       sessionId: handle.agent.id,
       ...(modelLabel ? { modelLabel } : {}),
+      ...(curSelection ? { modelSelection: curSelection } : {}),
       dispose: async () => {
         pmAgentHandles.delete(handle.agent.id);
         agentPromptBindings.get(handle.agent.id)?.dispose();
@@ -1022,9 +1089,9 @@ export function apply(ctx: HostContext): void {
     type LiveAgentBindingCandidate = {
       readonly id?: string;
       readonly ctx?: HostContext;
-      readonly session?: { readonly header?: { readonly origin?: string; readonly parentSession?: string } };
+      readonly session?: { readonly id: string; readonly header?: { readonly id: string; readonly origin?: string; readonly parentSession?: string } };
       readonly model?: {
-        current?(): { readonly provider?: string; readonly model?: string } | undefined;
+        current?(): { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | undefined;
         select?(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }): void;
       };
     };
@@ -1036,7 +1103,28 @@ export function apply(ctx: HostContext): void {
     ): void => {
       if (!agent.id || !agent.model || typeof agent.model.select !== 'function') return;
       const cur = agent.model.current?.();
-      if (cur?.provider && cur?.model) return;
+      if (cur?.provider && cur?.model) {
+        if (kind === 'pm') {
+          ensureLiveAgentModelSelection(agent, undefined, ctx);
+          const curSel: ResolvedModelSelection = {
+            provider: cur.provider.trim(),
+            model: cur.model.trim(),
+            ...(typeof cur.reasoningEffort === 'string' && cur.reasoningEffort.trim()
+              ? { reasoningEffort: cur.reasoningEffort.trim() }
+              : {})
+          };
+          const curLabel = formatModelLabel(curSel);
+          const existingMeta = store.getMetaByArchiveId(archiveId);
+          if (
+            existingMeta &&
+            (existingMeta.pmModelLabel !== curLabel || !sameModelSelection(existingMeta.pmModelSelection, curSel))
+          ) {
+            store.setPmSessionId(archiveId, agent.id, curLabel, curSel);
+            runtimeHub.scheduleBroadcast();
+          }
+        }
+        return;
+      }
       const targetId = agent.id;
       void resolvePmOrQaAgentOptions(ctx, {
         kind,
@@ -1046,7 +1134,9 @@ export function apply(ctx: HostContext): void {
         .then(({ resolvedModel }) => {
           const currentAgent = ctx.get<HostAgentsService>('agents')?.get(targetId);
           if (!currentAgent) return;
-          ensureLiveAgentModelSelection(currentAgent, resolvedModel);
+          if (ensureLiveAgentModelSelection(currentAgent, resolvedModel, kind === 'pm' ? ctx : undefined) && kind === 'pm') {
+            runtimeHub.scheduleBroadcast();
+          }
         })
         .catch(() => undefined);
     };

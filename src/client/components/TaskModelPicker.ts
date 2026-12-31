@@ -1,22 +1,17 @@
 import type {
   AvailableModelOption,
+  ModelSelection,
   TaskModelPreference
 } from '../../contracts/office-panel.schema.js';
 import { renderIcon } from '../icons.js';
 import { renderProviderIcon } from '../provider-icons.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 
-interface PmModelSelectionHint {
-  readonly provider: string;
-  readonly model: string;
-  readonly reasoningEffort?: string;
-}
-
 export interface TaskModelPickerProps {
   readonly pmId: string;
   readonly value: TaskModelPreference;
   readonly availableModels: readonly AvailableModelOption[];
-  readonly pmModelSelection?: PmModelSelectionHint | null;
+  readonly pmModelSelection?: ModelSelection | null;
   readonly scope?: 'global' | 'project';
   readonly inheritGlobal?: boolean;
   readonly globalValue?: TaskModelPreference;
@@ -84,6 +79,16 @@ export function createTaskModelPicker(React: ReactRuntime) {
         ) ?? null
       );
     }, [props.globalValue, props.availableModels]);
+
+    const matchedPmModel = React.useMemo(() => {
+      const pm = props.pmModelSelection;
+      if (!pm) return null;
+      return (
+        props.availableModels.find(
+          (m) => m.provider === pm.provider && m.model === pm.model
+        ) ?? null
+      );
+    }, [props.pmModelSelection, props.availableModels]);
 
     const savedEffort = props.value.mode === 'custom' ? props.value.reasoningEffort : undefined;
     const isModelStale = props.value.mode === 'custom' && !matchedModel;
@@ -284,12 +289,34 @@ export function createTaskModelPicker(React: ReactRuntime) {
           : props.value.provider
         : '';
 
+    const pmProviderName = props.pmModelSelection
+      ? (matchedPmModel?.providerName ?? props.pmModelSelection.provider)
+      : '';
+    const pmEffortLabel = props.pmModelSelection?.reasoningEffort
+      ? (matchedPmModel?.reasoningEfforts.find((e) => e.id === props.pmModelSelection!.reasoningEffort)?.label ??
+          props.pmModelSelection.reasoningEffort)
+      : '';
+    const pmSummaryLabel = props.pmModelSelection
+      ? `${matchedPmModel ? matchedPmModel.modelName : props.pmModelSelection.model}${
+          pmEffortLabel ? ` · ${pmEffortLabel}` : ''
+        }`
+      : '';
+
+    const globalEffortLabel =
+      props.globalValue && props.globalValue.mode === 'custom' && props.globalValue.reasoningEffort
+        ? (matchedGlobalModel?.reasoningEfforts.find(
+            (e) => e.id === (props.globalValue as CustomTaskModel).reasoningEffort
+          )?.label ?? props.globalValue.reasoningEffort)
+        : '';
+
     const globalSummaryLabel =
       props.globalValue && props.globalValue.mode === 'custom'
         ? `${matchedGlobalModel ? matchedGlobalModel.modelName : props.globalValue.model}${
-            props.globalValue.reasoningEffort ? ` · ${props.globalValue.reasoningEffort}` : ''
+            globalEffortLabel ? ` · ${globalEffortLabel}` : ''
           }`
-        : '跟随 PM 模型';
+        : isProjectScope && pmSummaryLabel
+          ? `跟随 PM（${pmSummaryLabel}）`
+          : '跟随 PM 模型';
 
     return h(
       'div',
@@ -391,21 +418,17 @@ export function createTaskModelPicker(React: ReactRuntime) {
                   matchedGlobalModel?.providerName ?? props.globalValue.provider,
                   14
                 )
-              : null,
+              : props.pmModelSelection
+                ? renderProviderIcon(React, props.pmModelSelection.provider, pmProviderName, 14)
+                : null,
             h('span', null, `当前沿用全局设置：${globalSummaryLabel}`)
           )
         : isProjectScope && isFollowPm && props.pmModelSelection
           ? h(
               'div',
               { className: 'pm-studio-model-inherit-note', 'data-pm-task-model-inherit': 'pm' },
-              renderProviderIcon(React, props.pmModelSelection.provider, props.pmModelSelection.provider, 14),
-              h(
-                'span',
-                null,
-                `新任务固定跟随本项目 PM：${props.pmModelSelection.model}${
-                  props.pmModelSelection.reasoningEffort ? ` · ${props.pmModelSelection.reasoningEffort}` : ''
-                }`
-              )
+              renderProviderIcon(React, props.pmModelSelection.provider, pmProviderName, 14),
+              h('span', null, `新任务固定跟随本项目 PM：${pmSummaryLabel}`)
             )
           : null,
 

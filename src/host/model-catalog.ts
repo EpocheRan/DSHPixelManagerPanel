@@ -1,5 +1,6 @@
 import type {
   AvailableModelOption,
+  ModelSelection,
   PmMeta,
   TaskModelPreference
 } from '../contracts/office-panel.schema.js';
@@ -8,15 +9,31 @@ import type {
   HostAgentsService,
   HostContext,
   HostLlmService,
+  HostSession,
   HostSessionControllerService,
+  HostSessionEvent,
   HostSessionProjectionsService,
   HostSessionsService
 } from './dsh-types.js';
 
-export interface ResolvedModelSelection {
-  readonly provider: string;
-  readonly model: string;
-  readonly reasoningEffort?: string;
+export type ResolvedModelSelection = ModelSelection;
+
+export function sameModelSelection(
+  a: ResolvedModelSelection | null | undefined,
+  b: ResolvedModelSelection | null | undefined
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.provider === b.provider &&
+    a.model === b.model &&
+    (a.reasoningEffort ?? undefined) === (b.reasoningEffort ?? undefined)
+  );
+}
+
+export function formatModelLabel(selection: ResolvedModelSelection | null | undefined): string | null {
+  if (!selection?.provider || !selection?.model) return null;
+  return `${selection.provider} / ${selection.model}`;
 }
 
 export interface ProviderBridgeHint {
@@ -220,6 +237,57 @@ export async function listAvailableModels(ctx: HostContext): Promise<AvailableMo
 }
 
 /**
+ * Extract a normalized model selection from a DSH `modelSelection` projection view (`{ next, lastUsed }`)
+ * or raw projection state (`{ pending, lastUsed }`).
+ */
+export function extractModelSelectionFromProjectionValue(value: unknown): ResolvedModelSelection | null {
+  if (!value || typeof value !== 'object') return null;
+  const ms = value as {
+    readonly next?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+    readonly pending?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+    readonly lastUsed?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+  };
+  return normalizeSelection(ms.next ?? ms.pending ?? ms.lastUsed ?? undefined);
+}
+
+/**
+ * Extract a normalized model selection from a committed DSH `session/event` (`model/selection` or `request/header`).
+ */
+export function extractModelSelectionFromSessionEvent(
+  event: HostSessionEvent | null | undefined
+): ResolvedModelSelection | null {
+  if (!event || !event.data || typeof event.data !== 'object') return null;
+  if (event.type === 'model/selection') {
+    const data = event.data as {
+      readonly provider?: string;
+      readonly model?: string;
+      readonly reasoningEffort?: string;
+    };
+    return normalizeSelection(data);
+  }
+  if (event.type === 'request/header') {
+    const header = event.data['header'] as
+      | {
+          readonly config?: {
+            readonly provider?: string;
+            readonly model?: string;
+            readonly reasoningEffort?: string;
+          };
+          readonly adapterDefaults?: { readonly reasoningEffort?: boolean };
+        }
+      | undefined;
+    const cfg = header?.config;
+    if (!cfg) return null;
+    return normalizeSelection({
+      provider: cfg.provider,
+      model: cfg.model,
+      ...(header?.adapterDefaults?.reasoningEffort === true ? {} : { reasoningEffort: cfg.reasoningEffort })
+    });
+  }
+  return null;
+}
+
+/**
  * Read the PM session's recorded model selection synchronously from live agent or session projection
  * without falling back to `pmModelLabel` or global `agentDefaultModel`.
  */
@@ -235,32 +303,24 @@ function readRecordedPmModelSelection(
   const fromLiveModel = normalizeSelection(livePmAgent?.model?.current?.());
   if (fromLiveModel) return fromLiveModel;
 
-  const fromLiveOptions = normalizeSelection(livePmAgent?.options);
-  if (fromLiveOptions) return fromLiveOptions;
-
   const sessions = ctx.get<HostSessionsService>('sessions');
-  const pmSession = sessions?.get(pmSid);
+  const pmSession = sessions?.get(pmSid) ?? livePmAgent?.session;
   const projections = ctx.get<HostSessionProjectionsService>('sessionProjections');
   if (pmSession && projections && typeof projections.getProjections === 'function') {
     try {
       const res = projections.getProjections(pmSession, ['modelSelection']);
-      if (
-        'values' in res &&
-        res.values &&
-        typeof res.values['modelSelection'] === 'object' &&
-        res.values['modelSelection']
-      ) {
-        const ms = res.values['modelSelection'] as {
-          readonly next?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
-          readonly lastUsed?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
-        };
-        const fromProj = normalizeSelection(ms.next ?? ms.lastUsed ?? undefined);
+      if ('values' in res && res.values) {
+        const fromProj = extractModelSelectionFromProjectionValue(res.values['modelSelection']);
         if (fromProj) return fromProj;
       }
     } catch {
       // ignore optional projection errors
     }
   }
+
+  const fromLiveOptions = normalizeSelection(livePmAgent?.options);
+  if (fromLiveOptions) return fromLiveOptions;
+
   return null;
 }
 
@@ -273,6 +333,17 @@ function parsePmModelLabel(meta: PmMeta | null | undefined): ResolvedModelSelect
   });
 }
 
+function readPersistedPmModelSelection(meta: PmMeta | null | undefined): ResolvedModelSelection | null {
+  const persisted = normalizeSelection(meta?.pmModelSelection);
+  if (persisted) {
+    const label = meta?.pmModelLabel?.trim();
+    if (!label || formatModelLabel(persisted) === label) {
+      return persisted;
+    }
+  }
+  return parsePmModelLabel(meta);
+}
+
 async function resolveExplicitPmModelSelection(
   ctx: HostContext,
   meta: PmMeta | null | undefined
@@ -280,10 +351,10 @@ async function resolveExplicitPmModelSelection(
   const recorded = readRecordedPmModelSelection(ctx, meta);
   if (recorded) return recorded;
 
-  const parsed = parsePmModelLabel(meta);
-  if (parsed) {
-    const stillAvailable = await isModelSelectionAvailable(ctx, parsed.provider, parsed.model);
-    if (stillAvailable) return parsed;
+  const persisted = readPersistedPmModelSelection(meta);
+  if (persisted) {
+    const stillAvailable = await isModelSelectionAvailable(ctx, persisted.provider, persisted.model);
+    if (stillAvailable) return persisted;
   }
   return null;
 }
@@ -335,12 +406,23 @@ interface PmOrQaAgentOptionsResolution {
  * Self-heal an already-live or just-resumed Agent that has no recorded or fallback model
  * (e.g., an empty rotated PM session created prior to `agentOptions` wiring) without overwriting
  * any valid existing model selection.
+ *
+ * When `ctx` is supplied and the session has zero durable `model/selection` / `request/header`
+ * events yet (projection is empty), materializes the live agent's active `agentOptions` route
+ * into `model/selection` so DSH's native bottom composer displays the exact active PM model
+ * instead of falling back to global `agentDefaultModel`.
  */
 export function ensureLiveAgentModelSelection(
   agent:
     | {
+        readonly id?: string;
+        readonly session?: HostSession;
         readonly model?: {
-          current?(): { readonly provider?: string; readonly model?: string } | undefined;
+          current?(): {
+            readonly provider?: string;
+            readonly model?: string;
+            readonly reasoningEffort?: string;
+          } | undefined;
           select?(selection: {
             readonly provider: string;
             readonly model: string;
@@ -350,11 +432,35 @@ export function ensureLiveAgentModelSelection(
       }
     | null
     | undefined,
-  fallbackSelection: ResolvedModelSelection | null | undefined
+  fallbackSelection: ResolvedModelSelection | null | undefined,
+  ctx?: HostContext
 ): boolean {
   if (!agent?.model || typeof agent.model.select !== 'function') return false;
-  const cur = agent.model.current?.();
-  if (cur?.provider && cur?.model) return false;
+  const cur = normalizeSelection(agent.model.current?.());
+  if (cur) {
+    if (!ctx) return false;
+    const session = agent.session ?? (agent.id ? ctx.get<HostSessionsService>('sessions')?.get(agent.id) : undefined);
+    const projections = ctx.get<HostSessionProjectionsService>('sessionProjections');
+    if (session && projections && typeof projections.getProjections === 'function') {
+      try {
+        const res = projections.getProjections(session, ['modelSelection']);
+        if ('values' in res && res.values && 'modelSelection' in res.values) {
+          const projected = extractModelSelectionFromProjectionValue(res.values['modelSelection']);
+          if (!projected) {
+            agent.model.select({
+              provider: cur.provider,
+              model: cur.model,
+              ...(cur.reasoningEffort ? { reasoningEffort: cur.reasoningEffort } : {})
+            });
+            return true;
+          }
+        }
+      } catch {
+        // ignore optional projection errors
+      }
+    }
+    return false;
+  }
   if (!fallbackSelection?.provider || !fallbackSelection?.model) return false;
   agent.model.select({
     provider: fallbackSelection.provider,
@@ -434,8 +540,8 @@ export function readLivePmModelSelection(
   const recorded = readRecordedPmModelSelection(ctx, meta);
   if (recorded) return recorded;
 
-  const parsed = parsePmModelLabel(meta);
-  if (parsed) return parsed;
+  const persisted = readPersistedPmModelSelection(meta);
+  if (persisted) return persisted;
 
   const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
   return normalizeSelection(defaults);

@@ -303,6 +303,14 @@ export const OfficeTaskSchema = Type.Object({
 
 export type OfficeTask = Static<typeof OfficeTaskSchema>;
 
+const ModelSelectionSchema = Type.Object({
+  provider: Type.String({ minLength: 1 }),
+  model: Type.String({ minLength: 1 }),
+  reasoningEffort: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+export type ModelSelection = Static<typeof ModelSelectionSchema>;
+
 const TaskModelPreferenceSchema = Type.Union([
   Type.Object({
     mode: Type.Literal('follow_pm')
@@ -854,6 +862,7 @@ export const PmMetaSchema = Type.Object({
   quickQas: Type.Optional(Type.Array(QuickQaSessionSchema)),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  pmModelSelection: Type.Optional(Type.Union([ModelSelectionSchema, Type.Null()])),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   dispatchedSessions: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), PmDispatchedSessionRecordSchema)
@@ -981,16 +990,7 @@ export const PmLeaderSchema = Type.Object({
   pmTruncation: Type.Optional(Type.Union([OutputTruncationStateSchema, Type.Null()])),
   pmSessionHistory: Type.Optional(Type.Array(PmSessionHistoryOptionSchema)),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
-  pmModelSelection: Type.Optional(
-    Type.Union([
-      Type.Object({
-        provider: Type.String({ minLength: 1 }),
-        model: Type.String({ minLength: 1 }),
-        reasoningEffort: Type.Optional(Type.String({ minLength: 1 }))
-      }),
-      Type.Null()
-    ])
-  ),
+  pmModelSelection: Type.Optional(Type.Union([ModelSelectionSchema, Type.Null()])),
   quickQaSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   quickQaSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   deskSeatOrder: Type.Optional(
