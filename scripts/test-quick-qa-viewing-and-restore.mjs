@@ -10,10 +10,18 @@ function assert(cond, msg) {
 }
 
 const distRoot = path.resolve(process.cwd(), 'dist');
-const { PmStore, WorktreeOrchestrator, ContextGovernor, RuntimeHub, WorkspaceArchiveGovernor, SESSION_GOVERNANCE_DEFAULTS } =
-  await import(pathToFileURL(path.join(distRoot, 'index.js')).href);
+const {
+  PmStore,
+  WorktreeOrchestrator,
+  ContextGovernor,
+  RuntimeHub,
+  WorkspaceArchiveGovernor,
+  SESSION_GOVERNANCE_DEFAULTS,
+  isAcknowledgedDeskStillSeated
+} = await import(pathToFileURL(path.join(distRoot, 'index.js')).href);
 
 const QA_IDLE_MS = 10 * 60 * 1000;
+const DESK_IDLE_OFF_MS = 20 * 60 * 1000;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-qa-viewing-test-'));
 let detach = null;
 
@@ -34,6 +42,7 @@ try {
   };
   const cardsOf = (sid) =>
     store.getStandingQuickQas(store.getMetaByArchiveId(archiveId)).filter((q) => q.sessionId === sid);
+  const lifecycleOf = (sid) => store.getMetaByArchiveId(archiveId).sessionLifecycles?.[sid];
 
   const handlers = new Map();
   const wsEntity = {
@@ -72,7 +81,7 @@ try {
   assert(cardsOf('qa-idle').length === 0, 'idle card must be gone from the store');
 
   seedQa('qa-viewing', '阅读中调研');
-  assert(hub.reportQuickQaViewing('qa-viewing', now) === true, 'viewing a Quick Q&A session must be accepted');
+  assert(hub.reportSessionViewing('qa-viewing', now) === true, 'viewing a Quick Q&A session must be accepted');
   assert(hub.sweepIdleQuickQa(now + 60_000, false) === false, 'a session being read must never be dismissed');
   assert(cardsOf('qa-viewing').length === 1, 'viewed card must stay standing');
   // Reading stopped and no conversation happened: the normal idle rule applies again.
@@ -80,11 +89,15 @@ try {
   assert(cardsOf('qa-viewing').length === 0, 'card must be dismissed after viewing stopped and idle elapsed');
 
   store.trackDispatchedSession(archiveId, 'desk-1', 'desk', '普通工位');
-  assert(hub.reportQuickQaViewing('desk-1', now) === false, 'desks must never enter the Quick Q&A viewing clock');
-  console.log('[PASS] 1. Viewing keeps a Quick Q&A card alive; idle expiry still dismisses; desks untouched');
+  assert(hub.reportSessionViewing('desk-1', now) === true, 'viewing a dispatched desk must be accepted');
+  assert(
+    lifecycleOf('desk-1')?.lastTouchedAt === new Date(now).toISOString(),
+    `viewing a desk must record a real session touch, got ${lifecycleOf('desk-1')?.lastTouchedAt}`
+  );
+  console.log('[PASS] 1. Viewing keeps a Quick Q&A card alive; idle expiry still dismisses; desks record a touch');
 
   // ==========================================================================
-  // 2. 阅读期间不触发 30 分钟使命结束归档（仅调研会话生效）
+  // 2. 阅读期间不触发 30 分钟归档（调研走查看时钟，工位走真实 touch）
   // ==========================================================================
   const archivedCalls = [];
   const govCtx = {
@@ -145,8 +158,29 @@ try {
   seedMissionEnded('desk-arch-2', 'desk', 'merged');
   const viewing = await sweepAt(['qa-arch-2', 'desk-arch-2'], Date.parse(oldIso) + graceMs - 30_000);
   assert(!viewing.archivedSessionIds.includes('qa-arch-2'), 'a Q&A being read must never be archived');
-  assert(viewing.archivedSessionIds.includes('desk-arch-2'), 'desk archival cadence must stay unchanged');
-  console.log('[PASS] 2. Reading blocks 30-minute mission-ended archival for Quick Q&A only');
+  assert(
+    viewing.archivedSessionIds.includes('desk-arch-2'),
+    'the governor-level viewing signal must stay Quick Q&A only (desks are protected by a recorded touch)'
+  );
+
+  // 正在阅读的工位：一次真实 touch 同时延长归档倒计时与画布落座
+  seedMissionEnded('desk-view-1', 'desk', 'merged');
+  assert(hub.reportSessionViewing('desk-view-1', now) === true, 'viewing a merged desk must be accepted');
+  const deskViewSweep = await sweepAt(['desk-view-1'], 0);
+  assert(!deskViewSweep.archivedSessionIds.includes('desk-view-1'), 'a desk being read must never be archived');
+  assert(
+    isAcknowledgedDeskStillSeated(lifecycleOf('desk-view-1'), now + 60_000, DESK_IDLE_OFF_MS) === true,
+    'a desk being read must stay seated on the canvas'
+  );
+
+  seedMissionEnded('desk-noview-1', 'desk', 'merged');
+  assert(
+    isAcknowledgedDeskStillSeated(lifecycleOf('desk-noview-1'), now + 60_000, DESK_IDLE_OFF_MS) === false,
+    'an unviewed desk must keep its original 20-minute exit cadence'
+  );
+  const deskNoViewSweep = await sweepAt(['desk-noview-1'], 0);
+  assert(deskNoViewSweep.archivedSessionIds.includes('desk-noview-1'), 'an unviewed desk must still be archived');
+  console.log('[PASS] 2. Reading blocks archival for Quick Q&A and for desks; unviewed cadence unchanged');
 
   // ==========================================================================
   // 3. 撤卡后仍有用户对话活动 → 卡片自动恢复且幂等
@@ -207,11 +241,22 @@ try {
   store.promoteQuickQaToDesk(archiveId, 'qa-promoted', { title: '转正任务' });
   emitUserMessage('qa-promoted', 41);
   assert(cardsOf('qa-promoted').length === 0, 'a promoted desk must never get a Quick Q&A card back');
-  console.log('[PASS] 3. Dismissed cards come back on user conversation (idempotent); closed/archived/promoted stay untouched');
+
+  // 查看上报的边界：PM 自身会话、手开会话、已归档会话一律忽略
+  store.setPmSessionId(archiveId, 'pm-sess-1');
+  assert(hub.reportSessionViewing('pm-sess-1', now) === false, 'the PM conversation must never be reported');
+  assert(hub.reportSessionViewing('manual-sess-1', now) === false, 'manual sessions must never be reported');
+  seedMissionEnded('desk-archived-view', 'desk', 'merged');
+  store.upsertSessionLifecycle(archiveId, 'desk-archived-view', {
+    archivedAt: new Date().toISOString(),
+    archivedBy: 'mission'
+  });
+  assert(hub.reportSessionViewing('desk-archived-view', now) === false, 'archived sessions must never be reported');
+  console.log('[PASS] 3. Dismissed cards come back on user conversation (idempotent); closed/archived/promoted/PM/manual untouched');
 
   detach();
   detach = null;
-  console.log('\n[ALL PASS] Quick Q&A viewing protection & card restore verified!');
+  console.log('\n[ALL PASS] Viewing protection (Quick Q&A + desks) & card restore verified!');
 } finally {
   if (detach) detach();
   fs.rmSync(tmpRoot, { recursive: true, force: true });

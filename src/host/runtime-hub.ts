@@ -3850,20 +3850,31 @@ export class RuntimeHub {
   }
 
   /**
-   * Record that the user is actively viewing a read-only Quick Q&A session (pane open/visible,
-   * scrolling, focus or any real interaction). Viewing counts as activity for both the idle card
-   * sweep and mission-ended archival, so a session being read is never swept away underneath the
-   * user. Only read-only Quick Q&A sessions are tracked; desk behaviour stays untouched.
+   * Record that the user is actively viewing a session (pane open/visible, scrolling, focus or any
+   * real interaction). Viewing counts as activity:
+   * - read-only Quick Q&A sessions refresh the viewing clock used by the idle card sweep and the
+   *   mission-ended archival;
+   * - PM-dispatched desks record a real session touch, so a desk being read stays seated on the
+   *   canvas and is never swept by per-session completion expiry, mission-ended archival or the
+   *   new-round sweep.
+   * PM sessions, subagents, non-dispatched (manual) sessions and archived sessions are ignored, and
+   * viewing never writes `acknowledgedAt` nor changes read state.
    */
-  public reportQuickQaViewing(rawSessionId: string, nowMs = Date.now()): boolean {
+  public reportSessionViewing(rawSessionId: string, nowMs = Date.now()): boolean {
     if (this.disposed) return false;
     const sessionId = rawSessionId.trim();
     if (!sessionId) return false;
     const archiveId = this.resolveArchiveIdForSession(sessionId);
     if (!archiveId) return false;
     const meta = this.store.getMetaByArchiveId(archiveId);
-    if (!meta || !this.store.isQuickQaSession(meta, sessionId)) return false;
-    this.quickQaViewedAt.set(sessionId, nowMs);
+    if (!meta || meta.pmSessionId === sessionId) return false;
+    if (meta.sessionLifecycles?.[sessionId]?.archivedAt) return false;
+    if (this.store.isQuickQaSession(meta, sessionId)) {
+      this.quickQaViewedAt.set(sessionId, nowMs);
+      return true;
+    }
+    if (!this.store.isSessionDispatchedByPm(meta, sessionId)) return false;
+    this.archiveGovernor.recordSessionTouch(archiveId, sessionId, nowMs);
     return true;
   }
 

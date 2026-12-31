@@ -1210,11 +1210,13 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
       };
     }, []);
 
-    // Keep a read-only Quick Q&A session alive while the user is actually reading it: opening the
-    // pane, keeping the tab visible, scrolling and focusing all count as real activity.
+    // Keep the session the user is actually reading alive: opening the pane, keeping the tab
+    // visible, scrolling and focusing all count as real activity for both desks and read-only
+    // Quick Q&A assistants. The PM conversation itself is never reported.
     React.useEffect(() => {
       const sid = props.sessionId;
-      if ((props.role ?? 'desk') !== 'qa' || !sid) return;
+      const role = props.role ?? 'desk';
+      if (role === 'pm' || !sid) return;
       const reporter = startSessionViewingReporter(sid, () => findSessionConversationRoot(sid));
       return () => reporter.dispose();
     }, [props.role, props.sessionId]);
