@@ -746,7 +746,9 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
           }
         });
 
-        observer.observe(root, { childList: true, subtree: true, characterData: isPm });
+        // Strictly disable characterData observation so LLM token streaming never triggers
+        // per-character DOM observer storms; childList incremental observation handles all targets.
+        observer.observe(root, { childList: true, subtree: true, characterData: false });
         cleanupRef.current = () => {
           observer.disconnect();
           root.removeEventListener('click', handleCaptureInteraction, true);

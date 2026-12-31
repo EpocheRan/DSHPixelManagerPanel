@@ -24,15 +24,23 @@ export {
   PmGovernanceStateSchema,
   PmHistorySegmentSchema,
   PmLeaderSchema,
+  PmMessageAckStateSchema,
+  PmMessageDeliveryModeSchema,
+  PmMessageEnvelopeSchema,
+  PmMessageOriginSchema,
+  PmMessagePrioritySchema,
+  PmMessageTopicSchema,
   PmMetaSchema,
   PmPendingNoteSchema,
   PmPreferenceOverridesSchema,
   PmPreferencesSchema,
   PmSessionHistoryOptionSchema,
   PmToolPolicySchema,
+  ProjectContractStateSchema,
   PromptBudgetEntrySchema,
   QuickQaSessionSchema,
   RepoSourceRefSchema,
+  ResourceSnapshotSummarySchema,
   SessionChildActivitySchema,
   StudioScalePresetSchema,
   StudioSnapshotDeltaSchema,
@@ -70,15 +78,23 @@ export {
   type PmGovernanceState,
   type PmHistorySegment,
   type PmLeader,
+  type PmMessageAckState,
+  type PmMessageDeliveryMode,
+  type PmMessageEnvelope,
+  type PmMessageOrigin,
+  type PmMessagePriority,
+  type PmMessageTopic,
   type PmMeta,
   type PmPendingNote,
   type PmPreferenceOverrides,
   type PmPreferences,
   type PmSessionHistoryOption,
   type PmToolPolicy,
+  type ProjectContractState,
   type PromptBudgetEntry,
   type QuickQaSession,
   type RepoSourceRef,
+  type ResourceSnapshotSummary,
   type SessionChildActivity,
   type StudioScalePreset,
   type StudioSnapshot,
@@ -166,6 +182,26 @@ export {
 } from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
+export {
+  ResourceGovernor,
+  TOKEN_BUDGET_DEFAULTS,
+  type DispatchPriority
+} from './host/resource-governor.js';
+export {
+  DEFAULT_COALESCE_WINDOW_MS,
+  MAX_DELIVERY_RETRIES,
+  MAX_LEDGER_ENVELOPES_PER_ARCHIVE,
+  MessageEngine,
+  type IngestMessageInput,
+  type MessageEngineOptions,
+  type MessageWakeBatch,
+  type ReadMessageDetailResult
+} from './host/message-engine.js';
+export {
+  ContractRegistry,
+  type ContractSnapshotView,
+  type IncrementalContractPromptResult
+} from './host/contract-registry.js';
 export {
   ChildActivityTracker,
   DEFAULT_LOCAL_AGENT_MISSING_GRACE_MS,

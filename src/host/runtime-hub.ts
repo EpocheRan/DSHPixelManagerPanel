@@ -11,8 +11,11 @@ import {
   type PmDeliverableItem,
   type PmHistorySegment,
   type PmLeader,
+  type PmMessageEnvelope,
+  type PmMessageOrigin,
   type PmMeta,
   type PmSessionHistoryOption,
+  type ResourceSnapshotSummary,
   type StudioSnapshot,
   type TaskStatus
 } from '../contracts/office-panel.schema.js';
@@ -136,6 +139,7 @@ export interface WorkerSettledPayload {
   readonly workspaceName: string;
   readonly sessionId: string;
   readonly kind: 'qa' | 'desk';
+  readonly origin?: PmMessageOrigin;
   readonly title: string;
   readonly outputText: string;
   readonly errorMsg?: string;
@@ -480,6 +484,21 @@ export class RuntimeHub {
   private dshReadBaselineReceived = false;
   /** Bounded rolling ring of structured worker/merge auto-feedback events per archive. */
   private readonly pmFeedbackEvents = new Map<string, PmAutoFeedbackEvent[]>();
+  /** Worker/QA sessions currently driven by direct user chat bypassing PM. */
+  private readonly userDirectSessions = new Set<string>();
+  /** Short echo-suppression window so PM's own dispatch/followup prompt is never misclassified as user_direct. */
+  private readonly pmDispatchedPendingEcho = new Map<string, number>();
+  private userDirectOverrideHandler:
+    | ((event: { readonly archiveId: string; readonly sessionId: string }) => void)
+    | null = null;
+  private pmTurnSettledHandler: ((archiveId: string, succeeded: boolean) => void) | null = null;
+  private leaderKernelProjectionProvider:
+    | ((archiveId: string) => {
+        readonly recentMessageEnvelopes?: readonly PmMessageEnvelope[];
+        readonly contractRev?: number;
+        readonly resourceSummary?: ResourceSnapshotSummary;
+      })
+    | null = null;
   private dshReadBaselineReady: Promise<void> = Promise.resolve();
   private dshWorkspaceBaselineReceived = false;
   private dshWorkspaceBaselineReady: Promise<void> = Promise.resolve();
@@ -649,6 +668,7 @@ export class RuntimeHub {
       const pmMeta = this.store.findMetaByPmSessionId(sid);
       if (pmMeta) {
         this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_idle');
+        this.pmTurnSettledHandler?.(pmMeta.archiveId, true);
       }
     }
 
@@ -798,11 +818,11 @@ export class RuntimeHub {
       return true;
     };
 
-    // For PM hidden session prefer non-human Agent.followup so we don't inject a fake user bubble.
+    // For PM hidden session strictly use non-human Agent.followup so we NEVER inject a fake
+    // user bubble or pollute the human prompt queue via `controller.prompt({ mode: 'queue' })`.
     // For desk/QA sessions prefer sessionController.prompt(mode: 'queue') which wakes idle/paused agents safely.
     if (delivery.kind === 'pm') {
-      if (await sendViaFollowup().catch(() => false)) return true;
-      return sendViaControllerQueue().catch(() => false);
+      return sendViaFollowup().catch(() => false);
     }
     if (await sendViaControllerQueue().catch(() => false)) return true;
     return sendViaFollowup().catch(() => false);
@@ -823,6 +843,7 @@ export class RuntimeHub {
 
     if (kind === 'pm') {
       this.waitGuard?.onPmTurnEnd(archiveId, sessionId, 'pm_turn_truncated');
+      this.pmTurnSettledHandler?.(archiveId, false);
       this.scheduleBroadcast();
       return;
     }
@@ -880,6 +901,26 @@ export class RuntimeHub {
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
     this.workerSettledHandler = handler;
+  }
+
+  public setUserDirectOverrideHandler(
+    handler: (event: { readonly archiveId: string; readonly sessionId: string }) => void
+  ): void {
+    this.userDirectOverrideHandler = handler;
+  }
+
+  public setPmTurnSettledHandler(handler: (archiveId: string, succeeded: boolean) => void): void {
+    this.pmTurnSettledHandler = handler;
+  }
+
+  public setLeaderKernelProjectionProvider(
+    provider: (archiveId: string) => {
+      readonly recentMessageEnvelopes?: readonly PmMessageEnvelope[];
+      readonly contractRev?: number;
+      readonly resourceSummary?: ResourceSnapshotSummary;
+    }
+  ): void {
+    this.leaderKernelProjectionProvider = provider;
   }
 
   public recordPmFeedbackEvent(archiveId: string, event: PmAutoFeedbackEvent): void {
@@ -1090,6 +1131,7 @@ export class RuntimeHub {
               return;
             }
             this.waitGuard?.onPmTurnEnd(pmMeta.archiveId, sess.id, 'session_turn_end');
+            this.pmTurnSettledHandler?.(pmMeta.archiveId, true);
             if (this.pmRotationCheckHandler) {
               void Promise.resolve(this.pmRotationCheckHandler(pmMeta.archiveId)).catch(() => undefined);
             }
@@ -1274,10 +1316,31 @@ export class RuntimeHub {
         ...(userSrcKind ? { sourceKind: userSrcKind } : {}),
         ...(rawUserText ? { text: rawUserText } : {})
       });
+      // Detect genuine human direct-chat override on a worker/QA session bypassing PM:
+      // immediately reopen task state, brake any pending settle/auto-merge, and flag user_direct.
+      const pmEchoDeadline = this.pmDispatchedPendingEcho.get(sess.id);
+      const isPmDispatchEcho = pmEchoDeadline !== undefined && Date.now() <= pmEchoDeadline;
+      if (pmEchoDeadline !== undefined) {
+        this.pmDispatchedPendingEcho.delete(sess.id);
+      }
+      const isGenuineHumanDirectOnWorker =
+        !isPmDispatchEcho &&
+        Boolean(userTarget && userTarget.kind !== 'pm') &&
+        userSrcKind !== 'pixel-pm-worker-settled' &&
+        userSrcKind !== 'pixel-pm-bridge-context' &&
+        userSrcKind !== 'subagent-settled' &&
+        userSrcKind !== 'agent-message' &&
+        !isAutoContinueUserEvent(ev);
+      if (isGenuineHumanDirectOnWorker && userTarget) {
+        this.userDirectSessions.add(sess.id);
+        this.cancelPendingSettle(sess.id);
+        this.completedSessions.delete(sess.id);
+        this.userDirectOverrideHandler?.({ archiveId: userTarget.archiveId, sessionId: sess.id });
+      }
       // Any explicit user follow-up / manual continuation immediately invalidates prior terminal error state
       // so stale retry buttons disappear even before DSH emits `turn/start`.
       const clearedError = this.errorSessions.delete(sess.id);
-      if (clearedTrunc || clearedError) {
+      if (clearedTrunc || clearedError || isGenuineHumanDirectOnWorker) {
         this.scheduleBroadcast();
       }
       const text = extractTextFromUserEvent(ev);
@@ -1580,6 +1643,7 @@ export class RuntimeHub {
         const pmMeta = this.store.findMetaByPmSessionId(sid);
         if (pmMeta) {
           this.waitGuard.onPmTurnEnd(pmMeta.archiveId, sid, 'agent_error');
+          this.pmTurnSettledHandler?.(pmMeta.archiveId, false);
         }
       }
       this.errorSessions.set(sid, msg);
@@ -3179,6 +3243,10 @@ export class RuntimeHub {
       }
 
       if (this.workerSettledHandler) {
+        const settledOrigin: PmMessageOrigin = this.userDirectSessions.has(sessionId)
+          ? 'user_direct'
+          : 'pm_dispatched';
+        this.userDirectSessions.delete(sessionId);
         const resolvedReportTitle =
           cleanRealSessionTitle(record.title) ??
           this.resolveSessionTitle(sessionId, { archiveId: meta.archiveId, meta, liveSession });
@@ -3188,6 +3256,7 @@ export class RuntimeHub {
           workspaceName: meta.workspaceName,
           sessionId,
           kind: record.kind,
+          origin: settledOrigin,
           title: resolvedReportTitle,
           outputText,
           ...(effectiveErrorMsg ? { errorMsg: effectiveErrorMsg } : {}),
@@ -3847,6 +3916,17 @@ export class RuntimeHub {
         ...(() => {
           const events = this.pmFeedbackEvents.get(bundle.meta.archiveId);
           return events && events.length > 0 ? { recentFeedbackEvents: [...events] } : {};
+        })(),
+        ...(() => {
+          const proj = this.leaderKernelProjectionProvider?.(bundle.meta.archiveId);
+          if (!proj) return {};
+          return {
+            ...(proj.recentMessageEnvelopes && proj.recentMessageEnvelopes.length > 0
+              ? { recentMessageEnvelopes: [...proj.recentMessageEnvelopes] }
+              : {}),
+            ...(proj.contractRev !== undefined ? { contractRev: proj.contractRev } : {}),
+            ...(proj.resourceSummary ? { resourceSummary: proj.resourceSummary } : {})
+          };
         })(),
         // Expose only ids still present in this workspace so clients can mask
         // stale DSH unread reminders after remount/reconnect without growing
@@ -4540,6 +4620,8 @@ export class RuntimeHub {
 
   public markDispatchedSessionStarting(sessionId: string): void {
     if (!sessionId) return;
+    this.userDirectSessions.delete(sessionId);
+    this.pmDispatchedPendingEcho.set(sessionId, Date.now() + 12_000);
     this.sessionTimers.markDispatched(sessionId);
   }
 

@@ -13,6 +13,7 @@ import {
   PmMetaSchema,
   PmPreferenceOverridesSchema,
   PmPreferencesSchema,
+  ProjectContractStateSchema,
   WorkRoundStateSchema,
   WorkspaceSessionLifecycleSchema,
   type ArchiveDigest,
@@ -30,6 +31,7 @@ import {
   type PmPreferenceOverrides,
   type PmPreferences,
   type PmToolPolicy,
+  type ProjectContractState,
   type QuickQaSession,
   type RepoSourceRef,
   type SessionChildActivity,
@@ -45,7 +47,7 @@ import { mergeDeliverableItems } from '../host/deliverable-engine.js';
 
 export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   isolation: 'worktree',
-  mergePolicy: 'confirm',
+  mergePolicy: 'auto_green',
   contextPolicy: 'auto',
   archivePolicy: 'rounds',
   autoArchiveDigestNotice: 'show',
@@ -58,9 +60,18 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   maxAutoContinuations: 2,
+  directOverrideNotify: 'cc_only',
+  maxConcurrentDesks: 6,
   pmToolPolicy: 'full_access',
   taskModel: { mode: 'follow_pm' }
 };
+
+function sanitizeDirectOverrideNotify(
+  raw: unknown
+): PmPreferences['directOverrideNotify'] | undefined {
+  if (raw === 'cc_only' || raw === 'brief_summary') return raw;
+  return undefined;
+}
 
 export function sanitizeArchivePolicy(raw: unknown): PmPreferences['archivePolicy'] | undefined {
   if (raw === 'rounds' || raw === 'manual') return raw;
@@ -797,6 +808,8 @@ export class PmStore {
       const rawEnd = sanitizeBoundedInt(raw['workEndHour'], 1, 24) ?? 18;
       const workEndHour = rawEnd > workStartHour ? rawEnd : Math.min(24, workStartHour + 1);
       const maxAutoContinuations = sanitizeBoundedInt(raw['maxAutoContinuations'], 0, 5) ?? 2;
+      const directOverrideNotify = sanitizeDirectOverrideNotify(raw['directOverrideNotify']) ?? 'cc_only';
+      const maxConcurrentDesks = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12) ?? 6;
       const validated = assertValidContract(
         PmPreferencesSchema,
         {
@@ -812,6 +825,8 @@ export class PmStore {
           workStartHour,
           workEndHour,
           maxAutoContinuations,
+          directOverrideNotify,
+          maxConcurrentDesks,
           pmToolPolicy: migratedToolPolicy,
           taskModel: migratedTaskModel
         },
@@ -1977,6 +1992,16 @@ export class PmStore {
         if (v !== undefined) raw['maxAutoContinuations'] = v;
         else delete raw['maxAutoContinuations'];
       }
+      if ('directOverrideNotify' in raw) {
+        const v = sanitizeDirectOverrideNotify(raw['directOverrideNotify']);
+        if (v !== undefined) raw['directOverrideNotify'] = v;
+        else delete raw['directOverrideNotify'];
+      }
+      if ('maxConcurrentDesks' in raw) {
+        const v = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12);
+        if (v !== undefined) raw['maxConcurrentDesks'] = v;
+        else delete raw['maxConcurrentDesks'];
+      }
       const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
       this.prefOverrideCache.set(archiveId, validated);
       return validated;
@@ -2415,6 +2440,29 @@ export class PmStore {
     return this.saveMeta({
       ...meta,
       pmGovernance: nextGov,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public updateLastConsumedMessageRev(archiveId: string, rev: number): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const safeRev = Math.max(0, Math.floor(rev));
+    if ((meta.lastConsumedMessageRev ?? 0) >= safeRev) return meta;
+    return this.saveMeta({
+      ...meta,
+      lastConsumedMessageRev: safeRev,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  public updateContractState(archiveId: string, state: ProjectContractState): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const valid = assertValidContract(ProjectContractStateSchema, state, `ProjectContractState(${archiveId})`);
+    return this.saveMeta({
+      ...meta,
+      contractState: valid,
       updatedAt: new Date().toISOString()
     });
   }

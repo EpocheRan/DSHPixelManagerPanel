@@ -26,6 +26,9 @@ export interface PmBridgeGuardInput {
   readonly activeDesks: readonly string[];
   readonly awaitingDispatches: readonly string[];
   readonly handoffBrief?: string;
+  readonly unconsumedDigest?: string;
+  readonly contractRev?: number;
+  readonly contractDelta?: string;
   readonly session?: HostSession | null;
   readonly trigger?: 'user' | 'auto_return' | 'unknown';
 }
@@ -178,8 +181,19 @@ export class PmBridgeGuardTracker {
     if (cleanBrief) {
       stateLines.push(`交接摘要：${cleanBrief.slice(0, 260)}`);
     }
-    const stateBlock = stateLines.join('\n');
-    const stateHash = sha256Short(stateBlock);
+    const cleanDigest = input.unconsumedDigest?.trim();
+    if (cleanDigest) {
+      stateLines.push(cleanDigest.slice(0, 320));
+    }
+    if (typeof input.contractRev === 'number' && input.contractRev > 0) {
+      stateLines.push(`契约版本：v${input.contractRev}`);
+    }
+    const stableStateBlock = stateLines.join('\n');
+    const stateHash = sha256Short(stableStateBlock);
+    const cleanContractDelta = input.contractDelta?.trim();
+    const stateBlock = cleanContractDelta
+      ? `${stableStateBlock}\n${cleanContractDelta.slice(0, 420)}`
+      : stableStateBlock;
 
     const { replaceGeneration } = readSurfaceInfo(input.session);
     const prev = this.records.get(input.sessionId);

@@ -366,6 +366,12 @@ export const PmPreferencesSchema = Type.Object({
   ]),
   /** Maximum automatic continuations when a turn hits output token limit (default 2, 0 disables). */
   maxAutoContinuations: Type.Optional(Type.Integer({ minimum: 0, maximum: 5 })),
+  /** Strategy when user bypasses PM to chat directly in a worker session ('cc_only' default, or 'brief_summary'). */
+  directOverrideNotify: Type.Optional(
+    Type.Union([Type.Literal('cc_only'), Type.Literal('brief_summary')])
+  ),
+  /** Soft concurrency cap for simultaneous running worker desks per project (default 6). */
+  maxConcurrentDesks: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
   pmToolPolicy: PmToolPolicySchema,
   taskModel: TaskModelPreferenceSchema
 });
@@ -621,6 +627,98 @@ export const PmAutoFeedbackEventSchema = Type.Object({
 
 export type PmAutoFeedbackEvent = Static<typeof PmAutoFeedbackEventSchema>;
 
+export const PmMessagePrioritySchema = Type.Union([
+  Type.Literal('urgent'),
+  Type.Literal('normal'),
+  Type.Literal('low')
+]);
+
+export type PmMessagePriority = Static<typeof PmMessagePrioritySchema>;
+
+export const PmMessageTopicSchema = Type.Union([
+  Type.Literal('worker_done'),
+  Type.Literal('worker_error'),
+  Type.Literal('worker_truncated'),
+  Type.Literal('qa_done'),
+  Type.Literal('branch_merged'),
+  Type.Literal('branch_blocked'),
+  Type.Literal('direct_override_done')
+]);
+
+export type PmMessageTopic = Static<typeof PmMessageTopicSchema>;
+
+export const PmMessageDeliveryModeSchema = Type.Union([
+  Type.Literal('wake_pm'),
+  Type.Literal('cc_only')
+]);
+
+export type PmMessageDeliveryMode = Static<typeof PmMessageDeliveryModeSchema>;
+
+export const PmMessageOriginSchema = Type.Union([
+  Type.Literal('pm_dispatched'),
+  Type.Literal('user_direct'),
+  Type.Literal('system')
+]);
+
+export type PmMessageOrigin = Static<typeof PmMessageOriginSchema>;
+
+export const PmMessageAckStateSchema = Type.Union([
+  Type.Literal('pending'),
+  Type.Literal('delivered'),
+  Type.Literal('consumed'),
+  Type.Literal('dead_letter')
+]);
+
+export type PmMessageAckState = Static<typeof PmMessageAckStateSchema>;
+
+export const PmMessageEnvelopeSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  rev: Type.Integer({ minimum: 1 }),
+  archiveId: Type.String({ minLength: 1 }),
+  topic: PmMessageTopicSchema,
+  priority: PmMessagePrioritySchema,
+  deliveryMode: PmMessageDeliveryModeSchema,
+  ackState: PmMessageAckStateSchema,
+  origin: PmMessageOriginSchema,
+  sessionId: Type.Optional(Type.String({ minLength: 1 })),
+  title: Type.String({ minLength: 1 }),
+  summary: Type.String({ minLength: 1 }),
+  detailPreview: Type.Optional(Type.String()),
+  worktreeBranch: Type.Optional(Type.String({ minLength: 1 })),
+  deliverableNames: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  errorMsg: Type.Optional(Type.String({ minLength: 1 })),
+  createdAt: Type.String({ minLength: 1 }),
+  deliveredAt: Type.Optional(Type.String({ minLength: 1 })),
+  consumedAt: Type.Optional(Type.String({ minLength: 1 })),
+  retryCount: Type.Integer({ minimum: 0 })
+});
+
+export type PmMessageEnvelope = Static<typeof PmMessageEnvelopeSchema>;
+
+export const ProjectContractStateSchema = Type.Object({
+  rev: Type.Integer({ minimum: 0 }),
+  updatedAt: Type.String({ minLength: 1 }),
+  whiteboard: Type.String(),
+  whiteboardHash: Type.String(),
+  conventionsHash: Type.String(),
+  memoryHash: Type.String(),
+  acceptanceByTask: Type.Optional(Type.Record(Type.String({ minLength: 1 }), Type.String())),
+  acceptanceHash: Type.Optional(Type.String())
+});
+
+export type ProjectContractState = Static<typeof ProjectContractStateSchema>;
+
+export const ResourceSnapshotSummarySchema = Type.Object({
+  activeMergeLocks: Type.Integer({ minimum: 0 }),
+  queuedDispatches: Type.Integer({ minimum: 0 }),
+  maxConcurrentDesks: Type.Integer({ minimum: 1 }),
+  tokenBudgetSavedChars: Type.Integer({ minimum: 0 }),
+  pendingMessages: Type.Integer({ minimum: 0 }),
+  activeUserDirectOverrides: Type.Integer({ minimum: 0 })
+});
+
+export type ResourceSnapshotSummary = Static<typeof ResourceSnapshotSummarySchema>;
+
 export const DeliverablePreviewContentKindSchema = Type.Union([
   Type.Literal('html'),
   Type.Literal('image'),
@@ -755,6 +853,10 @@ export const PmMetaSchema = Type.Object({
   previousPmSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   mergedIntoArchiveId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   mergedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** Persisted message ledger cursor inherited across PM segment rotations. */
+  lastConsumedMessageRev: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Persisted versioned contract state (whiteboard, hashes, task acceptance). */
+  contractState: Type.Optional(ProjectContractStateSchema),
   unboundBy: Type.Optional(
     Type.Union([
       Type.Literal('manual'),
@@ -821,6 +923,12 @@ export const PmLeaderSchema = Type.Object({
   deliverables: Type.Optional(Type.Array(PmDeliverableItemSchema)),
   /** Rolling structured worker/merge auto-feedback events surfaced separately from human chat bubbles. */
   recentFeedbackEvents: Type.Optional(Type.Array(PmAutoFeedbackEventSchema)),
+  /** Bounded structured message envelopes managed by MessageEngine (Headless API projection). */
+  recentMessageEnvelopes: Type.Optional(Type.Array(PmMessageEnvelopeSchema)),
+  /** Monotonic project contract revision managed by ContractRegistry. */
+  contractRev: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Compact runtime resource summary (locks, queue, token savings, user direct overrides). */
+  resourceSummary: Type.Optional(ResourceSnapshotSummarySchema),
   /** Session IDs whose completed result has been explicitly acknowledged as read. */
   readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),

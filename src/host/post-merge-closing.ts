@@ -267,7 +267,7 @@ export function buildAutoMergeOutcomeFeedback(params: {
       ? `，且主目录 \`dist\` 已自动重建同步（${refresh.durationMs ?? 0}ms）${refresh.isDshPlugin ? '；本仓库为 DSH 插件，如需立即生效可由用户在插件管理重载或通过 followup_desk 交原工位完成重载核验' : ''}`
       : '';
   return {
-    summary: `分支 ${params.branch} 已自动合入 ${params.baseBranch}`,
+    summary: `分支 ${params.branch} 已自动合入 ${params.baseBranch}${refresh?.status === 'rebuilt' ? '并同步重建 dist' : ''}`,
     messageText: `[系统自动回传·自动合并已完成] 分支 \`${params.branch}\`（任务「${cleanTitle}」）已自动合入 \`${params.baseBranch}\` 并清理对应 Worktree${distNote}。\n\n请简洁向用户同步最终已合入结果，无需提醒分支合并确认，严禁 PM 亲自执行 git/build/plugin_manager 或重复派发。`
   };
 }

@@ -18,6 +18,7 @@ import {
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
 import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
+import { ContractRegistry } from './contract-registry.js';
 import { openDeliverableWithOsApp, readDeliverablePreview } from './deliverable-engine.js';
 import type {
   HostAgentsService,
@@ -31,6 +32,7 @@ import type {
   HostWebServerService
 } from './dsh-types.js';
 import { LegacySessionMigrator } from './legacy-migration.js';
+import { MessageEngine } from './message-engine.js';
 import {
   ensureLiveAgentModelSelection,
   isExternalAgentBridgeProviderInContext,
@@ -53,6 +55,7 @@ import {
   buildWorkerSettledFeedbackPayload,
   runPostMergeDistRefresh
 } from './post-merge-closing.js';
+import { ResourceGovernor } from './resource-governor.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { SseBroker } from './sse-broker.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
@@ -144,6 +147,59 @@ export function apply(ctx: HostContext): void {
     pmSessionGovernor
   );
   const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor);
+  const resourceGovernor = new ResourceGovernor();
+  const contractRegistry = new ContractRegistry(store, resourceGovernor);
+  const pmFollowupDeliveryRef: {
+    send: ((params: {
+      readonly archiveId: string;
+      readonly workspaceId: string;
+      readonly summary: string;
+      readonly messageText: string;
+    }) => Promise<boolean>) | null;
+  } = { send: null };
+  const messageEngine = new MessageEngine({
+    resourceGovernor,
+    coalesceMode: 'burst',
+    hasOtherActiveWorkers: (archiveId) => waitGuard.listAwaiting(archiveId).length > 0,
+    persistConsumedRev: (archiveId, rev) => {
+      store.updateLastConsumedMessageRev(archiveId, rev);
+    },
+    onWakePm: async (batch) => {
+      if (!pmFollowupDeliveryRef.send) return false;
+      return pmFollowupDeliveryRef.send({
+        archiveId: batch.archiveId,
+        workspaceId: batch.workspaceId,
+        summary: batch.summary,
+        messageText: batch.messageText
+      });
+    },
+    onChanged: () => {
+      runtimeHub.scheduleBroadcast();
+    }
+  });
+  for (const meta of store.listAllMetas()) {
+    if (meta.lastConsumedMessageRev) {
+      messageEngine.hydrateConsumedRev(meta.archiveId, meta.lastConsumedMessageRev, meta.workspaceId ?? '');
+    }
+  }
+  runtimeHub.setUserDirectOverrideHandler(({ archiveId, sessionId }) => {
+    resourceGovernor.markUserDirectActive(archiveId, sessionId);
+  });
+  runtimeHub.setPmTurnSettledHandler((archiveId, succeeded) => {
+    messageEngine.onPmTurnSettled(archiveId, succeeded);
+  });
+  runtimeHub.setLeaderKernelProjectionProvider((archiveId) => {
+    const prefs = store.resolveEffectivePreferences(archiveId);
+    const envelopes = messageEngine.listEnvelopes(archiveId, 20);
+    return {
+      ...(envelopes.length > 0 ? { recentMessageEnvelopes: envelopes } : {}),
+      contractRev: contractRegistry.getContractRev(archiveId),
+      resourceSummary: resourceGovernor.getResourceSummary(archiveId, {
+        maxConcurrentDesks: prefs.maxConcurrentDesks,
+        pendingMessages: messageEngine.countPending(archiveId)
+      })
+    };
+  });
 
   const sseBroker = new SseBroker();
   const pmAgentHandles = new Map<string, { dispose(): Promise<void> }>();
@@ -387,6 +443,11 @@ export function apply(ctx: HostContext): void {
                 .listAwaiting(archiveId)
                 .map((a) => `sessionId=${a.sessionId} ${a.title}`);
               const handoffBrief = meta?.pmGovernance?.handoffBrief?.trim();
+              const unconsumedDigest = messageEngine.buildUnconsumedDigest(archiveId);
+              const bridgeContract = contractRegistry.buildIncrementalPromptBlock(
+                archiveId,
+                `bridge:${agentId}`
+              );
               const liveSession = ctx.get<HostSessionsService>('sessions')?.get(agentId) ?? liveAgent?.session;
 
               const guardResult = bridgeGuard.prepareStepMessage({
@@ -398,6 +459,9 @@ export function apply(ctx: HostContext): void {
                 activeDesks,
                 awaitingDispatches,
                 ...(handoffBrief ? { handoffBrief } : {}),
+                ...(unconsumedDigest ? { unconsumedDigest } : {}),
+                contractRev: bridgeContract.rev,
+                ...(bridgeContract.changed ? { contractDelta: bridgeContract.text } : {}),
                 ...(liveSession ? { session: liveSession } : {}),
                 trigger
               });
@@ -430,8 +494,6 @@ export function apply(ctx: HostContext): void {
               const wsId = meta?.workspaceId ?? '';
               const pmId = `pm-${wsId}`;
               const basePrompt = loadManagedPrompt('pm-leader');
-              const projectMd = store.readManagedFile(archiveId, 'project.md').slice(0, 1200);
-              const memoryMd = store.readManagedFile(archiveId, 'memory.md').slice(0, 900);
               const activeDesks = runtimeHub
                 .listWorkspaceActiveTasks(pmId)
                 .map((t) => `- [${t.status}] sessionId=${t.sessionId ?? t.id} | ${t.title}（${t.progress}）`)
@@ -452,6 +514,7 @@ export function apply(ctx: HostContext): void {
                       .join('\n')}`
                   : '';
               const handoffBrief = store.getMetaByArchiveId(archiveId)?.pmGovernance?.handoffBrief?.trim() ?? '';
+              const unconsumedDigest = isPm ? messageEngine.buildUnconsumedDigest(archiveId) : '';
               const ctxBlock = isPm
                 ? [
                     `当前工作区：${wsName}`,
@@ -459,19 +522,22 @@ export function apply(ctx: HostContext): void {
                     toolPolicyLine,
                     `当前活跃工位：\n${activeDesks || '- 暂无活跃工位'}`,
                     ...(awaitingBlock ? [awaitingBlock] : []),
+                    ...(unconsumedDigest ? [unconsumedDigest] : []),
                     ...(handoffBrief ? [handoffBrief] : [])
                   ].join('\n')
                 : `当前工作区：${wsName}（只读调研模式：可查阅源码与文档并给出清晰结论，严禁修改或写入任何文件）`;
-              return isPm
-                ? [basePrompt, ctxBlock, '--- project.md ---', projectMd, '--- memory.md ---', memoryMd].join('\n\n')
-                : [
-                    ctxBlock,
-                    buildWorkerBatchOutputText(agentId, true),
-                    '--- project.md ---',
-                    projectMd,
-                    '--- memory.md ---',
-                    memoryMd
-                  ].join('\n\n');
+              if (isPm) {
+                const contractBlock = contractRegistry.buildIncrementalPromptBlock(
+                  archiveId,
+                  `pm:${agentId}`
+                );
+                return [basePrompt, ctxBlock, contractBlock.text].join('\n\n');
+              }
+              return [
+                ctxBlock,
+                buildWorkerBatchOutputText(agentId, true),
+                contractRegistry.buildWorkerContractPack(archiveId)
+              ].join('\n\n');
             }
           })
         );
@@ -936,6 +1002,7 @@ export function apply(ctx: HostContext): void {
       readonly sourceTitle?: string;
       readonly worktreeBranch?: string;
       readonly deliverableCount?: number;
+      readonly topic?: 'branch_merged' | 'branch_blocked' | 'worker_done';
     }): Promise<void> => {
       // 1. Always publish to the structured UI event channel first so the user sees clean
       //    worker/merge updates independent of the chat message stream.
@@ -954,10 +1021,36 @@ export function apply(ctx: HostContext): void {
         createdAt: new Date().toISOString()
       });
 
+      const inferredTopic =
+        params.topic ??
+        (params.eventKind === 'auto_merge'
+          ? params.summary.includes('受阻') || params.summary.includes('冲突') || params.summary.includes('人工')
+            ? 'branch_blocked'
+            : 'branch_merged'
+          : 'worker_done');
+      messageEngine.ingest({
+        archiveId: params.archiveId,
+        workspaceId: params.workspaceId,
+        topic: inferredTopic,
+        origin: 'system',
+        ...(params.sourceSessionId ? { sessionId: params.sourceSessionId } : {}),
+        title: cleanTitle,
+        summary: cleanSummary,
+        detailText: params.messageText,
+        ...(params.worktreeBranch ? { worktreeBranch: params.worktreeBranch } : {})
+      });
+    };
+
+    const sendPmFollowupNotice = async (params: {
+      readonly archiveId: string;
+      readonly workspaceId: string;
+      readonly summary: string;
+      readonly messageText: string;
+    }): Promise<boolean> => {
       const controller = ctx.get<HostSessionControllerService>('sessionController');
       const agents = ctx.get<HostAgentsService>('agents');
       const sessions = ctx.get<HostSessionsService>('sessions');
-      if (!controller && !agents) return;
+      if (!controller && !agents) return false;
       const pmId = `pm-${params.workspaceId}`;
       try {
         // Wait for any in-flight PM segment rotation so auto-feedback always delivers to the newest PM segment.
@@ -1019,15 +1112,15 @@ export function apply(ctx: HostContext): void {
           if (liveAgent.session && typeof sessions?.flush === 'function') {
             await sessions.flush(liveAgent.session).catch(() => undefined);
           }
-          return;
+          return true;
         }
-        // Intentionally do NOT fall back to `controller.prompt({ mode: 'queue' })`:
-        // raw queued human prompts leak internal directives in full-screen sessions and pollute user history.
-        // The structured `recentFeedbackEvents` channel above already surfaced the settlement cleanly.
+        return false;
       } catch {
-        // Best-effort PM auto-feedback; never crash host event loop
+        return false;
       }
     };
+
+    pmFollowupDeliveryRef.send = sendPmFollowupNotice;
 
     const runPmRotationCheckForArchive = async (archiveId: string): Promise<void> => {
       const meta = store.getMetaByArchiveId(archiveId);
@@ -1067,7 +1160,11 @@ export function apply(ctx: HostContext): void {
       const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
       const prefs = store.resolveEffectivePreferences(ev.archiveId);
       try {
-        if (ev.kind === 'dirty_auto_commit') {
+        await resourceGovernor.withBranchMergeLock(ev.archiveId, async () => {
+          if (resourceGovernor.isUserDirectActive(ev.archiveId, ev.sessionId)) {
+            return;
+          }
+          if (ev.kind === 'dirty_auto_commit') {
           const commitRes = await worktreeOrchestrator.commitWorktreeForAutoMergeAsync(
             ev.worktreePath,
             ev.title
@@ -1317,16 +1414,22 @@ export function apply(ctx: HostContext): void {
             archiveId: ev.archiveId,
             workspaceId: ev.ws.workspaceId,
             summary: notice.summary,
-            messageText: notice.messageText
+            messageText: notice.messageText,
+            eventKind: 'auto_merge',
+            topic: 'branch_blocked',
+            sourceTitle: ev.title,
+            worktreeBranch: ev.branch
           });
           runtimeHub.notifyChanged();
         }
+        });
       } finally {
         autoMergeInflight.delete(branchKey);
       }
     });
 
     runtimeHub.setWorkerSettledHandler(async (report) => {
+      resourceGovernor.clearUserDirectActive(report.archiveId, report.sessionId);
       const prefs = store.resolveEffectivePreferences(report.archiveId);
       const meta = store.getMetaByArchiveId(report.archiveId);
       const worktreeAlreadyMerged = Boolean(
@@ -1357,22 +1460,55 @@ export function apply(ctx: HostContext): void {
           : report.kind === 'qa'
             ? 'qa_done'
             : 'desk_done';
-      await deliverPmAutoFeedbackNotice({
-        archiveId: report.archiveId,
-        workspaceId: report.workspaceId,
-        summary: feedback.summary,
-        messageText: feedback.messageText,
-        eventKind,
-        sourceSessionId: report.sessionId,
-        sourceTitle: report.title,
+      const cleanSummary = feedback.summary.trim().slice(0, 140) || '后台任务状态更新';
+      const cleanTitle = (report.title.trim() || cleanSummary).slice(0, 60);
+      runtimeHub.recordPmFeedbackEvent(report.archiveId, {
+        id: randomUUID(),
+        kind: eventKind,
+        sessionId: report.sessionId,
+        title: cleanTitle,
+        summary: cleanSummary,
         ...(report.worktreeBranch ? { worktreeBranch: report.worktreeBranch } : {}),
         ...(report.deliverables && report.deliverables.length > 0
           ? { deliverableCount: report.deliverables.length }
-          : {})
+          : {}),
+        createdAt: new Date().toISOString()
+      });
+
+      const origin = report.origin ?? 'pm_dispatched';
+      const topic = report.truncation?.truncated
+        ? 'worker_truncated'
+        : report.errorMsg
+          ? 'worker_error'
+          : origin === 'user_direct'
+            ? 'direct_override_done'
+            : report.kind === 'qa'
+              ? 'qa_done'
+              : 'worker_done';
+      const deliverableNames = (report.deliverables ?? []).map((d) => d.fileName);
+      const compactOutputLead = report.outputText.replace(/\s+/g, ' ').trim().slice(0, 96);
+      const conciseSummary = report.errorMsg
+        ? `${cleanSummary}：${report.errorMsg.slice(0, 80)}`
+        : compactOutputLead || cleanSummary;
+      messageEngine.ingest({
+        archiveId: report.archiveId,
+        workspaceId: report.workspaceId,
+        topic,
+        origin,
+        directOverrideNotify: prefs.directOverrideNotify ?? 'cc_only',
+        sessionId: report.sessionId,
+        title: cleanTitle,
+        summary: conciseSummary,
+        detailText: report.outputText || feedback.messageText,
+        ...(topic === 'worker_truncated' ? { urgentNoticeText: feedback.messageText } : {}),
+        ...(report.worktreeBranch ? { worktreeBranch: report.worktreeBranch } : {}),
+        ...(deliverableNames.length > 0 ? { deliverableNames } : {}),
+        ...(report.errorMsg ? { errorMsg: report.errorMsg } : {})
       });
     });
 
     return () => {
+      messageEngine.dispose();
       offCreated();
       offDisposed();
       for (const binding of agentPromptBindings.values()) {
@@ -1556,6 +1692,53 @@ export function apply(ctx: HostContext): void {
               ok: true,
               awaitingByPm,
               recentLogs: waitGuard.getRecentLogs()
+            });
+            return;
+          }
+
+          if (method === 'GET' && subPath === '/messages') {
+            const pmIdParam = url.searchParams.get('pmId') ?? '';
+            const { archiveId } = findWorkspaceAndLeader(pmIdParam);
+            sendJson(res, 200, {
+              ok: true,
+              archiveId,
+              lastConsumedRev: messageEngine.getLastConsumedRev(archiveId),
+              envelopes: messageEngine.listEnvelopes(archiveId, 40)
+            });
+            return;
+          }
+
+          if (method === 'GET' && subPath === '/contracts') {
+            const pmIdParam = url.searchParams.get('pmId') ?? '';
+            const { archiveId } = findWorkspaceAndLeader(pmIdParam);
+            sendJson(res, 200, {
+              ok: true,
+              archiveId,
+              contract: contractRegistry.syncAndGetSnapshot(archiveId)
+            });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/contracts/whiteboard') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            const content = String(body['content'] ?? '');
+            const contract = await contractRegistry.updateWhiteboard(archiveId, content);
+            sendJson(res, 200, { ok: true, contract, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'GET' && subPath === '/resources') {
+            const pmIdParam = url.searchParams.get('pmId') ?? '';
+            const { archiveId } = findWorkspaceAndLeader(pmIdParam);
+            const prefs = store.resolveEffectivePreferences(archiveId);
+            sendJson(res, 200, {
+              ok: true,
+              archiveId,
+              resources: resourceGovernor.getResourceSummary(archiveId, {
+                maxConcurrentDesks: prefs.maxConcurrentDesks,
+                pendingMessages: messageEngine.countPending(archiveId)
+              })
             });
             return;
           }
@@ -1901,7 +2084,10 @@ export function apply(ctx: HostContext): void {
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
             const fileName = body['fileName'] === 'project.md' ? 'project.md' : 'memory.md';
             const content = String(body['content'] ?? '');
-            store.writeManagedFile(archiveId, fileName, content);
+            await resourceGovernor.withContractWriteLock(archiveId, async () => {
+              store.writeManagedFile(archiveId, fileName, content);
+              contractRegistry.syncAndGetSnapshot(archiveId);
+            });
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
@@ -1909,7 +2095,10 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/file/clear-memory') {
             const body = await readJsonBody(req);
             const { ws, archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
-            store.writeManagedFile(archiveId, 'memory.md', `# ${ws.name} Memory\n\n## 协作口径与长期习惯\n`);
+            await resourceGovernor.withContractWriteLock(archiveId, async () => {
+              store.writeManagedFile(archiveId, 'memory.md', `# ${ws.name} Memory\n\n## 协作口径与长期习惯\n`);
+              contractRegistry.syncAndGetSnapshot(archiveId);
+            });
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
@@ -2378,6 +2567,9 @@ export function apply(ctx: HostContext): void {
               'promote_quick_qa',
               'read_file',
               'write_file',
+              'read_message_detail',
+              'read_contract',
+              'update_whiteboard',
               'add_pending_note',
               'rebind_archive'
             ]
@@ -2385,10 +2577,12 @@ export function apply(ctx: HostContext): void {
           pmId: { type: 'string' },
           scope: { type: 'string', enum: ['workspace', 'all'] },
           sessionId: { type: 'string' },
+          messageId: { type: 'string' },
           fileName: { type: 'string', enum: ['project.md', 'memory.md'] },
           content: { type: 'string' },
           text: { type: 'string' },
           title: { type: 'string' },
+          acceptance: { type: 'string' },
           target: { type: 'string', enum: ['memory.md', 'project.md', 'change_task'] },
           archiveId: { type: 'string' },
           isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
@@ -2423,7 +2617,10 @@ export function apply(ctx: HostContext): void {
         const resolvedPmIdForGuard =
           pmId || (callerPmMeta?.workspaceId ? `pm-${callerPmMeta.workspaceId}` : '');
 
-        if (targetArchiveId && (isPmAgentCaller || action === 'snapshot' || action === 'read_file')) {
+        if (
+          targetArchiveId &&
+          (isPmAgentCaller || action === 'snapshot' || action === 'read_file' || action === 'read_message_detail')
+        ) {
           const decision = waitGuard.evaluateToolCall({
             archiveId: targetArchiveId,
             ...(resolvedPmIdForGuard ? { pmId: resolvedPmIdForGuard } : {}),
@@ -2432,7 +2629,8 @@ export function apply(ctx: HostContext): void {
             action,
             args,
             isPmAgentCaller,
-            isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid)
+            isSessionLiveRunning: (sid) => runtimeHub.isSessionLiveRunning(sid),
+            isSettledMessageId: (archId, msgId) => messageEngine.hasSettledMessage(archId, msgId)
           });
           if (!decision.allowed) {
             return stripUndefinedFields({
@@ -2852,9 +3050,52 @@ export function apply(ctx: HostContext): void {
         if (action === 'write_file') {
           const fileName = args['fileName'] === 'project.md' ? 'project.md' : 'memory.md';
           const content = String(args['content'] ?? '');
-          store.writeManagedFile(archiveId, fileName, content);
+          await resourceGovernor.withContractWriteLock(archiveId, async () => {
+            store.writeManagedFile(archiveId, fileName, content);
+            contractRegistry.syncAndGetSnapshot(archiveId);
+          });
           runtimeHub.notifyChanged();
-          return { ok: true, fileName };
+          return { ok: true, fileName, contractRev: contractRegistry.getContractRev(archiveId) };
+        }
+        if (action === 'read_message_detail') {
+          const messageId = String(args['messageId'] ?? '').trim();
+          const turnKey = `${callingAgentId ?? 'pm'}:${messageEngine.getLastConsumedRev(archiveId)}`;
+          const resDetail = messageEngine.readMessageDetail(archiveId, messageId, turnKey);
+          return stripUndefinedFields({
+            ok: resDetail.ok,
+            code: resDetail.code,
+            error: resDetail.error,
+            messageId,
+            envelope: resDetail.envelope,
+            detailText: resDetail.detailText
+          });
+        }
+        if (action === 'read_contract') {
+          const contract = contractRegistry.syncAndGetSnapshot(archiveId);
+          return stripUndefinedFields({
+            ok: true,
+            rev: contract.rev,
+            updatedAt: contract.updatedAt,
+            whiteboard: contract.whiteboard,
+            projectMd: contract.projectMd,
+            memoryMd: contract.memoryMd,
+            acceptanceByTask: contract.acceptanceByTask
+          });
+        }
+        if (action === 'update_whiteboard') {
+          const content = String(args['content'] ?? args['text'] ?? '');
+          const taskKey = typeof args['title'] === 'string' ? args['title'].trim() : '';
+          const acceptance = typeof args['acceptance'] === 'string' ? args['acceptance'].trim() : '';
+          let contract = await contractRegistry.updateWhiteboard(archiveId, content);
+          if (taskKey && acceptance) {
+            contract = await contractRegistry.setTaskAcceptance(archiveId, taskKey, acceptance);
+          }
+          runtimeHub.notifyChanged();
+          return stripUndefinedFields({
+            ok: true,
+            rev: contract.rev,
+            whiteboard: contract.whiteboard
+          });
         }
         if (action === 'add_pending_note') {
           const note = store.addPendingNote(

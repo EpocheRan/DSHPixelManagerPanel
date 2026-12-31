@@ -518,7 +518,10 @@ async function testNativeConversationHostOptimization() {
 
     React.refs[0].current = root;
     React.flushEffects();
-    assert(typeof observerCb === 'function' && observedOpts?.subtree === true, 'MutationObserver should attach to PM root');
+    assert(
+      typeof observerCb === 'function' && observedOpts?.subtree === true && observedOpts?.characterData === false,
+      `MutationObserver should attach to PM root with characterData=false (got ${JSON.stringify(observedOpts)})`
+    );
 
     const initialQueries = root.queryCount;
     assert(normalUserRow.getAttribute('data-pm-auto-feedback') === null, 'Normal user row must remain visible');

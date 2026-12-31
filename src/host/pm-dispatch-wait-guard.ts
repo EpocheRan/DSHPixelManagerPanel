@@ -458,6 +458,7 @@ export class PmDispatchWaitGuard {
     readonly args?: Record<string, unknown>;
     readonly isPmAgentCaller: boolean;
     readonly isSessionLiveRunning?: (sessionId: string) => boolean;
+    readonly isSettledMessageId?: (archiveId: string, messageId: string) => boolean;
   }): PmWaitGuardDecision {
     this.sweepExpiredAndStale(input.isSessionLiveRunning);
 
@@ -538,6 +539,35 @@ export class PmDispatchWaitGuard {
     // 2. Waiting-period guard across turns while at least one dispatched worker is still awaiting auto-return.
     if (awaiting.length > 0 && input.toolName === 'pixel_pm_studio') {
       const action = input.action ?? '';
+
+      if (action === 'read_message_detail') {
+        const messageId = String(input.args?.['messageId'] ?? '').trim();
+        if (messageId && input.isSettledMessageId?.(input.archiveId, messageId)) {
+          return { allowed: true };
+        }
+        const blockedCount = turn ? ++turn.blockedCount : 1;
+        const summary = formatAwaitingSummary(awaiting);
+        const reason = `仅允许凭已完结的 messageId 查阅完工账本详情（当前等待自动回传：${summary}），禁止借此轮询仍在执行的工位。`;
+        this.pushLog({
+          event: 'tool_denied',
+          archiveId: input.archiveId,
+          ...(input.pmId ? { pmId: input.pmId } : {}),
+          ...(input.pmSessionId ? { pmSessionId: input.pmSessionId } : {}),
+          awaitingSessionIds,
+          action,
+          code: 'PM_AWAITING_WORKER_RETURN',
+          reason,
+          blockedCount
+        });
+        return {
+          allowed: false,
+          code: 'PM_AWAITING_WORKER_RETURN',
+          reason,
+          awaitingSessions: awaiting,
+          awaitingSessionIds,
+          blockedCount
+        };
+      }
 
       if (POLLING_ACTIONS.has(action)) {
         const blockedCount = turn ? ++turn.blockedCount : 1;

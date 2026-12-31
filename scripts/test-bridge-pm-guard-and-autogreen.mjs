@@ -844,9 +844,10 @@ async function createIsolatedHostHarness(repoName, initFiles) {
         const mergedCard = (s.leaders[0].readyWorktrees ?? []).find(
           (c) => c.branch === d.worktreeBranch && c.status === 'merged'
         );
-        const hasMergedNotice = h.pmFollowups.some((f) =>
-          f.message.content[0].text.includes('[系统自动回传·自动合并已完成]')
-        );
+        const hasMergedNotice = h.pmFollowups.some((f) => {
+          const text = f.message.content[0].text;
+          return text.includes('已静默合并') || text.includes('[系统自动回传·自动合并已完成]');
+        });
         return mergedCard && hasMergedNotice;
       },
       10000,
@@ -854,7 +855,9 @@ async function createIsolatedHostHarness(repoName, initFiles) {
     );
 
     const texts = h.pmFollowups.map((f) => f.message.content[0].text);
-    const workerDoneMsg = texts.find((t) => t.includes('[系统自动回传·工位任务已完成]'));
+    const workerDoneMsg = texts.find(
+      (t) => t.includes('任务完工') || t.includes('[系统自动回传·工位任务已完成]')
+    );
     assert(workerDoneMsg, `Expected worker done feedback, got: ${JSON.stringify(texts)}`);
     assert(
       !workerDoneMsg.includes('并提醒分支合并确认'),
@@ -867,9 +870,11 @@ async function createIsolatedHostHarness(repoName, initFiles) {
       `Main repo dist/stamp.txt MUST be automatically rebuilt after auto_green merge, got: ${JSON.stringify(stampAfter)}`
     );
 
-    const mergedMsg = texts.find((t) => t.includes('[系统自动回传·自动合并已完成]'));
+    const mergedMsg = texts.find(
+      (t) => t.includes('已静默合并') || t.includes('[系统自动回传·自动合并已完成]')
+    );
     assert(
-      mergedMsg && mergedMsg.includes('dist') && mergedMsg.includes('无需提醒分支合并确认'),
+      mergedMsg && mergedMsg.includes('dist') && !mergedMsg.includes('并提醒分支合并确认'),
       `Expected closing notice confirming dist rebuild & forbidding manual merge prompt: ${mergedMsg}`
     );
     console.log('[PASS] 4b. auto_green skips premature merge-confirm, auto-merges, rebuilds main dist/, and sends closing notice');
@@ -905,18 +910,19 @@ async function createIsolatedHostHarness(repoName, initFiles) {
 
     await waitFor(
       () =>
-        h.pmFollowups.some((f) =>
-          f.message.content[0].text.includes('[系统自动回传·自动合并转人工确认]')
-        ),
+        h.pmFollowups.some((f) => {
+          const text = f.message.content[0].text;
+          return text.includes('合并受阻') || text.includes('[系统自动回传·自动合并转人工确认]');
+        }),
       8000,
       'auto_green dirtyMain manual fallback notice'
     );
 
     const fallbackMsg = h.pmFollowups
       .map((f) => f.message.content[0].text)
-      .find((t) => t.includes('[系统自动回传·自动合并转人工确认]'));
+      .find((t) => t.includes('合并受阻') || t.includes('[系统自动回传·自动合并转人工确认]'));
     assert(
-      fallbackMsg && fallbackMsg.includes('并提醒分支合并确认'),
+      fallbackMsg && (fallbackMsg.includes('转人工确认') || fallbackMsg.includes('并提醒分支合并确认')),
       `Manual fallback notice must prompt merge confirmation: ${fallbackMsg}`
     );
     console.log('[PASS] 4c. auto_green dirtyMain fallback sends manual confirmation notice to PM');

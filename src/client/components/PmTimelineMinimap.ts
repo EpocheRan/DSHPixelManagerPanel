@@ -829,7 +829,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
           mutationObserver.observe(root, {
             childList: true,
             subtree: true,
-            characterData: true,
+            characterData: false,
             attributes: true,
             attributeFilter: ['data-pm-auto-feedback', 'hidden', 'aria-hidden', 'data-chat-flow-kind']
           });

@@ -30,7 +30,7 @@ interface PrefControlDef {
 
 const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
   isolation: 'worktree',
-  mergePolicy: 'confirm',
+  mergePolicy: 'auto_green',
   contextPolicy: 'auto',
   archivePolicy: 'rounds',
   autoArchiveDigestNotice: 'show',
@@ -43,6 +43,8 @@ const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
   reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   maxAutoContinuations: 2,
+  directOverrideNotify: 'cc_only',
+  maxConcurrentDesks: 6,
   pmToolPolicy: 'full_access',
   taskModel: { mode: 'follow_pm' }
 };

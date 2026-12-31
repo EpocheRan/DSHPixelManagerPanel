@@ -1,0 +1,1494 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSHPixelManagerPanel · 底层架构重构设计（纯净底座版 · 2026-12-31）</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --surface-hover: #eef2f7;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.09);
+      --primary-border: rgba(37, 99, 235, 0.28);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.10);
+      --teal-border: rgba(13, 148, 136, 0.28);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.10);
+      --amber-border: rgba(217, 119, 6, 0.30);
+      --rose: #dc2626;
+      --rose-soft: rgba(220, 38, 38, 0.09);
+      --rose-border: rgba(220, 38, 38, 0.26);
+      --violet: #7c3aed;
+      --violet-soft: rgba(124, 58, 237, 0.09);
+      --violet-border: rgba(124, 58, 237, 0.26);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.10);
+      --emerald-border: rgba(5, 150, 105, 0.28);
+      --code-bg: #f1f5f9;
+      --code-text: #1e293b;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06);
+      --svg-bg: #f8fafc;
+      --svg-card: #ffffff;
+      --svg-stroke: #cbd5e1;
+      --svg-text: #0f172a;
+      --svg-secondary: #334155;
+      --svg-muted: #64748b;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-subtle: #182235;
+      --surface-hover: #1f2b42;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #243249;
+      --border-strong: #334155;
+      --primary: #60a5fa;
+      --primary-soft: rgba(96, 165, 250, 0.14);
+      --primary-border: rgba(96, 165, 250, 0.34);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --teal-border: rgba(45, 212, 191, 0.32);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.32);
+      --rose: #f87171;
+      --rose-soft: rgba(248, 113, 113, 0.14);
+      --rose-border: rgba(248, 113, 113, 0.32);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.32);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.32);
+      --code-bg: #1e293b;
+      --code-text: #e2e8f0;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --svg-bg: #0f172a;
+      --svg-card: #162033;
+      --svg-stroke: #334155;
+      --svg-text: #f1f5f9;
+      --svg-secondary: #cbd5e1;
+      --svg-muted: #94a3b8;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 14.5px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 14.5px;
+      color: var(--text);
+      text-decoration: none;
+    }
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-links a:hover {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .theme-btn:hover { background: var(--surface-subtle); }
+
+    /* Page Container */
+    .page {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 80px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 28px 30px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 24px;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+    }
+    .pill.primary { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); }
+    .pill.emerald { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+    .pill.amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .pill.violet { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+    .pill.rose { background: var(--rose-soft); color: var(--rose); border-color: var(--rose-border); }
+    .pill.teal { background: var(--teal-soft); color: var(--teal); border-color: var(--teal-border); }
+
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: 26px;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+    .hero-sub {
+      margin: 0 0 18px;
+      color: var(--text-secondary);
+      font-size: 15px;
+      max-width: 900px;
+    }
+
+    .sovereignty-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      margin-bottom: 20px;
+    }
+    .sovereignty-banner svg { flex-shrink: 0; color: var(--primary); margin-top: 2px; }
+    .sovereignty-banner p { margin: 0; font-size: 13.5px; color: var(--text); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .kpi-tag {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+    .kpi-val {
+      font-size: 20px;
+      font-weight: 800;
+      margin: 2px 0 6px;
+      color: var(--text);
+    }
+    .kpi-desc {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    /* Section Header */
+    section { margin-top: 34px; }
+    .sec-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .sec-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .sec-head h2 {
+      margin: 0 0 4px;
+      font-size: 20px;
+      line-height: 1.3;
+    }
+    .sec-head p {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 13.8px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Interactive 6 Pillars */
+    .pillar-tabs {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .pillar-btn {
+      text-align: left;
+      padding: 12px 13px;
+      border-radius: var(--radius-md);
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .pillar-btn:hover { border-color: var(--primary-border); background: var(--surface-subtle); }
+    .pillar-btn.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 2px var(--primary-soft);
+    }
+    .pillar-btn-title {
+      font-weight: 800;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pillar-btn-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+    .pillar-btn.active .pillar-btn-sub { color: var(--text-secondary); }
+
+    .pillar-detail {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 16px;
+    }
+    .detail-box {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+    .detail-box h4 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .detail-box p, .detail-box ul {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+    .detail-box ul { padding-left: 18px; margin-top: 6px; }
+    .detail-box li { margin-bottom: 5px; }
+
+    /* SVG Container */
+    .diagram-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+      overflow-x: auto;
+    }
+    .diagram-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+    svg.arch-svg {
+      width: 100%;
+      height: auto;
+      min-width: 780px;
+      display: block;
+    }
+
+    /* Interactive Message Scenarios */
+    .seg-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .seg-btn {
+      padding: 8px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .seg-btn:hover { background: var(--surface-subtle); color: var(--text); }
+    .seg-btn.active {
+      background: var(--primary);
+      color: #ffffff;
+      border-color: var(--primary);
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .compare-pane {
+      border-radius: var(--radius-md);
+      padding: 18px;
+      border: 1px solid var(--border);
+    }
+    .compare-pane.old { background: var(--rose-soft); border-color: var(--rose-border); }
+    .compare-pane.new { background: var(--emerald-soft); border-color: var(--emerald-border); }
+    .compare-pane h4 {
+      margin: 0 0 10px;
+      font-size: 14.5px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .compare-pane.old h4 { color: var(--rose); }
+    .compare-pane.new h4 { color: var(--emerald); }
+    .flow-steps {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .flow-steps li {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .flow-steps li strong { color: var(--text); }
+    .metric-strip {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      font-size: 12.8px;
+      color: var(--text-secondary);
+    }
+
+    /* 2x2 Resource Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .res-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .res-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .res-head h3 {
+      margin: 0;
+      font-size: 15.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .res-list {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 13.3px;
+      color: var(--text-secondary);
+    }
+    .res-list li { margin-bottom: 6px; }
+    .evidence-tag {
+      display: inline-block;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 3px 9px;
+      border-radius: 6px;
+    }
+
+    /* Contract Visual */
+    .contract-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .contract-tile {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+    }
+    .contract-tile h4 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+    .contract-tile p { margin: 0; font-size: 12.8px; color: var(--text-secondary); }
+
+    /* Table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.3px;
+    }
+    th, td {
+      padding: 11px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-subtle);
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+    td.good { color: var(--emerald); font-weight: 600; }
+    td.bad { color: var(--rose); }
+
+    /* Roadmap */
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .stage-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 17px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      position: relative;
+      border-top: 3px solid var(--primary);
+    }
+    .stage-card.s2 { border-top-color: var(--teal); }
+    .stage-card.s3 { border-top-color: var(--violet); }
+    .stage-card.s4 { border-top-color: var(--amber); }
+    .stage-card h4 { margin: 0; font-size: 15px; }
+    .stage-card ul {
+      margin: 0;
+      padding-left: 17px;
+      font-size: 12.8px;
+      color: var(--text-secondary);
+    }
+    .stage-card li { margin-bottom: 5px; }
+    .stage-foot {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    /* Callout */
+    .callout {
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--amber-border);
+      background: var(--amber-soft);
+      font-size: 13.5px;
+      color: var(--text);
+      margin-top: 14px;
+    }
+
+    footer {
+      margin-top: 42px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid, .compare-grid, .grid-2, .pillar-detail { grid-template-columns: 1fr; }
+      .pillar-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .contract-grid, .roadmap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      .pillar-tabs, .contract-grid, .roadmap-grid { grid-template-columns: 1fr; }
+      .hero { padding: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+        </span>
+        <span>PM 底层架构重构设计 · 纯净底座版</span>
+      </a>
+      <nav class="nav-links" aria-label="章节导航">
+        <a href="#pillars">六大职能</a>
+        <a href="#kernel">内核架构图</a>
+        <a href="#message">消息引擎</a>
+        <a href="#resource">资源与契约</a>
+        <a href="#branch">静默分支</a>
+        <a href="#roadmap">收益与分期</a>
+      </nav>
+      <button type="button" class="theme-btn" id="themeToggle" aria-label="切换亮暗色主题">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <span id="themeLabel">暗色模式</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="page" id="top">
+    <!-- Hero -->
+    <section class="hero" style="margin-top:0;">
+      <div class="badge-row">
+        <span class="pill emerald">已落地实现 · 2026-12-31</span>
+        <span class="pill primary">零依赖改 DSH 宿主源码</span>
+        <span class="pill violet">六大 PM 职能 + 穿透直聊 cc_only 闭环</span>
+        <span class="pill amber">前端形态 100% 留白由你定义</span>
+      </div>
+      <h1>把“聊天框缝合怪”拆成真正的 PM 运行时内核</h1>
+      <p class="hero-sub">
+        之前几轮改造跑偏，核心原因是：把<strong>性能问题</strong>、<strong>消息调度问题</strong>和<strong>前端长什么样</strong>搅成一锅粥，还拿旧文档去捆住手脚。
+        这份方案彻底回归第一性原理——<strong>只做干净、强劲、可扩展的底层底座</strong>，把办公室里的“马仔会话”和“Git 分支”全部静默吞进后台，只围绕 3 个硬目标发力：
+        <strong>提性能、强消息、砍掉无用 Token 和摩擦</strong>。
+      </p>
+
+      <div class="sovereignty-banner">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <path d="m9 12 2 2 4-4"></path>
+        </svg>
+        <p>
+          <strong>先立清边界（绝不越权干涉 UI）：</strong>
+          本设计只定<strong>后端数据模型、消息调度引擎、资源/锁/队列管理、契约版本化、静默分支流水线与前端性能底层</strong>。
+          底层通过干净的标准接口（Headless API + SSE Delta）对外吐出“高层任务、产出物、契约、极简阻塞告警”，<strong>右侧放几个 Tab、按钮长在哪、页面长什么样，100% 由你亲自拍板注入，绝不受任何旧 ADR 束缚。</strong>
+        </p>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-tag">目标 01 · 提高性能</span>
+            <span class="pill teal">端到端减负</span>
+          </div>
+          <div class="kpi-val">关掉字级 DOM 狂扫</div>
+          <p class="kpi-desc">彻底关闭 <code>characterData: true</code>，下线 ~1,100 行 DOM 刮取，拆解 4,719 行大杂烩 <code>RuntimeHub</code>，冷数据与高频心跳分离。</p>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-tag">目标 02 · 强消息能力</span>
+            <span class="pill primary">消息引擎化</span>
+          </div>
+          <div class="kpi-val">合批 · 分级 · 必达</div>
+          <p class="kpi-desc">把“硬塞千字字符串进聊天框”升级为独立 <code>MessageEngine</code>：多马仔完工自动合批、精准白名单查账不死锁、原生+桥接双轨稳定收达。</p>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-tag">目标 03 · 省 Token 减摩擦</span>
+            <span class="pill emerald">静默闭环</span>
+          </div>
+          <div class="kpi-val">99% 分支零人工打扰</div>
+          <p class="kpi-desc">分支默认强制静默自动合并 + 自动解冲突；完工回传瘦身 80%+；契约按版本增量注入，不再每轮无脑死灌 2,100 字原文。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: 6 Pillars -->
+    <section id="pillars">
+      <div class="sec-head">
+        <span class="sec-num">1</span>
+        <div>
+          <h2>PM 的六大职能边界：什么露给用户，什么吞进后台</h2>
+          <p>点击下面 6 张职能卡，直接看大白话定位、当前代码里的真实病根，以及新底座的治本动作。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="pillar-tabs" role="tablist" aria-label="PM 六大职能">
+          <button type="button" class="pillar-btn active" data-pillar="session" role="tab" aria-selected="true">
+            <span class="pillar-btn-title">1. 会话管理</span>
+            <span class="pillar-btn-sub">马仔/小兄弟 · 对用户零暴露</span>
+          </button>
+          <button type="button" class="pillar-btn" data-pillar="branch" role="tab" aria-selected="false">
+            <span class="pillar-btn-title">2. 分支管理</span>
+            <span class="pillar-btn-sub">必须默认静默自动闭环</span>
+          </button>
+          <button type="button" class="pillar-btn" data-pillar="task" role="tab" aria-selected="false">
+            <span class="pillar-btn-title">3. 任务管理</span>
+            <span class="pillar-btn-sub">用户心智中心 · 高层维度</span>
+          </button>
+          <button type="button" class="pillar-btn" data-pillar="message" role="tab" aria-selected="false">
+            <span class="pillar-btn-title">4. 消息管理</span>
+            <span class="pillar-btn-sub">当前最痛短板 · 升级引擎</span>
+          </button>
+          <button type="button" class="pillar-btn" data-pillar="resource" role="tab" aria-selected="false">
+            <span class="pillar-btn-title">5. 资源管理</span>
+            <span class="pillar-btn-sub">性能 / Token / 队列 / 锁</span>
+          </button>
+          <button type="button" class="pillar-btn" data-pillar="contract" role="tab" aria-selected="false">
+            <span class="pillar-btn-title">6. 契约管理</span>
+            <span class="pillar-btn-sub">缺失拼图 · 白板/记忆/约定</span>
+          </button>
+        </div>
+
+        <div class="pillar-detail" id="pillarDetail"></div>
+      </div>
+    </section>
+
+    <!-- Section 2: Core Kernel Diagram -->
+    <section id="kernel">
+      <div class="sec-head">
+        <span class="sec-num">2</span>
+        <div>
+          <h2>新底层架构总图：把 7,600 行大杂烩拆成清爽的「微内核」</h2>
+          <p>
+            现在 <code>runtime-hub.ts</code>（4,719 行，挂着 40+ 个零散 Map/Set/定时器）和 <code>host/index.ts</code>（2,879 行）把所有脏活累活揉在一团。
+            重构后拆成 6 个职责单一的内核模块，上面通过干净的标准接口对接你未来想画的任何前端界面。
+          </p>
+        </div>
+      </div>
+
+      <div class="diagram-wrap">
+        <div class="diagram-caption">
+          <span>图 2-1：DSHPixelManagerPanel 四层纯净底层架构（Headless Kernel）</span>
+          <span class="pill primary">本仓 100% 闭环 · 复用现有 SSE Delta</span>
+        </div>
+        <svg class="arch-svg" viewBox="0 0 1040 530" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="四层纯净底层架构图">
+          <defs>
+            <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb" />
+            </marker>
+            <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488" />
+            </marker>
+            <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+            </marker>
+          </defs>
+
+          <!-- Background -->
+          <rect x="4" y="4" width="1032" height="522" rx="14" fill="var(--svg-bg)" stroke="var(--svg-stroke)" />
+
+          <!-- Layer 1: UI Layer (User Sovereign) -->
+          <rect x="24" y="20" width="992" height="72" rx="12" fill="var(--svg-card)" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="7 5" />
+          <text x="44" y="45" font-size="13.5" font-weight="800" fill="#2563eb">表现层（100% 由你亲自注入 · 底层绝不绑死前端长相）</text>
+          <text x="44" y="68" font-size="12" fill="var(--svg-secondary)">办公室像素抽象视图（小兄弟干活态） + 高层任务与产出物视图 + 契约编辑视图 + 干净的原生人机对话</text>
+          <rect x="818" y="34" width="180" height="40" rx="8" fill="var(--primary-soft)" stroke="#2563eb" stroke-width="1" />
+          <text x="908" y="51" text-anchor="middle" font-size="11.5" font-weight="700" fill="#2563eb">零会话底层概念暴露</text>
+          <text x="908" y="66" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">零 DOM 字符级狂扫</text>
+
+          <!-- Arrows Layer 1 <-> Layer 2 -->
+          <line x1="280" y1="92" x2="280" y2="124" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrowBlue)" marker-start="url(#arrowBlue)" />
+          <text x="292" y="113" font-size="11" font-weight="700" fill="#2563eb">Headless REST API（按需拉产出/契约）</text>
+          <line x1="740" y1="124" x2="740" y2="92" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arrowTeal)" />
+          <text x="752" y="113" font-size="11" font-weight="700" fill="#0d9488">SSE Delta（轻量高频增量推送）</text>
+
+          <!-- Layer 2: Projection / Facade -->
+          <rect x="24" y="128" width="992" height="62" rx="11" fill="var(--svg-card)" stroke="var(--svg-stroke)" stroke-width="1.5" />
+          <text x="44" y="153" font-size="13" font-weight="800" fill="var(--svg-text)">对外门面与冷热分离层（TaskFacade + SseBroker Delta）</text>
+          <text x="44" y="174" font-size="11.5" fill="var(--svg-muted)">• 高频心跳只推精简任务状态 &amp; 小人动画（冷历史、大文件正文、完整账单全改按需拉取，包体缩小 70%+）</text>
+
+          <!-- Arrows Layer 2 <-> Layer 3 -->
+          <line x1="520" y1="190" x2="520" y2="218" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrowMuted)" marker-start="url(#arrowMuted)" />
+
+          <!-- Layer 3: Core Kernel (6 engines) -->
+          <rect x="24" y="220" width="992" height="198" rx="12" fill="var(--svg-card)" stroke="#0d9488" stroke-width="1.8" />
+          <text x="44" y="244" font-size="13.5" font-weight="800" fill="#0d9488">Host 核心微内核（把 4,719 行 RuntimeHub + 2,879 行 index.ts 拆为六大专职引擎）</text>
+
+          <!-- Row 1 of Kernel -->
+          <rect x="42" y="258" width="305" height="68" rx="9" fill="var(--svg-bg)" stroke="#2563eb" stroke-width="1.6" />
+          <text x="56" y="279" font-size="13" font-weight="800" fill="#2563eb">① MessageEngine（消息引擎）</text>
+          <text x="56" y="297" font-size="11.2" fill="var(--svg-secondary)">结构化信封 · 4秒合批防轰炸 · 优先级队列</text>
+          <text x="56" y="313" font-size="11.2" fill="var(--svg-muted)">三态 ACK · 原生+桥接双轨必达 · 精准查账</text>
+
+          <rect x="367" y="258" width="305" height="68" rx="9" fill="var(--svg-bg)" stroke="#d97706" stroke-width="1.6" />
+          <text x="381" y="279" font-size="13" font-weight="800" fill="#d97706">② ResourceGovernor（资源管家）</text>
+          <text x="381" y="297" font-size="11.2" fill="var(--svg-secondary)">Token 预算闸门 · 并发队列与背压限流</text>
+          <text x="381" y="313" font-size="11.2" fill="var(--svg-muted)">统一锁管理（合并锁/写锁/派发锁）· 内存 LRU</text>
+
+          <rect x="692" y="258" width="305" height="68" rx="9" fill="var(--svg-bg)" stroke="#7c3aed" stroke-width="1.6" />
+          <text x="706" y="279" font-size="13" font-weight="800" fill="#7c3aed">③ ContractRegistry（契约中心）</text>
+          <text x="706" y="297" font-size="11.2" fill="var(--svg-secondary)">白板 · 项目约定 · 记忆 · 任务验收口径</text>
+          <text x="706" y="313" font-size="11.2" fill="var(--svg-muted)">带版本号 rev/hash · 变更才推增量（省 Token）</text>
+
+          <!-- Row 2 of Kernel -->
+          <rect x="42" y="338" width="305" height="66" rx="9" fill="var(--svg-bg)" stroke="#059669" stroke-width="1.6" />
+          <text x="56" y="359" font-size="13" font-weight="800" fill="#059669">④ SilentBranchPipeline（静默分支线）</text>
+          <text x="56" y="377" font-size="11.2" fill="var(--svg-secondary)">默认 auto_green · 串行拿锁合并 · 自动解冲突</text>
+          <text x="56" y="393" font-size="11.2" fill="var(--svg-muted)">自动清 worktree · 仅 1% 极端阻塞上报任务</text>
+
+          <rect x="367" y="338" width="305" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)" stroke-width="1.5" />
+          <text x="381" y="359" font-size="13" font-weight="800" fill="var(--svg-text)">⑤ TaskCoordinator（高层任务协调）</text>
+          <text x="381" y="377" font-size="11.2" fill="var(--svg-secondary)">任务池状态机 · 挂接产出物 · 折叠子 Agent</text>
+          <text x="381" y="393" font-size="11.2" fill="var(--svg-muted)">打通防轮询守卫白名单（查已完结单不死锁）</text>
+
+          <rect x="692" y="338" width="305" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)" stroke-width="1.5" />
+          <text x="706" y="359" font-size="13" font-weight="800" fill="var(--svg-text)">⑥ SessionPool（隐形马仔黑盒池）</text>
+          <text x="706" y="377" font-size="11.2" fill="var(--svg-secondary)">会话创建/续接/切段/压缩/归档全黑盒自治</text>
+          <text x="706" y="393" font-size="11.2" fill="var(--svg-muted)">复用 DSH sessionStatus.follow 双向已读流</text>
+
+          <!-- Arrows Layer 3 <-> Layer 4 -->
+          <line x1="250" y1="418" x2="250" y2="446" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrowMuted)" marker-start="url(#arrowMuted)" />
+          <line x1="780" y1="418" x2="780" y2="446" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrowMuted)" marker-start="url(#arrowMuted)" />
+
+          <!-- Layer 4: Persistence & DSH Runtime -->
+          <rect x="24" y="448" width="484" height="60" rx="10" fill="var(--svg-card)" stroke="var(--svg-stroke)" stroke-width="1.5" />
+          <text x="44" y="472" font-size="12.8" font-weight="800" fill="var(--svg-text)">DSH 宿主原生运行时（零修改宿主源码）</text>
+          <text x="44" y="492" font-size="11.2" fill="var(--svg-muted)">sessions · liveAgent.followup · systemPrompt.section · tools · sessionStatus</text>
+
+          <rect x="532" y="448" width="484" height="60" rx="10" fill="var(--svg-card)" stroke="var(--svg-stroke)" stroke-width="1.5" />
+          <text x="552" y="472" font-size="12.8" font-weight="800" fill="var(--svg-text)">受管持久化存储（按项目隔离 · 零污染业务仓库）</text>
+          <text x="552" y="492" font-size="11.2" fill="var(--svg-muted)">消息账本(有界40条) · 契约文件(带rev) · 任务与合并元数据 · Git Worktree</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Section 3: Message Engine -->
+    <section id="message">
+      <div class="sec-head">
+        <span class="sec-num">3</span>
+        <div>
+          <h2>重点突破 1：消息引擎（MessageEngine）——把最烂的管道彻底换血</h2>
+          <p>现在 PM 处理消息糟透了，根源是“拿聊天流当消息队列用”。下面点 4 个真实痛点场景，直接对比旧管道怎么翻车、新引擎怎么优雅化解。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="seg-bar" role="tablist" aria-label="消息场景对比">
+          <button type="button" class="seg-btn active" data-scene="burst">场景 A：3 个马仔同时完工（合批防轰炸）</button>
+          <button type="button" class="seg-btn" data-scene="deadlock">场景 B：A 完工 B 在跑，PM 查账不死锁</button>
+          <button type="button" class="seg-btn" data-scene="bridge">场景 C：外部桥接反代吞掉系统提示词</button>
+          <button type="button" class="seg-btn" data-scene="fault">场景 D：截断 / 报错 / 断网不写脏人类队列</button>
+        </div>
+        <div class="compare-grid" id="sceneCompare"></div>
+
+        <div class="callout">
+          <strong>消息引擎的 5 条铁律（写进代码门禁）：</strong>
+          ① <strong>所有系统事件先落结构化信封</strong>（<code>msgId / topic / priority / taskId / summary(&lt;=160字) / deliverableRefs / ackState</code>），再决定要不要叫醒 PM；
+          ② <strong>4 秒合批窗口（Coalescing）</strong>：紧急报错立刻触发，普通完工攒 4 秒合并成一条批次卡再叫醒，极大减少无意义的连续多轮唤醒；
+          ③ <strong>绝不往聊天流塞 1,800 字全文</strong>：唤醒只给短卡 + <code>msgId</code>，PM 需要细节时凭 <code>msgId</code> 按需拉取（受资源层单次 ≤600 字预算控制）；
+          ④ <strong>彻底焊死 <code>controller.prompt(queue)</code> 退化路径</strong>（包括 <code>runtime-hub.ts</code> L805 截断续写那条残余尾巴），永不污染人类输入队列；
+          ⑤ <strong>三态 ACK 游标</strong>（<code>pending → delivered → consumed</code>）：只有 PM 本轮正常结束才推进游标，挂在项目档案上，PM 后台切段无缝继承，绝不丢消息也不重放；
+          ⑥ <strong>穿透直聊静默抄送（<code>cc_only</code> 默认）</strong>：老板绕过 PM 直接去工位会话插话时，立刻自动重激活任务并刹停挂起合并，马仔完工照常静默合分支并更新任务概况与未消费账本，但<strong>默认不冗余唤醒 PM 复读</strong>（遇异常/截断/合并受阻仍高优唤醒），PM 下轮照样零失忆。
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Resource & Contract -->
+    <section id="resource">
+      <div class="sec-head">
+        <span class="sec-num">4</span>
+        <div>
+          <h2>重点突破 2：资源管家（性能/Token/队列/锁）与契约中心（补齐缺失拼图）</h2>
+          <p>把原本散落在各处、没人管的系统硬资源统一收编，再把一直缺失的“白板/记忆/约定/验收标准”做成带版本号的契约层。</p>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:18px;">
+        <div class="res-card">
+          <div class="res-head">
+            <h3>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+              锁管理器（LockManager）
+            </h3>
+            <span class="pill amber">防并发打架</span>
+          </div>
+          <p style="margin:0;font-size:13.3px;color:var(--text-secondary);">原来锁全靠零散 <code>Set</code> 裸写（如 <code>autoMergeInflight</code>），一多就互踩。统一收口 3 类带超时自释放的锁：</p>
+          <ul class="res-list">
+            <li><strong>项目主分支合并串行锁</strong>：同项目 3 个马仔同时完工，按顺序排队自动合主分支，杜绝 <code>.git/index.lock</code> 碰撞和假冲突。</li>
+            <li><strong>工作区/契约写锁</strong>：改 <code>project.md</code> / 白板 / 主仓热构建时互斥，防止互相覆盖。</li>
+            <li><strong>任务派发幂等锁</strong>：同一目标/同轮短时间内防止 PM 抽风重复派发两个一模一样的马仔。</li>
+          </ul>
+          <span class="evidence-tag">收编现有：host/index.ts L1056 · runtime-hub.ts 多处 inflight Set</span>
+        </div>
+
+        <div class="res-card">
+          <div class="res-head">
+            <h3>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.2"><path d="M4 6h16M4 12h16M4 18h10"></path></svg>
+              队列与背压（DispatchQueue）
+            </h3>
+            <span class="pill primary">防并发雪崩</span>
+          </div>
+          <p style="margin:0;font-size:13.3px;color:var(--text-secondary);">不再让 PM 一次性无节制开十几个马仔把电脑和 API 额度打爆，建立有界优先级调度队列：</p>
+          <ul class="res-list">
+            <li><strong>三级优先级</strong>：P0（自动解冲突 / 阻塞救急） &gt; P1（用户刚下的高层任务） &gt; P2（后台巡检 / 补充调研）。</li>
+            <li><strong>动态并发上限</strong>：按项目 / 全局设置同时在跑马仔软上限，超额自动入队排队（对外仍清晰显示“排队中”任务态），空出席位立刻顶上。</li>
+            <li><strong>防轮询精准放行</strong>：与 <code>PmDispatchWaitGuard</code> 联动，只允许查“已完结消息/契约”，严防 PM 疯狂空转轮询在跑马仔。</li>
+          </ul>
+          <span class="evidence-tag">改造现有：pm-dispatch-wait-guard.ts · runtime-hub.ts</span>
+        </div>
+
+        <div class="res-card">
+          <div class="res-head">
+            <h3>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--emerald)" stroke-width="2.2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+              Token 预算闸门（TokenBudgetGuard）
+            </h3>
+            <span class="pill emerald">砍掉冤枉钱</span>
+          </div>
+          <p style="margin:0;font-size:13.3px;color:var(--text-secondary);">给每条容易失控烧钱的隐形水龙头装上硬阀门，把无效 Token 消耗压到最低：</p>
+          <ul class="res-list">
+            <li><strong>回传短卡上限</strong>：≤160~180 字/条（合批后总长 ≤360 字），彻底告别每次 1,800 字塞爆 PM 历史。</li>
+            <li><strong>按需拉取硬限</strong>：PM 调工具查单条完工详情，单次返回 ≤600 字、同轮同单最多查 1 次，防止 Pull 变相把上下文撑爆。</li>
+            <li><strong>上下文与续写封顶</strong>：自动截断续写默认上限可配、后台静默切段前自动提炼紧凑交接包，不靠把旧历史全背在身上硬撑。</li>
+          </ul>
+          <span class="evidence-tag">收紧现有：post-merge-closing.ts L39 · host/index.ts L433-472</span>
+        </div>
+
+        <div class="res-card">
+          <div class="res-head">
+            <h3>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--teal)" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+              性能与内存护栏（PerfGuard）
+            </h3>
+            <span class="pill teal">30+ 会话不卡</span>
+          </div>
+          <p style="margin:0;font-size:13.3px;color:var(--text-secondary);">专治现在最卡顿的前后端性能黑洞，让多项目、多马仔同时跑依然丝滑：</p>
+          <ul class="res-list">
+            <li><strong>前端立即关掉 <code>characterData: true</code></strong>：流式输出时不再每吐一个字就触发一次 DOM 扫描；下线 1,102 行刮 DOM 小地图（<code>PmTimelineMinimap.ts</code>），老历史污点改用极轻的“仅新增节点检查”兜底（&lt;130 行）。</li>
+            <li><strong>冷热快照分离</strong>：高频 SSE <code>snapshot_delta</code> 只传活跃任务、小人状态和未决摘要；历史分段、完整产出正文、旧账单全移到按需接口。</li>
+            <li><strong>内存有界 LRU</strong>：消息账本每项目硬顶 40 条、事件缓存与客户端保留会话池硬设上限与定时回收，杜绝开久了吃光内存。</li>
+          </ul>
+          <span class="evidence-tag">瘦身现有：NativeConversationHost.ts(1,363行) · PmTimelineMinimap.ts(1,102行)</span>
+        </div>
+      </div>
+
+      <!-- Contract Registry Card -->
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <div>
+            <h3 style="margin:0 0 4px;font-size:17px;">补齐缺失的「契约中心（ContractRegistry）」：让 PM 和所有马仔看同一本账</h3>
+            <p style="margin:0;font-size:13.3px;color:var(--text-secondary);">
+              大白话说：以前靠每次把 <code>project.md</code>（截断 1,200 字）+ <code>memory.md</code>（截断 900 字）硬糊进 Prompt，不仅<strong>每轮白烧 2,100 字 Token</strong>，而且一截断后面写的重要约定就丢了，马仔干活各自猜口径。
+            </p>
+          </div>
+          <span class="pill violet">版本化 rev · 变更才推 diff</span>
+        </div>
+
+        <div class="contract-grid">
+          <div class="contract-tile">
+            <h4>1. 活白板（Whiteboard）</h4>
+            <p>当前阶段目标、正在攻克的重点、刚拍板但还没固化进文档的临时共识。PM 与马仔共享读写，完工即更新。</p>
+          </div>
+          <div class="contract-tile">
+            <h4>2. 项目约定（Conventions）</h4>
+            <p>结构化条目（技术栈红线、目录规范、禁区），替代整块死切 <code>project.md</code> 1,200 字导致尾部重要规则被腰斩。</p>
+          </div>
+          <div class="contract-tile">
+            <h4>3. 长期记忆（Memory）</h4>
+            <p>踩过的坑、你的个人偏好、已否决的老方案。按标签索引，只给匹配当前任务类型的马仔精准挂载。</p>
+          </div>
+          <div class="contract-tile">
+            <h4>4. 任务验收契约（Acceptance）</h4>
+            <p>每个高层任务派发时绑定“产出物清单 + 验收口径”，马仔干完先自检契约，PM 验收直接对表，减少返工摩擦。</p>
+          </div>
+        </div>
+
+        <div class="diagram-wrap" style="padding:14px;box-shadow:none;background:var(--surface-subtle);">
+          <svg class="arch-svg" viewBox="0 0 980 155" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="契约版本化增量同步流程图">
+            <rect x="4" y="4" width="972" height="147" rx="10" fill="var(--svg-bg)" stroke="var(--svg-stroke)" />
+            <!-- Old vs New -->
+            <rect x="20" y="18" width="445" height="118" rx="9" fill="var(--svg-card)" stroke="#dc2626" stroke-width="1.4" />
+            <text x="36" y="42" font-size="12.8" font-weight="800" fill="#dc2626">旧做法：每轮无脑糊 2,100 字（又贵又容易丢）</text>
+            <text x="36" y="65" font-size="11.5" fill="var(--svg-secondary)">• 第 1 轮：硬塞 project.md(1200字) + memory.md(900字)</text>
+            <text x="36" y="85" font-size="11.5" fill="var(--svg-secondary)">• 第 2 轮：一字未改，再糊一遍 2,100 字</text>
+            <text x="36" y="105" font-size="11.5" fill="var(--svg-secondary)">• 第 10 轮：文件写长了，第 1,201 字之后直接被 slice 砍丢</text>
+            <text x="36" y="124" font-size="11" font-weight="700" fill="#dc2626">结果：重复烧 Token + 约定截断失忆 + 马仔不统一</text>
+
+            <rect x="495" y="18" width="465" height="118" rx="9" fill="var(--svg-card)" stroke="#059669" stroke-width="1.6" />
+            <text x="511" y="42" font-size="12.8" font-weight="800" fill="#059669">新做法：ContractRegistry 版本号（rev）按需增量同步</text>
+            <text x="511" y="65" font-size="11.5" fill="var(--svg-secondary)">• 给 PM：记录 <code>seenContractRev</code>；未变时 <strong>0 字重复灌入</strong>，变了只推变更条目</text>
+            <text x="511" y="85" font-size="11.5" fill="var(--svg-secondary)">• 给马仔：开工时只挂与本任务相关的紧凑契约包（≤500 字）+ 验收标准</text>
+            <text x="511" y="105" font-size="11.5" fill="var(--svg-secondary)">• 改完契约：<code>rev + 1</code>，所有新任务立刻生效，在跑马仔下轮自动同步</text>
+            <text x="511" y="124" font-size="11" font-weight="700" fill="#059669">结果：省掉大量死灌 Token + 规则永不腰斩 + 全员口径一致</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Silent Branch Pipeline -->
+    <section id="branch">
+      <div class="sec-head">
+        <span class="sec-num">5</span>
+        <div>
+          <h2>重点突破 3：静默分支流水线——把 99% 的 Git 决策从你眼前清走</h2>
+          <p>
+            99% 的时候你只关心“功能做好没、产出物能看没”，根本不想当专职 Git 合并员。
+            查证源码发现，其实后端早就写了一半自动合并和 2 次自动解冲突（<code>host/index.ts</code> L1056-1325），
+            但 <code>src/storage/pm-store.ts</code> L48 的默认配置至今还锁死在 <code>mergePolicy: 'confirm'</code>（每次都要人点确认），生生把好能力卡死了！
+          </p>
+        </div>
+      </div>
+
+      <div class="diagram-wrap">
+        <div class="diagram-caption">
+          <span>图 5-1：强制静默分支自动闭环流水线（配合项目级合并串行锁）</span>
+          <span class="pill emerald">默认 auto_green · 冲突先自动解 · 失败才升级</span>
+        </div>
+        <svg class="arch-svg" viewBox="0 0 1020 270" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="静默分支流水线流程图">
+          <defs>
+            <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669" />
+            </marker>
+            <marker id="arrA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+            </marker>
+            <marker id="arrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626" />
+            </marker>
+          </defs>
+          <rect x="4" y="4" width="1012" height="262" rx="12" fill="var(--svg-bg)" stroke="var(--svg-stroke)" />
+
+          <!-- Step 1 -->
+          <rect x="20" y="92" width="150" height="76" rx="10" fill="var(--svg-card)" stroke="#2563eb" stroke-width="1.6" />
+          <text x="95" y="118" text-anchor="middle" font-size="12.5" font-weight="800" fill="#2563eb">1. 马仔完工</text>
+          <text x="95" y="137" text-anchor="middle" font-size="11" fill="var(--svg-secondary)">自动补齐未提交改动</text>
+          <text x="95" y="153" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">纯文档/无改动直通跳过</text>
+
+          <line x1="170" y1="130" x2="206" y2="130" stroke="#059669" stroke-width="1.8" marker-end="url(#arrG)" />
+
+          <!-- Step 2 -->
+          <rect x="210" y="92" width="175" height="76" rx="10" fill="var(--svg-card)" stroke="#d97706" stroke-width="1.6" />
+          <text x="297" y="118" text-anchor="middle" font-size="12.5" font-weight="800" fill="#d97706">2. 拿项目合并串行锁</text>
+          <text x="297" y="137" text-anchor="middle" font-size="11" fill="var(--svg-secondary)">LockManager 排队进场</text>
+          <text x="297" y="153" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">绝不让多马仔互相撞坏主分支</text>
+
+          <line x1="385" y1="130" x2="424" y2="130" stroke="#059669" stroke-width="1.8" marker-end="url(#arrG)" />
+
+          <!-- Step 3 -->
+          <rect x="428" y="92" width="166" height="76" rx="10" fill="var(--svg-card)" stroke="#059669" stroke-width="1.8" />
+          <text x="511" y="118" text-anchor="middle" font-size="12.5" font-weight="800" fill="#059669">3. 静默自动合并</text>
+          <text x="511" y="137" text-anchor="middle" font-size="11" fill="var(--svg-secondary)">自动探测主仓干净度</text>
+          <text x="511" y="153" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">默认 auto_green 直合</text>
+
+          <!-- Branch Success (~85%) -->
+          <path d="M 594 112 L 642 112 L 642 54 L 680 54" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#arrG)" />
+          <text x="648" y="44" font-size="10.8" font-weight="700" fill="#059669">无冲突（~85%）</text>
+          <rect x="684" y="22" width="314" height="66" rx="10" fill="var(--svg-card)" stroke="#059669" stroke-width="1.6" />
+          <text x="700" y="45" font-size="12.5" font-weight="800" fill="#059669">静默收官 · 用户零 Git 感知</text>
+          <text x="700" y="64" font-size="11.2" fill="var(--svg-secondary)">释放锁 → 自动删 worktree → 产出物挂到高层任务</text>
+          <text x="700" y="80" font-size="10.5" fill="var(--svg-muted)">写消息账本，用户直接看功能与产出物</text>
+
+          <!-- Branch Conflict (~14%) -->
+          <path d="M 594 132 L 680 132" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#arrA)" />
+          <text x="615" y="125" font-size="10.5" font-weight="700" fill="#d97706">有冲突（~14%）</text>
+          <rect x="684" y="100" width="314" height="66" rx="10" fill="var(--svg-card)" stroke="#d97706" stroke-width="1.6" />
+          <text x="700" y="123" font-size="12.5" font-weight="800" fill="#d97706">后台自动派原马仔解冲突（最多 2 次）</text>
+          <text x="700" y="142" font-size="11.2" fill="var(--svg-secondary)">高优 P0 插队 → 带冲突清单原地修复 → 重回第 2 步</text>
+          <text x="700" y="158" font-size="10.5" fill="var(--svg-muted)">全自动完成，依然不弹弹窗打断你</text>
+
+          <!-- Branch Extreme (~1%) -->
+          <path d="M 594 150 L 642 150 L 642 214 L 680 214" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrR)" />
+          <text x="646" y="232" font-size="10.8" font-weight="700" fill="#dc2626">仅极端（~1%）</text>
+          <rect x="684" y="182" width="314" height="66" rx="10" fill="var(--svg-card)" stroke="#dc2626" stroke-width="1.6" />
+          <text x="700" y="205" font-size="12.5" font-weight="800" fill="#dc2626">仅真解不了才升级为「任务受阻」</text>
+          <text x="700" y="224" font-size="11.2" fill="var(--svg-secondary)">主仓有你未保存的脏改动 / 2 次自动解冲突仍失败</text>
+          <text x="700" y="240" font-size="10.5" fill="var(--svg-muted)">给一句人话原因 + 最小选项，绝不甩一堆 git 报错</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Section 6: Scorecard & Roadmap -->
+    <section id="roadmap">
+      <div class="sec-head">
+        <span class="sec-num">6</span>
+        <div>
+          <h2>硬账本对比 &amp; 四期稳妥施工路线（每期独立可验、绝不推倒重来）</h2>
+          <p>每一期都只改本插件仓、零依赖 DSH 宿主发版，且每一步都有可量化指标验证，不搞“一口气重写 1 万行导致全盘崩溃”。</p>
+        </div>
+      </div>
+
+      <div class="table-wrap" style="margin-bottom:20px;">
+        <table>
+          <thead>
+            <tr>
+              <th>核心维度</th>
+              <th>当前架构现状（痛点）</th>
+              <th>重构后纯净底座</th>
+              <th>对 3 大目标的直接收益</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>客户端 DOM 监听开销</strong></td>
+              <td class="bad">开启 <code>characterData: true</code>，AI 每吐 1 个字都在扫 DOM + 1,102 行刮 DOM 小地图</td>
+              <td class="good">彻底关闭 <code>characterData</code>；下线刮 DOM 小地图；仅留 &lt;130 行历史兼容</td>
+              <td>性能大幅提升，长对话与多马仔流式输出不卡顿</td>
+            </tr>
+            <tr>
+              <td><strong>单次马仔完工回传体量</strong></td>
+              <td class="bad">950 ~ 1,800 字硬塞进 PM 聊天历史，永久占上下文</td>
+              <td class="good">≤180 字结构化短卡 + <code>msgId</code>；详情按需拉取（≤600 字）</td>
+              <td>单次完工上下文开销直降 ~80%，PM 切段频率大降</td>
+            </tr>
+            <tr>
+              <td><strong>3 个马仔同时完工</strong></td>
+              <td class="bad">连发 3 条大报文，唤醒 PM 跑 3 轮无意义流水账</td>
+              <td class="good">4 秒合批窗口合并成 1 次结构化批次唤醒</td>
+              <td>减少 60%+ 并发唤醒轮次，显著省 Token</td>
+            </tr>
+            <tr>
+              <td><strong>契约/约定/记忆注入</strong></td>
+              <td class="bad">每轮硬塞 <code>project.md(1200) + memory.md(900)</code>，超长直接截断丢失</td>
+              <td class="good"><code>ContractRegistry</code> 按 <code>rev</code> 增量同步（未变 0 重复灌入）</td>
+              <td>消除重复 Token 浪费 + 规则不腰斩 + 减少返工</td>
+            </tr>
+            <tr>
+              <td><strong>分支合并摩擦</strong></td>
+              <td class="bad">默认 <code>mergePolicy: 'confirm'</code>，频繁弹窗/卡片逼人手工点合并</td>
+              <td class="good">默认 <code>auto_green</code> + 合并串行锁 + 自动解冲突</td>
+              <td>砍掉 99% 低价值 Git 决策，只看功能与产出物</td>
+            </tr>
+            <tr>
+              <td><strong>Host 代码耦合度</strong></td>
+              <td class="bad"><code>runtime-hub.ts</code> 4,719 行 + <code>host/index.ts</code> 2,879 行全揉在一起</td>
+              <td class="good">拆分为 6 个独立内核模块 + 标准 TypeBox 契约</td>
+              <td>消息/资源/契约各自独立演进、易测易维护</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="roadmap-grid">
+        <div class="stage-card">
+          <span class="pill primary" style="width:fit-content;">Stage 1 · 止血与消息底座</span>
+          <h4>先治最痛的性能与消息</h4>
+          <ul>
+            <li>新增 <code>MessageEngine</code>（信封、4秒合批、三态 ACK、有界 40 条账本）。</li>
+            <li>打通 <code>PmDispatchWaitGuard</code> 已完结单号白名单（查账不死锁）。</li>
+            <li>焊死 <code>runtime-hub.ts</code> L805 残余 <code>queue</code> 兜底 + 补齐桥接双轨测试。</li>
+            <li>前端立刻关 <code>characterData: true</code>，砍掉 1,102 行刮 DOM 小地图。</li>
+          </ul>
+          <div class="stage-foot">验收：DOM 字符监听归零 · 回传瘦身 80%</div>
+        </div>
+
+        <div class="stage-card s2">
+          <span class="pill teal" style="width:fit-content;">Stage 2 · 静默分支 + 资源锁</span>
+          <h4>砍掉 99% 摩擦与并发打架</h4>
+          <ul>
+            <li>默认 <code>mergePolicy</code> 从 <code>confirm</code> 切为 <code>auto_green</code>。</li>
+            <li>抽出 <code>ResourceGovernor</code>：项目合并串行锁、工作区写锁、派发并发队列与背压。</li>
+            <li>补齐 Token 预算闸门（短卡/查账/续写上限）与内存 LRU 回收。</li>
+            <li>拆离冷热快照，高频 SSE <code>snapshot_delta</code> 瘦身。</li>
+          </ul>
+          <div class="stage-foot">验收：3 马仔并发完工零锁冲突自动合主</div>
+        </div>
+
+        <div class="stage-card s3">
+          <span class="pill violet" style="width:fit-content;">Stage 3 · 契约中心补齐</span>
+          <h4>白板 / 记忆 / 约定版本化</h4>
+          <ul>
+            <li>新建 <code>ContractRegistry</code>，统一纳管白板、项目约定、长期记忆与任务验收口径。</li>
+            <li>引入 <code>contractRev</code>，改造 <code>host/index.ts</code> 每轮死灌 2,100 字旧逻辑。</li>
+            <li>马仔开工只挂命中的紧凑契约包，完工先对验收契约自检。</li>
+            <li>隐藏并清理向用户暴露的“归档回执/切段切换”等会话底层暴露点。</li>
+          </ul>
+          <div class="stage-foot">验收：无变更轮次契约注入 0 重复 Token</div>
+        </div>
+
+        <div class="stage-card s4">
+          <span class="pill amber" style="width:fit-content;">Stage 4 · 承接你的前端设计</span>
+          <h4>Headless 门面就绪，等你注入 UI</h4>
+          <ul>
+            <li>固化 <code>TaskFacade</code> 标准接口：高层任务、产出物、契约读写、极简阻塞告警。</li>
+            <li>完全按你亲自指定的前端布局、信息层级和交互习惯对接视图层。</li>
+            <li>同步更新 OpenSpec 契约与新的架构决策文档（取代旧约束）。</li>
+            <li>全量跑通 <code>pnpm verify</code>（OpenSpec / TypeBox / ast-grep / Knip / Promptfoo）。</li>
+          </ul>
+          <div class="stage-foot">验收：底层丝滑 + 前端 100% 长成你要的样子</div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>文档路径：<code>docs/reports/pm-core-architecture-redesign-2026-12-31.html</code></span>
+      <span>设计原则：性能优先 · 消息引擎化 · 省 Token 减摩擦 · 前端主权 100% 归你</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      // Theme toggle
+      const root = document.documentElement;
+      const toggleBtn = document.getElementById('themeToggle');
+      const themeLabel = document.getElementById('themeLabel');
+      toggleBtn.addEventListener('click', function () {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        themeLabel.textContent = next === 'dark' ? '亮色模式' : '暗色模式';
+      });
+
+      // 6 Pillars Data
+      const pillars = {
+        session: {
+          exposeTitle: '对用户暴露什么（极简抽象）',
+          exposeText: '只看办公室里的像素工位小人（代表“有个小兄弟在干活 / 干完了 / 卡住了”）。绝不再把“新增会话、归档会话、继承历史段、手动压缩”这些底层概念甩给用户。',
+          hideTitle: '后台彻底吞掉什么',
+          hideList: [
+            'PM 自身与马仔会话的创建、复用、上下文压缩、跨轮次静默切段与归档清理。',
+            '模型健康自愈与 DSH 原生 <code>sessionStatus.follow</code> 双向已读同步。',
+            '淘汰给用户看的“切去历史旧 PM 会话”“自动归档回执卡”等底层会话噪音。'
+          ],
+          bugTitle: '当前代码的真实病根',
+          bugText: '<code>PmWorkbench.ts</code> 里还暴露着历史切段只读抽屉、切换旧 PM 会话按钮、自动归档回执条；<code>RuntimeHub</code> 把大量会话底层状态直接全包塞进快照里。',
+          fixTitle: '新底座怎么改',
+          fixText: '下沉为纯粹的黑盒 <code>SessionPool</code>，外部只认“高层任务 ID”，彻底切断用户与底层 <code>sessionId</code> 的心智耦合。'
+        },
+        branch: {
+          exposeTitle: '对用户暴露什么（99% 零感知）',
+          exposeText: '用户只看“功能做完没”和“产出物预览”。99% 的情况下根本不需要看到分支名、worktree 路径或“请点确认合并”的按钮。',
+          hideTitle: '后台必须静默吞掉什么',
+          hideList: [
+            '工位默认隔离开发，完工后自动补齐未提交改动。',
+            '拿项目级「分支合并串行锁」，自动合并回主分支，并自动清理废弃 worktree。',
+            '遇到冲突先自动派原马仔带冲突清单原地修复（最多 2 轮），修完继续自动合。'
+          ],
+          bugTitle: '当前代码的真实病根',
+          bugText: '虽然 <code>host/index.ts</code> 已有自动合与 2 次自动解冲突代码，但 <code>src/storage/pm-store.ts</code> L48 默认值仍是 <code>mergePolicy: \'confirm\'</code>，导致用户天天被海量低价值确认卡轰炸。',
+          fixTitle: '新底座怎么改',
+          fixText: '把 <code>auto_green</code> 升格为默认铁律，封装成 <code>SilentBranchPipeline</code> + 串行合并锁，仅当主仓有用户未保存冲突改动或多次自动解冲突仍失败（~1%）才上报为任务受阻。'
+        },
+        task: {
+          exposeTitle: '对用户暴露什么（唯一主视图中心）',
+          exposeText: '高层任务清单：现在一共有几个任务、分别在什么状态（排队 / 进行中 / 受阻 / 已完成）、产出了什么可用结果（页面、文档、功能、报告）。',
+          hideTitle: '后台彻底吞掉什么',
+          hideList: [
+            '马仔内部为了完成一个任务而临时拉起的多个子 Agent、内部反复查代码/跑测试的细碎步骤。',
+            '任务到底在哪个 worktree、切了几次会话、重试了几次网络错误。'
+          ],
+          bugTitle: '当前代码的真实病根',
+          bugText: '现在“任务”和“会话”是 1:1 死绑的，前端还要用 <code>synthesizeDeskTasks</code> 把一堆会话态拼成任务，结果小兄弟、工位、历史会话到处漏底层缝隙。',
+          fixTitle: '新底座怎么改',
+          fixText: '建立 <code>TaskCoordinator</code> + <code>TaskFacade</code>：以“高层任务”为第一公民，把马仔会话降级为任务的“执行器（Worker）”，产出物直接挂在任务名下。'
+        },
+        message: {
+          exposeTitle: '对用户暴露什么（干净清晰）',
+          exposeText: '人机聊天框只留干净的人话沟通；系统进度、完工结果、真正需要拍板的阻塞项走清晰的事件流，绝不再让 <code>[系统自动回传·...]</code> 黑话污染聊天界面。',
+          hideTitle: '后台核心能力升级',
+          hideList: [
+            '所有马仔完工、报错、截断、合并事件统一封装为结构化消息信封（Message Envelope）。',
+            '4 秒合批窗口（Coalescing）：多个马仔扎堆完工自动合为 1 次批次唤醒 PM，防轰炸。',
+            '三态 ACK 游标（pending→delivered→consumed）+ 桥接反代双轨必达，绝不退化塞进人类队列。'
+          ],
+          bugTitle: '当前代码的真实病根',
+          bugText: '后端把 950~1,800 字拼成假用户消息硬塞给 PM，前端被迫写 2,400+ 行 DOM 净化与正则藏消息，还开着 <code>characterData: true</code> 拖慢性能；<code>runtime-hub.ts</code> L805 甚至留着写脏人类队列的尾巴。',
+          fixTitle: '新底座怎么改',
+          fixText: '建设独立 <code>MessageEngine</code>：短卡唤醒（≤180 字）+ 账本按需拉取（≤600 字）+ 打通 <code>PmDispatchWaitGuard</code> 精准白名单不死锁，一次性治好性能和 Token 两块顽疾。'
+        },
+        resource: {
+          exposeTitle: '对用户暴露什么（后台稳如狗）',
+          exposeText: '平时完全隐形；只有在并发排队满额、Token 触发硬保护或系统异常时，给出极简清晰提示，绝不铺满焦虑仪表盘。',
+          hideTitle: '后台统一统筹 4 类系统硬资源',
+          hideList: [
+            '<strong>性能护栏</strong>：前端零字级 DOM 扫描、冷热快照分离、有界 LRU 内存回收。',
+            '<strong>Token 预算</strong>：回传短卡上限、单次工具查账上限、自动续写配额封顶。',
+            '<strong>队列与背压</strong>：按优先级（解冲突 &gt; 新任务 &gt; 后台清理）控并发上限，防电脑和额度被打爆。',
+            '<strong>统一锁管理</strong>：项目合并串行锁、契约/工作区写锁、防重派幂等锁。'
+          ],
+          bugTitle: '当前代码的真实病根',
+          bugText: '现在锁和队列散落在 <code>host/index.ts</code> 和 <code>runtime-hub.ts</code> 的 40 多个零散 Map/Set 里，没有统一并发上限、没有全局合并串行锁、没有单次工具返回字数硬预算。',
+          fixTitle: '新底座怎么改',
+          fixText: '抽离独立的 <code>ResourceGovernor</code> 统一接管锁、队列、Token 预算与内存池，让 30+ 会话并发依然丝滑且省钱。'
+        },
+        contract: {
+          exposeTitle: '对用户暴露什么（白板与约定）',
+          exposeText: '让你能随时一眼看到或修改：当前项目目标白板、团队约定、长期记忆与任务验收口径（具体放在前端哪个角落，完全由你定）。',
+          hideTitle: '后台版本化分发机制',
+          hideList: [
+            '把白板、约定（<code>project.md</code>）、记忆（<code>memory.md</code>）、任务验收标准统一编入带版本号（<code>contractRev</code>）的契约仓库。',
+            '记录 PM 已读版本号：<strong>契约没改过时 0 字节重复灌入</strong>，改了只推增量 diff。',
+            '马仔领活时，只按需挂载与本任务相关的紧凑契约片段 + 验收清单。'
+          ],
+          bugTitle: '当前代码的真实病根',
+          bugText: '这块体系目前几乎缺失：<code>host/index.ts</code> L433-434 每轮无脑把 <code>project.md</code> 截断 1,200 字 + <code>memory.md</code> 截断 900 字硬塞进 Prompt，既疯狂重复烧 Token，又会把超过字数的关键规则直接截丢。',
+          fixTitle: '新底座怎么改',
+          fixText: '新建 <code>ContractRegistry</code>，彻底告别“硬切文本 + 每轮死灌”，让 PM 和所有马仔低成本对齐同一份活契约。'
+        }
+      };
+
+      const pillarDetailEl = document.getElementById('pillarDetail');
+      function renderPillar(key) {
+        const p = pillars[key];
+        if (!p) return;
+        pillarDetailEl.innerHTML =
+          '<div style="display:flex;flex-direction:column;gap:12px;">' +
+            '<div class="detail-box">' +
+              '<h4><span class="pill primary">台前</span> ' + p.exposeTitle + '</h4>' +
+              '<p>' + p.exposeText + '</p>' +
+            '</div>' +
+            '<div class="detail-box">' +
+              '<h4><span class="pill teal">幕后</span> ' + p.hideTitle + '</h4>' +
+              '<ul>' + p.hideList.map(function (item) { return '<li>' + item + '</li>'; }).join('') + '</ul>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:12px;">' +
+            '<div class="detail-box" style="border-color:var(--rose-border);background:var(--rose-soft);">' +
+              '<h4 style="color:var(--rose);">当前代码里的真实病根</h4>' +
+              '<p style="color:var(--text);">' + p.bugText + '</p>' +
+            '</div>' +
+            '<div class="detail-box" style="border-color:var(--emerald-border);background:var(--emerald-soft);">' +
+              '<h4 style="color:var(--emerald);">新纯净底座怎么治本</h4>' +
+              '<p style="color:var(--text);">' + p.fixText + '</p>' +
+            '</div>' +
+          '</div>';
+      }
+
+      document.querySelectorAll('.pillar-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const key = btn.getAttribute('data-pillar');
+          document.querySelectorAll('.pillar-btn').forEach(function (b) {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', active ? 'true' : 'false');
+          });
+          renderPillar(key);
+        });
+      });
+      renderPillar('session');
+
+      // Message Engine Interactive Scenarios
+      const scenes = {
+        burst: {
+          oldTitle: '旧管道：连炸 3 轮，又吵又烧 Token',
+          oldSteps: [
+            '<strong>00:01</strong> 马仔 A 完工 → 立刻往 PM 聊天流灌入 1,600 字黑话，唤醒 PM 跑第 1 轮。',
+            '<strong>00:03</strong> 马仔 B 完工 → 再灌 1,800 字，强行打断或排队跑第 2 轮。',
+            '<strong>00:04</strong> 马仔 C 完工 → 再灌 1,400 字，跑第 3 轮；前端 <code>characterData</code> 狂扫 DOM。'
+          ],
+          oldMetric: '代价：连续跑 3 轮 LLM，永久写入 ~4,800 字脏文本到聊天历史。',
+          newTitle: '新消息引擎：4 秒合批，1 次干净收尾',
+          newSteps: [
+            '<strong>00:01~00:04</strong> A / B / C 完工 → 全部先静默合分支 + 落结构化信封进账本。',
+            '<strong>00:05</strong> 4 秒合批窗到期 → 自动打包成 <strong>1 张批次短卡</strong>（含 3 条 ≤100 字摘要 + 3 个 <code>msgId</code>）。',
+            '<strong>00:06</strong> 只唤醒 PM <strong>1 次</strong>，PM 一口气做完全局验收与下一步调度。'
+          ],
+          newMetric: '收益：唤醒次数 3 → 1（降 67%），历史写入体积直降 85%+，前端零 DOM 字符狂扫。'
+        },
+        deadlock: {
+          oldTitle: '旧逻辑（以及 V1 坑）：查账会跟防轮询保安死锁',
+          oldSteps: [
+            '马仔 A 已完工，马仔 B 还在跑（<code>awaiting.length &gt; 0</code>）。',
+            'PM 收到 A 完工通知，想调工具看 A 到底改了什么、产出了哪个文件。',
+            '<code>PmDispatchWaitGuard</code> 看到还有马仔在跑，误判成“轮询”，直接拦截报错；如果一刀切放开，PM 又会疯狂空转轮询 B。'
+          ],
+          oldMetric: '代价：要么 PM 变瞎子只能猜，要么防轮询机制彻底失效白烧 Token。',
+          newTitle: '新消息引擎：凭已完结 msgId 精准白名单放行',
+          newSteps: [
+            '新增只读动作 <code>read_message_detail(msgId)</code>。',
+            '保安核验 <code>msgId</code> 属于“已完结信封” → <strong>无视 B 仍在跑，立刻放行</strong>。',
+            '同时 <code>TokenBudgetGuard</code> 兜底：单次返回 ≤600 字，同轮同单最多查 1 次；查在跑的 B 依然严防死守。'
+          ],
+          newMetric: '收益：既绝不死锁，又彻底锁死无效轮询和上下文峰值爆炸。'
+        },
+        bridge: {
+          oldTitle: '旧隐雷：外部桥接反代吞掉系统提示词导致 PM 失明',
+          oldSteps: [
+            '部分外部 Agent 桥接反代（见 <code>pm-bridge-guard.ts</code> L144）会直接吞掉 <code>systemPrompt.section</code>。',
+            '如果只靠“动态系统提示词带摘要”，切到桥接模型后 PM 瞬间变瞎，根本不知道马仔干完了。',
+            '旧代码为了防失忆只能往用户消息流里硬塞 <code>[PM 在岗状态更新]</code>，前端又得加正则去藏。'
+          ],
+          oldMetric: '代价：换个模型架构就失灵，前后端补丁越叠越厚。',
+          newTitle: '新消息引擎：原生 + 桥接双轨同源投递',
+          newSteps: [
+            '<code>MessageEngine</code> 统一产出“未消费短摘要”和“人话唤醒短卡（≤180 字）”。',
+            '<strong>原生模型</strong>：走短卡唤醒 + 动态系统提示词增量摘要双重兜底。',
+            '<strong>桥接反代模型</strong>：直接通过人话短卡本身获得全部必要指针与 <code>msgId</code>，不依赖系统提示词也能 100% 正常工作。'
+          ],
+          newMetric: '收益：原生与桥接模型行为完全一致，且都纳入自动化回归测试门禁。'
+        },
+        fault: {
+          oldTitle: '旧隐患：报错或截断时退化写脏人类队列，丢消息',
+          oldSteps: [
+            '<code>runtime-hub.ts</code> L805 在 PM 截断续写时还留着退化走 <code>controller.prompt(queue)</code> 的尾巴，直接污染人类输入队列。',
+            '如果某轮唤醒中途网络断了，简单标记“已读”就会让那条完工记录永久消失（PM 失忆）。',
+            '截断续写和错误重试没有统一配额，容易陷入死循环空烧 Token。'
+          ],
+          oldMetric: '代价：聊天框冒出莫名其妙的假用户消息，或者任务静悄悄丢了进度。',
+          newTitle: '新消息引擎：三态 ACK + 死信兜底 + 永不碰人类队列',
+          newSteps: [
+            '彻底删除所有系统代码里的 <code>controller.prompt(queue)</code> 退化路径。',
+            '消息走 <code>pending → delivered → consumed</code> 三态：只有 PM 本轮正常结束才推进游标；中途断网自动回到 <code>pending</code> 择机重试。',
+            '超过 <code>ResourceGovernor</code> 重试上限才进入死信/受阻态，给出极简告警，绝不静默丢单也不死循环烧钱。'
+          ],
+          newMetric: '收益：人类输入队列 100% 洁净，任何异常可追踪、可恢复、不失忆。'
+        }
+      };
+
+      const sceneCompareEl = document.getElementById('sceneCompare');
+      function renderScene(key) {
+        const s = scenes[key];
+        if (!s) return;
+        sceneCompareEl.innerHTML =
+          '<div class="compare-pane old">' +
+            '<h4>' + s.oldTitle + '</h4>' +
+            '<ol class="flow-steps">' + s.oldSteps.map(function (st) { return '<li>' + st + '</li>'; }).join('') + '</ol>' +
+            '<div class="metric-strip">' + s.oldMetric + '</div>' +
+          '</div>' +
+          '<div class="compare-pane new">' +
+            '<h4>' + s.newTitle + '</h4>' +
+            '<ol class="flow-steps">' + s.newSteps.map(function (st) { return '<li>' + st + '</li>'; }).join('') + '</ol>' +
+            '<div class="metric-strip">' + s.newMetric + '</div>' +
+          '</div>';
+      }
+
+      document.querySelectorAll('.seg-btn[data-scene]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const key = btn.getAttribute('data-scene');
+          document.querySelectorAll('.seg-btn[data-scene]').forEach(function (b) {
+            b.classList.toggle('active', b === btn);
+          });
+          renderScene(key);
+        });
+      });
+      renderScene('burst');
+    })();
+  </script>
+</body>
+</html>
