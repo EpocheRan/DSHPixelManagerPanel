@@ -1104,7 +1104,7 @@ async function runCdpTest(baseUrl) {
     assert(drawerRows.length === 1 && drawerRows[0].includes('修复侧栏闪烁'), `Expected exactly 1 real running task, got: ${JSON.stringify(drawerRows)}`);
     assert(!drawerRows.some((r) => r.includes('Downloads') || r.includes('工位 session-')), 'Phantom Downloads or fake session title leaked into TaskDrawer!');
 
-    // Switch to 项目状态 tab and verify 4 collapsible sections + zero Emoji
+    // Switch to 项目状态 tab and verify collapsible sections (without removed 当前进展) + zero Emoji
     await evalJs(`(() => {
       const tabs = [...document.querySelectorAll('.pm-studio-tab')];
       const statusTab = tabs.find(t => t.innerText.trim() === '项目状态');
@@ -1123,7 +1123,7 @@ async function runCdpTest(baseUrl) {
         hasEmoji
       };
     })()`);
-    assert(statusState.hasProgress && statusState.hasInbox && statusState.hasFiles && statusState.hasPrefs, `Missing 项目状态 sections: ${JSON.stringify(statusState)}`);
+    assert(!statusState.hasProgress && statusState.hasInbox && statusState.hasFiles, `Unexpected 项目状态 sections: ${JSON.stringify(statusState)}`);
     assert(!statusState.hasEmoji, 'Emoji detected in rendered DOM!');
 
     // Expand 记忆与规范 and capture 项目状态 tab screenshot for visual QA

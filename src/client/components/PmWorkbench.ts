@@ -129,7 +129,7 @@ export interface PmWorkbenchProps {
     pmId: string,
     deliverableId: string
   ) => Promise<DeliverablePreviewResponse>;
-  readonly onClearFeedbackEvents?: (pmId: string) => void;
+  readonly onClearFeedbackEvents?: (pmId: string, sessionId?: string) => void;
   readonly onDismissDeliverable?: (pmId: string, deliverableId: string) => void;
   readonly onPreviewDeliverable?: (item: PmDeliverableItem) => void;
 }
@@ -171,7 +171,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
   return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
     const [tab, setTab] = React.useState<'chat' | 'status'>('chat');
-    const [flashDomId, setFlashDomId] = React.useState<string | null>(null);
     const [modelSavedNotice, setModelSavedNotice] = React.useState<string | null>(null);
     const modelSavedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const onRefreshModelsRef = React.useRef(props.onRefreshModels);
@@ -200,13 +199,12 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
     // Collapsible sections in 项目状态 (记忆与规范、项目模型偏好、历史分段 & 最近自动归档 default collapsed)
     const [sections, setSections] = React.useState<{
-      progress: boolean;
       inbox: boolean;
       files: boolean;
       model: boolean;
       history: boolean;
       autoArchive: boolean;
-    }>({ progress: true, inbox: true, files: false, model: false, history: false, autoArchive: false });
+    }>({ inbox: true, files: false, model: false, history: false, autoArchive: false });
     const [segDividerOpen, setSegDividerOpen] = React.useState<boolean>(false);
     const [uncontrolledHistoryBannerDismissed, setUncontrolledHistoryBannerDismissed] =
       React.useState<boolean>(() => Boolean(loadStudioUiState().pmHistorySegmentBannerDismissed));
@@ -256,6 +254,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [archivePage, setArchivePage] = React.useState<number>(1);
     const [archiveQuery, setArchiveQuery] = React.useState<string>('');
     const [activeNoticePopover, setActiveNoticePopover] = React.useState<NoticePopoverKind | null>(null);
+    const noticeStripAnchorRef = React.useRef<HTMLDivElement | null>(null);
+    const [dismissedFeedbackIds, setDismissedFeedbackIds] = React.useState<readonly string[]>([]);
     const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
     const [historySegmentDetails, setHistorySegmentDetails] = React.useState<
       Readonly<
@@ -288,8 +288,57 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       return () => window.removeEventListener('keydown', onKey);
     }, [activeNoticePopover, historyDrawerSegmentId]);
 
+    React.useEffect(() => {
+      if (typeof document === 'undefined' || !activeNoticePopover) return;
+      const onMouseDown = (ev: MouseEvent) => {
+        const targetNode = ev.target as Node | null;
+        if (targetNode && noticeStripAnchorRef.current?.contains(targetNode)) return;
+        setActiveNoticePopover(null);
+      };
+      document.addEventListener('mousedown', onMouseDown);
+      return () => document.removeEventListener('mousedown', onMouseDown);
+    }, [activeNoticePopover]);
+
     const leader = props.leader;
     const target = props.activeTarget;
+
+    const readSessionIds = React.useMemo(() => {
+      const set = new Set<string>(leader?.readCompletedSessionIds ?? []);
+      if (leader) {
+        for (const t of props.tasks) {
+          if (t.pmId !== leader.id || t.read !== true) continue;
+          set.add(t.id);
+          if (t.sessionId) set.add(t.sessionId);
+        }
+      }
+      return set;
+    }, [leader?.id, leader?.readCompletedSessionIds, props.tasks]);
+
+    const visibleFeedbackEvents = React.useMemo(() => {
+      const raw = leader?.recentFeedbackEvents ?? [];
+      if (raw.length === 0) return raw;
+      const dismissedSet = dismissedFeedbackIds.length > 0 ? new Set(dismissedFeedbackIds) : null;
+      return raw.filter(
+        (ev) =>
+          !(dismissedSet && dismissedSet.has(ev.id)) &&
+          (!ev.sessionId || !readSessionIds.has(ev.sessionId))
+      );
+    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds, readSessionIds]);
+
+    React.useEffect(() => {
+      if (dismissedFeedbackIds.length === 0) return;
+      const rawIds = new Set((leader?.recentFeedbackEvents ?? []).map((e) => e.id));
+      const stillPresent = dismissedFeedbackIds.filter((id) => rawIds.has(id));
+      if (stillPresent.length !== dismissedFeedbackIds.length) {
+        setDismissedFeedbackIds(stillPresent);
+      }
+    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds]);
+
+    React.useEffect(() => {
+      if (activeNoticePopover === 'feedback' && visibleFeedbackEvents.length === 0) {
+        setActiveNoticePopover(null);
+      }
+    }, [activeNoticePopover, visibleFeedbackEvents.length]);
 
     // #10 Cold-Hot Snapshot Separation: lazy-hydrate projectFile/memoryFile/recentAutoArchivedItems
     // when hot SSE stripped them and the user opens 项目状态 or the history drawer.
@@ -400,6 +449,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setShowRecovery(false);
       setSegDividerOpen(false);
       setActiveNoticePopover(null);
+      setDismissedFeedbackIds([]);
       setHistoryDrawerSegmentId(null);
       setHistorySegmentDetails({});
       setLightPreviewItem(null);
@@ -423,15 +473,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         setArchivePage(safeArchivePage);
       }
     }, [archivePage, filteredAutoArchived.length]);
-
-    const jumpToDomId = (domId: string) => {
-      const el = document.getElementById(domId);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        setFlashDomId(domId);
-        setTimeout(() => setFlashDomId((cur) => (cur === domId ? null : cur)), 1200);
-      }
-    };
 
     const isSseStatus =
       Boolean(props.statusMessage) &&
@@ -992,10 +1033,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     id: cardDomId,
                     className: 'pm-studio-merge-card',
                     'data-pm-conflict-resolving': isResolvingConflict ? 'true' : undefined,
-                    style:
-                      flashDomId === cardDomId
-                        ? { marginTop: 0, outline: '2px solid var(--dsw-alias-state-business-primary, #4e8ef7)' }
-                        : { marginTop: 0 }
+                    style: { marginTop: 0 }
                   },
                   h(
                     'div',
@@ -1492,7 +1530,44 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           );
         })();
 
-      const feedbackEvents = leader.recentFeedbackEvents ?? [];
+      const feedbackEvents = visibleFeedbackEvents;
+      const handleOpenFeedbackEvent = (ev: PmAutoFeedbackEvent) => {
+        const sid = ev.sessionId?.trim();
+        setActiveNoticePopover(null);
+        if (!sid) return;
+
+        const standingQas = getLeaderStandingQuickQas(leader);
+        const matchedTask = props.tasks.find(
+          (t) => t.pmId === leader.id && (t.id === sid || t.sessionId === sid)
+        );
+        const standingQa = standingQas.find((q) => q.sessionId === sid);
+        const isQaTarget =
+          Boolean(standingQa) ||
+          leader.quickQaSessionId === sid ||
+          matchedTask?.kind === 'qa';
+
+        if (isQaTarget) {
+          props.onSelectTarget({ type: 'qa', pmId: leader.id, sessionId: sid });
+        } else if (matchedTask) {
+          props.onSelectTarget({ type: 'task', pmId: leader.id, taskId: matchedTask.id });
+        } else {
+          props.onOpenNativeSession(sid);
+        }
+
+        if (matchedTask && matchedTask.status === 'done' && !matchedTask.read) {
+          props.onMarkTaskRead(leader.id, matchedTask.id);
+          return;
+        }
+        if (standingQa && standingQa.status === 'done' && !standingQa.read) {
+          props.onMarkTaskRead(leader.id, sid);
+          return;
+        }
+        if (ev.kind === 'desk_done' || ev.kind === 'qa_done' || ev.kind === 'auto_merge') {
+          setDismissedFeedbackIds((cur) => (cur.includes(ev.id) ? cur : [...cur, ev.id]));
+          props.onClearFeedbackEvents?.(leader.id, sid);
+        }
+      };
+
       const feedbackListEl =
         feedbackEvents.length > 0
           ? h(
@@ -1516,8 +1591,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         'data-pm-feedback-clear': 'true',
                         disabled: props.busy,
                         onClick: () => {
-                          props.onClearFeedbackEvents?.(leader.id);
+                          const idsToClear = feedbackEvents.map((e) => e.id);
+                          setDismissedFeedbackIds((cur) => {
+                            const next = new Set(cur);
+                            for (const id of idsToClear) next.add(id);
+                            return [...next];
+                          });
                           setActiveNoticePopover((cur) => (cur === 'feedback' ? null : cur));
+                          props.onClearFeedbackEvents?.(leader.id);
                         }
                       },
                       '清空动态'
@@ -1529,13 +1610,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 { className: 'pm-studio-feedback-list' },
                 ...feedbackEvents.map((ev) => {
                   const meta = feedbackKindMeta(ev.kind);
-                  return h(
-                    'div',
-                    { key: ev.id, className: 'pm-studio-feedback-row', 'data-pm-feedback-kind': ev.kind },
-                    h('span', { className: 'pm-studio-feedback-icon' }, renderIcon(React, meta.icon, 13, meta.color)),
+                  const rowContent = [
+                    h('span', { key: 'icon', className: 'pm-studio-feedback-icon' }, renderIcon(React, meta.icon, 13, meta.color)),
                     h(
                       'div',
-                      { className: 'pm-studio-feedback-body' },
+                      { key: 'body', className: 'pm-studio-feedback-body' },
                       h(
                         'div',
                         { className: 'pm-studio-feedback-row-top' },
@@ -1556,6 +1635,26 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           )
                         : null
                     )
+                  ];
+                  if (ev.sessionId) {
+                    return h(
+                      'button',
+                      {
+                        key: ev.id,
+                        type: 'button',
+                        className: 'pm-studio-feedback-row clickable',
+                        'data-pm-feedback-kind': ev.kind,
+                        'data-pm-feedback-session': ev.sessionId,
+                        title: '点击进入对应会话并标记已读',
+                        onClick: () => handleOpenFeedbackEvent(ev)
+                      },
+                      ...rowContent
+                    );
+                  }
+                  return h(
+                    'div',
+                    { key: ev.id, className: 'pm-studio-feedback-row', 'data-pm-feedback-kind': ev.kind },
+                    ...rowContent
                   );
                 })
               )
@@ -1750,7 +1849,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         if (!useCompactCapsuleStrip && feedbackEvents.length === 0) return null;
         return h(
           'div',
-          { className: 'pm-studio-notice-strip-anchor' },
+          { ref: noticeStripAnchorRef, className: 'pm-studio-notice-strip-anchor' },
           h(
             'div',
             {
@@ -1879,27 +1978,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   'aria-label': '展开的通知详情浮层',
                   'data-pm-notice-popover': activeNoticePopover
                 },
-                h(
-                  'div',
-                  { className: 'pm-studio-notice-popover-bar' },
-                  h(
-                    'span',
-                    { className: 'pm-studio-notice-popover-hint' },
-                    '浮层展示 · 不挤压下方对话区'
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'pm-studio-dlv-act-btn',
-                      title: '收起浮层 (Esc)',
-                      'aria-label': '收起通知浮层',
-                      'data-pm-notice-popover-close': 'true',
-                      onClick: () => setActiveNoticePopover(null)
-                    },
-                    renderIcon(React, 'close', 12, 'currentColor')
-                  )
-                ),
                 activePopoverBody
               )
             : null
@@ -1970,36 +2048,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         setFileDraft(fileName === 'project.md' ? effectiveProjectFile ?? '' : effectiveMemoryFile ?? '');
       };
 
-      const activeLeaderTasks = leaderTasks.filter((t) => t.read !== true);
-      const runningCount = activeLeaderTasks.filter((t) => t.status === 'running').length;
-      const urgentCount = activeLeaderTasks.filter((t) => t.status === 'error' || t.status === 'confirm').length;
-      const doneCount = activeLeaderTasks.filter((t) => t.status === 'done').length;
-
-      const summaryParts: string[] = [];
-      if (runningCount > 0) summaryParts.push(`${runningCount} 进行中`);
-      if (urgentCount > 0) summaryParts.push(`${urgentCount} 需处理`);
-      if (doneCount > 0) summaryParts.push(`${doneCount} 待读`);
-      const summaryBadge = summaryParts.length > 0 ? summaryParts.join(' · ') : '暂无进行中';
-
-      const extractProjectGoalLine = (md: string | undefined): string | null => {
-        if (!md) return null;
-        const lines = md.split(/\r?\n/);
-        const headingIdx = lines.findIndex((l) => /^##\s*当前主线\s*$/.test(l.trim()));
-        if (headingIdx < 0) return null;
-        for (let i = headingIdx + 1; i < lines.length; i += 1) {
-          const line = (lines[i] ?? '').trim();
-          if (line.startsWith('## ')) break;
-          if (!line.startsWith('- ')) continue;
-          const val = line.slice(2).trim();
-          if (!val || /^(等待分配首个研发目标|暂无|待定|\(尚待扫描\)|无)$/.test(val)) {
-            continue;
-          }
-          return val;
-        }
-        return null;
-      };
-      const goalLine = extractProjectGoalLine(effectiveProjectFile);
-
       const formatBytes = (text: string | undefined): string => {
         const len = (text ?? '').length;
         return len >= 1024 ? `${(len / 1024).toFixed(1)} KB` : `${len} 字`;
@@ -2048,158 +2096,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               )
             : null,
 
-          // 1. 当前进展 (Collapsible Overview Card)
-          h(
-            'div',
-            { className: 'pm-studio-sec' },
-            h(
-              'div',
-              {
-                className: 'pm-studio-sec-head',
-                onClick: () => setSections((s) => ({ ...s, progress: !s.progress }))
-              },
-              h(
-                'span',
-                { className: 'pm-studio-sec-title' },
-                renderIcon(React, sections.progress ? 'chevDown' : 'chevRight', 12, '#787886'),
-                h('span', null, '当前进展'),
-                h('span', { className: 'pm-studio-sec-badge' }, summaryBadge)
-              )
-            ),
-            sections.progress
-              ? h(
-                  'div',
-                  { className: 'pm-studio-summary-box' },
-                  goalLine ? h('div', { className: 'pm-studio-headline' }, goalLine) : null,
-                  pendingMerges.length > 0 || activeLeaderTasks.length > 0
-                    ? h(
-                        'div',
-                        { className: 'pm-studio-stream-list' },
-                        ...pendingMerges.map((w) =>
-                          h(
-                            'div',
-                            { key: `merge-${w.branch}`, className: 'pm-studio-stream-row merge-ready' },
-                            h(
-                              'div',
-                              { className: 'pm-studio-stream-row-left' },
-                              h('span', {
-                                style: {
-                                  width: '7px',
-                                  height: '7px',
-                                  borderRadius: '50%',
-                                  background: '#34d399',
-                                  marginTop: '6px',
-                                  flexShrink: 0
-                                }
-                              }),
-                              h(
-                                'div',
-                                { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
-                                h(
-                                  'div',
-                                  { className: 'pm-studio-stream-row-title' },
-                                  h(
-                                    'span',
-                                    { className: 'pm-studio-wt-chip' },
-                                    renderIcon(React, 'branch', 10, '#6ee7b7'),
-                                    w.branch
-                                  )
-                                ),
-                                h(
-                                  'div',
-                                  { className: 'pm-studio-stream-row-desc' },
-                                  `${w.changedFiles} 文件 · ${w.conflicts === 0 ? '无冲突' : `${w.conflicts} 冲突`} · 待合并到 ${w.baseBranch}`
-                                )
-                              )
-                            ),
-                            h(
-                              'button',
-                              {
-                                type: 'button',
-                                className: 'pm-studio-btn sm ok',
-                                onClick: () => {
-                                  setTab('chat');
-                                  setTimeout(() => jumpToDomId(`pm-merge-${w.branch}`), 60);
-                                }
-                              },
-                              '去合并'
-                            )
-                          )
-                        ),
-                        ...activeLeaderTasks.map((t) => {
-                          const dotColor =
-                            t.status === 'error'
-                              ? '#f87171'
-                              : t.status === 'confirm'
-                                ? '#facc15'
-                                : t.status === 'done'
-                                  ? '#34d399'
-                                  : '#4e8ef7';
-                          return h(
-                            'div',
-                            {
-                              key: t.id,
-                              className: 'pm-studio-stream-row',
-                              style: { cursor: 'pointer' },
-                              onClick: () =>
-                                t.kind === 'qa'
-                                  ? props.onSelectTarget({
-                                      type: 'qa',
-                                      pmId: leader.id,
-                                      ...(t.sessionId ? { sessionId: t.sessionId } : {})
-                                    })
-                                  : props.onSelectTarget({ type: 'task', taskId: t.id, pmId: leader.id })
-                            },
-                            h(
-                              'div',
-                              { className: 'pm-studio-stream-row-left' },
-                              h('span', {
-                                style: {
-                                  width: '7px',
-                                  height: '7px',
-                                  borderRadius: '50%',
-                                  background: dotColor,
-                                  marginTop: '6px',
-                                  flexShrink: 0
-                                }
-                              }),
-                              h(
-                                'div',
-                                { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 } },
-                                h(
-                                  'div',
-                                  { className: 'pm-studio-stream-row-title' },
-                                  h('span', null, t.title),
-                                  t.worktree
-                                    ? h(
-                                        'span',
-                                        { className: 'pm-studio-wt-chip' },
-                                        renderIcon(React, 'branch', 10, '#6ee7b7'),
-                                        t.worktree.branch
-                                      )
-                                    : t.kind === 'qa'
-                                      ? h(
-                                          'span',
-                                          { className: 'pm-studio-qa-chip' },
-                                          renderIcon(React, 'message', 10, '#38bdf8'),
-                                          '只读调研'
-                                        )
-                                      : null
-                                ),
-                                h('div', { className: 'pm-studio-stream-row-desc' }, t.progress)
-                              )
-                            )
-                          );
-                        })
-                      )
-                    : !goalLine
-                      ? h('div', { style: { fontSize: '12px', opacity: 0.52 } }, '暂无进行中的任务')
-                      : null
-                )
-              : null
-          ),
-
-          // 2. 待定口径 (Target-Routed Inbox)
+          // 1. 待定口径 (Target-Routed Inbox)
           h(
             'div',
             { className: 'pm-studio-sec' },
@@ -2329,7 +2226,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               : null
           ),
 
-          // 3. 记忆与规范 (Default Collapsed, Managed Files + Clean Whitelist Repo Refs)
+          // 2. 记忆与规范 (Default Collapsed, Managed Files + Clean Whitelist Repo Refs)
           h(
             'div',
             { className: 'pm-studio-sec' },
@@ -3084,7 +2981,18 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           { className: 'pm-studio-wb-top' },
           h(
             'div',
-            { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontWeight: 600, fontSize: '13.5px', minWidth: 0 } },
+            {
+              title: leader.name,
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                fontWeight: 600,
+                fontSize: '13.5px',
+                minWidth: 0,
+                maxWidth: '100%'
+              }
+            },
             h('span', {
               style: {
                 width: '8px',
@@ -3094,7 +3002,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 flexShrink: 0
               }
             }),
-            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, leader.name)
+            h(
+              'span',
+              { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              leader.name
+            )
           )
         ),
         h(

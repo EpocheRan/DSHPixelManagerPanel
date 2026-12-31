@@ -701,13 +701,14 @@ async function run() {
         disposers,
         pmShell: null,
         deskShell: null,
-        mountPm({ sessionId, spec, timeline = [], withNativeTurnNav = true }) {
+        mountPm({ sessionId, spec, timeline = [], milestones = [], withNativeTurnNav = true }) {
           window.__H.pmShell = null;
           hostRuntime.mount('pm', pmMount, () =>
             hostRuntime.React.createElement(EmbeddedNativeConversation, {
               sessionId,
               role: 'pm',
               timeline,
+              milestones,
               useSession,
               useConversation,
               useSessions,
@@ -1118,10 +1119,54 @@ async function run() {
         { kind: 'time-context-noise' }
       ];
       const timeline = [
-        { id: 'prev-1', dateLabel: '12/29', title: '上一阶段归档摘要', summary: '已完成已完成，用时 18秒', messages: [{ id: 'pm-0', role: 'user', text: '旧问题' }] },
+        { id: 'prev-1', dateLabel: '12/29', title: '上一阶段归档摘要', summary: '上一阶段已完成基础架构搭建', messages: [{ id: 'pm-0', role: 'user', text: '旧问题' }] },
         { id: 'cur-2', dateLabel: '12/30', title: '当前对话', messages: [{ id: 'pm-1', role: 'user', text: '新问题' }] }
       ];
-      window.__H.mountPm({ sessionId: 'pm-ui-theme-test', spec: uiSpec, timeline });
+      const milestones = [
+        {
+          id: 'env-3',
+          rev: 3,
+          archiveId: 'arch-1',
+          topic: 'direct_override_done',
+          priority: 'low',
+          deliveryMode: 'cc_only',
+          ackState: 'consumed',
+          origin: 'user_direct',
+          title: '直聊微调计时器样式',
+          summary: '用户直聊马仔并已完成按钮微调',
+          createdAt: '2026-12-30T10:30:00Z',
+          retryCount: 0
+        },
+        {
+          id: 'env-2',
+          rev: 2,
+          archiveId: 'arch-1',
+          topic: 'branch_blocked',
+          priority: 'urgent',
+          deliveryMode: 'wake_pm',
+          ackState: 'delivered',
+          origin: 'system',
+          title: '分支合并冲突',
+          summary: 'src/client/styles.ts 存在合并冲突，已自动派发解冲突',
+          createdAt: '2026-12-30T10:20:00Z',
+          retryCount: 0
+        },
+        {
+          id: 'env-1',
+          rev: 1,
+          archiveId: 'arch-1',
+          topic: 'worker_done',
+          priority: 'normal',
+          deliveryMode: 'wake_pm',
+          ackState: 'consumed',
+          origin: 'pm_dispatched',
+          title: 'PM 产物直达卡片',
+          summary: '已实现 PM 产物直达卡片，支持工作室内轻预览。',
+          createdAt: '2026-12-30T10:10:00Z',
+          retryCount: 0
+        }
+      ];
+      window.__H.mountPm({ sessionId: 'pm-ui-theme-test', spec: uiSpec, timeline, milestones });
       await new Promise((r) => setTimeout(r, 240));
       const scroller = window.__H.pmShell.scroll;
       scroller.scrollTop = scroller.scrollHeight;
@@ -1183,14 +1228,22 @@ async function run() {
 
         const parsedItems = items.map((el) => ({
           badge: el.querySelector('.pm-studio-minimap-item-badge')?.textContent ?? '',
+          tone: el.getAttribute('data-pm-minimap-tone') ?? '',
           title: el.querySelector('.pm-studio-minimap-item-text')?.textContent ?? '',
           sub: el.querySelector('.pm-studio-minimap-item-sub')?.textContent ?? null,
           active: el.getAttribute('aria-current') === 'true',
           overflowsX: el.scrollWidth > el.clientWidth + 1
         }));
+        const dashColors = {};
+        for (const tone of ['segment', 'turn', 'ok', 'err', 'info']) {
+          const btn = document.querySelector('#pm-mount [data-pm-minimap-dash][data-pm-minimap-tone="' + tone + '"]:not(.active)');
+          const bar = btn?.querySelector('.pm-studio-minimap-dash');
+          if (bar) dashColors[tone] = getComputedStyle(bar).backgroundColor;
+        }
 
         return {
           darkTheme: document.body.hasAttribute('data-ds-dark-theme'),
+          sourceMode: document.querySelector('#pm-mount [data-pm-minimap="true"]')?.getAttribute('data-pm-minimap-source') ?? '',
           popBg: popStyle.backgroundColor,
           primaryContrast: firstTextEl ? contrast(getComputedStyle(firstTextEl).color, popStyle.backgroundColor) : 0,
           secondaryContrast: firstSubEl ? contrast(getComputedStyle(firstSubEl).color, popStyle.backgroundColor) : 0,
@@ -1198,6 +1251,7 @@ async function run() {
           activeBg: activeItem ? getComputedStyle(activeItem).backgroundColor : null,
           popInsideConv: popRect.left >= convRect.left - 1 && popRect.right <= convRect.right + 1,
           listOverflowX: list ? list.scrollWidth > list.clientWidth + 1 : false,
+          dashColors,
           items: parsedItems
         };
       })()`);
@@ -1233,22 +1287,36 @@ async function run() {
     const darkNarrow = await inspectPopoverTheme();
     await saveShot('06-popover-dark-narrow.png');
 
-    // Verify text cleaning rules
+    // Verify 6B lightweight rules: zero assistant DOM scraping on user turns + distinct structured milestone tones
     const segItem = darkWide.items.find((x) => x.badge === '切段');
     const turn2Item = darkWide.items.find((x) => x.badge === '#2');
-    const turn3Item = darkWide.items.find((x) => x.badge === '#3');
     const turn4Item = darkWide.items.find((x) => x.badge === '#4');
     const turn5Item = darkWide.items.find((x) => x.badge === '#5');
-    assert(segItem && segItem.sub === '已完成 · 用时 18秒', `Archived segment subtext must deduplicate: ${JSON.stringify(segItem)}`);
-    assert(turn2Item && turn2Item.sub === '已完成 · 用时 15秒', `Turn #2 subtext must deduplicate "已完成已完成，用时 15秒": ${JSON.stringify(turn2Item)}`);
-    assert(turn3Item && turn3Item.sub === '已完成 · 用时 22秒', `Turn #3 subtext must deduplicate "已完成已完成，用时 22秒": ${JSON.stringify(turn3Item)}`);
+    const msDoneItem = darkWide.items.find((x) => x.badge === '完工');
+    const msErrItem = darkWide.items.find((x) => x.badge === '冲突');
+    const msInfoItem = darkWide.items.find((x) => x.badge === '直聊');
+    assert(darkWide.sourceMode === 'structured', `Minimap must activate structured 6B mode when milestones exist, got: ${darkWide.sourceMode}`);
+    assert(segItem && segItem.tone === 'segment' && segItem.sub === '上一阶段已完成基础架构搭建', `Segment item mismatch: ${JSON.stringify(segItem)}`);
+    assert(turn2Item && turn2Item.tone === 'turn' && turn2Item.sub === null, `Turn #2 must NOT scrape assistant DOM status: ${JSON.stringify(turn2Item)}`);
+    assert(turn4Item && turn4Item.tone === 'turn' && turn4Item.sub === null, `Turn #4 must NOT scrape assistant DOM prose: ${JSON.stringify(turn4Item)}`);
+    assert(turn5Item && turn5Item.tone === 'turn' && turn5Item.sub === null, `Turn #5 must NOT scrape time-context noise: ${JSON.stringify(turn5Item)}`);
+    assert(msDoneItem && msDoneItem.tone === 'ok' && msDoneItem.sub?.includes('已实现 PM 产物直达卡片'), `Worker done milestone mismatch: ${JSON.stringify(msDoneItem)}`);
+    assert(msErrItem && msErrItem.tone === 'err' && msErrItem.sub?.includes('合并冲突'), `Conflict milestone mismatch: ${JSON.stringify(msErrItem)}`);
+    assert(msInfoItem && msInfoItem.tone === 'info' && msInfoItem.active, `Direct override milestone mismatch: ${JSON.stringify(msInfoItem)}`);
     assert(
-      turn4Item && turn4Item.sub && turn4Item.sub.includes('已实现 PM 产物直达卡片') && !turn4Item.sub.includes('已完成已完成'),
-      `Turn #4 must prefer clean prose over duplicate status: ${JSON.stringify(turn4Item)}`
+      darkWide.dashColors.ok &&
+        darkWide.dashColors.err &&
+        darkWide.dashColors.ok !== darkWide.dashColors.turn &&
+        darkWide.dashColors.err !== darkWide.dashColors.ok &&
+        darkWide.dashColors.ok !== darkWide.dashColors.segment,
+      `Milestone dashes must have distinct colors in dark theme: ${JSON.stringify(darkWide.dashColors)}`
     );
     assert(
-      turn5Item && turn5Item.active && turn5Item.sub === null,
-      `Turn #5 must filter "上下文注入 time-context" and omit empty subtext placeholder: ${JSON.stringify(turn5Item)}`
+      lightWide.dashColors.ok &&
+        lightWide.dashColors.err &&
+        lightWide.dashColors.ok !== lightWide.dashColors.turn &&
+        lightWide.dashColors.err !== lightWide.dashColors.ok,
+      `Milestone dashes must have distinct colors in light theme: ${JSON.stringify(lightWide.dashColors)}`
     );
     assert(
       darkWide.items.every((x) => !x.overflowsX && !(x.sub ?? '').includes('上下文注入') && !(x.sub ?? '').includes('time-context') && !(x.sub ?? '').includes('已完成已完成')),

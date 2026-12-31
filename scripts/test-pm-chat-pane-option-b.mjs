@@ -34,7 +34,7 @@ function findBrowser() {
 // ============================================================================
 // PART 1: Host Security & Structured Auto-Feedback Channel Unit Tests
 // ============================================================================
-function runHostUnitTests() {
+async function runHostUnitTests() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-optb-host-'));
   const wsDir = path.join(base, 'ws');
   const outsideDir = path.join(base, 'outside');
@@ -127,23 +127,22 @@ function runHostUnitTests() {
     // 6. RuntimeHub structured feedback event ring (bounded max 10) + clear
     const store = new PmStore(dshHome);
     const bundle = store.ensureProjectArchive({ workspaceId: 'ws-optb', name: 'OptB', path: wsDir });
+    const wsEntity = {
+      id: 'ws-optb',
+      defaultEnvironmentId: 'env-1',
+      title: 'OptB',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      sessionIds: ['sess-10', 'sess-11', 'qa-optb-1']
+    };
     const ctx = {
       get: (k) =>
         k === 'workspaceRegistry'
           ? {
               environments: { mainDirectory: () => wsDir },
-              list: () => [
-                {
-                  id: 'ws-optb',
-                  defaultEnvironmentId: 'env-1',
-                  title: 'OptB',
-                  createdAt: new Date().toISOString(),
-                  updatedAt: new Date().toISOString(),
-                  sessionIds: []
-                }
-              ],
-              get: () => undefined,
-              resolveBySession: () => undefined,
+              list: () => [wsEntity],
+              get: (id) => (id === 'ws-optb' ? wsEntity : undefined),
+              resolveBySession: (sid) => (wsEntity.sessionIds.includes(sid) ? wsEntity : undefined),
               archiveSession: async () => undefined,
               unarchiveSession: async () => undefined
             }
@@ -169,12 +168,69 @@ function runHostUnitTests() {
     assert.equal(leader1?.recentFeedbackEvents?.length, 10, 'Feedback ring must cap at 10 newest events');
     assert.equal(leader1?.recentFeedbackEvents?.[0]?.id, 'ev-11', 'Newest event must be first');
 
+    // 6b. Marking a desk task read automatically removes its feedback event & never resurrects on re-snapshot
+    const markDeskRes = await hub.markTaskRead('pm-ws-optb', 'sess-10');
+    assert.equal(markDeskRes.ok, true, 'markTaskRead should succeed for sess-10');
+    const leaderAfterDeskRead = markDeskRes.snapshot.leaders.find((l) => l.workspaceId === 'ws-optb');
+    assert.equal(
+      leaderAfterDeskRead?.recentFeedbackEvents?.some((e) => e.sessionId === 'sess-10'),
+      false,
+      'Marking desk task read must clear its feedback event in returned snapshot'
+    );
+    assert.equal(
+      leaderAfterDeskRead?.recentFeedbackEvents?.some((e) => e.sessionId === 'sess-11'),
+      true,
+      'Unrelated feedback events must remain after marking sess-10 read'
+    );
+    const snapRebuiltAfterDeskRead = hub.buildSnapshot();
+    const leaderRebuilt = snapRebuiltAfterDeskRead.leaders.find((l) => l.workspaceId === 'ws-optb');
+    assert.equal(
+      leaderRebuilt?.recentFeedbackEvents?.some((e) => e.sessionId === 'sess-10'),
+      false,
+      'Cleared feedback event must NOT resurrect on subsequent snapshot rebuild'
+    );
+
+    // 6c. Marking a Quick Q&A read automatically removes its feedback event
+    store.upsertQuickQa(bundle.meta.archiveId, 'qa-optb-1', {
+      sessionId: 'qa-optb-1',
+      title: '只读调研验证',
+      status: 'done',
+      updatedAt: new Date().toISOString(),
+      logs: []
+    });
+    hub.recordPmFeedbackEvent(bundle.meta.archiveId, {
+      id: 'ev-qa-optb-1',
+      kind: 'qa_done',
+      sessionId: 'qa-optb-1',
+      title: '只读调研验证',
+      summary: '只读调研「只读调研验证」已完成',
+      createdAt: new Date().toISOString()
+    });
+    assert.equal(
+      hub.buildSnapshot().leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.sessionId === 'qa-optb-1'),
+      true,
+      'QA feedback event should be present before markQuickQaRead'
+    );
+    const markQaRes = await hub.markQuickQaRead('pm-ws-optb', 'qa-optb-1');
+    assert.equal(markQaRes.ok, true, 'markQuickQaRead should succeed for qa-optb-1');
+    assert.equal(
+      markQaRes.snapshot.leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.sessionId === 'qa-optb-1'),
+      false,
+      'Marking Quick Q&A read must remove its feedback event immediately'
+    );
+    assert.equal(
+      hub.buildSnapshot().leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.sessionId === 'qa-optb-1'),
+      false,
+      'Cleared QA feedback event must NOT resurrect on re-snapshot'
+    );
+
     hub.clearPmFeedbackEvents(bundle.meta.archiveId);
     const snap2 = hub.buildSnapshot();
     const leader2 = snap2.leaders.find((l) => l.workspaceId === 'ws-optb');
     assert.equal(leader2?.recentFeedbackEvents, undefined, 'Cleared events must be omitted from snapshot');
 
     // 7. Static guard: host/index.ts deliverPmAutoFeedbackNotice must NOT fall back to controller.prompt(mode: 'queue')
+    //    and PmWorkbench/styles must NOT contain the removed notice-popover hint bar.
     const hostSrc = fs.readFileSync(path.join(ROOT, 'src', 'host', 'index.ts'), 'utf8');
     const deliverIdx = hostSrc.indexOf('const deliverPmAutoFeedbackNotice = async');
     const deliverBlock = hostSrc.slice(deliverIdx, hostSrc.indexOf('const runPmRotationCheckForArchive', deliverIdx));
@@ -184,8 +240,11 @@ function runHostUnitTests() {
       !deliverBlockNoComments.includes('controller.prompt('),
       'deliverPmAutoFeedbackNotice must NOT fall back to controller.prompt({ mode: "queue" })'
     );
+    const wbSrc = fs.readFileSync(path.join(ROOT, 'src', 'client', 'components', 'PmWorkbench.ts'), 'utf8');
+    assert.ok(!wbSrc.includes('浮层展示 · 不挤压下方对话区'), 'Removed popover hint text must not exist in PmWorkbench.ts');
+    assert.ok(!STUDIO_CSS.includes('.pm-studio-notice-popover-bar'), 'Removed popover bar CSS must not exist in styles.ts');
 
-    console.log('[PASS] Part 1: Host light-preview security, structured feedback ring & zero queue-pollution guard passed.');
+    console.log('[PASS] Part 1: Host light-preview security, read-linked feedback clear & zero queue-pollution guard passed.');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -507,16 +566,26 @@ async function runBrowserE2E() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     }],
-    recentFeedbackEvents: [{
-      id: 'fb-1',
-      kind: 'desk_done',
-      sessionId: 'desk-1',
-      title: '方案B改造',
-      summary: '工位「方案B改造」已完成',
-      worktreeBranch: 'pm/feat-option-b',
-      deliverableCount: 1,
-      createdAt: new Date().toISOString()
-    }],
+    recentFeedbackEvents: [
+      {
+        id: 'fb-1',
+        kind: 'desk_done',
+        sessionId: 'desk-2',
+        title: '工位 B：内置预览',
+        summary: '工位「工位 B：内置预览」已完成',
+        worktreeBranch: 'pm/feat-option-b',
+        deliverableCount: 1,
+        createdAt: new Date().toISOString()
+      },
+      {
+        id: 'fb-2',
+        kind: 'qa_done',
+        sessionId: 'qa-1',
+        title: '只读调研一',
+        summary: '只读调研「只读调研一」已完成',
+        createdAt: new Date().toISOString()
+      }
+    ],
     timeline: [
       {
         id: 'seg-prior-1',
@@ -549,6 +618,8 @@ async function runBrowserE2E() {
     { id: 'desk-2', pmId: 'pm-1', sessionId: 'desk-2', status: 'done', subagents: 0, title: '工位 B：内置预览', progress: '已完成', logs: [] }
   ];
 
+  window.__MARKED_READ = [];
+  window.__CLEAR_FEEDBACK_CALLS = [];
   const renderWb = () => h(PmWorkbench, {
     leader,
     tasks,
@@ -578,7 +649,22 @@ async function runBrowserE2E() {
     onMergeBranch: () => undefined,
     onKeepBranch: () => undefined,
     onResolveConflictBranch: () => undefined,
-    onMarkTaskRead: () => undefined,
+    onMarkTaskRead: (pmId, taskId) => {
+      window.__MARKED_READ.push({ pmId, taskId });
+      leader.readCompletedSessionIds = Array.from(new Set([...(leader.readCompletedSessionIds || []), taskId]));
+      leader.recentFeedbackEvents = (leader.recentFeedbackEvents || []).filter((e) => e.sessionId !== taskId);
+      for (const t of tasks) {
+        if (t.id === taskId || t.sessionId === taskId) t.read = true;
+      }
+      window.MiniReact.rerender();
+    },
+    onClearFeedbackEvents: (pmId, sessionId) => {
+      window.__CLEAR_FEEDBACK_CALLS.push({ pmId, sessionId: sessionId || null });
+      leader.recentFeedbackEvents = sessionId
+        ? (leader.recentFeedbackEvents || []).filter((e) => e.sessionId !== sessionId)
+        : [];
+      window.MiniReact.rerender();
+    },
     onRetryTask: () => undefined,
     onOpenDeliverable: async () => ({ ok: true }),
     onPreviewDeliverableContent: async () => ({
@@ -597,6 +683,15 @@ async function runBrowserE2E() {
 
   window.MiniReact.mount(document.getElementById('wb-host'), renderWb);
   window.__setTarget = (t) => { activeTarget = t; window.MiniReact.rerender(); };
+  window.__getTarget = () => activeTarget;
+  window.__markSessionReadExternal = (sid) => {
+    leader.readCompletedSessionIds = Array.from(new Set([...(leader.readCompletedSessionIds || []), sid]));
+    window.MiniReact.rerender();
+  };
+  window.__pushFeedbackEvent = (ev) => {
+    leader.recentFeedbackEvents = [ev, ...(leader.recentFeedbackEvents || [])];
+    window.MiniReact.rerender();
+  };
   window.__setViewport = (width, dark) => {
     document.getElementById('wb-host').style.width = width + 'px';
     if (dark) document.body.setAttribute('data-ds-dark-theme', 'true');
@@ -707,13 +802,25 @@ async function runBrowserE2E() {
       const metrics = await evalJs(`(() => {
         const host = document.getElementById('wb-host');
         const head = document.querySelector('.pm-studio-wb-head');
+        const wbTop = head.querySelector('.pm-studio-wb-top');
+        const wbTabs = head.querySelector('.pm-studio-wb-tabs');
+        const tabBtns = [...wbTabs.querySelectorAll('.pm-studio-tab')];
+        const headRect = head.getBoundingClientRect();
+        const topRect = wbTop.getBoundingClientRect();
+        const tabsRect = wbTabs.getBoundingClientRect();
         const strip = document.querySelector('[data-pm-notice-strip="true"]');
         const chatHost = document.querySelector('.pm-studio-native-host');
         const hr = host.getBoundingClientRect();
         const cr = chatHost.getBoundingClientRect();
         return {
-          headH: Math.round(head.getBoundingClientRect().height),
+          headH: Math.round(headRect.height),
           hasModelPill: Boolean(head.querySelector('.pm-studio-wb-model-pill')),
+          tabsGapFromTitle: Math.round(tabsRect.left - topRect.right),
+          tabsRightMargin: Math.round(headRect.right - tabsRect.right),
+          tabsCenterDeltaY: Math.abs((tabsRect.top + tabsRect.height / 2) - (topRect.top + topRect.height / 2)),
+          tabsH: Math.round(tabsRect.height),
+          tabsSingleRow: tabBtns.length === 2 && Math.abs(tabBtns[0].getBoundingClientRect().top - tabBtns[1].getBoundingClientRect().top) <= 1,
+          tabsNotClipped: tabBtns.every((b) => b.scrollWidth <= b.clientWidth + 1),
           stripH: Math.round(strip.getBoundingClientRect().height),
           topChromeH: Math.round(cr.top - hr.top),
           chatH: Math.round(cr.height),
@@ -726,6 +833,18 @@ async function runBrowserE2E() {
       assert.equal(metrics.hasModelPill, false, 'PM header must NOT render .pm-studio-wb-model-pill');
       assert.equal(metrics.overflowX, false, `Horizontal overflow at ${JSON.stringify(cfg)}`);
       assert.ok(metrics.headH <= 44, `Compact header must be <= 44px, got ${metrics.headH}px`);
+      assert.ok(
+        metrics.tabsGapFromTitle >= 6 && metrics.tabsGapFromTitle <= 20,
+        `PM tabs switcher must sit directly to the right of title (gap 6..20px), got ${metrics.tabsGapFromTitle}px at ${JSON.stringify(cfg)}`
+      );
+      if (cfg.w >= 700) {
+        assert.ok(
+          metrics.tabsRightMargin > 120,
+          `PM tabs switcher must NOT be pinned to far right on wide viewport, right margin was ${metrics.tabsRightMargin}px`
+        );
+      }
+      assert.ok(metrics.tabsCenterDeltaY <= 1.5, `PM tabs must vertically align with title, deltaY=${metrics.tabsCenterDeltaY}`);
+      assert.ok(metrics.tabsH <= 30 && metrics.tabsSingleRow && metrics.tabsNotClipped, `PM tabs must stay single-row & unclipped: ${JSON.stringify(metrics)}`);
       assert.ok(metrics.stripH <= 36, `Notice strip must be <= 36px, got ${metrics.stripH}px`);
       assert.ok(metrics.topChromeH <= 112, `Total top chrome (incl. SSE banner!) must be <= 112px, got ${metrics.topChromeH}px`);
       assert.ok(metrics.chatH >= 680, `Chat reading area must remain spacious (>= 680px in 800px viewport), got ${metrics.chatH}px`);
@@ -739,10 +858,27 @@ async function runBrowserE2E() {
     const popCheck = await evalJs(`(() => {
       const pop = document.querySelector('[data-pm-notice-popover="deliverables"]');
       const chatTopAfter = Math.round(document.querySelector('.pm-studio-native-host').getBoundingClientRect().top);
-      return { hasPop: Boolean(pop), chatTopAfter };
+      return {
+        hasPop: Boolean(pop),
+        chatTopAfter,
+        hasHintBar: Boolean(pop?.querySelector('.pm-studio-notice-popover-bar')),
+        hasHintText: Boolean(pop && (pop.textContent || '').includes('浮层展示'))
+      };
     })()`);
     assert.equal(popCheck.hasPop, true, 'Deliverables floating popover must open');
     assert.equal(popCheck.chatTopAfter, chatTopBefore, 'Floating popover MUST NOT push chat layout down');
+    assert.equal(popCheck.hasHintBar, false, 'Removed notice-popover-bar must NOT be rendered');
+    assert.equal(popCheck.hasHintText, false, 'Removed hint text must NOT be rendered in popover');
+
+    // 2b. Clicking outside the notice popover closes it cleanly
+    await evalJs(`document.querySelector('.pm-studio-native-host').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+    await new Promise((r) => setTimeout(r, 80));
+    const popAfterOutside = await evalJs(`Boolean(document.querySelector('[data-pm-notice-popover]'))`);
+    assert.equal(popAfterOutside, false, 'Clicking outside floating popover must close it');
+
+    // Re-open deliverables popover for light preview verification
+    await evalJs(`document.querySelector('[data-pm-capsule="deliverables"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
 
     await evalJs(`document.querySelector('[data-pm-deliverable-preview="true"]').click()`);
     await new Promise((r) => setTimeout(r, 150));
@@ -781,11 +917,80 @@ async function runBrowserE2E() {
     await evalJs(`document.querySelector('[data-pm-history-drawer-close="true"]').click()`);
     await new Promise((r) => setTimeout(r, 80));
 
-    // 4. Structured feedback events capsule opens clean event feed
+    // 4. Structured feedback events: click row -> open session + mark read -> auto-clear;
+    //    empty after read -> auto-hide drawer & capsule; clear button -> immediate hide
     await evalJs(`document.querySelector('[data-pm-capsule="feedback"]').click()`);
     await new Promise((r) => setTimeout(r, 80));
-    const fbOpen = await evalJs(`Boolean(document.querySelector('[data-pm-feedback-panel="true"]'))`);
-    assert.equal(fbOpen, true, 'Structured feedback panel must open from capsule');
+    const fbOpen = await evalJs(`(() => {
+      const panel = document.querySelector('[data-pm-feedback-panel="true"]');
+      const rows = panel ? panel.querySelectorAll('[data-pm-feedback-session]').length : 0;
+      return { open: Boolean(panel), rows };
+    })()`);
+    assert.equal(fbOpen.open, true, 'Structured feedback panel must open from capsule');
+    assert.equal(fbOpen.rows, 2, 'Two structured feedback rows expected initially');
+
+    // 4a. Clicking desk-2 feedback row switches to desk-2, closes popover, marks desk-2 read & removes its row
+    await evalJs(`document.querySelector('[data-pm-feedback-session="desk-2"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
+    const afterRowClick = await evalJs(`({
+      target: window.__getTarget(),
+      markedRead: window.__MARKED_READ
+    })`);
+    assert.equal(afterRowClick.target.type, 'task', 'Clicking desk feedback row must switch to task target');
+    assert.equal(afterRowClick.target.taskId, 'desk-2', 'Must select desk-2');
+    assert.ok(
+      afterRowClick.markedRead.some((m) => m.taskId === 'desk-2'),
+      'Clicking completed desk feedback row must trigger onMarkTaskRead for desk-2'
+    );
+
+    // 4b. Return to PM leader: only qa-1 feedback remains; open drawer, then mark qa-1 read externally -> drawer & capsule auto-hide!
+    await evalJs(`window.__setTarget({ type: 'leader', pmId: 'pm-1' })`);
+    await new Promise((r) => setTimeout(r, 80));
+    await evalJs(`document.querySelector('[data-pm-capsule="feedback"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
+    const remainingBeforeRead = await evalJs(`document.querySelectorAll('[data-pm-feedback-session]').length`);
+    assert.equal(remainingBeforeRead, 1, 'Only unread qa-1 feedback row should remain');
+    await evalJs(`window.__markSessionReadExternal('qa-1')`);
+    await new Promise((r) => setTimeout(r, 80));
+    const afterAutoEmpty = await evalJs(`({
+      hasPopover: Boolean(document.querySelector('[data-pm-notice-popover="feedback"]')),
+      hasPanel: Boolean(document.querySelector('[data-pm-feedback-panel="true"]')),
+      hasCapsule: Boolean(document.querySelector('[data-pm-capsule="feedback"]'))
+    })`);
+    assert.equal(afterAutoEmpty.hasPopover, false, 'Feedback popover must auto-close when list empties via read-mark');
+    assert.equal(afterAutoEmpty.hasPanel, false, 'Empty feedback panel must not render');
+    assert.equal(afterAutoEmpty.hasCapsule, false, 'Empty feedback capsule must auto-hide');
+
+    // 4c. Push a fresh feedback event: capsule reappears collapsed (no uninvited auto-open),
+    //     then open & click 「清空动态」 -> immediate hide of popover + capsule!
+    await evalJs(`window.__pushFeedbackEvent({
+      id: 'fb-fresh-3',
+      kind: 'desk_done',
+      sessionId: 'desk-3',
+      title: '新工位',
+      summary: '工位「新工位」已完成',
+      createdAt: new Date().toISOString()
+    })`);
+    await new Promise((r) => setTimeout(r, 80));
+    const afterFreshPush = await evalJs(`({
+      hasCapsule: Boolean(document.querySelector('[data-pm-capsule="feedback"]')),
+      hasPopover: Boolean(document.querySelector('[data-pm-notice-popover="feedback"]'))
+    })`);
+    assert.equal(afterFreshPush.hasCapsule, true, 'Fresh feedback event should show capsule again');
+    assert.equal(afterFreshPush.hasPopover, false, 'Feedback popover must stay collapsed after prior auto-close');
+
+    await evalJs(`document.querySelector('[data-pm-capsule="feedback"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
+    await evalJs(`document.querySelector('[data-pm-feedback-clear="true"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
+    const afterClearBtn = await evalJs(`({
+      hasPopover: Boolean(document.querySelector('[data-pm-notice-popover="feedback"]')),
+      hasCapsule: Boolean(document.querySelector('[data-pm-capsule="feedback"]')),
+      clearCalls: window.__CLEAR_FEEDBACK_CALLS.length
+    })`);
+    assert.equal(afterClearBtn.hasPopover, false, 'Clicking 「清空动态」 must immediately close feedback popover');
+    assert.equal(afterClearBtn.hasCapsule, false, 'Clicking 「清空动态」 must immediately hide feedback capsule');
+    assert.ok(afterClearBtn.clearCalls >= 1, 'Clicking 「清空动态」 must invoke onClearFeedbackEvents');
 
     // 5. Desk & QA single-line quick switchers
     await evalJs(`window.__setTarget({ type: 'task', pmId: 'pm-1', taskId: 'desk-1' })`);
@@ -814,6 +1019,6 @@ async function runBrowserE2E() {
   }
 }
 
-runHostUnitTests();
+await runHostUnitTests();
 await runBrowserE2E();
 console.log('[PASS] All Option B PM Chat Pane redesign tests passed.');

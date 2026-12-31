@@ -1315,7 +1315,11 @@ export function apply(ctx: HostContext): void {
                   archiveId: ev.archiveId,
                   workspaceId: ev.ws.workspaceId,
                   summary: notice.summary,
-                  messageText: notice.messageText
+                  messageText: notice.messageText,
+                  ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                  eventKind: 'auto_merge',
+                  sourceTitle: ev.title,
+                  worktreeBranch: ev.branch
                 });
               }
             } else {
@@ -1339,7 +1343,11 @@ export function apply(ctx: HostContext): void {
                 archiveId: ev.archiveId,
                 workspaceId: ev.ws.workspaceId,
                 summary: notice.summary,
-                messageText: notice.messageText
+                messageText: notice.messageText,
+                ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                eventKind: 'auto_merge',
+                sourceTitle: ev.title,
+                worktreeBranch: ev.branch
               });
             }
             runtimeHub.notifyChanged();
@@ -1423,6 +1431,7 @@ export function apply(ctx: HostContext): void {
               workspaceId: ev.ws.workspaceId,
               summary: notice.summary,
               messageText: notice.messageText,
+              ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
               eventKind: 'auto_merge',
               sourceTitle: ev.title,
               worktreeBranch: ev.branch
@@ -1466,7 +1475,11 @@ export function apply(ctx: HostContext): void {
                 archiveId: ev.archiveId,
                 workspaceId: ev.ws.workspaceId,
                 summary: notice.summary,
-                messageText: notice.messageText
+                messageText: notice.messageText,
+                ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                eventKind: 'auto_merge',
+                sourceTitle: ev.title,
+                worktreeBranch: ev.branch
               });
             }
           } else {
@@ -1492,6 +1505,7 @@ export function apply(ctx: HostContext): void {
               workspaceId: ev.ws.workspaceId,
               summary: notice.summary,
               messageText: notice.messageText,
+              ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
               eventKind: 'auto_merge',
               sourceTitle: ev.title,
               worktreeBranch: ev.branch
@@ -1526,6 +1540,7 @@ export function apply(ctx: HostContext): void {
             workspaceId: ev.ws.workspaceId,
             summary: notice.summary,
             messageText: notice.messageText,
+            ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
             eventKind: 'auto_merge',
             topic: 'branch_blocked',
             sourceTitle: ev.title,
@@ -2232,8 +2247,13 @@ export function apply(ctx: HostContext): void {
           if (method === 'POST' && subPath === '/feedback-events/clear') {
             const body = await readJsonBody(req);
             const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
-            runtimeHub.clearPmFeedbackEvents(archiveId);
-            sendJson(res, 200, { ok: true, snapshot: runtimeHub.getSnapshot() });
+            const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : '';
+            if (sessionId) {
+              runtimeHub.clearPmFeedbackEventsForSession(archiveId, sessionId);
+            } else {
+              runtimeHub.clearPmFeedbackEvents(archiveId);
+            }
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
             return;
           }
 

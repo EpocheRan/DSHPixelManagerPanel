@@ -353,7 +353,7 @@ const PmWorkbench = createPmWorkbench(React);
     `Expected running filter to show only qa-run, got ${JSON.stringify(rows.map((r) => r.props['data-task-id']))}`
   );
 
-  // Verify PmWorkbench status tab summary also excludes read desks and counts active QAs
+  // Verify PmWorkbench status tab no longer renders the removed 「当前进展」 section while keeping other sections intact
   const wbReact = makeMiniReact();
   const LocalPmWorkbench = createPmWorkbench(wbReact);
   const wbProps = {
@@ -399,8 +399,16 @@ const PmWorkbench = createPmWorkbench(React);
   assert(Boolean(statusTabBtn), 'PmWorkbench 项目状态 tab button must exist');
   statusTabBtn.props.onClick();
   wbTree = renderComponent(wbReact, LocalPmWorkbench, wbProps);
-  const wbBadge = findNodes(wbTree, (n) => String(n.props?.className ?? '').includes('pm-studio-sec-badge')).map((n) => collectText(n).join(''));
-  assert(wbBadge.some((t) => t.includes('1 进行中') && t.includes('1 待读')), `Expected PmWorkbench summary to include active QAs and exclude read desk, got ${JSON.stringify(wbBadge)}`);
+  const wbStatusText = collectText(wbTree).join(' ');
+  assert(!wbStatusText.includes('当前进展'), `Expected 「当前进展」 section to be removed from 项目状态, got: ${wbStatusText}`);
+  assert(
+    findNodes(wbTree, (n) => String(n.props?.className ?? '').includes('pm-studio-summary-box')).length === 0,
+    'Expected .pm-studio-summary-box to be removed from 项目状态'
+  );
+  assert(
+    wbStatusText.includes('待定口径') && wbStatusText.includes('记忆与规范'),
+    `Expected remaining 项目状态 sections to stay intact, got: ${wbStatusText}`
+  );
 
   // Verify Bento layout still only receives deskTasks and never double-counts QAs
   const bentoRes = computeBentoPodLayouts([leader], deskTasks, {

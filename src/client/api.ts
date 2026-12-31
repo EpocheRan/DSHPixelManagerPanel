@@ -661,7 +661,8 @@ export async function previewDeliverable(
 }
 
 export function clearPmFeedbackEvents(
-  pmId: string
+  pmId: string,
+  sessionId?: string
 ): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
-  return postJson('/feedback-events/clear', { pmId });
+  return postJson('/feedback-events/clear', sessionId ? { pmId, sessionId } : { pmId });
 }
