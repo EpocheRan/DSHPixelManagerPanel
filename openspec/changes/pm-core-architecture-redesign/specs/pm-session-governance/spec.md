@@ -64,7 +64,7 @@ PM 对话右侧里程碑条 MUST 优先消费结构化数据源（历史切段�
 - **THEN** 高频 SSE 帧不含 `projectFile`、`memoryFile` 与 `recentAutoArchivedItems` 等冷大块，且按需接口返回对应项目的完整冷数据供既有面板无缝渲染
 
 ### Requirement: 清理空壳与失效偏好开关并暴露并发上限与直聊回传配置
-设置面板与偏好契约（`PmPreferencesSchema`）MUST 移除未消费的 `reportStyle`（「PM 主动汇报时机」）与 `contextPolicy`（「会话接力模式」），并在磁盘读取历史配置时静默剥离旧字段保持向后兼容；后端工位追问高水位接力 MUST 恒定默认启用自动开（续）接棒，不得再存在“关闭自动接棒”分支；同时设置页 MUST 暴露「最大并发工位（`maxConcurrentDesks`，范围 1–12，默认 6）」与「直聊回传方式（`directOverrideNotify`：`cc_only` 静默抄送 / `brief_summary` 汇报摘要，默认 `cc_only`）」配置项。
+设置面板与偏好契约（`PmPreferencesSchema`）MUST 移除未消费的 `reportStyle`（「PM 主动汇报时机」）与 `contextPolicy`（「会话接力模式」），并在磁盘读取历史配置时静默剥离旧字段保持向后兼容；后端工位追问高水位接力 MUST 恒定默认启用自动开（续）接棒，不得再存在“关闭自动接棒”分支；同时设置页 MUST 暴露「最大并发工位（`maxConcurrentDesks`，正整数，默认 6，不设人为上限）」与「直聊回传方式（`directOverrideNotify`：`cc_only` 静默抄送 / `brief_summary` 汇报摘要，默认 `cc_only`）」配置项。
 
 #### Scenario: 旧配置无痛迁移且设置页直接管控并发上限与直聊回传
 - **WHEN** 磁盘 `global-preferences.json` 含历史 `reportStyle` 或 `contextPolicy: 'notify'` 字段，用户加载偏好并在设置页调整「最大并发工位」与「直聊回传方式」

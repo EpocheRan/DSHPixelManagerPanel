@@ -375,8 +375,8 @@ export const PmPreferencesSchema = Type.Object({
   directOverrideNotify: Type.Optional(
     Type.Union([Type.Literal('cc_only'), Type.Literal('brief_summary')])
   ),
-  /** Soft concurrency cap for simultaneous running worker desks per project (default 6). */
-  maxConcurrentDesks: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
+  /** Soft concurrency cap for simultaneous running worker desks per project (default 6, any positive integer). */
+  maxConcurrentDesks: Type.Optional(Type.Integer({ minimum: 1 })),
   pmToolPolicy: PmToolPolicySchema,
   taskModel: TaskModelPreferenceSchema
 });

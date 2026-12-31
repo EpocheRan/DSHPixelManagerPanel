@@ -272,7 +272,7 @@ export class ResourceGovernor {
       queuedDispatches: this.getQueuedDispatchCount(archiveId),
       maxConcurrentDesks: Math.max(
         1,
-        Math.min(12, Math.round(options?.maxConcurrentDesks ?? TOKEN_BUDGET_DEFAULTS.defaultMaxConcurrentDesks))
+        Math.round(options?.maxConcurrentDesks ?? TOKEN_BUDGET_DEFAULTS.defaultMaxConcurrentDesks)
       ),
       tokenBudgetSavedChars: this.getTokenSavedChars(archiveId),
       pendingMessages: Math.max(0, Math.round(options?.pendingMessages ?? 0)),

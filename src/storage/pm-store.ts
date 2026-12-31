@@ -810,7 +810,7 @@ export class PmStore {
       const workEndHour = rawEnd > workStartHour ? rawEnd : Math.min(24, workStartHour + 1);
       const maxAutoContinuations = sanitizeBoundedInt(raw['maxAutoContinuations'], 0, 5) ?? 2;
       const directOverrideNotify = sanitizeDirectOverrideNotify(raw['directOverrideNotify']) ?? 'cc_only';
-      const maxConcurrentDesks = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12) ?? 6;
+      const maxConcurrentDesks = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, Number.MAX_SAFE_INTEGER) ?? 6;
       const validated = assertValidContract(
         PmPreferencesSchema,
         {
@@ -856,7 +856,7 @@ export class PmStore {
       isolation: sanitizeIsolationPreference(raw['isolation']) ?? 'worktree',
       autoArchiveDigestNotice: sanitizeAutoArchiveDigestNotice(raw['autoArchiveDigestNotice']) ?? 'show',
       directOverrideNotify: sanitizeDirectOverrideNotify(raw['directOverrideNotify']) ?? 'cc_only',
-      maxConcurrentDesks: sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12) ?? 6
+      maxConcurrentDesks: sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, Number.MAX_SAFE_INTEGER) ?? 6
     };
     const validated = assertValidContract(PmPreferencesSchema, normalized, 'GlobalPreferences');
     fs.mkdirSync(this.rootDir, { recursive: true });
@@ -2004,7 +2004,7 @@ export class PmStore {
         else delete raw['directOverrideNotify'];
       }
       if ('maxConcurrentDesks' in raw) {
-        const v = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12);
+        const v = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, Number.MAX_SAFE_INTEGER);
         if (v !== undefined) raw['maxConcurrentDesks'] = v;
         else delete raw['maxConcurrentDesks'];
       }
@@ -2033,7 +2033,7 @@ export class PmStore {
       else delete raw['directOverrideNotify'];
     }
     if ('maxConcurrentDesks' in raw) {
-      const v = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12);
+      const v = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, Number.MAX_SAFE_INTEGER);
       if (v !== undefined) raw['maxConcurrentDesks'] = v;
       else delete raw['maxConcurrentDesks'];
     }

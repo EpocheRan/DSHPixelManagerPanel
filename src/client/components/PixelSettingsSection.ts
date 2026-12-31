@@ -79,11 +79,10 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
     group: 'desk',
     key: 'maxConcurrentDesks',
     label: '最大并发工位',
-    hint: '单个项目同时在工位运行的马仔上限（1–12 个），超出后自动按优先级进入排队队列，完工即自动补位',
+    hint: '单个项目同时在工位运行的马仔上限，超出后自动按优先级进入排队队列，完工即自动补位',
     control: 'number',
     defaultValue: 6,
     min: 1,
-    max: 12,
     unit: '个'
   },
   {
@@ -394,10 +393,12 @@ export function createPixelSettingsSection(React: ReactRuntime) {
       const options = ctrl.options ?? [];
       const commitNumberDraft = (rawText: string) => {
         const min = ctrl.min ?? 1;
-        const max = ctrl.max ?? 99;
+        const max = ctrl.max;
         const fallback = typeof ctrl.defaultValue === 'number' ? ctrl.defaultValue : min;
         const parsed = Number.parseInt(rawText.trim(), 10);
-        const clamped = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+        const clamped = Number.isFinite(parsed)
+          ? Math.max(min, max !== undefined ? Math.min(max, parsed) : parsed)
+          : fallback;
         setNumberDrafts((cur) => {
           if (!(ctrl.key in cur)) return cur;
           const next = { ...cur };

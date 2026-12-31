@@ -934,7 +934,7 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
         mergePolicy: 'auto_green',
         contextPolicy: 'notify',
         reportStyle: 'milestone',
-        maxConcurrentDesks: 8,
+        maxConcurrentDesks: 999,
         directOverrideNotify: 'brief_summary'
       }),
       'utf8'
@@ -942,7 +942,7 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
     const loaded = store.getGlobalPreferences();
     assert.equal('contextPolicy' in loaded, false, 'Legacy contextPolicy must be stripped on load');
     assert.equal('reportStyle' in loaded, false, 'Legacy reportStyle must be stripped on load');
-    assert.equal(loaded.maxConcurrentDesks, 8);
+    assert.equal(loaded.maxConcurrentDesks, 999, 'maxConcurrentDesks must allow arbitrary positive integers like 999');
     assert.equal(loaded.directOverrideNotify, 'brief_summary');
   } finally {
     fs.rmSync(tmpPrefs, { recursive: true, force: true });
