@@ -22,6 +22,7 @@ import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js
 import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
 import { ContractRegistry } from './contract-registry.js';
+import { DispatchDedupGovernor } from './dispatch-dedup-governor.js';
 import { openDeliverableWithOsApp, readDeliverablePreview } from './deliverable-engine.js';
 import type {
   HostAgentsService,
@@ -57,6 +58,7 @@ import {
 import { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import {
   type CodingDispatchResult,
+  type DispatchDedupOptions,
   type IsolationOverride,
   type QuickQaGuardHooks,
   PmEngine
@@ -162,13 +164,23 @@ export function apply(ctx: HostContext): void {
     pmSessionGovernor
   );
   const resourceGovernor = new ResourceGovernor();
+  // Engine-level dispatch dedup / redispatch gate (never rely on PM self-discipline).
+  const dispatchGovernor = new DispatchDedupGovernor(store, worktreeOrchestrator, {
+    isSessionLiveRunning: (sessionId) => runtimeHub.isSessionExecuting(sessionId),
+    listPendingQueuedFingerprints: (archiveId) =>
+      resourceGovernor
+        .listPendingDispatches<QueuedDeskDispatchRequest>(archiveId)
+        .map((item) => item.payload.taskFingerprint)
+        .filter((key): key is string => Boolean(key))
+  });
+  runtimeHub.setTaskDispatchLedger(dispatchGovernor);
   const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor, (sid) => {
     runtimeHub.markDispatchedSessionStarting(sid);
     const tracked = store.findDispatchedSession(sid);
     if (tracked) {
       resourceGovernor.clearUserDirectActive(tracked.meta.archiveId, sid);
     }
-  });
+  }, dispatchGovernor);
   const contractRegistry = new ContractRegistry(store, resourceGovernor);
   // Blocked manual merges are handed to a closure agent instead of a human button press:
   // the delegate dispatches the agent, retries the merge once it settles, and escalates only
@@ -264,7 +276,8 @@ export function apply(ctx: HostContext): void {
     countFeedbackEvents: (sessionId) => runtimeHub.countPmFeedbackEventsForSession(sessionId),
     isBranchAutoMerging: (archiveId, branch) =>
       runtimeHub.isBranchAutoMerging(archiveId, branch) || autoMergeInflightRef.has(`${archiveId}:${branch}`),
-    clearUserDirectActive: (archiveId, sessionId) => resourceGovernor.clearUserDirectActive(archiveId, sessionId)
+    clearUserDirectActive: (archiveId, sessionId) => resourceGovernor.clearUserDirectActive(archiveId, sessionId),
+    onSessionRevoked: (archiveId, sessionId) => dispatchGovernor.recordAttemptRevoked(archiveId, sessionId)
   });
   runtimeHub.setUserDirectOverrideHandler(({ archiveId, sessionId }) => {
     resourceGovernor.markUserDirectActive(archiveId, sessionId);
@@ -343,6 +356,10 @@ export function apply(ctx: HostContext): void {
     readonly mutationClass?: TaskMutationClass;
     readonly forwardPmAttachments: boolean;
     readonly rawArgs: Record<string, unknown>;
+    /** Engine-level dedup / redispatch gate inputs. */
+    readonly dedup?: DispatchDedupOptions;
+    /** Task fingerprint computed by the gate preflight (used to dedup background queue entries). */
+    readonly taskFingerprint?: string;
   }
 
   const executeCodingDeskDispatch = async (
@@ -361,7 +378,8 @@ export function apply(ctx: HostContext): void {
       {
         isolationOverride: req.isolationOverride,
         mutationClass: req.mutationClass,
-        forwardPmAttachments: req.forwardPmAttachments
+        forwardPmAttachments: req.forwardPmAttachments,
+        ...(req.dedup ? { ...req.dedup } : {})
       }
     );
     if (!dispatched.ok) {
@@ -3064,7 +3082,7 @@ export function apply(ctx: HostContext): void {
     return tools.register({
       name: 'pixel_pm_studio',
       description:
-        'Virtual Studio PM dispatcher tool. Use start_quick_qa to spawn a standing read-only Q&A assistant, promote_quick_qa to convert that same research session in place into a seated coding desk (optionally continuing with text), dispatch_desk to open a new coding desk session, followup_desk to send follow-up instructions to an existing desk (or auto-promote a read-only research session in place), stop_session to stop a running desk/QA turn, its background jobs and running subagents while keeping the session, Worktree, branch and commits (idempotent for already-ended sessions; followup_desk can continue later), revoke_desk to cancel a dispatched desk and reclaim its Worktree and local branch (hard-blocked by uncommitted changes; unmerged commits require confirmUnmerged after the user explicitly agreed), add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
+        'Virtual Studio PM dispatcher tool. Use start_quick_qa to spawn a standing read-only Q&A assistant, promote_quick_qa to convert that same research session in place into a seated coding desk (optionally continuing with text), dispatch_desk to open a new coding desk session (the engine dedups by task fingerprint: a same-fingerprint desk that is running/queued/unsettled/already delivered, or an existing artifactPath/branch, is hard-blocked; a self-healable last failure, an unknown last failure or the redispatch limit needs confirmRedispatch after the user explicitly agreed), followup_desk to send follow-up instructions to an existing desk (or auto-promote a read-only research session in place), stop_session to stop a running desk/QA turn, its background jobs and running subagents while keeping the session, Worktree, branch and commits (idempotent for already-ended sessions; followup_desk can continue later), revoke_desk to cancel a dispatched desk and reclaim its Worktree and local branch (hard-blocked by uncommitted changes; unmerged commits require confirmUnmerged after the user explicitly agreed), add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
       parameters: {
         type: 'object',
         properties: {
@@ -3086,6 +3104,26 @@ export function apply(ctx: HostContext): void {
           archiveId: { type: 'string' },
           isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
           mutationClass: { type: 'string', enum: ['readonly', 'independent_artifact', 'repo_mutation'] },
+          taskKey: {
+            type: 'string',
+            description:
+              'dispatch_desk only. Explicit task identity for the engine-level dedup gate; authoritative on its own. Without it the fingerprint is derived from title + mutationClass + artifactPath/branch.'
+          },
+          artifactPath: {
+            type: 'string',
+            description:
+              'dispatch_desk only. Expected artifact path (workspace-relative); a dispatch is hard-blocked when this artifact already exists.'
+          },
+          branch: {
+            type: 'string',
+            description:
+              'dispatch_desk only. Target branch; a dispatch is hard-blocked when this branch already exists.'
+          },
+          confirmRedispatch: {
+            type: 'boolean',
+            description:
+              'dispatch_desk only. Set true ONLY after the user explicitly approved re-dispatching a task the gate blocked (self-healable last failure, unknown last failure, or redispatch limit reached).'
+          },
           confirmUnmerged: {
             type: 'boolean',
             description:
@@ -3236,6 +3274,39 @@ export function apply(ctx: HostContext): void {
             args['priority'] === 'p0_rescue' || args['priority'] === 'p2_background'
               ? args['priority']
               : 'p1_task';
+          const taskKey = typeof args['taskKey'] === 'string' ? args['taskKey'].trim() : '';
+          const artifactPath = typeof args['artifactPath'] === 'string' ? args['artifactPath'].trim() : '';
+          const targetBranch = typeof args['branch'] === 'string' ? args['branch'].trim() : '';
+          const dedup: DispatchDedupOptions = {
+            ...(taskKey ? { taskKey } : {}),
+            ...(artifactPath ? { artifactPath } : {}),
+            ...(targetBranch ? { branch: targetBranch } : {}),
+            ...(args['confirmRedispatch'] === true ? { confirmRedispatch: true } : {})
+          };
+          const gate = await pmEngine.preflightDispatchGate(ws, archiveId, title, promptText, {
+            ...(mutationClass ? { mutationClass } : {}),
+            ...dedup
+          });
+          if (gate && !gate.allowed) {
+            runtimeHub.notifyChanged();
+            return stripUndefinedFields({
+              ok: false,
+              async: false,
+              action: 'dispatch_desk',
+              workspaceName: ws.name,
+              title,
+              sessionId: null,
+              code: gate.code,
+              error: gate.error,
+              hint: gate.hint,
+              needsConfirmation: Boolean(gate.needsConfirmation),
+              taskFingerprint: gate.fingerprint.key,
+              ...(gate.duplicateOf ? { duplicateOf: gate.duplicateOf } : {}),
+              nextStep: gate.needsConfirmation
+                ? '引擎已按防重规则阻断：必须先向用户说明原因并取得明确同意后，重调 dispatch_desk 并传 confirmRedispatch=true；禁止绕过门禁自行重派。'
+                : '引擎已按防重规则硬拦截，未启动任何工位；请将 error 与 hint 如实告知用户，按提示改用 followup_desk 或先 stop_session / revoke_desk 处理旧工位。'
+            });
+          }
           const reqPayload: QueuedDeskDispatchRequest = {
             archiveId,
             pmId,
@@ -3247,7 +3318,9 @@ export function apply(ctx: HostContext): void {
             isolationOverride,
             mutationClass,
             forwardPmAttachments,
-            rawArgs: args
+            rawArgs: args,
+            dedup,
+            ...(gate?.allowed ? { taskFingerprint: gate.fingerprint.key } : {})
           };
           const prefs = store.resolveEffectivePreferences(archiveId);
           const maxConcurrent = prefs.maxConcurrentDesks ?? 6;
@@ -3269,6 +3342,7 @@ export function apply(ctx: HostContext): void {
               workspaceName: ws.name,
               title,
               sessionId: null,
+              ...(reqPayload.taskFingerprint ? { taskFingerprint: reqPayload.taskFingerprint } : {}),
               nextStep: `当前项目在跑工位已达并发上限（${runningDesks}/${maxConcurrent}），任务「${title}」已进入后台优先级调度队列（第 ${queued.position} 位），有工位完工腾出空席后将自动拉起执行并自动回传；请用 1~2 句告知用户已入队排队即可结束本轮。`
             });
           }
@@ -3286,9 +3360,16 @@ export function apply(ctx: HostContext): void {
               error: dispatched.error,
               hint: dispatched.hint,
               needsConfirmation: Boolean(dispatched.needsConfirmation),
+              ...(dispatched.duplicateOf ? { duplicateOf: dispatched.duplicateOf } : {}),
+              ...(dispatched.taskFingerprint ? { taskFingerprint: dispatched.taskFingerprint } : {}),
+              ...(dispatched.redispatchCount !== undefined ? { redispatchCount: dispatched.redispatchCount } : {}),
               nextStep: dispatched.needsConfirmation
-                ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未启动主工作区任务；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
-                : '并行 Worktree 隔离申请失败，已按安全策略中止派发且未在主工作区启动任务；请直接将 error 与 hint 如实告知用户，不要假装工位已启动。'
+                ? dispatched.code === 'ISOLATION_CONFIRMATION_REQUIRED'
+                  ? '当前工作区并行策略为「询问（ask）」且存在其他在岗/待查阅工位，未启动主工作区任务；请先向用户确认采用独立 Worktree 隔离（重调传 isolationMode="worktree"）或显式共享主工作区（重调传 isolationMode="shared"）。'
+                  : '引擎已按防重规则阻断：必须先向用户说明原因并取得明确同意后，重调 dispatch_desk 并传 confirmRedispatch=true；禁止绕过门禁自行重派。'
+                : dispatched.duplicateOf
+                  ? '引擎已按防重规则硬拦截，未启动任何工位；请将 error 与 hint 如实告知用户，按提示改用 followup_desk 或先 stop_session / revoke_desk 处理旧工位。'
+                  : '并行 Worktree 隔离申请失败，已按安全策略中止派发且未在主工作区启动任务；请直接将 error 与 hint 如实告知用户，不要假装工位已启动。'
             });
           }
           const notices: string[] = [];
@@ -3307,6 +3388,9 @@ export function apply(ctx: HostContext): void {
             awaitingSessions,
             usedWorktree: dispatched.usedWorktree,
             worktreeBranch: dispatched.worktreeBranch ?? null,
+            ...(dispatched.taskFingerprint ? { taskFingerprint: dispatched.taskFingerprint } : {}),
+            ...(dispatched.isRedispatch ? { isRedispatch: true } : {}),
+            ...(dispatched.redispatchCount !== undefined ? { redispatchCount: dispatched.redispatchCount } : {}),
             ...(dispatched.gitCapability ? { gitCapability: dispatched.gitCapability } : {}),
             ...(dispatched.mutationClass ? { mutationClass: dispatched.mutationClass } : {}),
             appliedModel: dispatched.appliedModel ?? null,

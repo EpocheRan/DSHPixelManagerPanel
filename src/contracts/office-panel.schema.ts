@@ -414,6 +414,87 @@ export const PmRevokedSessionSchema = Type.Object({
 
 export type PmRevokedSession = Static<typeof PmRevokedSessionSchema>;
 
+/** Classification of the last failure reason of a dispatched task attempt. */
+export const TaskFailureClassSchema = Type.Union([
+  Type.Literal('self_healable'),
+  Type.Literal('not_self_healable'),
+  Type.Literal('unknown')
+]);
+
+export type TaskFailureClass = Static<typeof TaskFailureClassSchema>;
+
+export const TaskFingerprintBasisSchema = Type.Union([
+  Type.Literal('task_key'),
+  Type.Literal('title'),
+  Type.Literal('prompt')
+]);
+
+export type TaskFingerprintBasis = Static<typeof TaskFingerprintBasisSchema>;
+
+/** Stable identity of one dispatchable task used by the engine-level dedup / redispatch gate. */
+export const TaskFingerprintSchema = Type.Object({
+  key: Type.String({ minLength: 1 }),
+  basis: TaskFingerprintBasisSchema,
+  /** Human-readable normalized label the key was derived from. */
+  label: Type.String({ minLength: 1 })
+});
+
+export type TaskFingerprint = Static<typeof TaskFingerprintSchema>;
+
+export const TaskDispatchAttemptOutcomeSchema = Type.Union([
+  Type.Literal('running'),
+  Type.Literal('produced'),
+  Type.Literal('failed'),
+  Type.Literal('ended_no_output')
+]);
+
+export type TaskDispatchAttemptOutcome = Static<typeof TaskDispatchAttemptOutcomeSchema>;
+
+export const TaskDispatchAttemptSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  dispatchedAt: Type.String({ minLength: 1 }),
+  endedAt: Type.Optional(Type.String({ minLength: 1 })),
+  /** Last recorded outcome; the gate always re-derives `produced` / `ended` from live facts. */
+  outcome: TaskDispatchAttemptOutcomeSchema,
+  /** Latest failure notification text (a signal only; never a failure verdict on its own). */
+  failureReason: Type.Optional(Type.String({ minLength: 1, maxLength: 400 })),
+  failureClass: Type.Optional(TaskFailureClassSchema),
+  branch: Type.Optional(Type.String({ minLength: 1 })),
+  artifactPaths: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 10 })),
+  /** Previous attempt this one re-dispatches (redispatch ledger). */
+  redispatchOf: Type.Optional(Type.String({ minLength: 1 })),
+  /** Why the previous attempt was re-dispatched (redispatch ledger). */
+  redispatchReason: Type.Optional(Type.String({ minLength: 1, maxLength: 400 }))
+});
+
+export type TaskDispatchAttempt = Static<typeof TaskDispatchAttemptSchema>;
+
+export const TaskDispatchLedgerEntrySchema = Type.Object({
+  fingerprint: Type.String({ minLength: 1 }),
+  title: Type.String({ minLength: 1, maxLength: 120 }),
+  mutationClass: Type.Optional(TaskMutationClassSchema),
+  attempts: Type.Array(TaskDispatchAttemptSchema, { maxItems: 8 }),
+  /** Number of dispatches after the first attempt for this fingerprint. */
+  redispatchCount: Type.Integer({ minimum: 0 })
+});
+
+export type TaskDispatchLedgerEntry = Static<typeof TaskDispatchLedgerEntrySchema>;
+
+/** Reference to the existing desk that makes a dispatch a duplicate. */
+export const TaskDispatchDuplicateRefSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  title: Type.String({ minLength: 1 }),
+  status: Type.Union([
+    Type.Literal('running'),
+    Type.Literal('queued'),
+    Type.Literal('unsettled'),
+    Type.Literal('stopped'),
+    Type.Literal('delivered')
+  ])
+});
+
+export type TaskDispatchDuplicateRef = Static<typeof TaskDispatchDuplicateRefSchema>;
+
 export const WorktreeInfoSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   path: Type.String({ minLength: 1 }),
@@ -1082,6 +1163,10 @@ export const PmMetaSchema = Type.Object({
   /** Tombstones of desks revoked by PM (`revoke_desk`); `followup_desk` must refuse to revive them. */
   revokedSessions: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), PmRevokedSessionSchema)
+  ),
+  /** Engine-level dispatch dedup / redispatch ledger keyed by task fingerprint. */
+  taskDispatchLedger: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), TaskDispatchLedgerEntrySchema)
   ),
   /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),

@@ -2654,6 +2654,23 @@ export class WorktreeOrchestrator {
     return Boolean(this.mergeInflightBranches.get(archiveId)?.has(branch));
   }
 
+  /** Branch existence + commits ahead of the base branch (used by the engine-level dispatch dedup gate). */
+  public async inspectBranchStateForDispatchGateAsync(
+    repoRoot: string,
+    branch: string,
+    baseBranchHint?: string
+  ): Promise<{ readonly exists: boolean; readonly aheadCommits: number }> {
+    if (!repoRoot || !branch || !isRelativeBranchName(branch) || !fs.existsSync(repoRoot)) {
+      return { exists: false, aheadCommits: 0 };
+    }
+    const existsRes = await runGitSafeAsync(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], 3000);
+    if (!existsRes.ok) return { exists: false, aheadCommits: 0 };
+    const baseBranch = baseBranchHint || (await detectDefaultBaseBranchAsync(repoRoot));
+    const aheadRes = await runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 3000);
+    const aheadCommits = aheadRes.ok ? Math.max(0, Number.parseInt(aheadRes.stdout.trim(), 10) || 0) : 0;
+    return { exists: true, aheadCommits };
+  }
+
   private async executeSerializedMerge(
     archiveId: string,
     workspaceName: string,

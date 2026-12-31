@@ -7,6 +7,7 @@ import type {
   PmLeader,
   PmMeta,
   PmPreferences,
+  TaskDispatchDuplicateRef,
   TaskMutationClass,
   WorkspaceGitCapability
 } from '../contracts/office-panel.schema.js';
@@ -15,6 +16,12 @@ import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import { sendPromptWithPmAttachments } from './attachment-forwarder.js';
 import type { ContextGovernor } from './context-governor.js';
+import {
+  appendAntiDuplicateHint,
+  buildTaskFingerprint,
+  type DispatchDedupGovernor,
+  type DispatchGateDecision
+} from './dispatch-dedup-governor.js';
 import type {
   HostAgentsService,
   HostAgentDefaultModelService,
@@ -75,6 +82,12 @@ export type CodingDispatchResult =
       readonly modelSource?: 'follow_pm' | 'custom' | 'fallback_pm';
       readonly modelWarning?: string;
       readonly forwardedAttachments?: ForwardedAttachmentsSummary;
+      /** Task fingerprint the engine-level dedup gate judged this dispatch by. */
+      readonly taskFingerprint?: string;
+      /** True when this dispatch re-dispatches a task that already had earlier attempts. */
+      readonly isRedispatch?: boolean;
+      /** Automatic re-dispatch ordinal (1 = first re-dispatch) when `isRedispatch`. */
+      readonly redispatchCount?: number;
     }
   | {
       readonly ok: false;
@@ -82,7 +95,27 @@ export type CodingDispatchResult =
       readonly error: string;
       readonly hint: string;
       readonly needsConfirmation?: boolean;
+      /** Existing desk that makes this dispatch a duplicate (engine-level dedup gate). */
+      readonly duplicateOf?: TaskDispatchDuplicateRef;
+      /** Task fingerprint the gate judged this dispatch by. */
+      readonly taskFingerprint?: string;
+      /** Automatic re-dispatches already recorded for this fingerprint. */
+      readonly redispatchCount?: number;
     };
+
+/** Optional dedup / redispatch-gate inputs shared by every coding dispatch entry. */
+export interface DispatchDedupOptions {
+  /** Explicit task identity; authoritative on its own. */
+  readonly taskKey?: string;
+  /** Expected artifact path (relative to the workspace) whose existence blocks a duplicate dispatch. */
+  readonly artifactPath?: string;
+  /** Target branch whose existence blocks a duplicate dispatch. */
+  readonly branch?: string;
+  /** True only after the user explicitly approved a re-dispatch past a human-confirmable block. */
+  readonly confirmRedispatch?: boolean;
+  /** Internal flows with their own retry policy (e.g. merge closure) bypass the gate. */
+  readonly skipDedupGate?: boolean;
+}
 
 type ActiveTasksProvider = readonly OfficeTask[] | (() => readonly OfficeTask[]);
 
@@ -278,7 +311,8 @@ export class PmEngine {
     private readonly store: PmStore,
     private readonly worktreeOrchestrator: WorktreeOrchestrator,
     private readonly contextGovernor?: ContextGovernor,
-    private readonly onBeforePrompt?: (sessionId: string) => void
+    private readonly onBeforePrompt?: (sessionId: string) => void,
+    private readonly dispatchGovernor?: DispatchDedupGovernor
   ) {}
 
   private async withWorkspaceLock<T>(archiveId: string, fn: () => Promise<T>): Promise<T> {
@@ -302,6 +336,45 @@ export class PmEngine {
     if (wsReg && typeof wsReg.archiveSession === 'function') {
       await wsReg.archiveSession(sessionId, { stopActivity: true }).catch(() => undefined);
     }
+  }
+
+  private async evaluateDispatchGate(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    title: string,
+    promptText: string,
+    mutationClass: TaskMutationClass,
+    options?: DispatchDedupOptions
+  ): Promise<DispatchGateDecision | null> {
+    if (!this.dispatchGovernor || options?.skipDedupGate) return null;
+    const fingerprint = buildTaskFingerprint({
+      ...(options?.taskKey ? { taskKey: options.taskKey } : {}),
+      title,
+      text: promptText,
+      mutationClass,
+      ...(options?.artifactPath ? { artifactPath: options.artifactPath } : {}),
+      ...(options?.branch ? { branch: options.branch } : {})
+    });
+    return this.dispatchGovernor.evaluate({
+      archiveId,
+      wsPath: ws.path,
+      fingerprint,
+      ...(options?.artifactPath ? { artifactPath: options.artifactPath } : {}),
+      ...(options?.branch ? { branch: options.branch } : {}),
+      confirmRedispatch: options?.confirmRedispatch === true
+    });
+  }
+
+  /** Evaluate the dedup / redispatch gate without dispatching (used before background queueing). */
+  public async preflightDispatchGate(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    title: string,
+    promptText: string,
+    options?: { readonly mutationClass?: TaskMutationClass } & DispatchDedupOptions
+  ): Promise<DispatchGateDecision | null> {
+    const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
+    return this.evaluateDispatchGate(ws, archiveId, title, promptText, mutationClass, options);
   }
 
   private async runLlmSingleTurn(
@@ -379,7 +452,7 @@ export class PmEngine {
       readonly isolationOverride?: IsolationOverride;
       readonly mutationClass?: TaskMutationClass;
       readonly forwardPmAttachments?: boolean;
-    }
+    } & DispatchDedupOptions
   ): Promise<CodingDispatchResult> {
     return this.withWorkspaceLock(archiveId, async () => {
       const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
@@ -397,6 +470,19 @@ export class PmEngine {
       const gitCapability = await this.worktreeOrchestrator.probeWorkspaceGitCapabilityAsync(ws.path);
       const meta = this.store.getMetaByArchiveId(archiveId);
       void activeTasks;
+
+      const gate = await this.evaluateDispatchGate(ws, archiveId, title, promptText, mutationClass, options);
+      if (gate && !gate.allowed) {
+        return {
+          ok: false,
+          code: gate.code,
+          error: gate.error,
+          hint: gate.hint,
+          ...(gate.needsConfirmation ? { needsConfirmation: true } : {}),
+          ...(gate.duplicateOf ? { duplicateOf: gate.duplicateOf } : {}),
+          taskFingerprint: gate.fingerprint.key
+        };
+      }
 
       const decision = decideWorktreeScheduling({
         gitCapability,
@@ -488,7 +574,7 @@ export class PmEngine {
           this.ctx,
           sessionController,
           created.sessionId,
-          appendAutoMergeWorktreeGuidance(promptText, usedWorktree, prefs.mergePolicy),
+          appendAntiDuplicateHint(appendAutoMergeWorktreeGuidance(promptText, usedWorktree, prefs.mergePolicy)),
           controller.signal,
           {
             pmSessionId: meta?.pmSessionId ?? null,
@@ -508,12 +594,27 @@ export class PmEngine {
       }
 
       this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title, mutationClass);
+      if (gate?.allowed && this.dispatchGovernor) {
+        this.dispatchGovernor.recordDispatch({
+          archiveId,
+          fingerprint: gate.fingerprint,
+          title,
+          mutationClass,
+          sessionId: created.sessionId,
+          ...(worktreeBranch ? { branch: worktreeBranch } : {}),
+          ...(options?.artifactPath ? { artifactPaths: [options.artifactPath] } : {}),
+          ...(gate.previousSessionId ? { redispatchOf: gate.previousSessionId } : {}),
+          ...(gate.previousFailureReason ? { redispatchReason: gate.previousFailureReason } : {})
+        });
+      }
       return {
         ok: true,
         sessionId: created.sessionId,
         usedWorktree,
         gitCapability,
         mutationClass,
+        ...(gate?.allowed ? { taskFingerprint: gate.fingerprint.key } : {}),
+        ...(gate?.allowed && gate.isRedispatch ? { isRedispatch: true, redispatchCount: gate.redispatchCount + 1 } : {}),
         ...(worktreeBranch ? { worktreeBranch } : {}),
         ...(worktreeReused !== undefined ? { worktreeReused } : {}),
         ...(appliedModel ? { appliedModel } : {}),
@@ -734,7 +835,7 @@ export class PmEngine {
           this.ctx,
           sessionController,
           effectiveTargetId,
-          promptText,
+          appendAntiDuplicateHint(promptText),
           controller.signal,
           {
             pmSessionId: meta?.pmSessionId ?? null,
@@ -831,12 +932,12 @@ export class PmEngine {
     let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
     try {
       this.onBeforePrompt?.(created.sessionId);
-      forwardedAttachments = await sendPromptWithPmAttachments(
-        this.ctx,
-        sessionController,
-        created.sessionId,
-        researchPrompt,
-        controller.signal,
+        forwardedAttachments = await sendPromptWithPmAttachments(
+          this.ctx,
+          sessionController,
+          created.sessionId,
+          appendAntiDuplicateHint(researchPrompt),
+          controller.signal,
         {
           pmSessionId: meta?.pmSessionId ?? null,
           archiveId,
@@ -1302,7 +1403,7 @@ export class PmEngine {
             this.ctx,
             sessionController,
             targetSid,
-            promptText,
+            appendAntiDuplicateHint(promptText),
             controller.signal,
             {
               pmSessionId: meta.pmSessionId ?? null,
@@ -1490,7 +1591,7 @@ export class PmEngine {
           this.ctx,
           sessionController,
           created.sessionId,
-          promptText,
+          appendAntiDuplicateHint(promptText),
           controller.signal,
           { pmSessionId: meta?.pmSessionId ?? null, forwardAttachments: false }
         );
@@ -1591,7 +1692,8 @@ export class PmEngine {
     }
     return this.dispatchCodingSession(request.ws, request.archiveId, title, promptText, request.activeTasks, {
       isolationOverride: 'shared',
-      mutationClass: 'repo_mutation'
+      mutationClass: 'repo_mutation',
+      skipDedupGate: true
     });
   }
 

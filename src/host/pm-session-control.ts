@@ -49,6 +49,8 @@ export interface PmSessionControlHooks {
   /** True while an automatic merge of this branch is in flight. */
   isBranchAutoMerging(archiveId: string, branch: string): boolean;
   clearUserDirectActive(archiveId: string, sessionId: string): void;
+  /** Optional ledger hook: a revoked attempt is an explicit human decision (never self-healable). */
+  onSessionRevoked?(archiveId: string, sessionId: string): void;
 }
 
 export interface PmSessionControlOptions {
@@ -561,6 +563,10 @@ export class PmSessionControl {
       messageEnvelopesCleared += this.hooks.suppressPendingAutoReturn(archiveId, ancestorId).envelopesDropped;
     }
     this.hooks.clearUserDirectActive(archiveId, sessionId);
+    this.hooks.onSessionRevoked?.(archiveId, sessionId);
+    for (const ancestorId of chain.ancestors) {
+      this.hooks.onSessionRevoked?.(archiveId, ancestorId);
+    }
     const { cardsRemoved } = this.store.revokeDispatchedSession(archiveId, sessionId, {
       branch: outcome.branch,
       ...(managed.title ? { title: managed.title } : {}),

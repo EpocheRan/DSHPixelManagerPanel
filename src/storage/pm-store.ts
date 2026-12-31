@@ -40,6 +40,10 @@ import {
   type QuickQaSession,
   type RepoSourceRef,
   type SessionChildActivity,
+  type TaskDispatchAttempt,
+  type TaskDispatchAttemptOutcome,
+  type TaskDispatchLedgerEntry,
+  type TaskFailureClass,
   type TaskModelPreference,
   type TaskMutationClass,
   type UnboundArchiveSummary,
@@ -335,6 +339,21 @@ function compareDispatchedRecency(
 
 const MAX_SETTLED_DISPATCHED_SESSIONS = 200;
 const MAX_PM_CONTROL_SESSION_MARKERS = 100;
+const MAX_TASK_LEDGER_ENTRIES = 60;
+const MAX_TASK_LEDGER_ATTEMPTS = 8;
+
+function lastAttemptAt(entry: TaskDispatchLedgerEntry): string {
+  return entry.attempts[entry.attempts.length - 1]?.dispatchedAt ?? '';
+}
+
+function trimTaskLedger(
+  ledger: Readonly<Record<string, TaskDispatchLedgerEntry>>
+): Record<string, TaskDispatchLedgerEntry> {
+  const entries = Object.entries(ledger);
+  if (entries.length <= MAX_TASK_LEDGER_ENTRIES) return { ...ledger };
+  entries.sort((a, b) => lastAttemptAt(b[1]).localeCompare(lastAttemptAt(a[1])));
+  return Object.fromEntries(entries.slice(0, MAX_TASK_LEDGER_ENTRIES));
+}
 
 function trimSessionMarkers<T>(
   markers: Readonly<Record<string, T>>,
@@ -3699,6 +3718,142 @@ export class PmStore {
       updatedAt: now
     });
     return { cardsRemoved };
+  }
+
+  public getTaskDispatchLedgerEntry(archiveId: string, fingerprint: string): TaskDispatchLedgerEntry | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    return meta?.taskDispatchLedger?.[fingerprint] ?? null;
+  }
+
+  /** Append one dispatch attempt to the task ledger (creating the fingerprint entry on first dispatch). */
+  public recordTaskDispatchAttempt(
+    archiveId: string,
+    input: {
+      readonly fingerprint: string;
+      readonly title: string;
+      readonly mutationClass?: TaskMutationClass;
+      readonly sessionId: string;
+      readonly branch?: string;
+      readonly artifactPaths?: readonly string[];
+      readonly redispatchOf?: string;
+      readonly redispatchReason?: string;
+    }
+  ): void {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta || !input.fingerprint || !input.sessionId) return;
+    const now = new Date().toISOString();
+    const ledger = { ...(meta.taskDispatchLedger ?? {}) };
+    const prev = ledger[input.fingerprint];
+    const isRedispatch = Boolean(prev && prev.attempts.length > 0);
+    const attempt: TaskDispatchAttempt = {
+      sessionId: input.sessionId,
+      dispatchedAt: now,
+      outcome: 'running',
+      ...(input.branch ? { branch: input.branch } : {}),
+      ...(input.artifactPaths && input.artifactPaths.length > 0
+        ? { artifactPaths: [...input.artifactPaths].slice(0, 10) }
+        : {}),
+      ...(isRedispatch && input.redispatchOf ? { redispatchOf: input.redispatchOf } : {}),
+      ...(isRedispatch && input.redispatchReason ? { redispatchReason: input.redispatchReason.slice(0, 400) } : {})
+    };
+    const mutationClass = prev?.mutationClass ?? input.mutationClass;
+    ledger[input.fingerprint] = {
+      fingerprint: input.fingerprint,
+      title: (prev?.title ?? input.title).slice(0, 120),
+      ...(mutationClass ? { mutationClass } : {}),
+      attempts: [...(prev?.attempts ?? []), attempt].slice(-MAX_TASK_LEDGER_ATTEMPTS),
+      redispatchCount: (prev?.redispatchCount ?? 0) + (isRedispatch ? 1 : 0)
+    };
+    this.saveMeta({ ...meta, taskDispatchLedger: trimTaskLedger(ledger), updatedAt: now });
+  }
+
+  private mutateTaskAttempt(
+    archiveId: string,
+    sessionId: string,
+    mutate: (attempt: TaskDispatchAttempt) => TaskDispatchAttempt | null
+  ): boolean {
+    const meta = this.getMetaByArchiveId(archiveId);
+    const ledger = meta?.taskDispatchLedger;
+    if (!meta || !ledger || !sessionId) return false;
+    let changed = false;
+    const next: Record<string, TaskDispatchLedgerEntry> = {};
+    for (const [fingerprint, entry] of Object.entries(ledger)) {
+      const idx = entry.attempts.findIndex((attempt) => attempt.sessionId === sessionId);
+      if (idx < 0) {
+        next[fingerprint] = entry;
+        continue;
+      }
+      const current = entry.attempts[idx];
+      if (!current) {
+        next[fingerprint] = entry;
+        continue;
+      }
+      const mutated = mutate(current);
+      if (!mutated) {
+        next[fingerprint] = entry;
+        continue;
+      }
+      const attempts = [...entry.attempts];
+      attempts[idx] = mutated;
+      next[fingerprint] = { ...entry, attempts };
+      changed = true;
+    }
+    if (changed) {
+      this.saveMeta({ ...meta, taskDispatchLedger: next, updatedAt: new Date().toISOString() });
+    }
+    return changed;
+  }
+
+  /** Record a failure notification as a signal only (never a failure verdict on its own). */
+  public recordTaskAttemptFailureSignal(
+    archiveId: string,
+    sessionId: string,
+    reason: string,
+    failureClass: TaskFailureClass
+  ): void {
+    const clean = reason.trim().slice(0, 400);
+    if (!clean) return;
+    this.mutateTaskAttempt(archiveId, sessionId, (attempt) => ({
+      ...attempt,
+      failureReason: clean,
+      failureClass
+    }));
+  }
+
+  public recordTaskAttemptSettled(
+    archiveId: string,
+    sessionId: string,
+    input: {
+      readonly outcome: TaskDispatchAttemptOutcome;
+      readonly branch?: string;
+      readonly artifactPaths?: readonly string[];
+    }
+  ): void {
+    const now = new Date().toISOString();
+    this.mutateTaskAttempt(archiveId, sessionId, (attempt) => {
+      const artifactPaths = [
+        ...new Set([...(attempt.artifactPaths ?? []), ...(input.artifactPaths ?? [])])
+      ].slice(0, 10);
+      return {
+        ...attempt,
+        outcome: input.outcome,
+        endedAt: now,
+        ...(input.branch ? { branch: input.branch } : {}),
+        ...(artifactPaths.length > 0 ? { artifactPaths } : {})
+      };
+    });
+  }
+
+  /** Mark an attempt as explicitly revoked by PM (a human decision: never self-healable). */
+  public recordTaskAttemptRevoked(archiveId: string, sessionId: string): void {
+    const now = new Date().toISOString();
+    this.mutateTaskAttempt(archiveId, sessionId, (attempt) => ({
+      ...attempt,
+      outcome: 'failed',
+      endedAt: now,
+      failureReason: '已由 PM 撤销（revoke_desk）',
+      failureClass: 'not_self_healable'
+    }));
   }
 
   private readTimelineFromDisk(archiveId: string): PmHistorySegment[] {

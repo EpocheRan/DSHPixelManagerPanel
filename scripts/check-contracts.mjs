@@ -141,6 +141,62 @@ for (const [label, schema, payload] of [
     throw new Error(`${label} must reject an unknown status (no silent success)`);
   }
 }
+
+// Engine-level dispatch dedup / redispatch ledger contracts
+mod.assertValidContract(
+  mod.TaskFingerprintSchema,
+  { key: 't:0a1b2c3d4e5f60718293a4b5c6d7e8f901234567', basis: 'title', label: '修复登录' },
+  'TaskFingerprint'
+);
+for (const failureClass of ['self_healable', 'not_self_healable', 'unknown']) {
+  mod.assertValidContract(mod.TaskFailureClassSchema, failureClass, 'TaskFailureClass');
+}
+const ledgerSample = {
+  fingerprint: 't:0a1b2c3d4e5f60718293a4b5c6d7e8f901234567',
+  title: '修复登录',
+  mutationClass: 'repo_mutation',
+  attempts: [
+    {
+      sessionId: 'sess-desk-1',
+      dispatchedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      outcome: 'failed',
+      failureReason: 'HTTP 429 rate limit exceeded',
+      failureClass: 'self_healable',
+      branch: 'pm/fix-login',
+      artifactPaths: ['docs/reports/login.html']
+    },
+    {
+      sessionId: 'sess-desk-2',
+      dispatchedAt: new Date().toISOString(),
+      outcome: 'running',
+      redispatchOf: 'sess-desk-1',
+      redispatchReason: 'HTTP 429 rate limit exceeded'
+    }
+  ],
+  redispatchCount: 1
+};
+mod.assertValidContract(mod.TaskDispatchLedgerEntrySchema, ledgerSample, 'TaskDispatchLedgerEntry');
+mod.assertValidContract(
+  mod.TaskDispatchDuplicateRefSchema,
+  { sessionId: 'sess-desk-1', title: '修复登录', status: 'running' },
+  'TaskDispatchDuplicateRef'
+);
+{
+  let rejected = false;
+  try {
+    mod.assertValidContract(
+      mod.TaskDispatchLedgerEntrySchema,
+      { ...ledgerSample, attempts: [{ ...ledgerSample.attempts[0], outcome: 'silently_ok' }] },
+      'TaskDispatchLedgerEntry'
+    );
+  } catch {
+    rejected = true;
+  }
+  if (!rejected) {
+    throw new Error('TaskDispatchLedgerEntry must reject an unknown attempt outcome (no silent success)');
+  }
+}
 mod.assertValidContract(
   mod.PmAutoFeedbackEventSchema,
   {

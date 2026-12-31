@@ -86,6 +86,7 @@
     "test:sse-self-healing": "node scripts/build-bundle.mjs && node scripts/test-sse-self-healing-and-status-banner.mjs",
     "test:bridge-guard": "node scripts/build-bundle.mjs && node scripts/test-bridge-pm-guard-and-autogreen.mjs",
     "test:pm-session-control": "node scripts/build-bundle.mjs && node scripts/test-pm-session-control.mjs",
+    "test:dispatch-dedup": "node scripts/build-bundle.mjs && node scripts/test-dispatch-dedup-gate.mjs",
     "test:chat-pane-option-b": "node scripts/build-bundle.mjs && node scripts/test-pm-chat-pane-option-b.mjs",
     "test:core-arch": "node scripts/build-bundle.mjs && node scripts/test-pm-core-architecture.mjs",
     "test:lifecycle-reconcile": "node scripts/build-bundle.mjs && node scripts/test-engine-lifecycle-reconciliation.mjs",
