@@ -121,7 +121,7 @@ export interface PmWorkbenchProps {
     pmId: string,
     deliverableId: string
   ) => Promise<DeliverablePreviewResponse>;
-  readonly onClearFeedbackEvents?: (pmId: string) => void;
+  readonly onClearFeedbackEvents?: (pmId: string, sessionId?: string) => void;
   readonly onDismissDeliverable?: (pmId: string, deliverableId: string) => void;
   readonly onPreviewDeliverable?: (item: PmDeliverableItem) => void;
 }
@@ -246,6 +246,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [archivePage, setArchivePage] = React.useState<number>(1);
     const [archiveQuery, setArchiveQuery] = React.useState<string>('');
     const [activeNoticePopover, setActiveNoticePopover] = React.useState<NoticePopoverKind | null>(null);
+    const noticeStripAnchorRef = React.useRef<HTMLDivElement | null>(null);
+    const [dismissedFeedbackIds, setDismissedFeedbackIds] = React.useState<readonly string[]>([]);
     const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
     const [lightPreviewItem, setLightPreviewItem] = React.useState<PmDeliverableItem | null>(null);
     const [coldLeader, setColdLeader] = React.useState<{
@@ -266,8 +268,57 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       return () => window.removeEventListener('keydown', onKey);
     }, [activeNoticePopover, historyDrawerSegmentId]);
 
+    React.useEffect(() => {
+      if (typeof document === 'undefined' || !activeNoticePopover) return;
+      const onMouseDown = (ev: MouseEvent) => {
+        const targetNode = ev.target as Node | null;
+        if (targetNode && noticeStripAnchorRef.current?.contains(targetNode)) return;
+        setActiveNoticePopover(null);
+      };
+      document.addEventListener('mousedown', onMouseDown);
+      return () => document.removeEventListener('mousedown', onMouseDown);
+    }, [activeNoticePopover]);
+
     const leader = props.leader;
     const target = props.activeTarget;
+
+    const readSessionIds = React.useMemo(() => {
+      const set = new Set<string>(leader?.readCompletedSessionIds ?? []);
+      if (leader) {
+        for (const t of props.tasks) {
+          if (t.pmId !== leader.id || t.read !== true) continue;
+          set.add(t.id);
+          if (t.sessionId) set.add(t.sessionId);
+        }
+      }
+      return set;
+    }, [leader?.id, leader?.readCompletedSessionIds, props.tasks]);
+
+    const visibleFeedbackEvents = React.useMemo(() => {
+      const raw = leader?.recentFeedbackEvents ?? [];
+      if (raw.length === 0) return raw;
+      const dismissedSet = dismissedFeedbackIds.length > 0 ? new Set(dismissedFeedbackIds) : null;
+      return raw.filter(
+        (ev) =>
+          !(dismissedSet && dismissedSet.has(ev.id)) &&
+          (!ev.sessionId || !readSessionIds.has(ev.sessionId))
+      );
+    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds, readSessionIds]);
+
+    React.useEffect(() => {
+      if (dismissedFeedbackIds.length === 0) return;
+      const rawIds = new Set((leader?.recentFeedbackEvents ?? []).map((e) => e.id));
+      const stillPresent = dismissedFeedbackIds.filter((id) => rawIds.has(id));
+      if (stillPresent.length !== dismissedFeedbackIds.length) {
+        setDismissedFeedbackIds(stillPresent);
+      }
+    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds]);
+
+    React.useEffect(() => {
+      if (activeNoticePopover === 'feedback' && visibleFeedbackEvents.length === 0) {
+        setActiveNoticePopover(null);
+      }
+    }, [activeNoticePopover, visibleFeedbackEvents.length]);
 
     // #10 Cold-Hot Snapshot Separation: lazy-hydrate projectFile/memoryFile/recentAutoArchivedItems
     // when hot SSE stripped them and the user opens 项目状态 or the history drawer.
@@ -331,6 +382,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setShowRecovery(false);
       setSegDividerOpen(false);
       setActiveNoticePopover(null);
+      setDismissedFeedbackIds([]);
       setHistoryDrawerSegmentId(null);
       setLightPreviewItem(null);
       setHistoryRestoringSessionId(null);
@@ -1410,7 +1462,44 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           );
         })();
 
-      const feedbackEvents = leader.recentFeedbackEvents ?? [];
+      const feedbackEvents = visibleFeedbackEvents;
+      const handleOpenFeedbackEvent = (ev: PmAutoFeedbackEvent) => {
+        const sid = ev.sessionId?.trim();
+        setActiveNoticePopover(null);
+        if (!sid) return;
+
+        const standingQas = getLeaderStandingQuickQas(leader);
+        const matchedTask = props.tasks.find(
+          (t) => t.pmId === leader.id && (t.id === sid || t.sessionId === sid)
+        );
+        const standingQa = standingQas.find((q) => q.sessionId === sid);
+        const isQaTarget =
+          Boolean(standingQa) ||
+          leader.quickQaSessionId === sid ||
+          matchedTask?.kind === 'qa';
+
+        if (isQaTarget) {
+          props.onSelectTarget({ type: 'qa', pmId: leader.id, sessionId: sid });
+        } else if (matchedTask) {
+          props.onSelectTarget({ type: 'task', pmId: leader.id, taskId: matchedTask.id });
+        } else {
+          props.onOpenNativeSession(sid);
+        }
+
+        if (matchedTask && matchedTask.status === 'done' && !matchedTask.read) {
+          props.onMarkTaskRead(leader.id, matchedTask.id);
+          return;
+        }
+        if (standingQa && standingQa.status === 'done' && !standingQa.read) {
+          props.onMarkTaskRead(leader.id, sid);
+          return;
+        }
+        if (ev.kind === 'desk_done' || ev.kind === 'qa_done' || ev.kind === 'auto_merge') {
+          setDismissedFeedbackIds((cur) => (cur.includes(ev.id) ? cur : [...cur, ev.id]));
+          props.onClearFeedbackEvents?.(leader.id, sid);
+        }
+      };
+
       const feedbackListEl =
         feedbackEvents.length > 0
           ? h(
@@ -1434,8 +1523,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         'data-pm-feedback-clear': 'true',
                         disabled: props.busy,
                         onClick: () => {
-                          props.onClearFeedbackEvents?.(leader.id);
+                          const idsToClear = feedbackEvents.map((e) => e.id);
+                          setDismissedFeedbackIds((cur) => {
+                            const next = new Set(cur);
+                            for (const id of idsToClear) next.add(id);
+                            return [...next];
+                          });
                           setActiveNoticePopover((cur) => (cur === 'feedback' ? null : cur));
+                          props.onClearFeedbackEvents?.(leader.id);
                         }
                       },
                       '清空动态'
@@ -1447,13 +1542,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 { className: 'pm-studio-feedback-list' },
                 ...feedbackEvents.map((ev) => {
                   const meta = feedbackKindMeta(ev.kind);
-                  return h(
-                    'div',
-                    { key: ev.id, className: 'pm-studio-feedback-row', 'data-pm-feedback-kind': ev.kind },
-                    h('span', { className: 'pm-studio-feedback-icon' }, renderIcon(React, meta.icon, 13, meta.color)),
+                  const rowContent = [
+                    h('span', { key: 'icon', className: 'pm-studio-feedback-icon' }, renderIcon(React, meta.icon, 13, meta.color)),
                     h(
                       'div',
-                      { className: 'pm-studio-feedback-body' },
+                      { key: 'body', className: 'pm-studio-feedback-body' },
                       h(
                         'div',
                         { className: 'pm-studio-feedback-row-top' },
@@ -1474,6 +1567,26 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           )
                         : null
                     )
+                  ];
+                  if (ev.sessionId) {
+                    return h(
+                      'button',
+                      {
+                        key: ev.id,
+                        type: 'button',
+                        className: 'pm-studio-feedback-row clickable',
+                        'data-pm-feedback-kind': ev.kind,
+                        'data-pm-feedback-session': ev.sessionId,
+                        title: '点击进入对应会话并标记已读',
+                        onClick: () => handleOpenFeedbackEvent(ev)
+                      },
+                      ...rowContent
+                    );
+                  }
+                  return h(
+                    'div',
+                    { key: ev.id, className: 'pm-studio-feedback-row', 'data-pm-feedback-kind': ev.kind },
+                    ...rowContent
                   );
                 })
               )
@@ -1662,7 +1775,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         if (!useCompactCapsuleStrip && feedbackEvents.length === 0) return null;
         return h(
           'div',
-          { className: 'pm-studio-notice-strip-anchor' },
+          { ref: noticeStripAnchorRef, className: 'pm-studio-notice-strip-anchor' },
           h(
             'div',
             {
@@ -1791,27 +1904,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   'aria-label': '展开的通知详情浮层',
                   'data-pm-notice-popover': activeNoticePopover
                 },
-                h(
-                  'div',
-                  { className: 'pm-studio-notice-popover-bar' },
-                  h(
-                    'span',
-                    { className: 'pm-studio-notice-popover-hint' },
-                    '浮层展示 · 不挤压下方对话区'
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'pm-studio-dlv-act-btn',
-                      title: '收起浮层 (Esc)',
-                      'aria-label': '收起通知浮层',
-                      'data-pm-notice-popover-close': 'true',
-                      onClick: () => setActiveNoticePopover(null)
-                    },
-                    renderIcon(React, 'close', 12, 'currentColor')
-                  )
-                ),
                 activePopoverBody
               )
             : null

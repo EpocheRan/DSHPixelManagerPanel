@@ -38,7 +38,7 @@ import {
   selectCompactWorkspaces
 } from '../session-selectors.js';
 import { markTaskReadEverywhere } from '../read-state.js';
-import { synthesizeDeskTasks, synthesizeQuickQaTasks } from '../task-synthesis.js';
+import { getLeaderStandingQuickQas, synthesizeDeskTasks, synthesizeQuickQaTasks } from '../task-synthesis.js';
 import {
   createClockAnchor,
   estimateServerNowMs,
@@ -788,7 +788,16 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         setStatusMessage(msg);
         return;
       }
-      const isQaTarget = targetTask?.kind === 'qa';
+      const targetLeader = leaders.find((l) => l.id === pmId);
+      const isQaTarget =
+        targetTask?.kind === 'qa' ||
+        Boolean(
+          !targetTask &&
+            targetLeader &&
+            (targetLeader.quickQaSessionId === taskId ||
+              targetLeader.quickQaSessionIds?.includes(taskId) ||
+              getLeaderStandingQuickQas(targetLeader).some((q) => q.sessionId === taskId))
+        );
       const targetSessionId = targetTask?.sessionId ?? taskId;
       actionLocksRef.current.add(lockKey);
       markingReadRef.current.add(taskId);
@@ -1268,8 +1277,8 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                   api.openDeliverable(pmId, deliverableId, action),
                 onPreviewDeliverableContent: (pmId, deliverableId) =>
                   api.previewDeliverable(pmId, deliverableId),
-                onClearFeedbackEvents: (pmId) => {
-                  void runAction(() => api.clearPmFeedbackEvents(pmId));
+                onClearFeedbackEvents: (pmId, sessionId) => {
+                  void runAction(() => api.clearPmFeedbackEvents(pmId, sessionId));
                 },
                 onDismissDeliverable: (pmId, deliverableId) => {
                   void runAction(() => api.dismissDeliverable(pmId, deliverableId));
