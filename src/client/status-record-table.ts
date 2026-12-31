@@ -1,9 +1,7 @@
 import type {
   ArchiveDigestItem,
-  ChatMessage,
-  PmHistorySegment,
   PmLeader,
-  PmSessionHistoryOption
+  PmSegmentSnapshotMeta
 } from '../contracts/office-panel.schema.js';
 import { renderIcon } from './icons.js';
 import type { ReactElementLike, ReactRuntime } from './types.js';
@@ -23,19 +21,20 @@ export interface PaginatedSlice<T> {
 
 export interface HistorySegmentRow {
   readonly key: string;
-  readonly segmentId: string | null;
+  readonly segmentId: string;
   readonly dateLabel: string;
   readonly title: string;
   readonly periodTitle: string;
   readonly summary: string;
   readonly rolloverReason?: string;
-  /** Switchable non-current historical PM session ID (null when read-only or same as current session). */
-  readonly sessionId: string | null;
-  /** Underlying DSH session ID for on-demand read-only message loading (may equal current session for shared logical segments). */
-  readonly sourceSessionId: string | null;
   readonly createdAt: string;
   readonly createdAtMs: number;
-  readonly messages: readonly ChatMessage[];
+  /** ISO start of the segment period (snapshot start when available, else segment creation). */
+  readonly periodStartIso: string;
+  /** ISO end of the segment period (snapshot end, else the next segment's creation); null when unknown. */
+  readonly periodEndIso: string | null;
+  /** Static snapshot facts; null for old segments archived before the snapshot mechanism. */
+  readonly snapshot: PmSegmentSnapshotMeta | null;
 }
 
 export function clampPage(
@@ -131,6 +130,82 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function formatMonthDayTime(date: Date): string {
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/** `12-30 14:15 - 18:42` (same day), `12-30 23:10 - 12-31 01:05` (cross day) or `12-30 14:15` (open end). */
+export function formatSegmentPeriodRange(startIso: string, endIso: string | null): string {
+  const startMs = Date.parse(startIso);
+  if (!Number.isFinite(startMs)) return '';
+  const start = new Date(startMs);
+  const startText = formatMonthDayTime(start);
+  const endMs = endIso ? Date.parse(endIso) : NaN;
+  if (!Number.isFinite(endMs) || endMs < startMs) return startText;
+  const end = new Date(endMs);
+  const sameDay =
+    start.getFullYear() === end.getFullYear() &&
+    start.getMonth() === end.getMonth() &&
+    start.getDate() === end.getDate();
+  const endText = sameDay
+    ? `${pad2(end.getHours())}:${pad2(end.getMinutes())}`
+    : formatMonthDayTime(end);
+  return `${startText} - ${endText}`;
+}
+
+/** `5.0 KB` / `1.25 MB` for row tags. */
+function formatSnapshotBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** `512 KB` / `1.2 MB` for the compact details line. */
+export function formatSnapshotBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** `14:16:18` local clock time of one snapshot message. */
+export function formatSnapshotClock(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const date = new Date(ms);
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+/** `2026-12-30 18:42` local date-time of the snapshot capture. */
+export function formatSnapshotDateTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export interface HistorySnapshotTag {
+  readonly text: string;
+  readonly tone: 'default' | 'warn' | 'empty';
+}
+
+/** Row tag: `N 条 · 体积` / `N 条 · 已截断 M 条` / `无快照 · 仅摘要`. */
+export function describeHistorySnapshotTag(snapshot: PmSegmentSnapshotMeta | null): HistorySnapshotTag {
+  if (!snapshot) return { text: '无快照 · 仅摘要', tone: 'empty' };
+  if (snapshot.truncatedCount > 0) {
+    return {
+      text: `${snapshot.messageCount} 条 · 已截断 ${snapshot.truncatedCount} 条`,
+      tone: 'warn'
+    };
+  }
+  return { text: `${snapshot.messageCount} 条 · ${formatSnapshotBytes(snapshot.byteSize)}`, tone: 'default' };
+}
+
 export function stripLeadingDateLabel(title: string, dateLabel?: string | null): string {
   let cleaned = title.trim();
   if (!cleaned) return '';
@@ -165,23 +240,19 @@ function extractShortRolloverTag(reason?: string): string | null {
   return text.slice(0, 6);
 }
 
-function isLegacyMigrationSegment(seg: PmHistorySegment): boolean {
-  return seg.id.startsWith('seg-legacy-') || seg.rolloverReason === '存量迁移归档';
-}
-
 interface DraftHistorySegment {
   readonly key: string;
-  readonly segmentId: string | null;
+  readonly segmentId: string;
   readonly dateLabel: string;
   readonly title: string;
   readonly summary: string;
   readonly rolloverReason?: string;
-  readonly sessionId: string | null;
-  readonly sourceSessionId: string | null;
   readonly createdAt: string;
   readonly createdAtMs: number;
+  readonly periodStartIso: string;
+  readonly periodEndIso: string | null;
+  readonly snapshot: PmSegmentSnapshotMeta | null;
   readonly origIdx: number;
-  readonly messages: readonly ChatMessage[];
 }
 
 function formatBasePeriodTitle(dateLabel: string, title: string): string {
@@ -190,151 +261,60 @@ function formatBasePeriodTitle(dateLabel: string, title: string): string {
 }
 
 /**
- * Single authoritative model for ALL historical PM segment surfaces (readonly drawer,
- * status table, top divider banner, compact capsule, and timeline minimap).
+ * Single authoritative model for ALL historical PM segment surfaces (status table, top divider
+ * banner and timeline minimap): every sealed `timeline` segment except the active one.
  *
- * Returns items in deterministic chronological ascending order (oldest -> newest),
- * with deduplicated sessions, repaired legacy timestamps, date-deduplicated titles,
- * and same-day twin disambiguation.
+ * Returns items in deterministic chronological ascending order (oldest -> newest), with
+ * date-deduplicated titles and same-day twin disambiguation.
  */
 export function buildUnifiedHistorySegments(leader: PmLeader): readonly HistorySegmentRow[] {
   const timeline = leader.timeline ?? [];
-  const rawPriorTimeline = timeline.length > 1 ? timeline.slice(0, -1) : [];
+  if (timeline.length <= 1) return [];
+  const priorTimeline = timeline.slice(0, -1);
 
-  const optionBySessionId = new Map<string, PmSessionHistoryOption>();
+  const nativeTitleBySessionId = new Map<string, string>();
   for (const opt of leader.pmSessionHistory ?? []) {
-    if (opt.sessionId) {
-      optionBySessionId.set(opt.sessionId, opt);
-    }
+    const title = opt.title?.trim();
+    if (opt.sessionId && !opt.current && title) nativeTitleBySessionId.set(opt.sessionId, title);
   }
-
-  // Drop empty legacy migration stubs when a richer non-legacy segment already carries the same pmSessionId.
-  const nonLegacySessionIds = new Set<string>();
-  for (const seg of rawPriorTimeline) {
-    if (!isLegacyMigrationSegment(seg) && seg.pmSessionId) {
-      nonLegacySessionIds.add(seg.pmSessionId);
-    }
-  }
-  const priorTimeline = rawPriorTimeline.filter((seg) => {
-    if (
-      isLegacyMigrationSegment(seg) &&
-      seg.messages.length === 0 &&
-      seg.pmSessionId &&
-      nonLegacySessionIds.has(seg.pmSessionId)
-    ) {
-      return false;
-    }
-    return true;
-  });
 
   const sessionUsageCount = new Map<string, number>();
-  let minNonLegacyMs = Number.POSITIVE_INFINITY;
   for (const seg of priorTimeline) {
     if (seg.pmSessionId) {
       sessionUsageCount.set(seg.pmSessionId, (sessionUsageCount.get(seg.pmSessionId) ?? 0) + 1);
     }
-    if (!isLegacyMigrationSegment(seg)) {
-      const parsed = Date.parse(seg.createdAt);
-      if (Number.isFinite(parsed) && parsed < minNonLegacyMs) {
-        minNonLegacyMs = parsed;
-      }
-    }
   }
 
   const drafts: DraftHistorySegment[] = [];
-  const matchedSessionIds = new Set<string>();
-  let origCounter = 0;
-
-  for (const seg of priorTimeline) {
-    const idx = origCounter++;
-    const matchedOption = seg.pmSessionId ? optionBySessionId.get(seg.pmSessionId) : undefined;
-    if (seg.pmSessionId) {
-      matchedSessionIds.add(seg.pmSessionId);
-    }
-
-    const legacy = isLegacyMigrationSegment(seg);
+  for (let idx = 0; idx < priorTimeline.length; idx += 1) {
+    const seg = priorTimeline[idx]!;
     const parsedSegMs = Date.parse(seg.createdAt);
-    const parsedOptMs = matchedOption?.updatedAt ? Date.parse(matchedOption.updatedAt) : NaN;
-
-    let effectiveIso = seg.createdAt;
-    let createdAtMs = Number.isFinite(parsedSegMs) ? parsedSegMs : idx;
-    let dateLabel = seg.dateLabel?.trim() || formatShortDateLabel(seg.createdAt) || '';
-
-    if (legacy) {
-      if (Number.isFinite(parsedOptMs) && (!Number.isFinite(parsedSegMs) || parsedOptMs < parsedSegMs)) {
-        createdAtMs = parsedOptMs;
-        effectiveIso = matchedOption!.updatedAt!;
-        dateLabel = formatShortDateLabel(effectiveIso) ?? dateLabel;
-      } else if (
-        Number.isFinite(minNonLegacyMs) &&
-        (!Number.isFinite(parsedSegMs) || parsedSegMs >= minNonLegacyMs)
-      ) {
-        // Legacy migration stamped migration day after older real segments; clamp before earliest non-legacy segment.
-        createdAtMs = minNonLegacyMs - (idx + 1) * 60_000;
-        dateLabel = '存量';
-      }
-    }
-
-    const useNativeOptionTitle = Boolean(
-      matchedOption &&
-        !matchedOption.current &&
-        matchedOption.title?.trim() &&
-        seg.pmSessionId &&
-        sessionUsageCount.get(seg.pmSessionId) === 1
-    );
-    const rawBaseTitle = useNativeOptionTitle
-      ? matchedOption!.title!.trim()
-      : seg.title?.trim() || matchedOption?.title?.trim() || '工作时段';
-    const cleanTitle = stripLeadingDateLabel(rawBaseTitle, dateLabel) || '工作时段';
-
-    const switchableSessionId =
-      seg.pmSessionId && seg.pmSessionId !== leader.pmSessionId ? seg.pmSessionId : null;
-    const summary =
-      seg.summary?.trim() ||
-      (switchableSessionId ? '历史 PM 分段已只读留存，可点击回看此段。' : '前文已自动衔接并只读留存。');
-
+    const createdAtMs = Number.isFinite(parsedSegMs) ? parsedSegMs : idx;
+    const dateLabel = seg.dateLabel?.trim() || formatShortDateLabel(seg.createdAt) || '';
+    const nativeTitle =
+      seg.pmSessionId && sessionUsageCount.get(seg.pmSessionId) === 1
+        ? nativeTitleBySessionId.get(seg.pmSessionId)
+        : undefined;
+    const cleanTitle = stripLeadingDateLabel(nativeTitle ?? seg.title?.trim() ?? '工作时段', dateLabel) || '工作时段';
+    const periodStartIso = seg.snapshot?.startedAt ?? seg.createdAt;
+    const startMs = Date.parse(periodStartIso);
+    const next = timeline[idx + 1];
+    const nextMs = next ? Date.parse(next.createdAt) : NaN;
+    const nextEnd =
+      next && Number.isFinite(nextMs) && (!Number.isFinite(startMs) || nextMs >= startMs) ? next.createdAt : null;
     drafts.push({
       key: seg.id,
       segmentId: seg.id,
       dateLabel,
       title: cleanTitle,
-      summary,
+      summary: seg.summary?.trim() || '本段未留存交接摘要。',
       ...(seg.rolloverReason ? { rolloverReason: seg.rolloverReason } : {}),
-      sessionId: switchableSessionId,
-      sourceSessionId: seg.pmSessionId ?? null,
-      createdAt: effectiveIso,
+      createdAt: seg.createdAt,
       createdAtMs,
+      periodStartIso,
+      periodEndIso: seg.snapshot?.endedAt ?? nextEnd,
+      snapshot: seg.snapshot ?? null,
       origIdx: idx,
-      messages: seg.messages
-    });
-  }
-
-  for (const option of leader.pmSessionHistory ?? []) {
-    if (option.current || !option.sessionId || matchedSessionIds.has(option.sessionId)) continue;
-    const idx = origCounter++;
-    const shortId = option.sessionId.replace(/^session-/, '').slice(0, 8);
-    const dateLabel = formatShortDateLabel(option.updatedAt) ?? '';
-    const rawBaseTitle = option.title?.trim() || `历史分段 (${shortId})`;
-    const cleanTitle = stripLeadingDateLabel(rawBaseTitle, dateLabel) || `历史分段 (${shortId})`;
-    const parsedOptMs = option.updatedAt ? Date.parse(option.updatedAt) : NaN;
-    const createdAtMs = Number.isFinite(parsedOptMs)
-      ? parsedOptMs
-      : Number.isFinite(minNonLegacyMs)
-        ? minNonLegacyMs - (idx + 1) * 60_000
-        : -1_000_000 + idx;
-
-    drafts.push({
-      key: option.sessionId,
-      segmentId: null,
-      dateLabel,
-      title: cleanTitle,
-      summary: '历史 PM 分段已只读留存，可点击回看此段。',
-      sessionId: option.sessionId !== leader.pmSessionId ? option.sessionId : null,
-      sourceSessionId: option.sessionId,
-      createdAt: option.updatedAt ?? '',
-      createdAtMs,
-      origIdx: idx,
-      messages: []
     });
   }
 
@@ -395,11 +375,11 @@ export function buildUnifiedHistorySegments(leader: PmLeader): readonly HistoryS
     periodTitle: resolvedTitles[i]!,
     summary: d.summary,
     ...(d.rolloverReason ? { rolloverReason: d.rolloverReason } : {}),
-    sessionId: d.sessionId,
-    sourceSessionId: d.sourceSessionId,
     createdAt: d.createdAt,
     createdAtMs: d.createdAtMs,
-    messages: d.messages
+    periodStartIso: d.periodStartIso,
+    periodEndIso: d.periodEndIso,
+    snapshot: d.snapshot
   }));
 }
 

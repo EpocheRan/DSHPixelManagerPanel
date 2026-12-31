@@ -6,14 +6,15 @@ import type {
   PendingNoteTarget,
   PmAutoFeedbackEvent,
   PmDeliverableItem,
-  PmHistorySegment,
   PmLeader,
   PmPreferences,
+  PmSegmentSnapshot,
   TaskModelPreference,
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
 import {
   fetchLeaderColdData,
+  fetchSegmentSnapshot,
   SSE_RETRY_STATUS_MESSAGE,
   type DeliverableOpenApiResponse
 } from '../api.js';
@@ -34,10 +35,13 @@ import {
   buildUnifiedHistorySegments,
   clampPage,
   classifyArchiveReasonTone,
+  describeHistorySnapshotTag,
   filterAutoArchiveItems,
+  formatSegmentPeriodRange,
   normalizeHistorySegmentRows,
   paginateItems,
-  renderStatusTablePagination
+  renderStatusTablePagination,
+  type HistorySegmentRow
 } from '../status-record-table.js';
 import type {
   ActiveTarget,
@@ -48,6 +52,7 @@ import type {
   SessionProviderComponent
 } from '../types.js';
 import { createNativeSessionPane } from './NativeConversationHost.js';
+import { createPmHistorySnapshotDrawer } from './PmHistorySnapshotDrawer.js';
 import { createPmDeliverableTray } from './PmDeliverableTray.js';
 import { createPmLightPreviewDrawer } from './PmLightPreviewDrawer.js';
 import { createTaskModelPicker } from './TaskModelPicker.js';
@@ -83,7 +88,6 @@ export interface PmWorkbenchProps {
   readonly renderSlot?: RenderSlotFn;
   readonly onSelectTarget: (target: ActiveTarget) => void;
   readonly onOpenNativeSession: (sessionId: string) => void;
-  readonly onSwitchPmSession?: (pmId: string, sessionId: string) => void;
   readonly onRecoverPmSession: (pmId: string) => void;
   readonly onRecoverQaSession: (pmId: string, sessionId?: string) => void;
   readonly onCloseQuickQa: (pmId: string, sessionId?: string) => void;
@@ -198,6 +202,7 @@ function saveDismissedFeedbackIds(ids: readonly string[]): void {
 export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
   const NativeSessionPane = createNativeSessionPane(React, ctx);
+  const PmHistorySnapshotDrawer = createPmHistorySnapshotDrawer(React);
   const PmDeliverableTray = createPmDeliverableTray(React);
   const PmLightPreviewDrawer = createPmLightPreviewDrawer(React);
   const TaskModelPicker = createTaskModelPicker(React);
@@ -284,6 +289,15 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [historyRestoringSessionId, setHistoryRestoringSessionId] = React.useState<string | null>(null);
     const [autoArchiveNoticeUpdating, setAutoArchiveNoticeUpdating] = React.useState<boolean>(false);
     const [historyPage, setHistoryPage] = React.useState<number>(1);
+    const [snapshotRow, setSnapshotRow] = React.useState<HistorySegmentRow | null>(null);
+    const [snapshotView, setSnapshotView] = React.useState<{
+      readonly segId: string;
+      readonly loading: boolean;
+      readonly snapshot: PmSegmentSnapshot | null;
+      readonly error: string | null;
+    } | null>(null);
+    const snapshotCacheRef = React.useRef<Map<string, PmSegmentSnapshot | null>>(new Map());
+    const snapshotTriggerRef = React.useRef<HTMLElement | null>(null);
     const [archivePage, setArchivePage] = React.useState<number>(1);
     const [archiveQuery, setArchiveQuery] = React.useState<string>('');
     const [activeNoticePopover, setActiveNoticePopover] = React.useState<NoticePopoverKind | null>(null);
@@ -447,6 +461,56 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const chronologicalHistorySegments = leader ? buildUnifiedHistorySegments(leader) : [];
     const historySegmentRows = leader ? normalizeHistorySegmentRows(leader) : [];
 
+    // Static snapshot review: one read per segment, cached forever; never mounts a session or a stream.
+    const loadSegmentSnapshot = (row: HistorySegmentRow): void => {
+      if (!leader) return;
+      if (!row.snapshot) {
+        setSnapshotView({ segId: row.segmentId, loading: false, snapshot: null, error: null });
+        return;
+      }
+      const cached = snapshotCacheRef.current.get(row.segmentId);
+      if (cached !== undefined) {
+        setSnapshotView({ segId: row.segmentId, loading: false, snapshot: cached, error: null });
+        return;
+      }
+      setSnapshotView({ segId: row.segmentId, loading: true, snapshot: null, error: null });
+      fetchSegmentSnapshot(leader.id, row.segmentId)
+        .then((snapshot) => {
+          snapshotCacheRef.current.set(row.segmentId, snapshot);
+          setSnapshotView((cur) =>
+            cur?.segId === row.segmentId
+              ? { segId: row.segmentId, loading: false, snapshot, error: null }
+              : cur
+          );
+        })
+        .catch((err: unknown) => {
+          setSnapshotView((cur) =>
+            cur?.segId === row.segmentId
+              ? {
+                  segId: row.segmentId,
+                  loading: false,
+                  snapshot: null,
+                  error: err instanceof Error ? err.message : '读取分段快照失败'
+                }
+              : cur
+          );
+        });
+    };
+
+    const openSegmentSnapshot = (row: HistorySegmentRow, trigger: HTMLElement | null): void => {
+      snapshotTriggerRef.current = trigger;
+      setSnapshotRow(row);
+      loadSegmentSnapshot(row);
+    };
+
+    const closeSegmentSnapshot = (): void => {
+      setSnapshotRow(null);
+      setSnapshotView(null);
+      const trigger = snapshotTriggerRef.current;
+      snapshotTriggerRef.current = null;
+      if (trigger && typeof trigger.focus === 'function') trigger.focus();
+    };
+
     const recentAutoArchivedAll = effectiveRecentAutoArchivedItems.filter(
       (item) => item.kind !== 'pm'
     );
@@ -468,6 +532,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setLightPreviewItem(null);
       setHistoryRestoringSessionId(null);
       setHistoryPage(1);
+      setSnapshotRow(null);
+      setSnapshotView(null);
       setArchivePage(1);
       setArchiveQuery('');
       setColdLeader(null);
@@ -1769,29 +1835,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
           role: 'pm',
-          timeline: (() => {
-            const rawTimeline = leader.timeline ?? [];
-            const activeSeg = rawTimeline[rawTimeline.length - 1];
-            if (priorSegments.length === 0) return rawTimeline;
-            const normalizedPrior: PmHistorySegment[] = priorSegments.map((seg) => ({
-              id: seg.segmentId ?? seg.key,
-              dateLabel: seg.dateLabel || '历史',
-              title: seg.title,
-              summary: seg.summary,
-              ...(seg.rolloverReason ? { rolloverReason: seg.rolloverReason } : {}),
-              ...(seg.sourceSessionId ? { pmSessionId: seg.sourceSessionId } : {}),
-              createdAt: seg.createdAt || new Date(seg.createdAtMs).toISOString(),
-              messages: [...seg.messages]
-            }));
-            const currentSeg: PmHistorySegment = activeSeg ?? {
-              id: 'seg-current-live',
-              dateLabel: '今日',
-              title: '当前段',
-              createdAt: new Date().toISOString(),
-              messages: []
-            };
-            return [...normalizedPrior, currentSeg];
-          })(),
+          timeline: leader.timeline ?? [],
           milestones: leader.recentMessageEnvelopes,
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
@@ -2362,7 +2406,12 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   { className: 'pm-studio-sec-title' },
                   renderIcon(React, sections.history ? 'chevDown' : 'chevRight', 12),
                   h('span', null, '历史 PM 分段'),
-                  h('span', { className: 'pm-studio-sec-badge' }, `${historySegmentRows.length} 段只读留存`)
+                  h('span', { className: 'pm-studio-sec-badge' }, `${historySegmentRows.length} 段`)
+                ),
+                h(
+                  'span',
+                  { className: 'pm-studio-sec-hint' },
+                  '点击「回看此段」打开离线静态快照抽屉，不恢复旧会话'
                 )
               ),
               sections.history
@@ -2385,7 +2434,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                               'tr',
                               null,
                               h('th', { className: 'col-idx' }, '序号'),
-                              h('th', { className: 'col-period' }, '时段 / 标题'),
+                              h('th', { className: 'col-period' }, '时段 · 标题'),
                               h('th', { className: 'col-summary' }, '摘要说明'),
                               h('th', { className: 'col-action' }, '操作')
                             )
@@ -2406,8 +2455,28 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                                   { className: 'col-period' },
                                   h(
                                     'span',
-                                    { className: 'pm-studio-tbl-cell-primary', title: row.periodTitle },
-                                    row.periodTitle
+                                    { className: 'pm-studio-tbl-cell-primary', title: row.title },
+                                    row.title
+                                  ),
+                                  h(
+                                    'div',
+                                    { className: 'pm-studio-tbl-cell-sub' },
+                                    h(
+                                      'span',
+                                      { className: 'pm-studio-tbl-cell-sub-time' },
+                                      formatSegmentPeriodRange(row.periodStartIso, row.periodEndIso)
+                                    ),
+                                    (() => {
+                                      const tag = describeHistorySnapshotTag(row.snapshot);
+                                      return h(
+                                        'span',
+                                        {
+                                          className: `pm-studio-tbl-mini-tag tone-${tag.tone}`,
+                                          'data-pm-history-tag': tag.tone
+                                        },
+                                        tag.text
+                                      );
+                                    })()
                                   )
                                 ),
                                 h(
@@ -2422,28 +2491,19 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                                 h(
                                   'td',
                                   { className: 'col-action' },
-                                  row.sessionId && props.onSwitchPmSession
-                                    ? h(
-                                        'button',
-                                        {
-                                          type: 'button',
-                                          className: 'pm-studio-tbl-act-btn',
-                                          disabled: props.busy,
-                                          title: `回看分段：${row.periodTitle}`,
-                                          'data-pm-history-switch': row.sessionId,
-                                          onClick: () => props.onSwitchPmSession?.(leader.id, row.sessionId!)
-                                        },
-                                        renderIcon(React, 'clock', 11),
-                                        '回看此段'
-                                      )
-                                    : h(
-                                        'span',
-                                        {
-                                          className: 'pm-studio-tbl-pill tone-neutral',
-                                          title: '前文已自动衔接并只读留存'
-                                        },
-                                        '只读留存'
-                                      )
+                                  h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'pm-studio-tbl-act-btn',
+                                      title: `打开静态快照抽屉回看：${row.title}`,
+                                      'data-pm-history-review': row.segmentId,
+                                      onClick: (ev: MouseEvent) =>
+                                        openSegmentSnapshot(row, ev.currentTarget as HTMLElement)
+                                    },
+                                    renderIcon(React, 'clock', 11),
+                                    '回看此段'
+                                  )
                                 )
                               )
                             )
@@ -2471,11 +2531,31 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                               'data-pm-segment-restore': 'true',
                               onClick: () => handleSetHistoryBannerDismissed(false)
                             },
-                            '重新显示提示条'
+                              '重新显示提示条'
+                            )
                           )
-                        )
-                      : null
-                  )
+                        : null
+                      ,
+                      h(PmHistorySnapshotDrawer, {
+                        row: snapshotRow,
+                        snapshot:
+                          snapshotRow && snapshotView?.segId === snapshotRow.segmentId
+                            ? snapshotView.snapshot
+                            : null,
+                        loading:
+                          snapshotRow !== null && snapshotView?.segId === snapshotRow.segmentId
+                            ? snapshotView.loading
+                            : false,
+                        error:
+                          snapshotRow && snapshotView?.segId === snapshotRow.segmentId
+                            ? snapshotView.error
+                            : null,
+                        onClose: closeSegmentSnapshot,
+                        onRetry: () => {
+                          if (snapshotRow) loadSegmentSnapshot(snapshotRow);
+                        }
+                      })
+                    )
                 : null
             );
           })(),

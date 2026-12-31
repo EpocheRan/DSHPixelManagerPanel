@@ -14,6 +14,8 @@ import {
   PmMetaSchema,
   PmPreferenceOverridesSchema,
   PmPreferencesSchema,
+  PmSegmentCleanupReportSchema,
+  PmSegmentSnapshotSchema,
   ProjectContractStateSchema,
   WorkRoundStateSchema,
   WorkspaceSessionLifecycleSchema,
@@ -33,6 +35,14 @@ import {
   type PmPendingNote,
   type PmPreferenceOverrides,
   type PmPreferences,
+  type PmRevokedSession,
+  type PmSegmentCleanupItem,
+  type PmSegmentCleanupReason,
+  type PmSegmentCleanupReport,
+  type PmSegmentSnapshot,
+  type PmSegmentSnapshotMessage,
+  type PmSegmentSnapshotMeta,
+  type PmStoppedSession,
   type PmToolPolicy,
   type ProjectContractState,
   type QuickQaSession,
@@ -47,6 +57,16 @@ import {
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import { mergeDeliverableItems } from '../host/deliverable-engine.js';
+import { buildBoundedSegmentSnapshot } from './pm-segment-snapshot.js';
+
+/** Old PM sessions stamped by the legacy migration as empty `seg-legacy-*` shells. */
+const LEGACY_SEGMENT_ID_PREFIX = 'seg-legacy-';
+/** Titles / reasons written only by the removed action-driven pseudo cut in `appendPmMessage`. */
+const ACTION_PSEUDO_CUT_TITLES: readonly string[] = ['跨天新时段', '长对话衔接新段'];
+const ACTION_PSEUDO_CUT_REASONS: readonly string[] = ['跨天自动轻装衔接', '对话较长，后台自动轻装衔接'];
+/** Upper bound for the inline action log kept inside the active segment file. */
+const ACTIVE_SEGMENT_LOG_LIMIT = 200;
+const SEGMENT_ID_FILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   isolation: 'worktree',
@@ -307,6 +327,22 @@ function hasNonWelcomeMessage(segments: readonly PmHistorySegment[]): boolean {
   );
 }
 
+/** Sealed segments keep at most the first user message + last message so `<segId>.json` stays light. */
+function boundSealedSegmentPreview(messages: readonly ChatMessage[]): ChatMessage[] {
+  if (messages.length <= 2) return [...messages];
+  const firstUser = messages.find((message) => message.role === 'user');
+  const last = messages[messages.length - 1]!;
+  return firstUser && firstUser !== last ? [firstUser, last] : [last];
+}
+
+/** The active segment's inline action log is bounded (first user message + latest tail). */
+function boundActiveSegmentLog(messages: readonly ChatMessage[]): ChatMessage[] {
+  if (messages.length <= ACTIVE_SEGMENT_LOG_LIMIT) return [...messages];
+  const tail = messages.slice(-(ACTIVE_SEGMENT_LOG_LIMIT - 1));
+  const firstUser = messages.find((message) => message.role === 'user');
+  return firstUser && !tail.includes(firstUser) ? [firstUser, ...tail] : tail;
+}
+
 function uniqueStrings(values: readonly (string | null | undefined)[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -332,6 +368,18 @@ function compareDispatchedRecency(
 }
 
 const MAX_SETTLED_DISPATCHED_SESSIONS = 200;
+const MAX_PM_CONTROL_SESSION_MARKERS = 100;
+
+function trimSessionMarkers<T>(
+  markers: Readonly<Record<string, T>>,
+  getAt: (marker: T) => string,
+  max = MAX_PM_CONTROL_SESSION_MARKERS
+): Record<string, T> {
+  const entries = Object.entries(markers);
+  if (entries.length <= max) return { ...markers };
+  entries.sort((a, b) => getAt(b[1]).localeCompare(getAt(a[1])));
+  return Object.fromEntries(entries.slice(0, max));
+}
 
 function trimDispatchedSessionEntries(
   entries: readonly [string, PmDispatchedSessionRecord][],
@@ -2591,6 +2639,8 @@ export class PmStore {
       readonly handoffBrief: string;
       readonly segmentSummary: string;
       readonly rolloverReasonText: string;
+      /** Real conversation of the outgoing PM session (user prompts + PM replies), persisted as a static snapshot. */
+      readonly snapshotMessages?: readonly PmSegmentSnapshotMessage[];
       readonly inheritedAttachmentBatch?: PmAttachmentBatch | null;
       readonly nowIso?: string;
     }
@@ -2668,6 +2718,10 @@ export class PmStore {
       if (input.segmentSummary) current.summary = input.segmentSummary;
       if (input.rolloverReasonText) current.rolloverReason = input.rolloverReasonText;
       if (input.oldSessionId && !current.pmSessionId) current.pmSessionId = input.oldSessionId;
+      current.messages = boundSealedSegmentPreview(current.messages);
+      if (input.snapshotMessages && input.snapshotMessages.length > 0) {
+        current.snapshot = this.writeSegmentSnapshot(archiveId, current, input.snapshotMessages, nowIso);
+      }
     }
     const todayLabel = formatDateLabel(nowDate);
     const titlePrefix =
@@ -2978,10 +3032,8 @@ export class PmStore {
 
   public archiveOldPmSessions(
     archiveId: string,
-    workspaceName: string,
     oldPmSessionIds: readonly string[],
-    nowIso = new Date().toISOString(),
-    sessionTimestamps?: Readonly<Record<string, string>>
+    nowIso = new Date().toISOString()
   ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -2992,58 +3044,13 @@ export class PmStore {
     );
     const archivedSet = new Set(archivedPmSessions);
     const previousPmSessionIds = (meta.previousPmSessionIds ?? []).filter((id) => !archivedSet.has(id));
-    const saved = this.saveMeta({
+    // Timeline segments are created exclusively by real rotations, so no `seg-legacy-*` shell is written here.
+    return this.saveMeta({
       ...meta,
       archivedPmSessions,
       previousPmSessionIds,
       updatedAt: nowIso
     });
-    const segments = [...this.readTimeline(archiveId, workspaceName)];
-    const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
-    const earliestExistingMs = segments.reduce((min, seg) => {
-      const parsed = Date.parse(seg.createdAt);
-      return Number.isFinite(parsed) ? Math.min(min, parsed) : min;
-    }, nowMs);
-    let timelineDirty = false;
-    let insertedIdx = 0;
-    for (const oldId of filtered) {
-      if (!segments.some((seg) => seg.pmSessionId === oldId)) {
-        const rawTs = sessionTimestamps?.[oldId];
-        const parsedRawMs = rawTs ? Date.parse(rawTs) : NaN;
-        const effectiveMs =
-          Number.isFinite(parsedRawMs) && parsedRawMs <= earliestExistingMs
-            ? parsedRawMs
-            : Math.min(nowMs, earliestExistingMs) - (insertedIdx + 1) * 60_000;
-        insertedIdx += 1;
-        const dt = new Date(effectiveMs);
-        segments.unshift({
-          id: `seg-legacy-${shortHash(oldId)}`,
-          dateLabel: formatDateLabel(dt),
-          title: `历史 PM 分段 (${oldId.replace(/^session-/, '').slice(0, 8)})`,
-          summary: '存量旧 PM 隐藏会话已软归档留痕，可随时只读回看或恢复。',
-          rolloverReason: '存量迁移归档',
-          pmSessionId: oldId,
-          createdAt: dt.toISOString(),
-          messages: []
-        });
-        timelineDirty = true;
-      }
-    }
-    if (timelineDirty) {
-      if (segments.length > 2) {
-        const active = segments[segments.length - 1]!;
-        const prior = segments.slice(0, -1).sort((a, b) => {
-          const am = Date.parse(a.createdAt);
-          const bm = Date.parse(b.createdAt);
-          if (Number.isFinite(am) && Number.isFinite(bm) && am !== bm) return am - bm;
-          return 0;
-        });
-        this.writeTimeline(archiveId, [...prior, active]);
-      } else {
-        this.writeTimeline(archiveId, segments);
-      }
-    }
-    return saved;
   }
 
   public restoreArchiveFilesFromBackup(archiveId: string, backupDir: string): PmMeta {
@@ -3168,6 +3175,9 @@ export class PmStore {
       }
     }
     const dispatchedSessionIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
+    // A new dispatch/followup lifts any PM stop freeze: the desk is running again by explicit request.
+    const stoppedSessions = { ...(meta.stoppedSessions ?? {}) };
+    delete stoppedSessions[sessionId];
     const prevLc = meta.sessionLifecycles?.[sessionId];
     const sessionLifecycles: Record<string, WorkspaceSessionLifecycle> = {
       ...(meta.sessionLifecycles ?? {}),
@@ -3189,6 +3199,7 @@ export class PmStore {
       dispatchedSessions: Object.fromEntries(nextEntries),
       dispatchedSessionIds,
       sessionLifecycles,
+      ...(meta.stoppedSessions ? { stoppedSessions } : {}),
       ...(deskSeatOrder ? { deskSeatOrder } : {}),
       ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: now
@@ -3569,6 +3580,120 @@ export class PmStore {
     });
   }
 
+  /** Persist the PM stop freeze for a session (lifted by the next dispatch/followup or a new turn). */
+  public markSessionStoppedByPm(archiveId: string, sessionId: string, branch?: string | null): PmMeta | null {
+    if (!sessionId) return null;
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const now = new Date().toISOString();
+    const marker: PmStoppedSession = {
+      sessionId,
+      stoppedAt: now,
+      ...(branch !== undefined ? { branch } : {})
+    };
+    const stoppedSessions = trimSessionMarkers<PmStoppedSession>(
+      { ...(meta.stoppedSessions ?? {}), [sessionId]: marker },
+      (entry) => entry.stoppedAt
+    );
+    return this.saveMeta({ ...meta, stoppedSessions, updatedAt: now });
+  }
+
+  public clearSessionStoppedByPm(archiveId: string, sessionId: string): void {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta?.stoppedSessions?.[sessionId]) return;
+    const stoppedSessions = { ...meta.stoppedSessions };
+    delete stoppedSessions[sessionId];
+    this.saveMeta({ ...meta, stoppedSessions, updatedAt: new Date().toISOString() });
+  }
+
+  public isSessionStoppedByPm(meta: PmMeta | null | undefined, sessionId: string): boolean {
+    return Boolean(meta?.stoppedSessions?.[sessionId]);
+  }
+
+  /** True when a branch belongs to a session frozen by `stop_session` (never auto-merge / GC it). */
+  public isBranchFrozenByPmStop(meta: PmMeta | null | undefined, branch: string): boolean {
+    if (!meta?.stoppedSessions || !branch) return false;
+    return Object.values(meta.stoppedSessions).some((marker) => marker.branch === branch);
+  }
+
+  public isSessionRevoked(meta: PmMeta | null | undefined, sessionId: string): boolean {
+    return Boolean(meta?.revokedSessions?.[sessionId]);
+  }
+
+  /**
+   * Drop every persisted trace of a revoked desk (seat order, read state, lifecycle, dispatched record,
+   * truncation/child activity, acceptance cards) and record a tombstone so `followup_desk` can never
+   * silently revive it.
+   */
+  public revokeDispatchedSession(
+    archiveId: string,
+    sessionId: string,
+    options?: {
+      readonly branch?: string | null;
+      readonly title?: string;
+      /** Earlier workers of the same handoff chain whose residual traces must be dropped too. */
+      readonly alsoForgetSessionIds?: readonly string[];
+    }
+  ): { readonly cardsRemoved: number } {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta || !sessionId) return { cardsRemoved: 0 };
+    const now = new Date().toISOString();
+    const branch = options?.branch ?? null;
+    const forgetIds = new Set<string>([sessionId, ...(options?.alsoForgetSessionIds ?? [])]);
+
+    const dispatchedSessions = { ...(meta.dispatchedSessions ?? {}) };
+    const sessionLifecycles = { ...(meta.sessionLifecycles ?? {}) };
+    const sessionTruncations = { ...(meta.sessionTruncations ?? {}) };
+    const sessionChildActivities = { ...(meta.sessionChildActivities ?? {}) };
+    const stoppedSessions = { ...(meta.stoppedSessions ?? {}) };
+    const readCompletedSessionTurns = { ...(meta.readCompletedSessionTurns ?? {}) };
+    const deskSeatOrder = { ...(meta.deskSeatOrder ?? {}) };
+    for (const id of forgetIds) {
+      delete dispatchedSessions[id];
+      delete sessionLifecycles[id];
+      delete sessionTruncations[id];
+      delete sessionChildActivities[id];
+      delete stoppedSessions[id];
+      delete readCompletedSessionTurns[id];
+      delete deskSeatOrder[id];
+    }
+
+    const readyWorktrees = meta.readyWorktrees.filter(
+      (card) =>
+        !(card.sourceSessionId !== undefined && forgetIds.has(card.sourceSessionId)) &&
+        !(branch !== null && card.branch === branch)
+    );
+    const cardsRemoved = meta.readyWorktrees.length - readyWorktrees.length;
+
+    const tombstone: PmRevokedSession = {
+      sessionId,
+      revokedAt: now,
+      ...(branch !== null ? { branch } : {}),
+      ...(options?.title ? { title: options.title } : {})
+    };
+    const revokedSessions = trimSessionMarkers<PmRevokedSession>(
+      { ...(meta.revokedSessions ?? {}), [sessionId]: tombstone },
+      (entry) => entry.revokedAt
+    );
+
+    this.saveMeta({
+      ...meta,
+      dispatchedSessions,
+      dispatchedSessionIds: (meta.dispatchedSessionIds ?? []).filter((id) => !forgetIds.has(id)),
+      sessionLifecycles,
+      sessionTruncations,
+      sessionChildActivities,
+      stoppedSessions,
+      revokedSessions,
+      readyWorktrees,
+      readCompletedSessionIds: meta.readCompletedSessionIds.filter((id) => !forgetIds.has(id)),
+      readCompletedSessionTurns,
+      deskSeatOrder,
+      updatedAt: now
+    });
+    return { cardsRemoved };
+  }
+
   private readTimelineFromDisk(archiveId: string): PmHistorySegment[] {
     const histDir = path.join(this.findArchiveDir(archiveId), 'history');
     const indexFile = path.join(histDir, 'segments.json');
@@ -3687,94 +3812,214 @@ export class PmStore {
     this.bumpSharedEpochKeepingSelfFresh();
   }
 
+  private segmentSnapshotPath(archiveId: string, segId: string): string {
+    return path.join(this.findArchiveDir(archiveId), 'history', `${segId}.messages.json`);
+  }
+
+  private writeSegmentSnapshot(
+    archiveId: string,
+    segment: PmHistorySegment,
+    messages: readonly PmSegmentSnapshotMessage[],
+    nowIso: string
+  ): PmSegmentSnapshotMeta {
+    const bounded = buildBoundedSegmentSnapshot({ messages });
+    const first = bounded.messages[0];
+    const last = bounded.messages[bounded.messages.length - 1];
+    const snapshot = assertValidContract(
+      PmSegmentSnapshotSchema,
+      {
+        schemaVersion: 1,
+        segId: segment.id,
+        ...(segment.pmSessionId ? { sourceSessionId: segment.pmSessionId } : {}),
+        ...(segment.rolloverReason ? { rolloverReason: segment.rolloverReason } : {}),
+        snapshotCreatedAt: nowIso,
+        originalMessageCount: bounded.originalMessageCount,
+        messageCount: bounded.messages.length,
+        truncatedCount: bounded.truncatedCount,
+        byteSize: bounded.byteSize,
+        byteCap: bounded.byteCap,
+        messages: bounded.messages
+      },
+      `PmSegmentSnapshot(${segment.id})`
+    );
+    const histDir = path.join(this.findArchiveDir(archiveId), 'history');
+    fs.mkdirSync(histDir, { recursive: true });
+    this.writeFileAtomic(this.segmentSnapshotPath(archiveId, segment.id), JSON.stringify(snapshot, null, 2));
+    return {
+      capturedAt: nowIso,
+      startedAt: first?.ts ?? nowIso,
+      endedAt: last?.ts ?? nowIso,
+      ...(segment.pmSessionId ? { sourceSessionId: segment.pmSessionId } : {}),
+      messageCount: bounded.messages.length,
+      originalMessageCount: bounded.originalMessageCount,
+      truncatedCount: bounded.truncatedCount,
+      byteSize: bounded.byteSize,
+      byteCap: bounded.byteCap
+    };
+  }
+
+  /**
+   * Single on-demand read of one segment's static conversation snapshot.
+   * Returns null for unsafe ids, missing files and files that fail contract validation.
+   */
+  public readSegmentSnapshot(archiveId: string, segId: string): PmSegmentSnapshot | null {
+    if (!SEGMENT_ID_FILE_PATTERN.test(segId)) return null;
+    const snapshotPath = this.segmentSnapshotPath(archiveId, segId);
+    if (!fs.existsSync(snapshotPath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as unknown;
+      return assertValidContract(PmSegmentSnapshotSchema, parsed, `PmSegmentSnapshot(${segId})`);
+    } catch {
+      return null;
+    }
+  }
+
+  private classifySegmentForCleanup(
+    archiveId: string,
+    segment: PmHistorySegment
+  ): { readonly reason: PmSegmentCleanupReason; readonly detail: string } | null {
+    if (segment.snapshot || fs.existsSync(this.segmentSnapshotPath(archiveId, segment.id))) return null;
+    if (
+      ACTION_PSEUDO_CUT_TITLES.includes(segment.title) ||
+      (segment.rolloverReason !== undefined && ACTION_PSEUDO_CUT_REASONS.includes(segment.rolloverReason))
+    ) {
+      return {
+        reason: 'action-pseudo-cut',
+        detail: `动作伪切段（标题「${segment.title}」；换段原因「${segment.rolloverReason ?? '无'}」），非真实会话轮换产生且无静态快照`
+      };
+    }
+    if (segment.id.startsWith(LEGACY_SEGMENT_ID_PREFIX) && segment.messages.length === 0) {
+      return {
+        reason: 'legacy-shell',
+        detail: '存量迁移生成的 seg-legacy-* 空壳分段（messages 为空且无静态快照）'
+      };
+    }
+    if (!segment.pmSessionId && segment.messages.length === 0) {
+      return {
+        reason: 'no-session-empty',
+        detail: '无关联真实 PM 会话 ID 且 messages 为空'
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Physically removes empty shells and action-driven pseudo-cut segments from one archive.
+   * The pending-delete manifest is persisted to `history/cleanup-reports/` BEFORE any file is
+   * removed; returns null when there is nothing to delete (no report is written then).
+   */
+  public purgeEmptyShellSegments(
+    archiveId: string,
+    nowIso = new Date().toISOString()
+  ): PmSegmentCleanupReport | null {
+    const segments = this.readTimelineFromDisk(archiveId);
+    if (segments.length <= 1) return null;
+    const activeIndex = segments.length - 1;
+    const histDir = path.join(this.findArchiveDir(archiveId), 'history');
+    const kept: PmHistorySegment[] = [];
+    const deletions: {
+      readonly segment: PmHistorySegment;
+      readonly item: PmSegmentCleanupItem;
+      readonly order: number;
+    }[] = [];
+
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i]!;
+      const verdict = i === activeIndex ? null : this.classifySegmentForCleanup(archiveId, segment);
+      if (!verdict) {
+        kept.push(segment);
+        continue;
+      }
+      const segmentPath = path.join(histDir, `${segment.id}.json`);
+      const snapshotPath = this.segmentSnapshotPath(archiveId, segment.id);
+      deletions.push({
+        segment,
+        order: i,
+        item: {
+          segId: segment.id,
+          reason: verdict.reason,
+          detail: verdict.detail,
+          title: segment.title,
+          createdAt: segment.createdAt,
+          ...(segment.pmSessionId ? { pmSessionId: segment.pmSessionId } : {}),
+          files: fs.existsSync(snapshotPath) ? [segmentPath, snapshotPath] : [segmentPath]
+        }
+      });
+    }
+    if (deletions.length === 0) return null;
+
+    // Hand the handover summary of a deleted pseudo-cut segment back to its nearest kept predecessor.
+    const isPseudoReason = (reason?: string): boolean =>
+      reason !== undefined && ACTION_PSEUDO_CUT_REASONS.includes(reason);
+    const rankOf = (segment: PmHistorySegment, order: number): number =>
+      (isPseudoReason(segment.rolloverReason) ? 0 : 100_000) + order;
+    const keptIds = new Set(kept.map((segment) => segment.id));
+    const chosenByTarget = new Map<string, { readonly item: PmSegmentCleanupItem; readonly rank: number }>();
+    let lastKept: PmHistorySegment | null = null;
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i]!;
+      if (keptIds.has(segment.id)) {
+        lastKept = segment;
+        continue;
+      }
+      const deletion = deletions.find((entry) => entry.segment.id === segment.id);
+      const summary = segment.summary?.trim();
+      if (!deletion || deletion.item.reason !== 'action-pseudo-cut' || !lastKept || !summary) continue;
+      if (lastKept.summary?.trim() && !isPseudoReason(lastKept.rolloverReason)) continue;
+      const rank = rankOf(segment, i);
+      const chosen = chosenByTarget.get(lastKept.id);
+      if (chosen && chosen.rank >= rank) continue;
+      lastKept.summary = summary;
+      if (segment.rolloverReason) lastKept.rolloverReason = segment.rolloverReason;
+      chosenByTarget.set(lastKept.id, { item: deletion.item, rank });
+    }
+    for (const [targetId, chosen] of chosenByTarget) chosen.item.summaryBackfilledTo = targetId;
+
+    const report = assertValidContract(
+      PmSegmentCleanupReportSchema,
+      {
+        schemaVersion: 1,
+        archiveId,
+        createdAt: nowIso,
+        inspectedCount: segments.length,
+        deletedCount: deletions.length,
+        items: deletions.map((entry) => entry.item)
+      },
+      `PmSegmentCleanupReport(${archiveId})`
+    );
+    const reportDir = path.join(histDir, 'cleanup-reports');
+    fs.mkdirSync(reportDir, { recursive: true });
+    this.writeFileAtomic(
+      path.join(reportDir, `segment-cleanup-${nowIso.replace(/[:.]/g, '-')}.json`),
+      JSON.stringify(report, null, 2)
+    );
+
+    for (const entry of deletions) {
+      for (const file of entry.item.files) fs.rmSync(file, { force: true });
+    }
+    this.writeTimeline(archiveId, kept);
+    return report;
+  }
+
   public appendPmMessage(
     archiveId: string,
     workspaceName: string,
-    message: ChatMessage,
-    rolloverPolicy: PmPreferences['pmRollover'] = 'day_and_ctx'
+    message: ChatMessage
   ): PmHistorySegment[] {
     const segments = this.readTimeline(archiveId, workspaceName);
     const now = new Date();
-    const todayLabel = formatDateLabel(now);
     const current = segments[segments.length - 1];
-
-    const charCount = current
-      ? current.messages.reduce((sum, m) => sum + m.text.length, 0)
-      : 0;
-    const needDayRollover =
-      rolloverPolicy === 'day_and_ctx' &&
-      current !== undefined &&
-      current.dateLabel !== todayLabel &&
-      current.messages.length >= 4;
-    const needCtxRollover = current !== undefined && (current.messages.length >= 36 || charCount >= 22000);
-
-    const createdNewSegment = !current || needDayRollover || needCtxRollover;
-    let sealedPrevSegment: PmHistorySegment | null = null;
-    if (createdNewSegment) {
-      const meta = this.getMetaByArchiveId(archiveId);
-      const boundSessionId = current?.pmSessionId ?? meta?.pmSessionId ?? undefined;
-      const reasonText = needDayRollover ? '跨天自动轻装衔接' : '对话较长，后台自动轻装衔接';
-      const summary = current
-        ? current.messages
-            .filter((m) => m.role === 'user' || m.role === 'ai')
-            .slice(-4)
-            .map((m) => `${m.role === 'user' ? '需求' : '结论'}：${m.text.slice(0, 64)}`)
-            .join('；')
-        : undefined;
-      if (current) {
-        if (summary) {
-          current.summary = summary;
-        } else if (!current.summary) {
-          current.summary = '前文已自动归档并保留上下文要点。';
-        }
-        if (!current.rolloverReason) {
-          current.rolloverReason = reasonText;
-        }
-        if (boundSessionId && !current.pmSessionId) {
-          current.pmSessionId = boundSessionId;
-        }
-        sealedPrevSegment = current;
-      }
-      const nextSeg: PmHistorySegment = {
-        id: `seg-${now.getTime()}`,
-        dateLabel: todayLabel,
-        title: needDayRollover ? '跨天新时段' : '长对话衔接新段',
-        ...(boundSessionId ? { pmSessionId: boundSessionId } : {}),
-        createdAt: now.toISOString(),
-        messages: [
-          {
-            ...message,
-            id: message.id ?? `msg-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
-            timestamp: message.timestamp ?? now.toISOString()
-          }
-        ]
-      };
-      segments.push(nextSeg);
-    } else {
-      current.messages.push({
+    if (!current) return segments;
+    // Action log only: this never opens a segment; only a real rotation (`commitPmRotation`) does.
+    current.messages = boundActiveSegmentLog([
+      ...current.messages,
+      {
         ...message,
         id: message.id ?? `msg-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: message.timestamp ?? now.toISOString()
-      });
-    }
-
-    if (sealedPrevSegment) {
-      const histDir = path.join(this.findArchiveDir(archiveId), 'history');
-      fs.mkdirSync(histDir, { recursive: true });
-      const validatedPrev = assertValidContract(
-        PmHistorySegmentSchema,
-        sealedPrevSegment,
-        `PmHistorySegment(${sealedPrevSegment.id})`
-      );
-      this.writeFileAtomic(
-        path.join(histDir, `${validatedPrev.id}.json`),
-        JSON.stringify(validatedPrev, null, 2)
-      );
-    }
-    const activeSegment = segments[segments.length - 1];
-    if (activeSegment) {
-      this.writeSingleTimelineSegment(archiveId, segments, activeSegment, createdNewSegment);
-    }
+      }
+    ]);
+    this.writeSingleTimelineSegment(archiveId, segments, current, false);
     return segments;
   }
 

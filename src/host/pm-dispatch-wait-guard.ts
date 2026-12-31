@@ -73,6 +73,8 @@ const DEFAULT_MAX_LOG_ENTRIES = 120;
 
 const POLLING_ACTIONS = new Set(['snapshot', 'read_file']);
 const DISPATCH_ACTIONS = new Set<string>(['dispatch_desk', 'followup_desk', 'start_quick_qa', 'promote_quick_qa']);
+/** PM stop-loss controls: never polling, so they stay available inside a sealed turn and while awaiting. */
+const CONTROL_ACTIONS = new Set<string>(['stop_session', 'revoke_desk']);
 
 function normalizeDispatchText(raw: unknown): string {
   return String(raw ?? '')
@@ -377,6 +379,22 @@ export class PmDispatchWaitGuard {
     return expired;
   }
 
+  /**
+   * Lift the same-turn dispatch seal once nothing is awaiting anymore (e.g. PM stopped the only
+   * awaited session), so the PM turn is not left sealed with no auto-return to wait for.
+   */
+  public releaseSealIfNoAwaiting(archiveId: string): boolean {
+    const turn = this.turnByArchive.get(archiveId);
+    if (!turn || !turn.sealedByDispatch) return false;
+    if (this.listAwaiting(archiveId).length > 0) return false;
+    turn.sealedByDispatch = false;
+    turn.sealedSessions = [];
+    turn.sealedAction = undefined;
+    turn.sealedAt = undefined;
+    turn.blockedCount = 0;
+    return true;
+  }
+
   public reconcileFromStore(isSessionLiveRunning: (sessionId: string) => boolean): number {
     const nowMs = this.now();
     let changed = 0;
@@ -472,6 +490,9 @@ export class PmDispatchWaitGuard {
     //    - Still hard-deny duplicate dispatch fingerprints AND all polling/side-effect calls (`snapshot`, `read_file`, `write_file`, etc.).
     if (turn?.sealedByDispatch && (input.isPmAgentCaller || turn.active)) {
       const action = input.action ?? '';
+      if (input.toolName === 'pixel_pm_studio' && CONTROL_ACTIONS.has(action)) {
+        return { allowed: true };
+      }
       const isDistinctParallelDispatch =
         input.toolName === 'pixel_pm_studio' && DISPATCH_ACTIONS.has(action);
       if (isDistinctParallelDispatch) {

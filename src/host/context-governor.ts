@@ -6,7 +6,6 @@ import {
   type ContextGovernanceDecision,
   type ForwardedAttachmentsSummary,
   type HandoffPacket,
-  type PmPreferences,
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
@@ -463,8 +462,7 @@ export class ContextGovernor {
     _workspaceId: string,
     workspaceName: string,
     _workspacePath: string,
-    title: string,
-    prefs: PmPreferences
+    title: string
   ): Promise<SessionContextObservation | null> {
     const sessions = this.ctx.get<HostSessionsService>('sessions');
     const session: HostSession | undefined = sessions?.get(sessionId);
@@ -496,8 +494,7 @@ export class ContextGovernor {
         {
           role: 'sys',
           text: `工位「${title}」近期工具连续报错打转，建议由你决定是否开新会话「${formatContinuationTitle(title)}」接棒继续。`
-        },
-        prefs.pmRollover
+        }
       );
     }
 
@@ -717,15 +714,13 @@ export class ContextGovernor {
       );
       this.clearSessionObservation(params.sourceSessionId);
 
-      const prefs = this.store.resolveEffectivePreferences(params.archiveId);
       this.store.appendPmMessage(
         params.archiveId,
         params.ws.name,
         {
           role: 'sys',
           text: `「${params.title}」已压过且水位较高，已开新工位「${nextTitle}」${worktreeBranch ? `（已接管分支 ${worktreeBranch}）` : ''}接棒续跑，原会话已标为「已接棒」。`
-        },
-        prefs.pmRollover
+        }
       );
 
       return {

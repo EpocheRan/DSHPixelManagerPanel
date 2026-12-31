@@ -12,9 +12,11 @@ import {
 import type {
   HostAgentsService,
   HostContext,
+  HostSessionEvent,
   HostSessionsService,
   HostTokenMeterService
 } from './dsh-types.js';
+import { extractPmConversationMessages } from './pm-history-snapshot.js';
 
 export type PmRotationReason = 'offwork' | 'compacted_high' | 'stuck';
 
@@ -360,23 +362,26 @@ export class PmSessionGovernor {
             ? '高水位压缩受阻紧急换段'
             : '压过仍高空闲自动换段';
 
-      let inheritedAttachmentBatch = latestMeta?.pmAttachmentBatches?.[oldSessionId] ?? null;
-      if (!inheritedAttachmentBatch) {
-        try {
-          const oldLive = sessions?.get(oldSessionId);
-          const oldEvents =
-            typeof oldLive?.readEvents === 'function'
-              ? await oldLive.readEvents()
-              : typeof oldLive?.snapshotEvents === 'function'
-                ? oldLive.snapshotEvents()
-                : [];
-          if (oldEvents.length > 0) {
-            inheritedAttachmentBatch = extractLatestHumanAttachmentBatch(oldEvents, oldSessionId);
-          }
-        } catch {
-          // Best-effort inheritance; fallback remains on rotationParents lookup
-        }
+      // One read of the outgoing session's full event log feeds both attachment inheritance and
+      // the static conversation snapshot persisted for the sealed segment.
+      let oldEvents: readonly HostSessionEvent[] = [];
+      try {
+        const oldLive = sessions?.get(oldSessionId);
+        oldEvents =
+          typeof oldLive?.readEvents === 'function'
+            ? await oldLive.readEvents()
+            : typeof oldLive?.snapshotEvents === 'function'
+              ? oldLive.snapshotEvents()
+              : [];
+      } catch {
+        // Best-effort read; attachment fallback remains on rotationParents lookup
       }
+      let inheritedAttachmentBatch = latestMeta?.pmAttachmentBatches?.[oldSessionId] ?? null;
+      if (!inheritedAttachmentBatch && oldEvents.length > 0) {
+        inheritedAttachmentBatch = extractLatestHumanAttachmentBatch(oldEvents, oldSessionId);
+      }
+      const nowIso = new Date(nowMs).toISOString();
+      const snapshotMessages = extractPmConversationMessages(oldEvents, nowIso);
 
       this.store.commitPmRotation(params.archiveId, {
         workspaceName: params.ws.name,
@@ -388,8 +393,9 @@ export class PmSessionGovernor {
         handoffBrief,
         segmentSummary,
         rolloverReasonText,
+        ...(snapshotMessages.length > 0 ? { snapshotMessages } : {}),
         ...(inheritedAttachmentBatch ? { inheritedAttachmentBatch } : {}),
-        nowIso: new Date(nowMs).toISOString()
+        nowIso
       });
 
       this.compactionFailedSessions.delete(oldSessionId);

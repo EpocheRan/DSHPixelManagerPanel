@@ -33,7 +33,10 @@ export type IconName =
   | 'panelRight'
   | 'clock'
   | 'eye'
-  | 'bell';
+  | 'bell'
+  | 'user'
+  | 'pm'
+  | 'archive';
 
 export function renderIcon(
   React: ReactRuntime,
@@ -266,6 +269,29 @@ export function renderIcon(
         svgProps,
         h('path', { d: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9' }),
         h('path', { d: 'M13.73 21a2 2 0 0 1-3.46 0' })
+      );
+    case 'user':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' }),
+        h('circle', { cx: 12, cy: 7, r: 4 })
+      );
+    case 'pm':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 4, width: 18, height: 14, rx: 3 }),
+        h('line', { x1: 8, y1: 21, x2: 16, y2: 21 }),
+        h('line', { x1: 12, y1: 18, x2: 12, y2: 21 })
+      );
+    case 'archive':
+      return h(
+        'svg',
+        svgProps,
+        h('rect', { x: 3, y: 4, width: 18, height: 5, rx: 1 }),
+        h('path', { d: 'M5 9v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9' }),
+        h('line', { x1: 10, y1: 14, x2: 14, y2: 14 })
       );
   }
 }
