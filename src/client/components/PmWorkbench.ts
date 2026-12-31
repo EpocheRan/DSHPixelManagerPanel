@@ -12,6 +12,7 @@ import type {
 } from '../../contracts/office-panel.schema.js';
 import { SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
 import { renderIcon, type IconName } from '../icons.js';
+import { getLeaderStandingQuickQas } from '../task-synthesis.js';
 import {
   loadStudioUiState,
   setPmHistorySegmentBannerDismissed,
@@ -404,21 +405,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
 
     // --- 1. Quick Q&A View (Standing side-figures, native read-only DSH sessions) ---
     if (target.type === 'qa') {
-      const standingQas =
-        leader.quickQas && leader.quickQas.length > 0
-          ? leader.quickQas
-          : leader.quickQa
-            ? [
-                {
-                  ...leader.quickQa,
-                  ...(leader.quickQa.sessionId
-                    ? {}
-                    : leader.quickQaSessionId
-                      ? { sessionId: leader.quickQaSessionId }
-                      : {})
-                }
-              ]
-            : [];
+      const standingQas = getLeaderStandingQuickQas(leader);
       const qa =
         (target.sessionId
           ? standingQas.find((item) => item.sessionId === target.sessionId)
@@ -702,7 +689,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         ),
         renderStatusBanner(),
         (() => {
-          const siblingTasks = props.tasks.filter((t) => t.pmId === leader.id);
+          const siblingTasks = props.tasks.filter((t) => t.pmId === leader.id && t.kind !== 'qa');
           if (siblingTasks.length <= 1) return null;
           return h(
             'div',
@@ -1815,9 +1802,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         setFileDraft(fileName === 'project.md' ? leader.projectFile ?? '' : leader.memoryFile ?? '');
       };
 
-      const runningCount = leaderTasks.filter((t) => t.status === 'running').length;
-      const urgentCount = leaderTasks.filter((t) => t.status === 'error' || t.status === 'confirm').length;
-      const doneCount = leaderTasks.filter((t) => t.status === 'done' && !t.read).length;
+      const activeLeaderTasks = leaderTasks.filter((t) => t.read !== true);
+      const runningCount = activeLeaderTasks.filter((t) => t.status === 'running').length;
+      const urgentCount = activeLeaderTasks.filter((t) => t.status === 'error' || t.status === 'confirm').length;
+      const doneCount = activeLeaderTasks.filter((t) => t.status === 'done').length;
 
       const summaryParts: string[] = [];
       if (runningCount > 0) summaryParts.push(`${runningCount} 进行中`);
@@ -1915,7 +1903,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   'div',
                   { className: 'pm-studio-summary-box' },
                   goalLine ? h('div', { className: 'pm-studio-headline' }, goalLine) : null,
-                  pendingMerges.length > 0 || leaderTasks.length > 0
+                  pendingMerges.length > 0 || activeLeaderTasks.length > 0
                     ? h(
                         'div',
                         { className: 'pm-studio-stream-list' },
@@ -1970,15 +1958,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             )
                           )
                         ),
-                        ...leaderTasks
-                          .filter((t) => t.read !== true)
-                          .map((t) => {
+                        ...activeLeaderTasks.map((t) => {
                           const dotColor =
                             t.status === 'error'
                               ? '#f87171'
                               : t.status === 'confirm'
                                 ? '#facc15'
-                                : t.status === 'done' && !t.read
+                                : t.status === 'done'
                                   ? '#34d399'
                                   : '#4e8ef7';
                           return h(
@@ -1987,7 +1973,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                               key: t.id,
                               className: 'pm-studio-stream-row',
                               style: { cursor: 'pointer' },
-                              onClick: () => props.onSelectTarget({ type: 'task', taskId: t.id, pmId: leader.id })
+                              onClick: () =>
+                                t.kind === 'qa'
+                                  ? props.onSelectTarget({
+                                      type: 'qa',
+                                      pmId: leader.id,
+                                      ...(t.sessionId ? { sessionId: t.sessionId } : {})
+                                    })
+                                  : props.onSelectTarget({ type: 'task', taskId: t.id, pmId: leader.id })
                             },
                             h(
                               'div',
@@ -2016,7 +2009,14 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                                         renderIcon(React, 'branch', 10, '#6ee7b7'),
                                         t.worktree.branch
                                       )
-                                    : null
+                                    : t.kind === 'qa'
+                                      ? h(
+                                          'span',
+                                          { className: 'pm-studio-qa-chip' },
+                                          renderIcon(React, 'message', 10, '#38bdf8'),
+                                          '只读调研'
+                                        )
+                                      : null
                                 ),
                                 h('div', { className: 'pm-studio-stream-row-desc' }, t.progress)
                               )

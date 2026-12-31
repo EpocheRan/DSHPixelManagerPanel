@@ -1,6 +1,7 @@
 import type {
   OfficeTask,
   PendingNoteTarget,
+  SessionChildActivity,
   StudioSnapshot,
   StudioUiState
 } from '../../contracts/office-panel.schema.js';
@@ -37,7 +38,7 @@ import {
   selectCompactWorkspaces
 } from '../session-selectors.js';
 import { markTaskReadEverywhere } from '../read-state.js';
-import { synthesizeDeskTasks } from '../task-synthesis.js';
+import { synthesizeDeskTasks, synthesizeQuickQaTasks } from '../task-synthesis.js';
 import {
   createClockAnchor,
   estimateServerNowMs,
@@ -408,14 +409,29 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     React.useEffect(() => {
       if (!sessSnap) return;
       const hostTaskById = new Map((snapshot?.tasks ?? []).map((t) => [t.sessionId ?? t.id, t]));
+      const qaChildById = new Map<string, SessionChildActivity>();
+      for (const leader of leaders) {
+        for (const qa of leader.quickQas ?? []) {
+          if (qa.sessionId && qa.childActivity) {
+            qaChildById.set(qa.sessionId, qa.childActivity);
+          }
+        }
+      }
       const hasHostBlockingChild = (sid: string): boolean => {
         const ht = hostTaskById.get(sid);
-        if (!ht) return false;
-        return Boolean(
-          (ht.childActivity?.activeSubagents ?? 0) > 0 ||
+        if (
+          ht &&
+          ((ht.childActivity?.activeSubagents ?? 0) > 0 ||
             (ht.childActivity?.activeJobs ?? 0) > 0 ||
             ht.childActivity?.awaitingParentWake ||
-            ht.subagents > 0
+            ht.subagents > 0)
+        ) {
+          return true;
+        }
+        const qaChild = qaChildById.get(sid);
+        return Boolean(
+          qaChild &&
+            (qaChild.activeSubagents > 0 || qaChild.activeJobs > 0 || qaChild.awaitingParentWake)
         );
       };
       if (snapshot && locallyReadIds.length > 0) {
@@ -531,6 +547,18 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         return baseTasks;
       };
 
+      const appendQuickQaTasks = (deskList: OfficeTask[]): OfficeTask[] => {
+        const qaList = synthesizeQuickQaTasks({
+          leaders,
+          sessions: sessSnap,
+          statuses: statusSnap,
+          locallyReadIds,
+          retryingTaskIds,
+          existingTaskIds: new Set(deskList.map((t) => t.id))
+        });
+        return qaList.length > 0 ? [...deskList, ...qaList] : deskList;
+      };
+
       if (!wsSnap || !sessSnap || wsSnap.phase !== 'ready' || sessSnap.phase !== 'ready') {
         const leaderById = new Map(leaders.map((l) => [l.id, l]));
         const fallbackTasks = snapshot.tasks.map((t) => {
@@ -538,7 +566,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);
           return t.seatOrder === seatOrder ? t : { ...t, seatOrder };
         });
-        return mergeDismissingAndSort(fallbackTasks);
+        return appendQuickQaTasks(mergeDismissingAndSort(fallbackTasks));
       }
       const leaderById = new Map(leaders.map((l) => [l.id, l]));
       const hostTaskById = new Map(snapshot.tasks.map((t) => [t.sessionId ?? t.id, t]));
@@ -584,7 +612,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         const seatOrder = resolveSeatOrder(t.pmId, t.id, leader?.deskSeatOrder, t.seatOrder);
         return t.seatOrder === seatOrder ? t : { ...t, seatOrder };
       });
-      return mergeDismissingAndSort(synthesized);
+      return appendQuickQaTasks(mergeDismissingAndSort(synthesized));
     }, [snapshot, leaders, wsSnap, sessSnap, statusSnap, locallyReadIds, dismissingReadTasks, activeTarget, retryingTaskIds]);
 
     const worktreePalettes = React.useMemo(() => buildWorktreePaletteMap(tasks), [tasks]);
@@ -760,10 +788,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         setStatusMessage(msg);
         return;
       }
+      const isQaTarget = targetTask?.kind === 'qa';
+      const targetSessionId = targetTask?.sessionId ?? taskId;
       actionLocksRef.current.add(lockKey);
       markingReadRef.current.add(taskId);
-      pendingReadIdsRef.current.add(taskId);
-      readClickRevisionRef.current.set(taskId, latestRevisionRef.current);
+      pendingReadIdsRef.current.add(targetSessionId);
+      readClickRevisionRef.current.set(targetSessionId, latestRevisionRef.current);
       setMarkingReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
       setDrawerActionError(null);
       setStatusMessage(null);
@@ -773,15 +803,16 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       // v4 Rule 1 & 2: marking read clears the green check ONLY — the desk stays quietly
       // seated for 20 minutes (no immediate kick-off or auto-archive).
       void markTaskReadEverywhere({
-        sessionId: taskId,
+        sessionId: targetSessionId,
         sessionStatus,
-        persist: () => api.markTaskRead(pmId, taskId)
+        persist: () =>
+          isQaTarget ? api.markQuickQaRead(pmId, targetSessionId) : api.markTaskRead(pmId, taskId)
       })
         .then((res) => {
           if (res.snapshot && typeof res.snapshot.revision === 'number') {
-            readClickRevisionRef.current.set(taskId, res.snapshot.revision);
+            readClickRevisionRef.current.set(targetSessionId, res.snapshot.revision);
           }
-          setLocallyReadIds((cur) => (cur.includes(taskId) ? cur : [...cur, taskId]));
+          setLocallyReadIds((cur) => (cur.includes(targetSessionId) ? cur : [...cur, targetSessionId]));
           if (res.snapshot) {
             applySnapshot(res.snapshot);
           }
@@ -792,12 +823,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         .catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           const display = `标记已读失败：${msg}`;
-          setLocallyReadIds((cur) => cur.filter((id) => id !== taskId));
+          setLocallyReadIds((cur) => cur.filter((id) => id !== targetSessionId));
           setDrawerActionError(display);
           setStatusMessage(display);
         })
         .finally(() => {
-          pendingReadIdsRef.current.delete(taskId);
+          pendingReadIdsRef.current.delete(targetSessionId);
           markingReadRef.current.delete(taskId);
           actionLocksRef.current.delete(lockKey);
           setMarkingReadIds((cur) => cur.filter((id) => id !== taskId));
@@ -873,6 +904,15 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     const handleSelectDrawerTask = React.useCallback(
       (task: OfficeTask) => {
+        if (task.kind === 'qa') {
+          setActiveTarget({
+            type: 'qa',
+            pmId: task.pmId,
+            ...(task.sessionId ? { sessionId: task.sessionId } : {})
+          });
+          setShowWorkbench(true);
+          return;
+        }
         setActiveTarget({ type: 'task', taskId: task.id, pmId: task.pmId });
         setShowWorkbench(true);
         void api

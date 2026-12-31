@@ -2,6 +2,7 @@ import type {
   OfficeTask,
   PmLeader,
   PmPreferences,
+  QuickQaSession,
   SessionChildActivity,
   TaskStatus,
   TaskTimerState
@@ -349,4 +350,149 @@ export function synthesizeDeskTasks(input: SynthesizeDeskTasksInput): readonly O
   }
 
   return liveTasks;
+}
+
+/** Resolve standing Quick Q&A assistants for a leader (preferring `quickQas[]` over legacy single slot). */
+export function getLeaderStandingQuickQas(leader: PmLeader): readonly QuickQaSession[] {
+  if (leader.quickQas && leader.quickQas.length > 0) {
+    return leader.quickQas;
+  }
+  if (leader.quickQa) {
+    return [
+      {
+        ...leader.quickQa,
+        ...(leader.quickQa.sessionId
+          ? {}
+          : leader.quickQaSessionId
+            ? { sessionId: leader.quickQaSessionId }
+            : {})
+      }
+    ];
+  }
+  return [];
+}
+
+export interface SynthesizeQuickQaTasksInput {
+  readonly leaders: readonly PmLeader[];
+  readonly sessions?: CompactSessionList | null;
+  readonly statuses?: CompactSessionStatusList | null;
+  readonly locallyReadIds?: readonly string[];
+  readonly retryingTaskIds?: readonly string[];
+  readonly existingTaskIds?: ReadonlySet<string>;
+}
+
+/**
+ * Synthesize task entries (`kind: 'qa'`) from standing Quick Q&A assistants so active/attention/unread
+ * assistants appear in TaskDrawer & active counts, while read/settled assistants (`read: true`) are
+ * excluded cleanly alongside read standby desks.
+ */
+export function synthesizeQuickQaTasks(input: SynthesizeQuickQaTasksInput): readonly OfficeTask[] {
+  const {
+    leaders,
+    sessions,
+    statuses,
+    locallyReadIds = [],
+    retryingTaskIds = [],
+    existingTaskIds
+  } = input;
+  const retryingSet = new Set(retryingTaskIds);
+  const localReadSet = new Set(locallyReadIds);
+  const seenIds = new Set<string>();
+  const qaTasks: OfficeTask[] = [];
+
+  for (const leader of leaders) {
+    const readSet = new Set(localReadSet);
+    for (const sid of leader.readCompletedSessionIds ?? []) readSet.add(sid);
+    const standingQas = getLeaderStandingQuickQas(leader);
+    standingQas.forEach((qa, qIdx) => {
+      const sid =
+        qa.sessionId ??
+        (qIdx === standingQas.length - 1 ? (leader.quickQaSessionId ?? undefined) : undefined);
+      const taskId = sid ?? `${leader.id}:qa:${qIdx}`;
+      if (existingTaskIds?.has(taskId) || seenIds.has(taskId)) return;
+      seenIds.add(taskId);
+
+      const summary = sid ? sessions?.byId[sid] : undefined;
+      const st = sid ? statuses?.byId[sid] : undefined;
+      const activeSubagents = Math.min(
+        32,
+        Math.max(qa.childActivity?.activeSubagents ?? 0, qa.subagents ?? 0)
+      );
+      const activeJobs = qa.childActivity?.activeJobs ?? 0;
+      const hasBlockingChildWork =
+        activeSubagents > 0 || activeJobs > 0 || Boolean(qa.childActivity?.awaitingParentWake);
+      const isTruncContinuing = Boolean(
+        qa.truncation?.truncated && qa.truncation.phase === 'continuing'
+      );
+      const isTruncBlocked = Boolean(
+        qa.truncation?.truncated &&
+          (qa.truncation.phase === 'exhausted' || qa.truncation.phase === 'paused')
+      );
+      const isParentRunning = qa.status === 'running' || Boolean(st?.running ?? summary?.running);
+      const isOptimisticRetrying = Boolean(sid && retryingSet.has(sid));
+      const isConfirm = qa.status === 'confirm' || Boolean(st?.pending);
+      const isActivelyRunning =
+        isParentRunning || hasBlockingChildWork || isTruncContinuing || isOptimisticRetrying;
+      const isError =
+        !isConfirm &&
+        !isActivelyRunning &&
+        (qa.status === 'error' || Boolean(st?.failed) || isTruncBlocked);
+      const isRunning = !isError && !isConfirm && isActivelyRunning;
+
+      const status: TaskStatus = isError
+        ? 'error'
+        : isConfirm
+          ? 'confirm'
+          : isRunning
+            ? 'running'
+            : 'done';
+
+      const isReadByHostOrLocal = qa.read === true || (sid ? readSet.has(sid) : false);
+      const isReadByDsh = st !== undefined && !st.unread;
+      const isReadDone =
+        status === 'done' && (isReadByHostOrLocal || isReadByDsh);
+
+      const clientTitle = summary
+        ? (cleanRealSessionTitle(summary.displayTitle) ?? cleanRealSessionTitle(summary.title))
+        : undefined;
+      const title = cleanRealSessionTitle(qa.title) ?? clientTitle ?? '只读调研';
+
+      const latestErr = [...qa.logs].reverse().find((m) => m.role === 'err')?.text;
+      const latestAi = [...qa.logs].reverse().find((m) => m.role === 'ai')?.text;
+      const progress = isError
+        ? (latestErr ?? '调研执行出错，待重试或排障')
+        : isConfirm
+          ? '等待用户确认或审批'
+          : isRunning
+            ? !isParentRunning && hasBlockingChildWork
+              ? formatClientChildProgress(activeSubagents, activeJobs, qa.childActivity)
+              : isTruncContinuing
+                ? `调研输出达上限，正在自动续写（第 ${qa.truncation!.continuationCount}/${qa.truncation!.maxContinuations} 次）...`
+                : '只读调研中...'
+            : isReadDone
+              ? '已读，桌旁安静待命'
+              : (latestAi ? latestAi.slice(0, 80) : '调研已完成，等待查看');
+
+      qaTasks.push({
+        id: taskId,
+        pmId: leader.id,
+        kind: 'qa',
+        ...(sid ? { sessionId: sid } : {}),
+        status,
+        ...(isReadDone ? { read: true } : {}),
+        subagents: activeSubagents,
+        ...(qa.childActivity ? { childActivity: qa.childActivity } : {}),
+        ...(qa.truncation ? { truncation: qa.truncation } : {}),
+        ...(qa.timer ? { timer: qa.timer } : {}),
+        title,
+        progress,
+        updatedAt: qa.updatedAt,
+        ...(isError ? { errorMsg: progress } : {}),
+        ...(isConfirm ? { question: '该只读调研正在等待你的审批或回复，点击进入会话处理。' } : {}),
+        logs: qa.logs
+      });
+    });
+  }
+
+  return qaTasks;
 }

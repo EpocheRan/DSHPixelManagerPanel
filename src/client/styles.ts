@@ -1362,6 +1362,20 @@ export const STUDIO_CSS = `
   flex-shrink: 0;
 }
 
+.pm-studio-qa-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.2px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  color: #7dd3fc;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .pm-studio-sub-pill {
   display: inline-flex;
   align-items: center;

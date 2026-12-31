@@ -1958,7 +1958,9 @@ export class RuntimeHub {
     const archiveId = this.resolveArchiveIdForSession(sid);
     if (!archiveId) return false;
     const meta = this.store.getMetaByArchiveId(archiveId);
-    if (!meta || this.isNonDeskSessionInMeta(meta, sid)) return false;
+    if (!meta) return false;
+    const isQa = this.store.isQuickQaSession(meta, sid);
+    if (!isQa && this.isNonDeskSessionInMeta(meta, sid)) return false;
 
     const isSessionBusy =
       this.runningSessions.has(sid) ||
@@ -1968,7 +1970,7 @@ export class RuntimeHub {
 
     const isDshRead = completedTurn > 0 && readTurn >= completedTurn && !state.manualUnread;
     if (isDshRead) {
-      const wasCompleted = this.completedSessions.delete(sid);
+      const wasCompleted = !isQa && this.completedSessions.delete(sid);
       const wasDshUnread =
         prevState !== undefined && (prevState.completedTurn > prevState.readTurn || prevState.manualUnread);
       const ackTurn = Math.max(completedTurn, readTurn);
@@ -1980,10 +1982,9 @@ export class RuntimeHub {
         changed = true;
       }
       // On live transitions from unread -> read (e.g., user viewed the session in workbench
-      // or native DSH), record acknowledgedAt so the desk stays quietly seated for 20m.
-      // Never touch acknowledgedAt during startup baseline so already-exited historical desks
-      // do not re-enter the canvas.
-      if (!isBaseline && (wasCompleted || (wasDshUnread && !alreadyInRead))) {
+      // or native DSH), record acknowledgedAt so seated desks stay quietly seated for 20m.
+      // Standing Quick QAs use their own idle TTL and never enter desk standby.
+      if (!isQa && !isBaseline && (wasCompleted || (wasDshUnread && !alreadyInRead))) {
         this.archiveGovernor.recordSessionAcknowledged(archiveId, sid);
         changed = true;
       }
@@ -2000,6 +2001,7 @@ export class RuntimeHub {
         // A genuinely newer turn completed after the acknowledged turn.
         this.store.clearSessionCompletedRead(archiveId, sid);
         if (
+          !isQa &&
           !this.errorSessions.has(sid) &&
           !this.archivedSessions.has(sid) &&
           !this.blankSessions.has(sid)
@@ -3741,38 +3743,66 @@ export class RuntimeHub {
       });
       const snapshotNowMs = Date.now();
       const liveStandingQuickQas = this.store.getStandingQuickQas(bundle.meta).map((qa) => {
-        const liveTrunc = qa.sessionId ? this.truncationGovernor.getState(qa.sessionId) : undefined;
-        const qaChild = qa.sessionId ? this.childActivityTracker.getState(qa.sessionId) : undefined;
+        const qaSid = qa.sessionId;
+        const liveTrunc = qaSid ? this.truncationGovernor.getState(qaSid) : undefined;
+        const qaChild = qaSid ? this.childActivityTracker.getState(qaSid) : undefined;
         const qaHasChild = Boolean(
-          qa.sessionId && this.childActivityTracker.hasBlockingActivity(qa.sessionId)
+          qaSid && this.childActivityTracker.hasBlockingActivity(qaSid)
         );
-        const qaSubagents = qa.sessionId
-          ? Math.min(32, this.childActivityTracker.getActiveSubagentCount(qa.sessionId))
+        const qaSubagents = qaSid
+          ? Math.min(32, this.childActivityTracker.getActiveSubagentCount(qaSid))
           : 0;
-        const qaStatus =
-          qa.sessionId &&
-          (this.runningSessions.has(qa.sessionId) ||
-            this.retryingSessions.has(qa.sessionId) ||
-            qaHasChild ||
-            liveTrunc?.phase === 'continuing')
-            ? ('running' as const)
-            : qa.sessionId &&
-                (this.errorSessions.has(qa.sessionId) ||
-                  liveTrunc?.phase === 'exhausted' ||
-                  liveTrunc?.phase === 'paused')
+        const isQaRunning = Boolean(
+          qaSid &&
+            (this.runningSessions.has(qaSid) ||
+              this.retryingSessions.has(qaSid) ||
+              qaHasChild ||
+              liveTrunc?.phase === 'continuing')
+        );
+        const isQaConfirm = Boolean(!isQaRunning && qaSid && this.pausedSessions.has(qaSid));
+        const isQaError = Boolean(
+          !isQaRunning &&
+            !isQaConfirm &&
+            qaSid &&
+            (this.errorSessions.has(qaSid) ||
+              liveTrunc?.phase === 'exhausted' ||
+              liveTrunc?.phase === 'paused')
+        );
+        const qaStatus = isQaRunning
+          ? ('running' as const)
+          : isQaConfirm
+            ? ('confirm' as const)
+            : isQaError
               ? ('error' as const)
               : (qa.status ?? ('done' as const));
-        if (qa.sessionId && qaStatus === 'running' && !this.sessionTimers.get(qa.sessionId)) {
-          this.rehydrateSessionTimer(qa.sessionId, true, snapshotNowMs);
+        if (qaSid && qaStatus === 'running' && !this.sessionTimers.get(qaSid)) {
+          this.rehydrateSessionTimer(qaSid, true, snapshotNowMs);
         }
-        const qaTimer = qa.sessionId ? this.sessionTimers.get(qa.sessionId) : undefined;
+        const qaTimer = qaSid ? this.sessionTimers.get(qaSid) : undefined;
         const effectiveQaTrunc =
           qaStatus === 'running' && liveTrunc?.phase !== 'continuing'
             ? undefined
             : (liveTrunc ?? (qaStatus === 'error' ? qa.truncation : undefined));
+        const dshQaState = qaSid ? this.dshReadStates.get(qaSid) : undefined;
+        const qaReadTurn = qaSid ? bundle.meta.readCompletedSessionTurns?.[qaSid] : undefined;
+        const qaLatestTurn = qaSid ? this.completedTurns.get(qaSid) : undefined;
+        const qaPersistedReadValid = Boolean(
+          qaSid &&
+            bundle.meta.readCompletedSessionIds.includes(qaSid) &&
+            (qaReadTurn === undefined || qaLatestTurn === undefined || qaLatestTurn <= qaReadTurn)
+        );
+        const isQaDshRead = Boolean(
+          dshQaState &&
+            dshQaState.completedTurn > 0 &&
+            dshQaState.readTurn >= dshQaState.completedTurn &&
+            !dshQaState.manualUnread
+        );
+        const isQaRead =
+          qaStatus === 'done' && (qa.read === true || qaPersistedReadValid || isQaDshRead);
         return {
           ...qa,
           status: qaStatus,
+          ...(isQaRead ? { read: true } : {}),
           ...(qaSubagents > 0 ? { subagents: qaSubagents } : {}),
           ...(qaChild ? { childActivity: qaChild } : {}),
           ...(qaTimer ? { timer: qaTimer } : {}),
@@ -4266,17 +4296,24 @@ export class RuntimeHub {
     await this.markSessionReadInternal(archiveId, sessionId, opts);
   }
 
-  public async markTaskRead(
+  private resolveReadTargetArchive(
     rawPmId: string,
     rawSessionId: string
-  ): Promise<{
-    readonly ok: boolean;
-    readonly statusCode: 200 | 400 | 404 | 409;
-    readonly taskId: string;
-    readonly alreadyRead?: boolean;
-    readonly error?: string;
-    readonly snapshot: StudioSnapshot;
-  }> {
+  ):
+    | {
+        readonly ok: true;
+        readonly pmId: string;
+        readonly sessionId: string;
+        readonly wsEntity: ReturnType<WorkspaceRegistryService['get']>;
+        readonly meta: PmMeta;
+      }
+    | {
+        readonly ok: false;
+        readonly statusCode: 400 | 404;
+        readonly taskId: string;
+        readonly error: string;
+        readonly snapshot: StudioSnapshot;
+      } {
     const pmId = rawPmId.trim();
     const sessionId = rawSessionId.trim();
     if (!pmId || !sessionId) {
@@ -4312,6 +4349,121 @@ export class RuntimeHub {
         snapshot: this.getSnapshot()
       };
     }
+    return { ok: true, pmId, sessionId, wsEntity, meta };
+  }
+
+  private checkSessionReadyToMarkRead(sessionId: string): string | null {
+    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+    const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
+    const liveSession = sessionsSvc?.get(sessionId);
+    if (
+      liveSession?.header?.parentSession ||
+      liveSession?.header?.origin === 'subagent' ||
+      liveSession?.header?.origin === 'side'
+    ) {
+      return '非一级工位任务会话不支持任务已读归档';
+    }
+
+    const liveAgent = agentsSvc?.get(sessionId);
+    const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
+    const wtFailureMsg =
+      wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
+    const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
+
+    const isConfirm = this.pausedSessions.has(sessionId);
+    const isTruncated = this.truncationGovernor.isTruncated(sessionId);
+    const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sessionId);
+    const isRunning =
+      this.runningSessions.has(sessionId) ||
+      this.retryingSessions.has(sessionId) ||
+      hasBlockingChild ||
+      (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
+      isWtCreating;
+    const isError = !isRunning && !isConfirm && (this.errorSessions.has(sessionId) || Boolean(wtFailureMsg));
+
+    if (isTruncated) return '输出被截断未完成的任务不能标记已读，请先继续输出或确认处理';
+    if (isError) return '报错中的任务不能标记已读，请先重试或排障';
+    if (isConfirm) return '待确认任务不能标记已读，请先进入会话确认处理';
+    if (hasBlockingChild) return '该会话仍有子 Agent 或后台任务运行中，不能标记已读，请等待全部完成后再处理';
+    if (isRunning) return '运行中的任务不能标记已读，请等待任务完成';
+    return null;
+  }
+
+  public async markQuickQaRead(
+    rawPmId: string,
+    rawSessionId: string
+  ): Promise<{
+    readonly ok: boolean;
+    readonly statusCode: 200 | 400 | 404 | 409;
+    readonly taskId: string;
+    readonly alreadyRead?: boolean;
+    readonly error?: string;
+    readonly snapshot: StudioSnapshot;
+  }> {
+    const resolved = this.resolveReadTargetArchive(rawPmId, rawSessionId);
+    if (!resolved.ok) return resolved;
+    const { sessionId, meta } = resolved;
+
+    if (!this.store.isQuickQaSession(meta, sessionId)) {
+      return {
+        ok: false,
+        statusCode: 404,
+        taskId: sessionId,
+        error: '未找到对应的只读调研助手会话',
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const standingQa = this.store.getStandingQuickQas(meta).find((q) => q.sessionId === sessionId);
+    if (standingQa?.status === 'error') {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: '报错中的任务不能标记已读，请先重试或排障',
+        snapshot: this.getSnapshot()
+      };
+    }
+    const blocker = this.checkSessionReadyToMarkRead(sessionId);
+    if (blocker) {
+      return {
+        ok: false,
+        statusCode: 409,
+        taskId: sessionId,
+        error: blocker,
+        snapshot: this.getSnapshot()
+      };
+    }
+
+    const alreadyRead =
+      meta.readCompletedSessionIds.includes(sessionId) && !this.completedSessions.has(sessionId);
+    await this.markSessionReadInternal(meta.archiveId, sessionId);
+    this.completedSessions.delete(sessionId);
+    const snapshot = this.notifyChanged();
+    return {
+      ok: true,
+      statusCode: 200,
+      taskId: sessionId,
+      alreadyRead,
+      snapshot
+    };
+  }
+
+  public async markTaskRead(
+    rawPmId: string,
+    rawSessionId: string
+  ): Promise<{
+    readonly ok: boolean;
+    readonly statusCode: 200 | 400 | 404 | 409;
+    readonly taskId: string;
+    readonly alreadyRead?: boolean;
+    readonly error?: string;
+    readonly snapshot: StudioSnapshot;
+  }> {
+    const resolved = this.resolveReadTargetArchive(rawPmId, rawSessionId);
+    if (!resolved.ok) return resolved;
+    const { sessionId, wsEntity, meta } = resolved;
 
     if (sessionId === meta.pmSessionId || this.store.isQuickQaSession(meta, sessionId)) {
       return {
@@ -4336,83 +4488,13 @@ export class RuntimeHub {
       };
     }
 
-    const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
-    const agentsSvc = this.ctx.get<HostAgentsService>('agents');
-    const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
-    const liveSession = sessionsSvc?.get(sessionId);
-    if (
-      liveSession?.header?.parentSession ||
-      liveSession?.header?.origin === 'subagent' ||
-      liveSession?.header?.origin === 'side'
-    ) {
+    const blocker = this.checkSessionReadyToMarkRead(sessionId);
+    if (blocker) {
       return {
         ok: false,
         statusCode: 409,
         taskId: sessionId,
-        error: '非一级工位任务会话不支持任务已读归档',
-        snapshot: this.getSnapshot()
-      };
-    }
-
-    const liveAgent = agentsSvc?.get(sessionId);
-    const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
-    const wtFailureMsg =
-      wtState?.failure?.message?.trim() || (wtState?.failure ? 'Worktree 创建失败，等待处理' : '');
-    const isWtCreating = Boolean(!wtFailureMsg && (wtState?.creation || wtState?.waiting === 'creation'));
-
-    const isConfirm = this.pausedSessions.has(sessionId);
-    const isTruncated = this.truncationGovernor.isTruncated(sessionId);
-    const hasBlockingChild = this.childActivityTracker.hasBlockingActivity(sessionId);
-    const isRunning =
-      this.runningSessions.has(sessionId) ||
-      this.retryingSessions.has(sessionId) ||
-      hasBlockingChild ||
-      (liveAgent?.status === 'running' && !this.completedSessions.has(sessionId)) ||
-      isWtCreating;
-    const isError = !isRunning && !isConfirm && (this.errorSessions.has(sessionId) || Boolean(wtFailureMsg));
-
-    if (isTruncated) {
-      return {
-        ok: false,
-        statusCode: 409,
-        taskId: sessionId,
-        error: '输出被截断未完成的任务不能标记已读，请先继续输出或确认处理',
-        snapshot: this.getSnapshot()
-      };
-    }
-    if (isError) {
-      return {
-        ok: false,
-        statusCode: 409,
-        taskId: sessionId,
-        error: '报错中的任务不能标记已读，请先重试或排障',
-        snapshot: this.getSnapshot()
-      };
-    }
-    if (isConfirm) {
-      return {
-        ok: false,
-        statusCode: 409,
-        taskId: sessionId,
-        error: '待确认任务不能标记已读，请先进入会话确认处理',
-        snapshot: this.getSnapshot()
-      };
-    }
-    if (hasBlockingChild) {
-      return {
-        ok: false,
-        statusCode: 409,
-        taskId: sessionId,
-        error: '该会话仍有子 Agent 或后台任务运行中，不能标记已读，请等待全部完成后再处理',
-        snapshot: this.getSnapshot()
-      };
-    }
-    if (isRunning) {
-      return {
-        ok: false,
-        statusCode: 409,
-        taskId: sessionId,
-        error: '运行中的任务不能标记已读，请等待任务完成',
+        error: blocker,
         snapshot: this.getSnapshot()
       };
     }
