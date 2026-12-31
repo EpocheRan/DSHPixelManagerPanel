@@ -13,6 +13,8 @@ export {
   ForwardedAttachmentsSummarySchema,
   HandoffPacketSchema,
   LeaderColdDataResponseSchema,
+  MergeClosureDelegationSchema,
+  MergeClosureStateSchema,
   OfficeTaskSchema,
   OutputTruncationPhaseSchema,
   OutputTruncationSourceSchema,
@@ -81,6 +83,8 @@ export {
   type ForwardedAttachmentsSummary,
   type HandoffPacket,
   type LeaderColdDataResponse,
+  type MergeClosureDelegation,
+  type MergeClosureState,
   type OfficeTask,
   type OutputTruncationPhase,
   type OutputTruncationSource,
@@ -200,6 +204,19 @@ export {
   type LegacyRollbackResult
 } from './host/legacy-migration.js';
 export { WorktreeOrchestrator, type MergePreflightResult } from './host/worktree-orchestrator.js';
+export {
+  extractMergeClosureEscalation,
+  isAgentClosableMergeBlocker,
+  MAX_MERGE_CLOSURE_ATTEMPTS,
+  MERGE_CLOSURE_ESCALATION_MARKER,
+  MergeClosureDelegate,
+  type MergeClosureBlocker,
+  type MergeClosureDelegateDeps,
+  type MergeClosureDelegationResult,
+  type MergeClosureDispatchRequest,
+  type MergeClosureDispatchResult,
+  type MergeClosureNeedsHumanNotice
+} from './host/merge-closure-delegate.js';
 export {
   PmDispatchWaitGuard,
   type PmDispatchAction,

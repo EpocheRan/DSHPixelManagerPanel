@@ -488,7 +488,15 @@ export function switchPmSession(
   return postJson('/pm/switch-session', { pmId, sessionId });
 }
 
-export function mergeWorktreeBranch(pmId: string, branch: string): Promise<{ ok: boolean; message?: string; snapshot: StudioSnapshot }> {
+export function mergeWorktreeBranch(pmId: string, branch: string): Promise<{
+  ok: boolean;
+  message?: string;
+  /** True when a blocked merge was handed to a closure agent that will finish it autonomously. */
+  mergeClosureDispatched?: boolean;
+  conflictResolutionDispatched?: boolean;
+  sessionId?: string;
+  snapshot: StudioSnapshot;
+}> {
   return postJson('/worktree/merge', { pmId, branch });
 }
 

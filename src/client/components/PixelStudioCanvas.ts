@@ -41,6 +41,8 @@ const ANIMATION_FRAME_INTERVAL_MS = 125;
 const DISMISSING_FRAME_INTERVAL_MS = 50;
 const LEGACY_TICK_MS = 1000 / 60;
 const MAX_CANVAS_DPR = 2;
+/** 4-beat gentle upward bounce sequence (logical px) when only the PM session itself is thinking/streaming. */
+const SOLO_PM_BOUNCE_OFFSETS = [0, -1, -2, -1] as const;
 
 function getNowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -235,6 +237,8 @@ function drawDeskSurface(
   }
 }
 
+type SeatedCharBobMode = 'idle' | 'working' | 'active_bounce';
+
 function drawSeatedChar(
   ctx2d: CanvasRenderingContext2D,
   x: number,
@@ -247,12 +251,19 @@ function drawSeatedChar(
     accent: string;
     status: string;
     isWorking: boolean;
+    bobMode?: SeatedCharBobMode;
     raiseHand: boolean;
     suppressRunningDot?: boolean;
   },
   f: number
 ): void {
-  const bob = opts.isWorking ? Math.floor(f / 12) % 2 : 0;
+  const bobMode: SeatedCharBobMode = opts.bobMode ?? (opts.isWorking ? 'working' : 'idle');
+  const bob =
+    bobMode === 'active_bounce'
+      ? SOLO_PM_BOUNCE_OFFSETS[Math.floor(f / 8) % SOLO_PM_BOUNCE_OFFSETS.length]!
+      : bobMode === 'working'
+        ? Math.floor(f / 12) % 2
+        : 0;
   const cy = y + bob;
   px(ctx2d, x - 1, y + 5, 9, 6, '#2a2d3d');
   px(ctx2d, x, cy + 7, 7, 5, opts.shirt);
@@ -511,6 +522,7 @@ interface PreparedLeaderGroup {
   readonly hasConfirm: boolean;
   readonly hasDone: boolean;
   readonly hasRunning: boolean;
+  readonly isSoloPmThinking: boolean;
   readonly leaderStatus: 'error' | 'confirm' | 'done' | 'running' | 'idle';
   readonly hasQuickQa: boolean;
 }
@@ -657,13 +669,15 @@ function buildLayoutCache(
       }
     });
 
+    const pmSelfRunning = Boolean(leader.pmRunning);
+    const isSoloPmThinking = pmSelfRunning && !hasRunning;
     const leaderStatus: PreparedLeaderGroup['leaderStatus'] = hasError
       ? 'error'
       : hasConfirm
         ? 'confirm'
         : hasDone
           ? 'done'
-          : hasRunning
+          : hasRunning || pmSelfRunning
             ? 'running'
             : 'idle';
     const hasQuickQa = standingQas.length > 0;
@@ -679,6 +693,7 @@ function buildLayoutCache(
       hasConfirm,
       hasDone,
       hasRunning,
+      isSoloPmThinking,
       leaderStatus,
       hasQuickQa
     });
@@ -1042,6 +1057,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             hasConfirm,
             hasDone,
             hasRunning,
+            isSoloPmThinking,
             leaderStatus,
             hasQuickQa
           } = group;
@@ -1119,7 +1135,8 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
               shirt: leader.shirt ?? '#3a66c4',
               accent: leader.accent,
               status: leaderStatus,
-              isWorking: hasRunning,
+              isWorking: hasRunning || isSoloPmThinking,
+              bobMode: isSoloPmThinking ? 'active_bounce' : hasRunning ? 'working' : 'idle',
               raiseHand: hasDone
             },
             f + idx * 31
@@ -1720,6 +1737,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
         isQuickQaActive(qa, qaTaskById, leader.id, qIdx)
       );
       const totalCount = activePmTasks.length + activeStandingQas.length;
+      const pmSelfRunning = Boolean(leader.pmRunning);
       const urgentList = activePmTasks.filter((t) => t.status !== 'running');
       const runningList = activePmTasks.filter((t) => t.status === 'running');
 
@@ -1794,10 +1812,18 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             h('span', { className: 'pm-studio-dot', style: { background: leader.accent, width: '7px', height: '7px' } }),
             h('span', null, leader.name)
           ),
-          h('span', { className: 'pm-studio-hover-count' }, totalCount ? `${totalCount} 项` : '空闲')
+          h(
+            'span',
+            { className: 'pm-studio-hover-count' },
+            totalCount ? `${totalCount} 项` : pmSelfRunning ? '思考中' : '空闲'
+          )
         ),
         totalCount === 0
-          ? h('div', { style: { fontSize: '11.5px', color: '#686876', padding: '4px 2px' } }, '当前空闲，点击卡片开始对话')
+          ? h(
+              'div',
+              { style: { fontSize: '11.5px', color: '#686876', padding: '4px 2px' } },
+              pmSelfRunning ? 'PM 正在思考与输出中，点击查看对话' : '当前空闲，点击卡片开始对话'
+            )
           : h(
               'div',
               { className: 'pm-studio-hover-groups' },

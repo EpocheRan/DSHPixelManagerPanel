@@ -14,7 +14,7 @@ const mod = await import(distEntry);
 
 // 2. Verify TypeBox Leader, Task & Bento Grid alignment invariants
 const sampleLeaders = [
-  { id: 'pm-a', name: 'DSHProductManager', short: 'ProductMgr', accent: '#5b8def', quickQa: null, chat: [] },
+  { id: 'pm-a', name: 'DSHProductManager', short: 'ProductMgr', accent: '#5b8def', quickQa: null, pmRunning: true, chat: [] },
   { id: 'pm-b', name: 'DSHCortexCV', short: 'CortexCV', accent: '#a78bfa', quickQa: null, chat: [] }
 ];
 
