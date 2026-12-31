@@ -10,6 +10,7 @@ import {
   PmAttachmentBatchSchema,
   PmGovernanceStateSchema,
   PmHistorySegmentSchema,
+  PmMessageEnvelopeSchema,
   PmMetaSchema,
   PmPreferenceOverridesSchema,
   PmPreferencesSchema,
@@ -27,6 +28,7 @@ import {
   type PmDispatchedSessionRecord,
   type PmGovernanceState,
   type PmHistorySegment,
+  type PmMessageEnvelope,
   type PmMeta,
   type PmPendingNote,
   type PmPreferenceOverrides,
@@ -2487,6 +2489,44 @@ export class PmStore {
     });
   }
 
+  public savePendingMessageEnvelopes(
+    archiveId: string,
+    envelopes: readonly PmMessageEnvelope[]
+  ): PmMeta | null {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const bounded = envelopes
+      .filter((e) => e.ackState === 'pending' || e.ackState === 'delivered')
+      .slice(0, 20)
+      .map((e) => assertValidContract(PmMessageEnvelopeSchema, e, `PmMessageEnvelope(${archiveId})`));
+    const prev = meta.pendingMessageEnvelopes ?? [];
+    if (
+      prev.length === bounded.length &&
+      prev.every((item, idx) => {
+        const next = bounded[idx];
+        return (
+          next !== undefined &&
+          item.id === next.id &&
+          item.rev === next.rev &&
+          item.ackState === next.ackState &&
+          item.retryCount === next.retryCount
+        );
+      })
+    ) {
+      return meta;
+    }
+    const nextMeta: PmMeta = {
+      ...meta,
+      updatedAt: new Date().toISOString()
+    };
+    if (bounded.length > 0) {
+      nextMeta.pendingMessageEnvelopes = bounded;
+    } else {
+      delete (nextMeta as { pendingMessageEnvelopes?: PmMessageEnvelope[] }).pendingMessageEnvelopes;
+    }
+    return this.saveMetaDeferred(nextMeta);
+  }
+
   public updateContractState(archiveId: string, state: ProjectContractState): PmMeta | null {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) return null;
@@ -3075,7 +3115,11 @@ export class PmStore {
     sessionId: string,
     kind: 'qa' | 'desk',
     title: string,
-    mutationClass?: TaskMutationClass
+    mutationClass?: TaskMutationClass,
+    options?: {
+      readonly reportAfterUserSeq?: number;
+      readonly clearLastMergedCommit?: boolean;
+    }
   ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -3087,6 +3131,10 @@ export class PmStore {
       cleanRealSessionTitle(title) ??
       cleanRealSessionTitle(prev?.title) ??
       (kind === 'qa' ? '只读调研' : '开发任务');
+    const resolvedReportAfterUserSeq =
+      options?.reportAfterUserSeq !== undefined
+        ? Math.max(0, Math.trunc(options.reportAfterUserSeq))
+        : prev?.reportAfterUserSeq;
     const nextEntries = trimDispatchedSessionEntries(
       Object.entries({
         ...existingMap,
@@ -3096,9 +3144,13 @@ export class PmStore {
           awaitingReport: true,
           ...(resolvedMutationClass ? { mutationClass: resolvedMutationClass } : {}),
           ...(prev?.lastReportedSeq !== undefined ? { lastReportedSeq: prev.lastReportedSeq } : {}),
-          ...(prev?.reportAfterUserSeq !== undefined
-            ? { reportAfterUserSeq: prev.reportAfterUserSeq }
+          ...(resolvedReportAfterUserSeq !== undefined
+            ? { reportAfterUserSeq: resolvedReportAfterUserSeq }
             : {}),
+          ...(!options?.clearLastMergedCommit && prev?.lastMergedCommit
+            ? { lastMergedCommit: prev.lastMergedCommit }
+            : {}),
+          ...(prev?.lastUserDirectSeq !== undefined ? { lastUserDirectSeq: prev.lastUserDirectSeq } : {}),
           dispatchedAt: now
         }
       })
@@ -3200,6 +3252,8 @@ export class PmStore {
           ? { lastReportedSeq: cur.lastReportedSeq }
           : {}),
       ...(cur?.reportAfterUserSeq !== undefined ? { reportAfterUserSeq: cur.reportAfterUserSeq } : {}),
+      ...(cur?.lastMergedCommit ? { lastMergedCommit: cur.lastMergedCommit } : {}),
+      ...(cur?.lastUserDirectSeq !== undefined ? { lastUserDirectSeq: cur.lastUserDirectSeq } : {}),
       dispatchedAt: cur?.dispatchedAt ?? now
     };
     this.saveMeta({
@@ -3208,6 +3262,80 @@ export class PmStore {
         ...existingMap,
         [sessionId]: nextRecord
       },
+      updatedAt: now
+    });
+  }
+
+  public recordDispatchedSessionMergedCommit(
+    archiveId: string,
+    sessionId: string,
+    headCommit: string
+  ): void {
+    const cleanCommit = headCommit.trim();
+    if (!cleanCommit || !sessionId) return;
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return;
+    const existingMap = meta.dispatchedSessions ?? {};
+    const cur = existingMap[sessionId];
+    if (cur?.lastMergedCommit === cleanCommit) return;
+    const now = new Date().toISOString();
+    const nextRecord: PmDispatchedSessionRecord = {
+      kind: cur?.kind ?? 'desk',
+      title: cleanRealSessionTitle(cur?.title) ?? '任务',
+      awaitingReport: cur?.awaitingReport ?? false,
+      ...(cur?.mutationClass ? { mutationClass: cur.mutationClass } : {}),
+      ...(cur?.lastReportedSeq !== undefined ? { lastReportedSeq: cur.lastReportedSeq } : {}),
+      ...(cur?.reportAfterUserSeq !== undefined ? { reportAfterUserSeq: cur.reportAfterUserSeq } : {}),
+      lastMergedCommit: cleanCommit,
+      ...(cur?.lastUserDirectSeq !== undefined ? { lastUserDirectSeq: cur.lastUserDirectSeq } : {}),
+      dispatchedAt: cur?.dispatchedAt ?? now
+    };
+    this.saveMeta({
+      ...meta,
+      dispatchedSessions: {
+        ...existingMap,
+        [sessionId]: nextRecord
+      },
+      updatedAt: now
+    });
+  }
+
+  public markDispatchedSessionDirectFollowup(
+    archiveId: string,
+    sessionId: string,
+    title: string,
+    userSeq?: number
+  ): void {
+    if (!sessionId) return;
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return;
+    const existingMap = meta.dispatchedSessions ?? {};
+    const cur = existingMap[sessionId];
+    const now = new Date().toISOString();
+    const cleanSeq =
+      typeof userSeq === 'number' && Number.isFinite(userSeq) && userSeq >= 0
+        ? Math.trunc(userSeq)
+        : cur?.lastUserDirectSeq;
+    const nextRecord: PmDispatchedSessionRecord = {
+      kind: cur?.kind ?? (this.isQuickQaSession(meta, sessionId) ? 'qa' : 'desk'),
+      title: cleanRealSessionTitle(cur?.title) ?? cleanRealSessionTitle(title) ?? '开发任务',
+      awaitingReport: true,
+      ...(cur?.mutationClass ? { mutationClass: cur.mutationClass } : {}),
+      ...(cur?.lastReportedSeq !== undefined ? { lastReportedSeq: cur.lastReportedSeq } : {}),
+      ...(cur?.reportAfterUserSeq !== undefined ? { reportAfterUserSeq: cur.reportAfterUserSeq } : {}),
+      ...(cur?.lastMergedCommit ? { lastMergedCommit: cur.lastMergedCommit } : {}),
+      ...(cleanSeq !== undefined ? { lastUserDirectSeq: cleanSeq } : {}),
+      dispatchedAt: now
+    };
+    const nextEntries = trimDispatchedSessionEntries(
+      Object.entries({
+        ...existingMap,
+        [sessionId]: nextRecord
+      })
+    );
+    this.saveMeta({
+      ...meta,
+      dispatchedSessions: Object.fromEntries(nextEntries),
       updatedAt: now
     });
   }
