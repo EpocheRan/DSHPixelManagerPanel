@@ -38,6 +38,8 @@ export interface ChildActivityTrackerOptions {
   readonly now?: () => number;
   readonly resolveArchiveId?: (sessionId: string) => string | null;
   readonly isParentRunning?: (sessionId: string) => boolean;
+  /** Returns true when a parent session has already finished/acknowledged/merged past `runStartedAtMs`, meaning lingering background jobs are abandoned orphans rather than active turn blockers. */
+  readonly isParentSessionSettledAfter?: (rootSessionId: string, runStartedAtMs: number) => boolean;
   readonly onChildActivated?: (rootSessionId: string) => void;
   readonly onReadyToSettle?: (rootSessionId: string, resolution: ChildSettlementResolution) => void;
   readonly onStateChanged?: (rootSessionId: string) => void;
@@ -186,6 +188,8 @@ export class ChildActivityTracker {
   private readonly runsByChildId = new Map<string, Set<string>>();
   private readonly rootStates = new Map<string, RootChildState>();
   private readonly wakeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Run IDs of abandoned/detached background jobs already retired so live scans never re-adopt them. */
+  private readonly ignoredAbandonedRunIds = new Set<string>();
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private readonly wakeGraceMs: number;
   private readonly localMissingGraceMs: number;
@@ -278,13 +282,64 @@ export class ChildActivityTracker {
     return { rootSessionId: cur, depth };
   }
 
+  private isAbandonedJobForRoot(
+    rootSessionId: string,
+    runId: string,
+    startedAtMs: number,
+    lastActivityAtMs: number,
+    nowMs: number
+  ): boolean {
+    if (this.ignoredAbandonedRunIds.has(runId)) return true;
+    if (this.options.isParentSessionSettledAfter?.(rootSessionId, startedAtMs) === true) {
+      return true;
+    }
+    const effectiveLastActivity = Math.max(startedAtMs, lastActivityAtMs);
+    if (effectiveLastActivity > 0 && nowMs - effectiveLastActivity >= this.orphanInactivityMs) {
+      return true;
+    }
+    return false;
+  }
+
+  public getEarliestActiveRunStartMs(rootSessionId: string): number | undefined {
+    const rootState = this.rootStates.get(rootSessionId);
+    if (!rootState || rootState.activeRuns.size === 0) return undefined;
+    let earliest: number | undefined;
+    for (const run of rootState.activeRuns.values()) {
+      if (typeof run.startedAtMs === 'number' && Number.isFinite(run.startedAtMs) && run.startedAtMs > 0) {
+        earliest = earliest === undefined ? run.startedAtMs : Math.min(earliest, run.startedAtMs);
+      }
+    }
+    return earliest;
+  }
+
   public hydrateFromMeta(meta: PmMeta): void {
     const persisted = meta.sessionChildActivities;
     if (!persisted) return;
+    const nowMs = this.now();
     for (const [rootSessionId, saved] of Object.entries(persisted)) {
       if (!rootSessionId || !saved) continue;
       const runs = saved.activeRuns ?? [];
       if (runs.length === 0 && !saved.waitingForChildren) continue;
+      let droppedStale = false;
+      const keptRuns: typeof runs = [];
+      for (const run of runs) {
+        if (!run.runId || !run.childId || !run.parentSessionId) continue;
+        if (
+          run.kind === 'job' &&
+          this.isAbandonedJobForRoot(rootSessionId, run.runId, run.startedAtMs, run.lastActivityAtMs, nowMs)
+        ) {
+          this.ignoredAbandonedRunIds.add(run.runId);
+          droppedStale = true;
+          continue;
+        }
+        keptRuns.push(run);
+      }
+      if (keptRuns.length === 0) {
+        if (droppedStale) {
+          this.clearPersistedRootState(rootSessionId);
+        }
+        continue;
+      }
       const rootState = this.ensureRootState(rootSessionId);
       rootState.waitingForChildren = Boolean(saved.waitingForChildren);
       rootState.settledCompleted = saved.settledCompleted ?? 0;
@@ -294,8 +349,7 @@ export class ChildActivityTracker {
       if (saved.lastAbnormalReason) rootState.lastAbnormalReason = saved.lastAbnormalReason;
       if (saved.lastAbnormalDetail) rootState.lastAbnormalDetail = saved.lastAbnormalDetail;
       rootState.updatedAt = saved.updatedAt;
-      for (const run of runs) {
-        if (!run.runId || !run.childId || !run.parentSessionId) continue;
+      for (const run of keptRuns) {
         if (run.kind === 'subagent') {
           this.recordParentLink(run.childId, run.parentSessionId);
         }
@@ -312,6 +366,9 @@ export class ChildActivityTracker {
           startedAtMs: run.startedAtMs,
           lastActivityAtMs: run.lastActivityAtMs
         });
+      }
+      if (droppedStale) {
+        this.persistRootState(rootSessionId);
       }
     }
   }
@@ -409,9 +466,28 @@ export class ChildActivityTracker {
           if (job.owner !== ownerId) continue;
           if (job.status !== 'running' && job.status !== 'stopping') continue;
           const { rootSessionId, depth } = this.resolveRootSession(ownerId);
+          const runId = `job:${job.id}`;
+          const existing = this.runById.get(runId);
+          const jobStartMs = existing?.startedAtMs ?? (job.startedAt || nowMs);
+          // Preserve earlier persisted activity timestamp instead of resetting to nowMs on hot-reload!
+          const jobLastActivityMs = existing?.lastActivityAtMs ?? (job.startedAt || nowMs);
+          if (this.isAbandonedJobForRoot(rootSessionId, runId, jobStartMs, jobLastActivityMs, nowMs)) {
+            this.ignoredAbandonedRunIds.add(runId);
+            if (existing) {
+              this.removeRunInternal(runId);
+              const rootState = this.rootStates.get(rootSessionId);
+              if (rootState && rootState.activeRuns.size === 0 && !rootState.awaitingParentWake) {
+                this.rootStates.delete(rootSessionId);
+                this.clearPersistedRootState(rootSessionId);
+              } else {
+                this.persistRootState(rootSessionId);
+              }
+            }
+            continue;
+          }
           const rootState = this.ensureRootState(rootSessionId);
           this.addRunInternal(rootState, {
-            runId: `job:${job.id}`,
+            runId,
             kind: 'job',
             childId: job.id,
             parentSessionId: ownerId,
@@ -420,8 +496,8 @@ export class ChildActivityTracker {
             local: true,
             depth: Math.max(1, depth + 1),
             paused: false,
-            startedAtMs: job.startedAt || nowMs,
-            lastActivityAtMs: nowMs
+            startedAtMs: jobStartMs,
+            lastActivityAtMs: jobLastActivityMs
           });
           touchedRoots.add(rootSessionId);
         }
@@ -593,7 +669,10 @@ export class ChildActivityTracker {
     if (!job?.id || !job.owner) return null;
     const runId = `job:${job.id}`;
 
-    if (event.type === 'settled' || event.type === 'removed') {
+    if (event.type === 'settled' || event.type === 'removed' || event.type === 'detached') {
+      if (event.type === 'detached') {
+        this.ignoredAbandonedRunIds.add(runId);
+      }
       const existing = this.runById.get(runId);
       if (!existing) return null;
       const stopReason: ChildActivityStopReason =
@@ -607,13 +686,28 @@ export class ChildActivityTracker {
     }
 
     if (job.status === 'running' || job.status === 'stopping') {
+      if (event.type !== 'registered' && this.ignoredAbandonedRunIds.has(runId)) {
+        return null;
+      }
+      if (event.type === 'registered') {
+        this.ignoredAbandonedRunIds.delete(runId);
+      }
       const { rootSessionId, depth } = this.resolveRootSession(job.owner);
+      const existing = this.runById.get(runId);
+      const jobStartMs = existing?.startedAtMs ?? job.startedAt ?? nowMs;
+      if (
+        event.type !== 'registered' &&
+        !existing &&
+        this.isAbandonedJobForRoot(rootSessionId, runId, jobStartMs, jobStartMs, nowMs)
+      ) {
+        this.ignoredAbandonedRunIds.add(runId);
+        return null;
+      }
       const rootState = this.ensureRootState(rootSessionId);
       this.cancelWakeTimer(rootSessionId);
       rootState.awaitingParentWake = false;
       rootState.inboxWaitExtensions = 0;
 
-      const existing = this.runById.get(runId);
       this.addRunInternal(rootState, {
         runId,
         kind: 'job',
@@ -624,7 +718,7 @@ export class ChildActivityTracker {
         local: true,
         depth: Math.max(1, depth + 1),
         paused: false,
-        startedAtMs: existing?.startedAtMs ?? job.startedAt ?? nowMs,
+        startedAtMs: jobStartMs,
         lastActivityAtMs: nowMs
       });
 
@@ -788,6 +882,18 @@ export class ChildActivityTracker {
       return { blockSettlement: false };
     }
 
+    // Retire any abandoned/timed-out background shell jobs whose parent has already moved past them & finished.
+    const nowMs = this.now();
+    for (const run of [...rootState.activeRuns.values()]) {
+      if (
+        run.kind === 'job' &&
+        this.isAbandonedJobForRoot(rootSessionId, run.runId, run.startedAtMs, run.lastActivityAtMs, nowMs)
+      ) {
+        this.ignoredAbandonedRunIds.add(run.runId);
+        this.removeRunInternal(run.runId);
+      }
+    }
+
     if (rootState.activeRuns.size > 0) {
       rootState.waitingForChildren = true;
       rootState.awaitingParentWake = false;
@@ -933,11 +1039,20 @@ export class ChildActivityTracker {
               this.finalizeRun(run, 'orphaned', 'reconcile_orphan', '后台任务已不在运行列表中');
               reconciled += 1;
             }
-          } else if (liveJob.status !== 'running' && liveJob.status !== 'stopping') {
+            continue;
+          }
+          if (liveJob.status !== 'running' && liveJob.status !== 'stopping') {
             this.finalizeRun(run, normalizeJobStopReason(liveJob.status), 'reconcile_orphan', liveJob.detail);
             reconciled += 1;
+            continue;
           }
-          continue;
+          if (this.options.isParentSessionSettledAfter?.(run.rootSessionId, run.startedAtMs) === true) {
+            this.ignoredAbandonedRunIds.add(run.runId);
+            this.finalizeRun(run, 'completed', 'reconcile_orphan', '所属会话已完工，自动释放残留后台任务');
+            reconciled += 1;
+            continue;
+          }
+          // Still running: fall through to orphan inactivity check so hung shell jobs never lock forever!
         }
       }
 
@@ -986,6 +1101,9 @@ export class ChildActivityTracker {
           } catch {
             // Fall through to conservative orphan expiration
           }
+        }
+        if (run.kind === 'job') {
+          this.ignoredAbandonedRunIds.add(run.runId);
         }
         this.finalizeRun(
           run,
@@ -1036,6 +1154,11 @@ export class ChildActivityTracker {
           if (job.status !== 'running' && job.status !== 'stopping') continue;
           const runId = `job:${job.id}`;
           if (this.runById.has(runId)) continue;
+          const jobStartMs = job.startedAt || nowMs;
+          if (this.isAbandonedJobForRoot(rootSessionId, runId, jobStartMs, jobStartMs, nowMs)) {
+            this.ignoredAbandonedRunIds.add(runId);
+            continue;
+          }
           const rootState = this.ensureRootState(rootSessionId);
           this.addRunInternal(rootState, {
             runId,
@@ -1047,8 +1170,8 @@ export class ChildActivityTracker {
             local: true,
             depth: 1,
             paused: false,
-            startedAtMs: job.startedAt || nowMs,
-            lastActivityAtMs: nowMs
+            startedAtMs: jobStartMs,
+            lastActivityAtMs: jobStartMs
           });
         }
       } catch {

@@ -850,4 +850,237 @@ function createUnitHostCtx({ workspaceId, workspaceName, workspacePath }) {
   }
 }
 
+// ============================================================================
+// 5. Lingering/Timed-Out Background `pwsh` Job on Settled Desk (Exact
+//    session-c4285969 Hot-Reload Reproduction) + Detached Job + Timer Continuity
+// ============================================================================
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-pm-reconcile-5-'));
+  try {
+    const repoDir = initTempGitRepo(tmpRoot, 'repo-orphan-job');
+    const store = new pkg.PmStore(path.join(tmpRoot, 'store'));
+    const bundle = store.ensureProjectArchive({
+      workspaceId: 'ws-rec-5',
+      name: 'OrphanJobRepo',
+      path: repoDir
+    });
+    const archiveId = bundle.meta.archiveId;
+    const now = Date.now();
+    const jobStartMs = now - 63 * 60_000; // 14:12 -> 15:15
+
+    // 5A. Exact session-c4285969 state on disk right before plugin hot-reload:
+    //     - missionEnded: 'merged', acknowledgedAt > jobStartMs, awaitingReport: false, readCompleted: true
+    //     - stale sessionChildActivities with lingering job:pwsh-orphan-1
+    //     - DSH jobsSvc.list(sid) STILL reports pwsh-orphan-1 as status='running'
+    const sid = 'desk-c4285969-repro';
+    store.trackDispatchedSession(archiveId, sid, 'desk', '精简浮层提示行复现', 'repo_mutation');
+    store.markDispatchedSessionReported(archiveId, sid, 772);
+    store.markSessionCompletedRead(archiveId, sid, 2);
+    store.upsertSessionLifecycle(archiveId, sid, {
+      sessionId: sid,
+      dispatchedByPm: true,
+      role: 'desk',
+      acknowledgedAt: new Date(now - 45 * 60_000).toISOString(),
+      lastTouchedAt: new Date(now - 2 * 60_000).toISOString(),
+      missionEnded: 'merged',
+      archivedAt: null,
+      archivedBy: null
+    });
+    store.setSessionChildActivity(archiveId, sid, {
+      activeSubagents: 0,
+      activeJobs: 1,
+      waitingForChildren: true,
+      activeRuns: [
+        {
+          runId: 'job:pwsh-orphan-1',
+          kind: 'job',
+          childId: 'pwsh-orphan-1',
+          parentSessionId: sid,
+          rootSessionId: sid,
+          provider: 'pwsh',
+          local: true,
+          depth: 1,
+          startedAtMs: jobStartMs,
+          lastActivityAtMs: now - 30_000
+        }
+      ],
+      settledCompleted: 4,
+      updatedAt: new Date(now - 30_000).toISOString()
+    });
+
+    const host = createUnitHostCtx({
+      workspaceId: 'ws-rec-5',
+      workspaceName: 'OrphanJobRepo',
+      workspacePath: repoDir
+    });
+    const jobsByOwner = new Map([
+      [
+        sid,
+        [
+          {
+            id: 'pwsh-orphan-1',
+            kind: 'pwsh',
+            label: 'pnpm verify',
+            owner: sid,
+            status: 'running',
+            startedAt: jobStartMs
+          }
+        ]
+      ]
+    ]);
+    const jobListeners = new Set();
+    host.ctx.services.set('jobs', {
+      events: {
+        subscribe: (_filter, listener) => {
+          jobListeners.add(listener);
+          return () => jobListeners.delete(listener);
+        }
+      },
+      list: (owner) => (owner ? [...(jobsByOwner.get(owner) ?? [])] : [])
+    });
+
+    const reproSess = host.ensureSession(sid, { cwd: repoDir, initialStatus: 'idle', summaryRunning: false });
+    reproSess.pushEventSilent('turn/start', { turn: 2 }, { time: jobStartMs - 10_000 });
+    reproSess.pushEventSilent('step/start', { turn: 2, step: 56 }, { time: jobStartMs });
+    reproSess.pushEventSilent('step/start', { turn: 2, step: 57 }, { time: jobStartMs + 180_000 });
+    reproSess.pushEventSilent('tool/call', { turn: 2, step: 57, name: 'pwsh' }, { time: jobStartMs + 185_000 });
+    reproSess.pushEventSilent('assistant/message', { message: { content: [{ type: 'text', text: '已完成提交' }] } }, { time: jobStartMs + 280_000 });
+    reproSess.pushEventSilent('turn/end', { turn: 2, reason: { kind: 'completed' } }, { time: jobStartMs + 290_000 });
+
+    // Also create a second desk with a GENUINELY active subagent started 5 minutes ago to verify timer continuity on reload
+    const activeSid = 'desk-active-child-repro';
+    const activeChildSid = 'sub-active-5m';
+    const activeStartMs = now - 5 * 60_000;
+    const activeSess = host.ensureSession(activeSid, { cwd: repoDir, initialStatus: 'idle', summaryRunning: false });
+    activeSess.pushEventSilent('turn/start', { turn: 1 }, { time: activeStartMs });
+    activeSess.pushEventSilent('turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: activeStartMs + 5_000 });
+    host.ensureSession(activeChildSid, {
+      cwd: repoDir,
+      origin: 'subagent',
+      parentSession: activeSid,
+      initialStatus: 'running',
+      summaryRunning: true
+    });
+    store.trackDispatchedSession(archiveId, activeSid, 'desk', '真实活跃子任务续表验证');
+    store.setSessionChildActivity(archiveId, activeSid, {
+      activeSubagents: 1,
+      activeJobs: 0,
+      waitingForChildren: true,
+      activeRuns: [
+        {
+          runId: `live:${activeChildSid}`,
+          kind: 'subagent',
+          childId: activeChildSid,
+          parentSessionId: activeSid,
+          rootSessionId: activeSid,
+          local: true,
+          depth: 1,
+          startedAtMs: activeStartMs,
+          lastActivityAtMs: now - 10_000
+        }
+      ],
+      updatedAt: new Date(now - 10_000).toISOString()
+    });
+
+    const worktreeOrch = new pkg.WorktreeOrchestrator(host.ctx, store);
+    const contextGov = new pkg.ContextGovernor(host.ctx, store);
+    const hub = new pkg.RuntimeHub(host.ctx, store, worktreeOrch, contextGov, new pkg.PmDispatchWaitGuard(store));
+    const reports5 = [];
+    hub.setWorkerSettledHandler(async (p) => reports5.push(p));
+
+    const detach = hub.attachHostEvents();
+    await hub.waitForLiveHydration(2000);
+    await hub.reconcileSessionLifecyclesAsync({ trigger: 'startup' });
+
+    const snap = hub.buildSnapshot();
+    const reproTask = snap.tasks.find((t) => t.id === sid);
+    assert.equal(
+      hub.getChildActivityTracker().hasBlockingActivity(sid),
+      false,
+      'Lingering pwsh job on already-settled/merged desk must NOT block after hot-reload'
+    );
+    assert.notEqual(
+      reproTask?.status,
+      'running',
+      `Settled desk with lingering pwsh job must NOT show [running] after hot-reload, got ${reproTask?.status}`
+    );
+    assert.equal(
+      reproTask?.timer?.runningSinceMs,
+      undefined,
+      'Settled desk must NOT start a fresh 00:00 timer on hot-reload'
+    );
+    assert.equal(
+      store.getMetaByArchiveId(archiveId).sessionChildActivities?.[sid],
+      undefined,
+      'Stale sessionChildActivities entry must be pruned from meta.json'
+    );
+
+    // Real active child desk MUST keep running AND anchor timer near activeStartMs (~5m ago), NOT 00:00!
+    const activeTask = snap.tasks.find((t) => t.id === activeSid);
+    assert.equal(activeTask?.status, 'running', 'Desk with genuinely active local subagent must stay running');
+    assert(
+      activeTask?.timer?.startedAtMs !== undefined && activeTask.timer.startedAtMs <= now - 4 * 60_000,
+      `Active child desk timer must rehydrate to original start (~5m ago), not reset to 00:00; got startedAtMs=${activeTask?.timer?.startedAtMs} vs now=${now}`
+    );
+
+    // 5B. Live mid-turn timed-out pwsh job followed by recovery step + turn/end -> settles immediately without hanging!
+    const sidLive = 'desk-live-timeout-job';
+    const liveSess = host.ensureSession(sidLive, { cwd: repoDir, initialStatus: 'running', summaryRunning: true });
+    store.trackDispatchedSession(archiveId, sidLive, 'desk', '运行中超时后台命令恢复');
+    const t0 = Date.now() - 20_000;
+    liveSess.pushEvent('turn/start', { turn: 1 }, { time: t0 });
+    host.ctx.emit('api-session/status', sidLive, true);
+    const hungJob = {
+      id: 'pwsh-hung-live',
+      kind: 'pwsh',
+      label: 'pnpm verify',
+      owner: sidLive,
+      status: 'running',
+      startedAt: t0 + 1_000
+    };
+    jobsByOwner.set(sidLive, [hungJob]);
+    for (const fn of jobListeners) fn({ type: 'registered', job: hungJob });
+
+    // Worker recovers in a later step, calls tool, finishes turn cleanly while pwsh-hung-live never settled
+    liveSess.pushEvent('step/start', { turn: 1, step: 2 }, { time: t0 + 5_000 });
+    liveSess.pushEvent('tool/call', { turn: 1, step: 2, name: 'pwsh' }, { time: t0 + 6_000 });
+    liveSess.pushEvent('assistant/message', { message: { content: [{ type: 'text', text: '绕过超时命令并已完成交付' }] } }, { time: t0 + 10_000 });
+    liveSess.pushEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: t0 + 11_000 });
+    host.setAgentStatus(sidLive, 'idle');
+    host.setSummaryRunning(sidLive, false);
+    host.ctx.emit('api-session/status', sidLive, false);
+
+    await waitFor(() => reports5.some((r) => r.sessionId === sidLive), 2000);
+    const liveTask = hub.buildSnapshot().tasks.find((t) => t.id === sidLive);
+    assert.equal(liveTask?.status, 'done', `Desk recovered past timed-out job must settle to done immediately, got ${liveTask?.status}`);
+    assert.equal(hub.getChildActivityTracker().hasBlockingActivity(sidLive), false);
+
+    // 5C. Explicit `detached` job event immediately releases blocking state
+    const sidDet = 'desk-detached-job';
+    host.ensureSession(sidDet, { cwd: repoDir, initialStatus: 'running', summaryRunning: true });
+    const detJob = {
+      id: 'pwsh-detached-1',
+      kind: 'pwsh',
+      label: 'dev server',
+      owner: sidDet,
+      status: 'running',
+      startedAt: Date.now()
+    };
+    jobsByOwner.set(sidDet, [detJob]);
+    for (const fn of jobListeners) fn({ type: 'registered', job: detJob });
+    assert.equal(hub.getChildActivityTracker().hasBlockingActivity(sidDet), true);
+    for (const fn of jobListeners) fn({ type: 'detached', job: detJob });
+    assert.equal(
+      hub.getChildActivityTracker().hasBlockingActivity(sidDet),
+      false,
+      'Detached background job event must immediately stop blocking parent desk'
+    );
+
+    detach();
+    console.log('[PASS] 5. Exact session-c4285969 lingering pwsh job hot-reload fix, mid-turn recovery, detached job & active-child timer continuity verified');
+  } finally {
+    safeRm(tmpRoot);
+  }
+}
+
 console.log('\n[ALL PASS] Engine lifecycle reconciliation, idempotent backfill & auto-merge hardening tests passed!');
