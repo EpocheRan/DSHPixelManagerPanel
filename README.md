@@ -11,12 +11,6 @@
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6.svg" alt="TypeScript strict">
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/01-studio-canvas.png" alt="虚拟工作室画布与任务面板" width="640">
-</p>
-
-<p align="center">虚拟工作室画布（上）与任务面板（下）：每个工作区一张项目组卡片，任务面板支持作用域切换、筛选与搜索。</p>
-
 ---
 
 ## 核心特性
@@ -29,34 +23,6 @@
 - **插件形态**：以 DSH 插件 bundle 交付，宿主入口 `dist/host/index.js`，客户端入口 `dist/client/client.js`。PM 数据统一落在 `<DSH_HOME>/plugins/pixel-pm/`，不写入项目仓库。
 
 更多背景：[设计思路](docs/architecture/DESIGN-PHILOSOPHY.md) · [文档总索引](docs/README.md)
-
----
-
-## 截图展示
-
-| 截图 | 展示内容 |
-| :--- | :--- |
-| [02-pm-chat.png](docs/screenshots/02-pm-chat.png) | PM 对话页：「对话 / 项目状态」双标签与原生风格输入框（截图为空对话状态） |
-| [03-history-segments.png](docs/screenshots/03-history-segments.png) | 历史 PM 分段表：只读留存的分段、摘要说明与「回看此段」入口 |
-| [04-snapshot-drawer.png](docs/screenshots/04-snapshot-drawer.png) | 历史分段静态快照抽屉：离线回看某一段的用户与 PM 对话 |
-
-### PM 对话页
-
-![PM 对话页](docs/screenshots/02-pm-chat.png)
-
-「对话 / 项目状态」双标签与原生风格输入框；截图为空对话状态。
-
-### 历史 PM 分段
-
-![历史 PM 分段表](docs/screenshots/03-history-segments.png)
-
-项目状态中的历史分段表：分段只读留存，带摘要说明与「回看此段」入口。
-
-### 历史分段静态快照抽屉
-
-![历史分段静态快照抽屉](docs/screenshots/04-snapshot-drawer.png)
-
-离线回看某一段的用户与 PM 对话，不恢复旧会话。
 
 ---
 
@@ -97,7 +63,7 @@ DSHPixelManagerPanel/
 ├── scripts/             # 构建、契约校验、门禁与回归脚本
 ├── tools/               # 提示词预算检查与 ast-grep 规则
 ├── openspec/            # 需求与规范（OpenSpec）
-├── docs/                # 设计思路、ADR、专题报告、原型与截图
+├── docs/                # 设计思路、ADR、专题报告与原型
 ├── locale/              # 插件文案（zh / en）
 ├── cordis.patch.yml     # DSH 插件装载补丁
 ├── AGENTS.md            # 协作契约与六条工程红线
@@ -174,7 +140,7 @@ pnpm test:30-session       # 30 会话性能与健康
 | `scripts/` | 构建、契约校验、门禁与回归脚本 |
 | `tools/` | 提示词预算检查与 ast-grep 规则（`tools/ast-rules/`） |
 | `openspec/` | 需求与规范（OpenSpec 变更与规格） |
-| `docs/` | 设计思路、ADR、专题报告、原型与截图（`docs/screenshots/`） |
+| `docs/` | 设计思路、ADR、专题报告与原型 |
 | `locale/` | 插件文案（`zh.json` / `en.json`） |
 | `cordis.patch.yml` | DSH 插件装载补丁 |
 | `AGENTS.md` | 协作契约与六条工程红线 |
