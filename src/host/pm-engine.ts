@@ -656,10 +656,13 @@ export class PmEngine {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       const resolvedTasks = resolveActiveTasks(activeTasks);
       const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === effectiveTargetId);
+      // A follow-up continues the same task: the original PM dispatch title always wins over
+      // any closure/fixup label, so engine follow-ups can never rename the desk.
+      const stableTitle = cleanRealSessionTitle(meta?.dispatchedSessions?.[effectiveTargetId]?.title);
       const resolvedTitle =
-        cleanRealSessionTitle(options?.title) ??
+        stableTitle ??
         cleanRealSessionTitle(matchedTask?.title) ??
-        cleanRealSessionTitle(meta?.dispatchedSessions?.[effectiveTargetId]?.title) ??
+        cleanRealSessionTitle(options?.title) ??
         summarizePromptAsTempTitle(promptText, 28) ??
         '开发任务';
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
@@ -1488,6 +1491,8 @@ export class PmEngine {
       ...MERGE_CLOSURE_BOUNDARY_LINES
     ].join('\n');
     const title = `解冲突：${branch.replace(/^pm\//, '').slice(0, 32)}`;
+    // The closure is a step of the original task, never a rename: keep the original task title.
+    const originalTaskTitle = cleanRealSessionTitle(card.titles[0]) ?? title;
 
     // Prefer continuing in the original desk session to preserve full context.
     const preferredSessionId =
@@ -1499,7 +1504,7 @@ export class PmEngine {
       if (hasOriginal) {
         this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, preferredSessionId);
         const res = await this.followupCodingSession(ws, archiveId, preferredSessionId, promptText, activeTasks, {
-          title: cleanRealSessionTitle(card.titles[0]) ?? title,
+          title: originalTaskTitle,
           isolationOverride: 'worktree',
           mutationClass: 'repo_mutation'
         });
@@ -1528,7 +1533,7 @@ export class PmEngine {
         ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
       );
       await sessionController
-        .rename({ sessionId: created.sessionId, title: title.slice(0, 60) })
+        .rename({ sessionId: created.sessionId, title: originalTaskTitle.slice(0, 60) })
         .catch(() => undefined);
 
       const bindRes = await this.worktreeOrchestrator.bindExistingWorktreeToSession(
@@ -1584,11 +1589,29 @@ export class PmEngine {
         conflictResolveStartedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
-      this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title, 'repo_mutation');
+      this.store.trackDispatchedSession(
+        archiveId,
+        created.sessionId,
+        'desk',
+        originalTaskTitle,
+        'repo_mutation'
+      );
+      // Traceability: the replacement desk continues the original task in the same Worktree.
+      if (preferredSessionId && preferredSessionId !== created.sessionId) {
+        const nowIso = new Date().toISOString();
+        const lifecycle = this.store.getMetaByArchiveId(archiveId)?.sessionLifecycles?.[preferredSessionId];
+        this.store.upsertSessionLifecycle(archiveId, preferredSessionId, {
+          dispatchedByPm: true,
+          acknowledgedAt: lifecycle?.acknowledgedAt ?? nowIso,
+          lastTouchedAt: nowIso,
+          missionEnded: 'handed_off',
+          handoffChildSessionId: created.sessionId
+        });
+      }
       return {
         ok: true,
         sessionId: created.sessionId,
-        title,
+        title: originalTaskTitle,
         usedWorktree: true,
         worktreeBranch: branch,
         worktreeReused: true,
@@ -1640,10 +1663,12 @@ export class PmEngine {
       );
     }
     const promptText = buildMergeClosurePrompt(request);
-    const title = `合并收口：${request.branch.replace(/^pm\//, '').slice(0, 28)}`;
+    const meta = this.store.getMetaByArchiveId(request.archiveId);
+    const card = meta?.readyWorktrees.find((w) => w.branch === request.branch);
+    // A newly spawned closure desk keeps the original task title so the task stays recognizable.
+    const title =
+      cleanRealSessionTitle(card?.titles[0]) ?? `合并收口：${request.branch.replace(/^pm\//, '').slice(0, 28)}`;
     if (request.blocker.blocker !== 'dirty_main') {
-      const meta = this.store.getMetaByArchiveId(request.archiveId);
-      const card = meta?.readyWorktrees.find((w) => w.branch === request.branch);
       const preferredSessionId =
         card?.sourceSessionId ?? this.worktreeOrchestrator.findSessionIdForBranch(request.branch);
       if (preferredSessionId) {
