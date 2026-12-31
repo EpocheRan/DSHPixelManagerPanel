@@ -28,6 +28,7 @@ import {
 import { loadManagedPrompt } from '../prompts/loader.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import type { ContextGovernor } from './context-governor.js';
+import type { DispatchDedupGovernor } from './dispatch-dedup-governor.js';
 import type { PmSessionGovernor } from './pm-session-governor.js';
 import { collapseHandoffTaskChains } from './task-facade.js';
 import {
@@ -370,6 +371,7 @@ export class RuntimeHub {
   private availableModels: AvailableModelOption[] = [];
   private refreshModelsInflight: Promise<AvailableModelOption[]> | null = null;
   private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
+  private taskLedger: DispatchDedupGovernor | null = null;
   private mergeClosureSettledHandler:
     | ((payload: {
         readonly archiveId: string;
@@ -560,6 +562,7 @@ export class RuntimeHub {
       this.pausedSessions.delete(rootSessionId);
       this.sessionTimers.onError(rootSessionId);
       this.errorSessions.set(rootSessionId, errMsg);
+      this.noteTaskFailureSignal(rootSessionId, errMsg);
       void this.notifyDispatchedWorkerSettled(rootSessionId, errMsg, {
         ...(resolution.summary ? { childActivitySummary: resolution.summary } : {})
       });
@@ -641,6 +644,7 @@ export class RuntimeHub {
       this.completedSessions.delete(sid);
       this.sessionTimers.onError(sid);
       this.errorSessions.set(sid, errMsg);
+      this.noteTaskFailureSignal(sid, errMsg);
       void this.notifyDispatchedWorkerSettled(sid, errMsg, {
         ...(childEval.resolution.summary ? { childActivitySummary: childEval.resolution.summary } : {})
       });
@@ -846,6 +850,7 @@ export class RuntimeHub {
 
     this.errorSessions.set(sessionId, errMsg);
     this.sessionTimers.onError(sessionId, evTime);
+    this.noteTaskFailureSignal(sessionId, errMsg);
 
     if (kind === 'qa') {
       const latestMeta = this.store.getMetaByArchiveId(archiveId);
@@ -897,6 +902,24 @@ export class RuntimeHub {
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
     this.workerSettledHandler = handler;
+  }
+
+  /** Engine-level dispatch dedup / redispatch ledger (task fingerprints, failure signals, outcomes). */
+  public setTaskDispatchLedger(governor: DispatchDedupGovernor): void {
+    this.taskLedger = governor;
+  }
+
+  /**
+   * Record an anomaly / failure notification as a signal for the redispatch gate. A signal alone
+   * never marks a task failed: the gate re-judges by `produced` + `ended` when a dispatch is evaluated.
+   */
+  private noteTaskFailureSignal(sessionId: string, reason: string): void {
+    if (!this.taskLedger || !sessionId || !reason) return;
+    const archiveId =
+      this.resolveTruncationTarget(sessionId)?.archiveId ?? this.resolveArchiveIdForSession(sessionId);
+    if (archiveId) {
+      this.taskLedger.recordFailureSignal(archiveId, sessionId, reason);
+    }
   }
 
   public setMergeClosureSettledHandler(
@@ -1424,6 +1447,7 @@ export class RuntimeHub {
             this.completedSessions.delete(sess.id);
             this.sessionTimers.onError(sess.id, ev.time);
             this.errorSessions.set(sess.id, errMsg);
+            this.noteTaskFailureSignal(sess.id, errMsg);
             void this.notifyDispatchedWorkerSettled(sess.id, errMsg);
             this.scheduleBroadcast();
           }
@@ -1791,6 +1815,7 @@ export class RuntimeHub {
       this.sessionTimers.onError(sid);
       const errText = typeof message === 'string' && message ? message : '执行出错';
       this.errorSessions.set(sid, errText);
+      this.noteTaskFailureSignal(sid, errText);
       void this.notifyDispatchedWorkerSettled(sid, errText);
       this.scheduleBroadcast();
     });
@@ -1887,6 +1912,7 @@ export class RuntimeHub {
         }
       }
       this.errorSessions.set(sid, msg);
+      this.noteTaskFailureSignal(sid, msg);
       void this.notifyDispatchedWorkerSettled(sid, msg);
       this.scheduleBroadcast();
     });
@@ -2865,6 +2891,24 @@ export class RuntimeHub {
     return status === 'running' || status === 'confirm' || status === 'paused';
   }
 
+  /**
+   * True while the session is genuinely still executing (turn, queued continuation, child work or a
+   * live running agent), regardless of any anomaly notice. Used by the redispatch gate so a single
+   * anomaly notification is never treated as a failure verdict.
+   */
+  public isSessionExecuting(sessionId: string): boolean {
+    if (
+      this.runningSessions.has(sessionId) ||
+      this.pausedSessions.has(sessionId) ||
+      this.truncationGovernor.isContinuing(sessionId) ||
+      this.childActivityTracker.hasBlockingActivity(sessionId)
+    ) {
+      return true;
+    }
+    const status = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status;
+    return status === 'running' || status === 'confirm' || status === 'paused';
+  }
+
   private collectRunningWorktreeScope(
     wsEntity: { readonly sessionIds?: readonly string[] } | undefined,
     wsPath: string,
@@ -3664,6 +3708,17 @@ export class RuntimeHub {
       }
 
       let delivered = false;
+      this.taskLedger?.recordAttemptSettled({
+        archiveId: meta.archiveId,
+        sessionId,
+        produced: Boolean(outputText) || capturedDeliverables.length > 0 || (worktreeChangedFiles ?? 0) > 0,
+        errored: Boolean(effectiveErrorMsg),
+        stillRunning: this.isSessionExecuting(sessionId),
+        ...(worktreeBranch ? { branch: worktreeBranch } : {}),
+        ...(capturedDeliverables.length > 0
+          ? { artifactPaths: capturedDeliverables.map((item) => item.displayPath) }
+          : {})
+      });
       if (this.workerSettledHandler) {
         const isPersistedUserDirect =
           record.lastUserDirectSeq !== undefined &&
@@ -4125,6 +4180,7 @@ export class RuntimeHub {
             if (failedErrMsg) {
               this.completedSessions.delete(sid);
               this.errorSessions.set(sid, failedErrMsg);
+              this.noteTaskFailureSignal(sid, failedErrMsg);
             } else if (
               !this.errorSessions.has(sid) &&
               !this.truncationGovernor.isBlockedByTruncation(sid) &&

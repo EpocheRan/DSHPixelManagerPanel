@@ -14,7 +14,7 @@ docs/
 ├── README.md                              # 本文件：文档总索引（全量登记，零孤儿文档）
 ├── architecture/                          # 现行活文档：系统设计思路与核心架构
 │   └── DESIGN-PHILOSOPHY.md               # 核心设计思路与架构基线
-├── adr/                                   # 不可变架构决策记录（ADR-0001 ~ ADR-0009）
+├── adr/                                   # 不可变架构决策记录（ADR-0001 ~ ADR-0010）
 │   ├── 0001-pm-continuity-over-role-chat.md
 │   ├── 0002-bento-pixel-office-and-overlay-drawer.md
 │   ├── 0003-pm-session-governance-and-worktree.md
@@ -23,7 +23,8 @@ docs/
 │   ├── 0006-single-source-of-truth-and-zero-workspace-pollution.md
 │   ├── 0007-pm-project-file-and-recoverable-storage.md
 │   ├── 0008-pm-core-kernel-message-resource-contract-and-task-facade.md
-│   └── 0009-agent-owned-merge-closure.md
+│   ├── 0009-agent-owned-merge-closure.md
+│   └── 0010-engine-enforced-dispatch-dedup-and-redispatch-gate.md
 ├── blueprints/                            # 历代冻结视觉蓝图与交互原型（v0.1 ~ v0.7）
 │   ├── v0.1/prototypes/dsh-pixel-office-pm.html
 │   ├── v0.2/prototypes/dsh-pixel-office-pm.html
@@ -72,6 +73,7 @@ docs/
 | [ADR-0007](adr/0007-pm-project-file-and-recoverable-storage.md) | 2026-12-29 | PM 双文件档案（`project.md` / `memory.md`）、按工作区名可恢复存储与待沉淀合规路由 |
 | [ADR-0008](adr/0008-pm-core-kernel-message-resource-contract-and-task-facade.md) | 2026-12-31 | PM 五大底层内核解耦（消息引擎 / 资源管家 / 契约中心 / 任务门面 / 冷热分离）与用户 UI 主权 |
 | [ADR-0009](adr/0009-agent-owned-merge-closure.md) | 2026-12-31 | 手动合并受阻时交由 agent 自主收口（零文件类型特例） |
+| [ADR-0010](adr/0010-engine-enforced-dispatch-dedup-and-redispatch-gate.md) | 2026-12-31 | 引擎级派发去重与重派前置门禁（防重复派发不再靠 PM 自觉） |
 
 ---
 

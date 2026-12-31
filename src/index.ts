@@ -69,6 +69,13 @@ export {
   StudioSnapshotDeltaSchema,
   StudioSnapshotSchema,
   StudioUiStateSchema,
+  TaskDispatchAttemptOutcomeSchema,
+  TaskDispatchAttemptSchema,
+  TaskDispatchDuplicateRefSchema,
+  TaskDispatchLedgerEntrySchema,
+  TaskFailureClassSchema,
+  TaskFingerprintBasisSchema,
+  TaskFingerprintSchema,
   TaskStatusSchema,
   TaskTimerStateSchema,
   UnboundArchiveSummarySchema,
@@ -143,6 +150,13 @@ export {
   type StudioSnapshot,
   type StudioSnapshotDelta,
   type StudioUiState,
+  type TaskDispatchAttempt,
+  type TaskDispatchAttemptOutcome,
+  type TaskDispatchDuplicateRef,
+  type TaskDispatchLedgerEntry,
+  type TaskFailureClass,
+  type TaskFingerprint,
+  type TaskFingerprintBasis,
   type TaskStatus,
   type TaskTimerState,
   type UnboundArchiveSummary,
@@ -238,6 +252,17 @@ export {
   type PmWaitGuardDecision
 } from './host/pm-dispatch-wait-guard.js';
 export { PmEngine, type RouteDecision } from './host/pm-engine.js';
+export {
+  ANTI_DUPLICATE_HINT,
+  appendAntiDuplicateHint,
+  buildTaskFingerprint,
+  classifyFailureReason,
+  DispatchDedupGovernor,
+  MAX_TASK_REDISPATCHES,
+  type DispatchGateCode,
+  type DispatchGateDecision,
+  type TaskFingerprintInput
+} from './host/dispatch-dedup-governor.js';
 export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
 export {
   ResourceGovernor,
