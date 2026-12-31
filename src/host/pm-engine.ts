@@ -31,7 +31,15 @@ import {
   resolveTaskModelForDispatch,
   type ResolvedModelSelection
 } from './model-catalog.js';
-import type { WorktreeIsolationResult, WorktreeOrchestrator } from './worktree-orchestrator.js';
+import {
+  MERGE_CLOSURE_ESCALATION_MARKER,
+  type MergeClosureDispatchRequest
+} from './merge-closure-delegate.js';
+import type {
+  MergeBlockerKind,
+  WorktreeIsolationResult,
+  WorktreeOrchestrator
+} from './worktree-orchestrator.js';
 
 export interface RouteDecision {
   readonly route: 'quick_qa' | 'coding_desk';
@@ -123,6 +131,52 @@ function appendAutoMergeWorktreeGuidance(
     promptText,
     '',
     '【自动合并交付要求】当前工作区已开启「自动合并」：完成后请运行项目测试/校验；若存在仅在 git commit 时触发的门禁测试，请在当前 Worktree 分支直接执行正常 git commit（勿用 --no-verify）并确保全部通过且工作区干净，系统会在你完成后自动合回主分支。'
+  ].join('\n');
+}
+
+const MERGE_CLOSURE_BOUNDARY_LINES: readonly string[] = [
+  '边界（必须遵守）：',
+  '- 严禁 `--no-verify`；严禁 `git push`；严禁改写历史或丢弃已有提交。',
+  `- 不得擅自丢弃用户未提交改动；若继续收口必须丢弃改动或执行其它不可逆/破坏性操作，立即停止、不要执行，并在回复最后一行以「${MERGE_CLOSURE_ESCALATION_MARKER}」开头写明原因。`
+];
+
+const MERGE_BLOCKER_LABELS: Readonly<Record<MergeBlockerKind, string>> = {
+  inflight: '已有合并在执行',
+  running: '分支工位仍在运行',
+  branch_missing: '分支不存在',
+  zero_diff: '分支无可合并提交',
+  conflict: '合并冲突',
+  dirty_main: '主工作区存在未提交改动或未完成的合并',
+  worktree_dirty: '分支工位存在未提交改动',
+  gate_failed: '合并被仓库门禁（Git hook）阻断',
+  unknown: '其它阻断'
+};
+
+/** Task instruction for the agent that autonomously closes a blocked manual merge. */
+function buildMergeClosurePrompt(request: MergeClosureDispatchRequest): string {
+  const { blocker } = request;
+  const listPaths = (title: string, paths: readonly string[] | undefined): string[] =>
+    paths && paths.length > 0 ? ['', title, ...paths.map((file) => `- \`${file}\``)] : [];
+  return [
+    `【合并收口】分支 \`${request.branch}\` 合入 \`${request.baseBranch}\` 被阻断，请你自主收口，让系统随后可以自动完成合并（不要自行执行合入目标基线）。`,
+    '',
+    `阻断类型：${MERGE_BLOCKER_LABELS[blocker.blocker]}`,
+    `阻断详情：${blocker.message}`,
+    `主工作区：\`${request.ws.path}\``,
+    `分支 Worktree：\`${request.worktreePath}\``,
+    ...listPaths('冲突文件：', blocker.conflictFiles),
+    ...listPaths('主工作区阻断改动：', blocker.dirtyBlockers),
+    ...(request.previousReport ? ['', `你上一轮收口汇报：${request.previousReport.slice(0, 600)}`] : []),
+    '',
+    '你可以自行判断并执行必要动作：',
+    '1. 主工作区未提交改动：逐项判断归属并规范提交（保留全部改动内容，不丢任何内容）；仅当你能确认某项与本次合并无关且可安全还原时才可还原。',
+    `2. 合并冲突：在分支 Worktree 同步 \`${request.baseBranch}\` 并逐一解决冲突，必须保留双方完整功能。`,
+    '3. 门禁或校验不通过：修复问题，按项目规范重建 dist、运行项目校验直至通过。',
+    '4. 收口完成后确保相关工作树干净（`git status` 无未提交改动），并简要汇报你做了什么与验证结果。',
+    '',
+    ...MERGE_CLOSURE_BOUNDARY_LINES,
+    '',
+    `本次为第 ${request.attempt}/${request.maxAttempts} 次收口。`
   ].join('\n');
 }
 
@@ -1355,7 +1409,9 @@ export class PmEngine {
       `1. 在当前 Worktree（分支 \`${branch}\`）执行 \`git merge ${baseBranch}\`（不要在主仓执行）；`,
       `2. 保留 \`${baseBranch}\` 最新改动与本分支功能语义，逐一解决上述冲突；`,
       `3. 运行项目校验/测试确保全部通过，并干净提交（确保 \`git status\` 无未提交改动）；`,
-      `4. 完成后简要汇报解决要点与验证结果。`
+      `4. 完成后简要汇报解决要点与验证结果。`,
+      '',
+      ...MERGE_CLOSURE_BOUNDARY_LINES
     ].join('\n');
     const title = `解冲突：${branch.replace(/^pm\//, '').slice(0, 32)}`;
 
@@ -1486,6 +1542,52 @@ export class PmEngine {
     return this.followupCodingSession(ws, archiveId, sessionId, promptText, activeTasks, {
       title: `修复提交门禁：${branch.replace(/^pm\//, '').slice(0, 28)}`,
       isolationOverride: 'worktree',
+      mutationClass: 'repo_mutation'
+    });
+  }
+
+  /**
+   * Dispatches the agent that autonomously closes a blocked manual merge: conflicts continue
+   * in the branch Worktree desk, main-workspace blockers get a main-directory desk, and other
+   * blockers continue in the desk that owns the branch when it is still available.
+   */
+  public async dispatchMergeClosureAgent(request: MergeClosureDispatchRequest): Promise<CodingDispatchResult> {
+    if (request.blocker.blocker === 'conflict') {
+      return this.dispatchConflictResolution(
+        request.ws,
+        request.archiveId,
+        request.branch,
+        request.activeTasks
+      );
+    }
+    const promptText = buildMergeClosurePrompt(request);
+    const title = `合并收口：${request.branch.replace(/^pm\//, '').slice(0, 28)}`;
+    if (request.blocker.blocker !== 'dirty_main') {
+      const meta = this.store.getMetaByArchiveId(request.archiveId);
+      const card = meta?.readyWorktrees.find((w) => w.branch === request.branch);
+      const preferredSessionId =
+        card?.sourceSessionId ?? this.worktreeOrchestrator.findSessionIdForBranch(request.branch);
+      if (preferredSessionId) {
+        const sessions = this.ctx.get<HostSessionsService>('sessions');
+        const agents = this.ctx.get<HostAgentsService>('agents');
+        if (sessions?.get(preferredSessionId) || agents?.get(preferredSessionId)) {
+          return this.followupCodingSession(
+            request.ws,
+            request.archiveId,
+            preferredSessionId,
+            promptText,
+            request.activeTasks,
+            {
+              title,
+              isolationOverride: 'worktree',
+              mutationClass: 'repo_mutation'
+            }
+          );
+        }
+      }
+    }
+    return this.dispatchCodingSession(request.ws, request.archiveId, title, promptText, request.activeTasks, {
+      isolationOverride: 'shared',
       mutationClass: 'repo_mutation'
     });
   }

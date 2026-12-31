@@ -125,6 +125,16 @@ export interface HostSessionControllerService {
     signal: AbortSignal
   ): Promise<unknown>;
   rename(request: { readonly sessionId: string; readonly title: string }): Promise<unknown>;
+  /** Cancel one active Agent turn without dropping its pending inbox. */
+  cancel?(request: { readonly sessionId: string }): { readonly accepted: true } | Promise<unknown>;
+  /** Read passive Session state (running / pending queue / pending input) without resuming an Agent. */
+  state?(request: { readonly sessionId: string }, signal: AbortSignal): Promise<HostSessionState>;
+  /** Mutate one still-pending queue occurrence (e.g. drop a queued prompt so a stop holds). */
+  updateQueue?(request: {
+    readonly sessionId: string;
+    readonly itemId: string;
+    readonly action: { readonly kind: 'remove' };
+  }): Promise<unknown>;
   selectModel?(request: {
     readonly sessionId: string;
     readonly provider: string;
@@ -135,6 +145,18 @@ export interface HostSessionControllerService {
     | { readonly agent: HostAgent }
     | { readonly error: { readonly message?: string; readonly code?: string } }
   >;
+}
+
+interface HostSessionQueuedItem {
+  readonly id: string;
+  readonly placement: 'queued' | 'steering' | 'context';
+}
+
+export interface HostSessionState {
+  readonly active: boolean;
+  readonly running: boolean;
+  readonly queue: readonly HostSessionQueuedItem[] | null;
+  readonly pendingInput: readonly string[];
 }
 
 export interface HostSessionEvent {
@@ -265,6 +287,11 @@ export interface HostSubagentsService {
   rootOf?(caller: HostAgent): HostAgent;
   capacityOf?(caller: HostAgent): { readonly running: number; readonly limit: number };
   listDescendants?(rootSessionId: string, signal?: AbortSignal): Promise<readonly HostSubagentDescendantEntry[]>;
+  /** Interrupt one live child's current execution under an exact live ancestor Agent. */
+  interrupt?(
+    targetSessionId: string,
+    authority: { readonly kind: 'user' } | { readonly kind: 'ancestor'; readonly agent: HostAgent }
+  ): void;
 }
 
 export interface HostJobView {
@@ -307,6 +334,8 @@ export interface HostJobsService {
     ): () => void;
   };
   list?(caller?: string): readonly HostJobView[];
+  /** Request cancellation of a job owned by `caller` (the owner session id). */
+  kill?(id: string, caller?: string, reason?: string): 'requested' | 'already-finished';
 }
 
 export interface HostAgentsService {

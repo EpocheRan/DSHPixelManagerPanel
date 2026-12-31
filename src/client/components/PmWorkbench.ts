@@ -1022,7 +1022,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     props.pendingBranchAction.pmId === leader.id &&
                     props.pendingBranchAction.branch === card.branch);
                 const isPending = isMerging || isKeeping || isResolvingConflict;
-                const isButtonsDisabled = props.busy || isPending;
+                const mergeClosure = card.mergeClosure;
+                const isClosureWorking = mergeClosure?.state === 'agent_working';
+                const isButtonsDisabled = props.busy || isPending || isClosureWorking;
                 const loadingCls = isPending ? ' is-loading' : '';
                 const conflictFiles = card.conflictFiles ?? [];
                 const conflictPreview =
@@ -1130,6 +1132,23 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                             : isMerging
                               ? '正在预检冲突并合并到目标分支，请稍候…'
                               : '正在暂缓合并并保留 Worktree…'
+                        )
+                      )
+                    : null,
+                  mergeClosure
+                    ? h(
+                        'div',
+                        {
+                          className: 'pm-studio-merge-progress',
+                          role: 'status',
+                          'data-pm-merge-closure': mergeClosure.state
+                        },
+                        h(
+                          'span',
+                          null,
+                          mergeClosure.state === 'agent_working'
+                            ? `agent 正在自主收口（第 ${mergeClosure.attempts} 次）：${mergeClosure.blocker}，完成后将自动合并。`
+                            : `需人工决策：${mergeClosure.reason ?? mergeClosure.blocker}`
                         )
                       )
                     : null

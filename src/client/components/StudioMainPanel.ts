@@ -33,6 +33,7 @@ import {
   compactSessionListEqual,
   compactSessionStatusEqual,
   compactWorkspacesEqual,
+  resolveLeaderPmRunning,
   selectCompactSessionList,
   selectCompactSessionStatus,
   selectCompactWorkspaces
@@ -149,6 +150,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       };
     }, []);
     const [drawerActionError, setDrawerActionError] = React.useState<string | null>(null);
+    const [mergeFeedback, setMergeFeedback] = React.useState<{
+      readonly kind: 'info' | 'success' | 'error';
+      readonly message: string;
+    } | null>(null);
+    const mergeFeedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const [pendingBranchAction, setPendingBranchAction] = React.useState<{
       readonly pmId: string;
       readonly branch: string;
@@ -402,6 +408,20 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     }, [applySnapshot]);
 
     const leaders = snapshot?.leaders ?? [];
+    const canvasLeaders = React.useMemo(() => {
+      let changed = false;
+      const next = leaders.map((leader) => {
+        const effectivePmRunning = resolveLeaderPmRunning(leader, statusSnap, sessSnap);
+        if (Boolean(leader.pmRunning) === effectivePmRunning) return leader;
+        changed = true;
+        if (effectivePmRunning) {
+          return { ...leader, pmRunning: true };
+        }
+        const { pmRunning: _omitted, ...rest } = leader;
+        return rest;
+      });
+      return changed ? next : leaders;
+    }, [leaders, statusSnap, sessSnap]);
 
     // Clear optimistic read ids when the session starts a new run or when a newer
     // Host snapshot drops the persisted read id with a genuinely newer completion;
@@ -703,7 +723,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         readonly branch: string;
         readonly kind: 'merge' | 'keep' | 'resolve_conflict';
       } | null
-    ): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+    ): Promise<{ readonly ok: boolean; readonly error?: string; readonly message?: string }> => {
       // A React state update is async; a ref blocks double-clicks in the same
       // tick before the disabled button paints.
       const lockKey = pending ? `${pending.kind}:${pending.pmId}:${pending.branch}` : 'other';
@@ -716,7 +736,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         const res = await fn();
         if (res.snapshot) applySnapshot(res.snapshot);
         if (res.message) setStatusMessage(res.message);
-        return { ok: true };
+        return { ok: true, ...(res.message ? { message: res.message } : {}) };
       } catch (err) {
         if (err && typeof err === 'object' && 'snapshot' in err) {
           const snap = (err as { snapshot?: StudioSnapshot }).snapshot;
@@ -911,6 +931,14 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
       setDrawerActionError(null);
     }, []);
 
+    const handleDismissMergeFeedback = React.useCallback(() => {
+      if (mergeFeedbackTimerRef.current) {
+        clearTimeout(mergeFeedbackTimerRef.current);
+        mergeFeedbackTimerRef.current = null;
+      }
+      setMergeFeedback(null);
+    }, []);
+
     const handleSelectDrawerTask = React.useCallback(
       (task: OfficeTask) => {
         if (task.kind === 'qa') {
@@ -964,6 +992,10 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         }
         retryingTimersRef.current.clear();
         retryingTaskIdsRef.current.clear();
+        if (mergeFeedbackTimerRef.current) {
+          clearTimeout(mergeFeedbackTimerRef.current);
+          mergeFeedbackTimerRef.current = null;
+        }
       };
     }, []);
 
@@ -997,11 +1029,39 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     );
 
     const handleFocusMergeBranch = React.useCallback(
-      (pmId: string) => {
+      (pmId: string, branch: string) => {
         setActiveTarget({ type: 'leader', pmId });
         setShowWorkbench(true);
+        if (mergeFeedbackTimerRef.current) {
+          clearTimeout(mergeFeedbackTimerRef.current);
+          mergeFeedbackTimerRef.current = null;
+        }
+        setMergeFeedback(null);
+        let delegated = false;
+        void runActionRef
+          .current(async () => {
+            const res = await api.mergeWorktreeBranch(pmId, branch);
+            delegated = res.mergeClosureDispatched === true;
+            return res;
+          }, { pmId, branch, kind: 'merge' })
+          .then((res) => {
+            if (!isMountedRef.current) return;
+            const next = res.ok
+              ? {
+                  kind: delegated ? ('info' as const) : ('success' as const),
+                  message: res.message ?? `已发起 ${branch} 的合并`
+                }
+              : { kind: 'error' as const, message: `合并未完成：${res.error ?? '未知原因'}` };
+            setMergeFeedback(next);
+            if (next.kind !== 'error') {
+              mergeFeedbackTimerRef.current = setTimeout(() => {
+                mergeFeedbackTimerRef.current = null;
+                if (isMountedRef.current) setMergeFeedback(null);
+              }, 8000);
+            }
+          });
       },
-      [setActiveTarget]
+      [setActiveTarget, isMountedRef]
     );
 
     return h(
@@ -1011,7 +1071,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         'div',
         { className: 'pm-studio-left' },
         h(PixelStudioCanvas, {
-          leaders,
+          leaders: canvasLeaders,
           tasks,
           globalPreferences: snapshot?.globalPreferences,
           dismissingReadTasks,
@@ -1042,6 +1102,12 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
           retryingTaskIds,
           actionError: drawerActionError,
           onDismissActionError: handleDismissDrawerError,
+          pendingMerge:
+            pendingBranchAction?.kind === 'merge'
+              ? { pmId: pendingBranchAction.pmId, branch: pendingBranchAction.branch }
+              : null,
+          mergeFeedback,
+          onDismissMergeFeedback: handleDismissMergeFeedback,
           onSelectTask: handleSelectDrawerTask,
           onOpenNativeSession: handleOpenNativeSession,
           onMarkRead: handleMarkTaskRead,
@@ -1076,9 +1142,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 dismissingReadIds,
                 retryingTaskIds,
                 isPmSessionRunning: Boolean(
-                  activeLeader?.pmSessionId &&
-                    (statusSnap?.byId[activeLeader.pmSessionId]?.running ??
-                      sessSnap?.byId[activeLeader.pmSessionId]?.running)
+                  activeLeader && resolveLeaderPmRunning(activeLeader, statusSnap, sessSnap)
                 ),
                 isQaSessionRunning: Boolean(
                   activeQaSessionId &&

@@ -35,12 +35,14 @@ import {
   type PmPendingNote,
   type PmPreferenceOverrides,
   type PmPreferences,
+  type PmRevokedSession,
   type PmSegmentCleanupItem,
   type PmSegmentCleanupReason,
   type PmSegmentCleanupReport,
   type PmSegmentSnapshot,
   type PmSegmentSnapshotMessage,
   type PmSegmentSnapshotMeta,
+  type PmStoppedSession,
   type PmToolPolicy,
   type ProjectContractState,
   type QuickQaSession,
@@ -366,6 +368,18 @@ function compareDispatchedRecency(
 }
 
 const MAX_SETTLED_DISPATCHED_SESSIONS = 200;
+const MAX_PM_CONTROL_SESSION_MARKERS = 100;
+
+function trimSessionMarkers<T>(
+  markers: Readonly<Record<string, T>>,
+  getAt: (marker: T) => string,
+  max = MAX_PM_CONTROL_SESSION_MARKERS
+): Record<string, T> {
+  const entries = Object.entries(markers);
+  if (entries.length <= max) return { ...markers };
+  entries.sort((a, b) => getAt(b[1]).localeCompare(getAt(a[1])));
+  return Object.fromEntries(entries.slice(0, max));
+}
 
 function trimDispatchedSessionEntries(
   entries: readonly [string, PmDispatchedSessionRecord][],
@@ -3161,6 +3175,9 @@ export class PmStore {
       }
     }
     const dispatchedSessionIds = uniqueStrings([...(meta.dispatchedSessionIds ?? []), sessionId]);
+    // A new dispatch/followup lifts any PM stop freeze: the desk is running again by explicit request.
+    const stoppedSessions = { ...(meta.stoppedSessions ?? {}) };
+    delete stoppedSessions[sessionId];
     const prevLc = meta.sessionLifecycles?.[sessionId];
     const sessionLifecycles: Record<string, WorkspaceSessionLifecycle> = {
       ...(meta.sessionLifecycles ?? {}),
@@ -3182,6 +3199,7 @@ export class PmStore {
       dispatchedSessions: Object.fromEntries(nextEntries),
       dispatchedSessionIds,
       sessionLifecycles,
+      ...(meta.stoppedSessions ? { stoppedSessions } : {}),
       ...(deskSeatOrder ? { deskSeatOrder } : {}),
       ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: now
@@ -3560,6 +3578,120 @@ export class PmStore {
       ...(nextDeskSeatOrder !== undefined ? { nextDeskSeatOrder } : {}),
       updatedAt: new Date().toISOString()
     });
+  }
+
+  /** Persist the PM stop freeze for a session (lifted by the next dispatch/followup or a new turn). */
+  public markSessionStoppedByPm(archiveId: string, sessionId: string, branch?: string | null): PmMeta | null {
+    if (!sessionId) return null;
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta) return null;
+    const now = new Date().toISOString();
+    const marker: PmStoppedSession = {
+      sessionId,
+      stoppedAt: now,
+      ...(branch !== undefined ? { branch } : {})
+    };
+    const stoppedSessions = trimSessionMarkers<PmStoppedSession>(
+      { ...(meta.stoppedSessions ?? {}), [sessionId]: marker },
+      (entry) => entry.stoppedAt
+    );
+    return this.saveMeta({ ...meta, stoppedSessions, updatedAt: now });
+  }
+
+  public clearSessionStoppedByPm(archiveId: string, sessionId: string): void {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta?.stoppedSessions?.[sessionId]) return;
+    const stoppedSessions = { ...meta.stoppedSessions };
+    delete stoppedSessions[sessionId];
+    this.saveMeta({ ...meta, stoppedSessions, updatedAt: new Date().toISOString() });
+  }
+
+  public isSessionStoppedByPm(meta: PmMeta | null | undefined, sessionId: string): boolean {
+    return Boolean(meta?.stoppedSessions?.[sessionId]);
+  }
+
+  /** True when a branch belongs to a session frozen by `stop_session` (never auto-merge / GC it). */
+  public isBranchFrozenByPmStop(meta: PmMeta | null | undefined, branch: string): boolean {
+    if (!meta?.stoppedSessions || !branch) return false;
+    return Object.values(meta.stoppedSessions).some((marker) => marker.branch === branch);
+  }
+
+  public isSessionRevoked(meta: PmMeta | null | undefined, sessionId: string): boolean {
+    return Boolean(meta?.revokedSessions?.[sessionId]);
+  }
+
+  /**
+   * Drop every persisted trace of a revoked desk (seat order, read state, lifecycle, dispatched record,
+   * truncation/child activity, acceptance cards) and record a tombstone so `followup_desk` can never
+   * silently revive it.
+   */
+  public revokeDispatchedSession(
+    archiveId: string,
+    sessionId: string,
+    options?: {
+      readonly branch?: string | null;
+      readonly title?: string;
+      /** Earlier workers of the same handoff chain whose residual traces must be dropped too. */
+      readonly alsoForgetSessionIds?: readonly string[];
+    }
+  ): { readonly cardsRemoved: number } {
+    const meta = this.getMetaByArchiveId(archiveId);
+    if (!meta || !sessionId) return { cardsRemoved: 0 };
+    const now = new Date().toISOString();
+    const branch = options?.branch ?? null;
+    const forgetIds = new Set<string>([sessionId, ...(options?.alsoForgetSessionIds ?? [])]);
+
+    const dispatchedSessions = { ...(meta.dispatchedSessions ?? {}) };
+    const sessionLifecycles = { ...(meta.sessionLifecycles ?? {}) };
+    const sessionTruncations = { ...(meta.sessionTruncations ?? {}) };
+    const sessionChildActivities = { ...(meta.sessionChildActivities ?? {}) };
+    const stoppedSessions = { ...(meta.stoppedSessions ?? {}) };
+    const readCompletedSessionTurns = { ...(meta.readCompletedSessionTurns ?? {}) };
+    const deskSeatOrder = { ...(meta.deskSeatOrder ?? {}) };
+    for (const id of forgetIds) {
+      delete dispatchedSessions[id];
+      delete sessionLifecycles[id];
+      delete sessionTruncations[id];
+      delete sessionChildActivities[id];
+      delete stoppedSessions[id];
+      delete readCompletedSessionTurns[id];
+      delete deskSeatOrder[id];
+    }
+
+    const readyWorktrees = meta.readyWorktrees.filter(
+      (card) =>
+        !(card.sourceSessionId !== undefined && forgetIds.has(card.sourceSessionId)) &&
+        !(branch !== null && card.branch === branch)
+    );
+    const cardsRemoved = meta.readyWorktrees.length - readyWorktrees.length;
+
+    const tombstone: PmRevokedSession = {
+      sessionId,
+      revokedAt: now,
+      ...(branch !== null ? { branch } : {}),
+      ...(options?.title ? { title: options.title } : {})
+    };
+    const revokedSessions = trimSessionMarkers<PmRevokedSession>(
+      { ...(meta.revokedSessions ?? {}), [sessionId]: tombstone },
+      (entry) => entry.revokedAt
+    );
+
+    this.saveMeta({
+      ...meta,
+      dispatchedSessions,
+      dispatchedSessionIds: (meta.dispatchedSessionIds ?? []).filter((id) => !forgetIds.has(id)),
+      sessionLifecycles,
+      sessionTruncations,
+      sessionChildActivities,
+      stoppedSessions,
+      revokedSessions,
+      readyWorktrees,
+      readCompletedSessionIds: meta.readCompletedSessionIds.filter((id) => !forgetIds.has(id)),
+      readCompletedSessionTurns,
+      deskSeatOrder,
+      updatedAt: now
+    });
+    return { cardsRemoved };
   }
 
   private readTimelineFromDisk(archiveId: string): PmHistorySegment[] {
