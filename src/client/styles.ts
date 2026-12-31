@@ -1216,6 +1216,18 @@ export const STUDIO_CSS = `
   background: rgba(248, 113, 113, 0.2);
 }
 
+.pm-studio-drawer-error.info {
+  background: rgba(167, 139, 250, 0.12);
+  border-bottom-color: rgba(167, 139, 250, 0.28);
+  color: #c4b5fd;
+}
+
+.pm-studio-drawer-error.success {
+  background: rgba(52, 211, 153, 0.12);
+  border-bottom-color: rgba(52, 211, 153, 0.28);
+  color: #6ee7b7;
+}
+
 .pm-studio-task-row.row-done {
   background: rgba(52, 211, 153, 0.03);
 }
@@ -1451,6 +1463,12 @@ export const STUDIO_CSS = `
   background: color-mix(in srgb, #a78bfa 12%, var(--dsw-alias-bg-layer-2, #22222c));
   border: 1px solid color-mix(in srgb, #a78bfa 34%, var(--dsw-alias-border-l2, #373746));
   color: color-mix(in srgb, #a78bfa 78%, var(--dsw-alias-label-primary, #ececf2));
+}
+
+.pm-studio-row-status.warn {
+  background: color-mix(in srgb, #facc15 12%, var(--dsw-alias-bg-layer-2, #22222c));
+  border: 1px solid color-mix(in srgb, #facc15 34%, var(--dsw-alias-border-l2, #373746));
+  color: color-mix(in srgb, #facc15 78%, var(--dsw-alias-label-primary, #ececf2));
 }
 
 .pm-studio-right-wrap {

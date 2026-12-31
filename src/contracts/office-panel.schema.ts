@@ -777,6 +777,30 @@ export const DeliverablePreviewResponseSchema = Type.Object({
 
 export type DeliverablePreviewResponse = Static<typeof DeliverablePreviewResponseSchema>;
 
+export const MergeClosureStateSchema = Type.Union([
+  Type.Literal('agent_working'),
+  Type.Literal('needs_human')
+]);
+
+export type MergeClosureState = Static<typeof MergeClosureStateSchema>;
+
+/** State of a merge closure delegated to an agent after a manual merge was blocked. */
+export const MergeClosureDelegationSchema = Type.Object({
+  state: MergeClosureStateSchema,
+  /** Closure agent session that owns unblocking this branch (absent when no agent could be dispatched). */
+  sessionId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Human-readable blocker that triggered the delegation. */
+  blocker: Type.String({ minLength: 1 }),
+  /** Number of closure agent dispatches for the current manual merge attempt. */
+  attempts: Type.Integer({ minimum: 1 }),
+  /** Why human decision is required (only present for `needs_human`). */
+  reason: Type.Optional(Type.String({ minLength: 1 })),
+  startedAt: Type.String({ minLength: 1 }),
+  updatedAt: Type.String({ minLength: 1 })
+});
+
+export type MergeClosureDelegation = Static<typeof MergeClosureDelegationSchema>;
+
 export const WorktreeAcceptanceCardSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   worktreePath: Type.String({ minLength: 1 }),
@@ -807,6 +831,8 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   conflictResolveSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   /** Timestamp when conflict resolution was dispatched (used for startup grace & UI loading state). */
   conflictResolveStartedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** Agent-owned merge closure after a manual merge was blocked (agent_working / needs_human). */
+  mergeClosure: Type.Optional(MergeClosureDelegationSchema),
   status: Type.Union([
     Type.Literal('pending'),
     Type.Literal('merged'),

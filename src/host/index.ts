@@ -25,6 +25,7 @@ import type {
   HostContext,
   HostDesktopFilesService,
   HostSessionControllerService,
+  HostSessionEvent,
   HostSessionQueryService,
   HostSessionsService,
   HostSystemPromptService,
@@ -33,6 +34,11 @@ import type {
 } from './dsh-types.js';
 import { LegacySessionMigrator } from './legacy-migration.js';
 import { MessageEngine } from './message-engine.js';
+import {
+  isAgentClosableMergeBlocker,
+  MergeClosureDelegate,
+  type MergeClosureNeedsHumanNotice
+} from './merge-closure-delegate.js';
 import {
   ensureLiveAgentModelSelection,
   formatModelLabel,
@@ -60,6 +66,7 @@ import {
 } from './post-merge-closing.js';
 import { type DispatchPriority, ResourceGovernor } from './resource-governor.js';
 import { RuntimeHub } from './runtime-hub.js';
+import { extractLatestAssistantTurnOutput } from './session-event-utils.js';
 import { SseBroker } from './sse-broker.js';
 import { projectQueuedTasks } from './task-facade.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
@@ -159,6 +166,43 @@ export function apply(ctx: HostContext): void {
     }
   });
   const contractRegistry = new ContractRegistry(store, resourceGovernor);
+  // Blocked manual merges are handed to a closure agent instead of a human button press:
+  // the delegate dispatches the agent, retries the merge once it settles, and escalates only
+  // when the agent asks for a human decision or the closure attempts are exhausted.
+  const mergeClosureNeedsHumanRef: {
+    send: ((notice: MergeClosureNeedsHumanNotice) => void) | null;
+  } = { send: null };
+  const mergeClosureDelegate = new MergeClosureDelegate({
+    store,
+    worktreeOrchestrator,
+    dispatchClosureAgent: (request) => pmEngine.dispatchMergeClosureAgent(request),
+    readAgentReport: async (sessionId) => {
+      const sessions = ctx.get<HostSessionsService>('sessions');
+      const agents = ctx.get<HostAgentsService>('agents');
+      const liveSession = sessions?.get(sessionId) ?? agents?.get(sessionId)?.session;
+      if (!liveSession) return '';
+      let events: readonly HostSessionEvent[] = [];
+      try {
+        if (typeof liveSession.readEvents === 'function') {
+          events = await liveSession.readEvents();
+        } else if (typeof liveSession.snapshotEvents === 'function') {
+          events = liveSession.snapshotEvents();
+        }
+      } catch {
+        return '';
+      }
+      return extractLatestAssistantTurnOutput(events).text;
+    },
+    isSessionRunning: (sessionId) => runtimeHub.isSessionLiveRunning(sessionId),
+    notifyChanged: () => {
+      runtimeHub.notifyChanged();
+    },
+    getActiveTasks: (workspaceId) =>
+      runtimeHub.getSnapshot().tasks.filter((task) => task.pmId === `pm-${workspaceId}`),
+    refreshDistAfterMerge: (repoPath) => runPostMergeDistRefresh(repoPath),
+    onNeedsHuman: (notice) => mergeClosureNeedsHumanRef.send?.(notice)
+  });
+  runtimeHub.setMergeClosureSettledHandler((payload) => mergeClosureDelegate.onAgentSettled(payload));
   const pmFollowupDeliveryRef: {
     send: ((params: {
       readonly archiveId: string;
@@ -1365,6 +1409,19 @@ export function apply(ctx: HostContext): void {
     };
 
     runtimeHub.setPmRotationCheckHandler((archiveId) => runPmRotationCheckForArchive(archiveId));
+
+    mergeClosureNeedsHumanRef.send = (notice) => {
+      runtimeHub.setBranchAutoMergeFallback(notice.archiveId, notice.branch, true);
+      void deliverPmAutoFeedbackNotice({
+        archiveId: notice.archiveId,
+        workspaceId: notice.workspaceId,
+        summary: `分支 ${notice.branch} 合并收口需人工决策`,
+        messageText: `[系统自动回传·合并收口需人工决策] ${notice.message}\n\n请简洁告知用户阻断原因与需要其决策的点（严禁 PM 亲自改代码或执行 git 操作）。`,
+        eventKind: 'auto_merge',
+        topic: 'branch_blocked',
+        worktreeBranch: notice.branch
+      });
+    };
 
     const autoMergeInflight = new Set<string>();
     const autoMergeConflictRetries = new Map<string, number>();
@@ -2874,39 +2931,36 @@ export function apply(ctx: HostContext): void {
               return;
             }
 
-            // Under "每次问我" (confirm) or manual click: if merge hits conflicts,
-            // PM automatically dispatches a conflict-resolution task and locks the
-            // acceptance card buttons into loading/disabled state until resolved.
-            if (result.hasConflicts) {
-              const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
-              const dispatched = await pmEngine.dispatchConflictResolution(
+            // Blocked manual merge: hand the closure to an agent that resolves it autonomously
+            // (commit / restore / conflict fix / gate fix); the host retries the merge once it settles.
+            if (isAgentClosableMergeBlocker(result.blocker)) {
+              const delegated = await mergeClosureDelegate.delegate({
                 ws,
                 archiveId,
                 branch,
-                getLatestWorkspaceTasks
-              );
-              if (dispatched.ok) {
-                const prefs = store.resolveEffectivePreferences(archiveId);
-                store.appendPmMessage(
-                  archiveId,
-                  ws.name,
-                  {
-                    role: 'sys',
-                    text: `合并 \`${branch}\` 时检测到冲突，PM 已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 处理冲突，完成后可继续合并。`
-                  },
-                  prefs.pmRollover
-                );
-                const latestCard = store.getMetaByArchiveId(archiveId)?.readyWorktrees.find((w) => w.branch === branch);
-                sendJson(res, 200, {
-                  ok: true,
-                  conflictResolutionDispatched: true,
-                  sessionId: dispatched.sessionId,
-                  message: `检测到合并冲突，PM 已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 处理冲突，请稍候…`,
-                  ...(latestCard ? { card: latestCard } : result.card ? { card: result.card } : {}),
-                  snapshot: runtimeHub.notifyChanged()
-                });
-                return;
-              }
+                blocker: {
+                  blocker: result.blocker,
+                  message: result.message,
+                  ...(result.conflictFiles ? { conflictFiles: result.conflictFiles } : {}),
+                  ...(result.dirtyBlockers ? { dirtyBlockers: result.dirtyBlockers } : {})
+                },
+                activeTasks: runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId)
+              });
+              const latestCard = store.getMetaByArchiveId(archiveId)?.readyWorktrees.find((w) => w.branch === branch);
+              sendJson(res, delegated.ok ? 200 : 409, {
+                ok: delegated.ok,
+                blocker: result.blocker,
+                ...(delegated.ok
+                  ? {}
+                  : { hasConflicts: result.hasConflicts, dirtyMain: result.dirtyMain }),
+                mergeClosureDispatched: delegated.ok,
+                ...(result.blocker === 'conflict' ? { conflictResolutionDispatched: delegated.ok } : {}),
+                ...(delegated.sessionId ? { sessionId: delegated.sessionId } : {}),
+                message: delegated.message,
+                ...(latestCard ? { card: latestCard } : {}),
+                snapshot: runtimeHub.notifyChanged()
+              });
+              return;
             }
 
             // Broadcast if the card was updated (e.g. conflict refresh) or removed (stale missing/zero-diff card).
