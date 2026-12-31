@@ -592,11 +592,11 @@ export class PmEngine {
 
       const controller = new AbortController();
 
-      // v4 Worker Handoff (Section 2): check BEFORE PM dispatches follow-up.
+      // v4 Worker Handoff (Section 2): ALWAYS check BEFORE PM dispatches follow-up.
       // If DSH already compacted >= 1 time AND context pressure is still >= 80%,
       // open a fresh「标题（续）」session, inherit the source Worktree via worktrees.enter,
       // and send a real git-diff handoff packet instead of piling onto the saturated session.
-      if (this.contextGovernor && prefs.contextPolicy !== 'notify') {
+      if (this.contextGovernor) {
         const handoffCheck = await this.contextGovernor.evaluateWorkerFollowupHandoff(effectiveTargetId);
         if (handoffCheck.shouldHandoff) {
           const handoff = await this.contextGovernor.executeWorkerHandoff({

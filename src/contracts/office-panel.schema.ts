@@ -345,10 +345,6 @@ export const PmPreferencesSchema = Type.Object({
     Type.Literal('confirm'),
     Type.Literal('auto_green')
   ]),
-  contextPolicy: Type.Union([
-    Type.Literal('auto'),
-    Type.Literal('notify')
-  ]),
   archivePolicy: Type.Union([
     Type.Literal('rounds'),
     Type.Literal('manual')
@@ -369,10 +365,6 @@ export const PmPreferencesSchema = Type.Object({
   workStartHour: Type.Optional(Type.Integer({ minimum: 0, maximum: 23 })),
   /** Daily workday end hour in local time 1..24 (default 18). */
   workEndHour: Type.Optional(Type.Integer({ minimum: 1, maximum: 24 })),
-  reportStyle: Type.Union([
-    Type.Literal('urgent'),
-    Type.Literal('milestone')
-  ]),
   pmRollover: Type.Union([
     Type.Literal('day_and_ctx'),
     Type.Literal('ctx_only')

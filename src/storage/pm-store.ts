@@ -48,7 +48,6 @@ import { mergeDeliverableItems } from '../host/deliverable-engine.js';
 export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   isolation: 'worktree',
   mergePolicy: 'auto_green',
-  contextPolicy: 'auto',
   archivePolicy: 'rounds',
   autoArchiveDigestNotice: 'show',
   deskIdleOffMinutes: 20,
@@ -57,7 +56,6 @@ export const DEFAULT_GLOBAL_PREFERENCES: PmPreferences = {
   workDays: [1, 2, 3, 4, 5],
   workStartHour: 9,
   workEndHour: 18,
-  reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   maxAutoContinuations: 2,
   directOverrideNotify: 'cc_only',
@@ -792,6 +790,9 @@ export class PmStore {
       const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? { ...(parsed as Record<string, unknown>) }
         : {};
+      // Strip retired preference keys so legacy global-preferences.json upgrades cleanly.
+      delete raw['contextPolicy'];
+      delete raw['reportStyle'];
       const migratedTaskModel = sanitizeTaskModelPreference(raw['taskModel']) ?? { mode: 'follow_pm' as const };
       const migratedToolPolicy = sanitizePmToolPolicy(raw['pmToolPolicy']) ?? 'full_access';
       const migratedArchivePolicy = sanitizeArchivePolicy(raw['archivePolicy']) ?? 'rounds';
@@ -847,12 +848,15 @@ export class PmStore {
   }
 
   public saveGlobalPreferences(prefs: PmPreferences): PmPreferences {
+    const raw = { ...(prefs as Record<string, unknown>) };
+    delete raw['contextPolicy'];
+    delete raw['reportStyle'];
     const normalized: PmPreferences = {
-      ...prefs,
-      isolation: sanitizeIsolationPreference((prefs as Record<string, unknown>)['isolation']) ?? 'worktree',
-      autoArchiveDigestNotice:
-        sanitizeAutoArchiveDigestNotice((prefs as Record<string, unknown>)['autoArchiveDigestNotice']) ??
-        'show'
+      ...(raw as PmPreferences),
+      isolation: sanitizeIsolationPreference(raw['isolation']) ?? 'worktree',
+      autoArchiveDigestNotice: sanitizeAutoArchiveDigestNotice(raw['autoArchiveDigestNotice']) ?? 'show',
+      directOverrideNotify: sanitizeDirectOverrideNotify(raw['directOverrideNotify']) ?? 'cc_only',
+      maxConcurrentDesks: sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12) ?? 6
     };
     const validated = assertValidContract(PmPreferencesSchema, normalized, 'GlobalPreferences');
     fs.mkdirSync(this.rootDir, { recursive: true });
@@ -1937,6 +1941,8 @@ export class PmStore {
         return empty;
       }
       const raw = { ...(parsed as Record<string, unknown>) };
+      delete raw['contextPolicy'];
+      delete raw['reportStyle'];
       if ('taskModel' in raw) {
         const sanitized = sanitizeTaskModelPreference(raw['taskModel']);
         if (sanitized) raw['taskModel'] = sanitized;
@@ -2014,10 +2020,22 @@ export class PmStore {
 
   public writePrefOverrides(archiveId: string, overrides: PmPreferenceOverrides): PmPreferenceOverrides {
     const raw = { ...(overrides as Record<string, unknown>) };
+    delete raw['contextPolicy'];
+    delete raw['reportStyle'];
     if ('isolation' in raw) {
       const sanitizedIso = sanitizeIsolationPreference(raw['isolation']);
       if (sanitizedIso) raw['isolation'] = sanitizedIso;
       else delete raw['isolation'];
+    }
+    if ('directOverrideNotify' in raw) {
+      const v = sanitizeDirectOverrideNotify(raw['directOverrideNotify']);
+      if (v !== undefined) raw['directOverrideNotify'] = v;
+      else delete raw['directOverrideNotify'];
+    }
+    if ('maxConcurrentDesks' in raw) {
+      const v = sanitizeBoundedInt(raw['maxConcurrentDesks'], 1, 12);
+      if (v !== undefined) raw['maxConcurrentDesks'] = v;
+      else delete raw['maxConcurrentDesks'];
     }
     const validated = assertValidContract(PmPreferenceOverridesSchema, raw, `PmPrefOverrides(${archiveId})`);
     const dir = this.findArchiveDir(archiveId);

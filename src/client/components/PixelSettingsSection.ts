@@ -31,7 +31,6 @@ interface PrefControlDef {
 const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
   isolation: 'worktree',
   mergePolicy: 'auto_green',
-  contextPolicy: 'auto',
   archivePolicy: 'rounds',
   autoArchiveDigestNotice: 'show',
   deskIdleOffMinutes: 20,
@@ -40,7 +39,6 @@ const DEFAULT_CLIENT_GLOBAL_PREFS: PmPreferences = {
   workDays: [1, 2, 3, 4, 5],
   workStartHour: 9,
   workEndHour: 18,
-  reportStyle: 'urgent',
   pmRollover: 'day_and_ctx',
   maxAutoContinuations: 2,
   directOverrideNotify: 'cc_only',
@@ -73,7 +71,22 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 'auto_green', label: '自动合并' }
     ]
   },
-  // Group 2: 虚拟工作室 · 小人离场（只管像素画布，不动侧栏归档）
+  // Group 2: 虚拟工作室 · 并发上限与小人离场（不动侧栏归档）
+  {
+    group: 'desk',
+    key: 'maxConcurrentDesks',
+    label: '最大并发工位',
+    hint: '单个项目同时在工位运行的马仔上限，超出后自动按优先级进入排队队列，完工即自动补位',
+    control: 'segmented',
+    defaultValue: 6,
+    options: [
+      { value: 2, label: '2 个' },
+      { value: 4, label: '4 个' },
+      { value: 6, label: '6 个' },
+      { value: 8, label: '8 个' },
+      { value: 12, label: '12 个' }
+    ]
+  },
   {
     group: 'desk',
     key: 'deskIdleOffMinutes',
@@ -89,7 +102,7 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 60, label: '60 分钟' }
     ]
   },
-  // Group 3: 会话管理（自动归档、接力、续写与新任务模型）
+  // Group 3: 会话管理（自动归档、续写与新任务模型）
   {
     group: 'archive',
     key: 'archivePolicy',
@@ -129,17 +142,6 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
   },
   {
     group: 'archive',
-    key: 'contextPolicy',
-    label: '会话接力模式',
-    hint: 'DSH 已压过且水位 ≥80% 时，PM 派续接的处理方式',
-    control: 'segmented',
-    options: [
-      { value: 'auto', label: '自动开（续）接棒' },
-      { value: 'notify', label: '提醒我再开' }
-    ]
-  },
-  {
-    group: 'archive',
     key: 'maxAutoContinuations',
     label: '输出截断自动续写',
     hint: '工作区会话单轮回复触及输出 token 上限时自动断点续写次数上限，耗尽后转人工与 PM 处理',
@@ -151,7 +153,7 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
       { value: 3, label: '3 次' }
     ]
   },
-  // Group 4: PM 自身行为（换段、汇报与权限）
+  // Group 4: PM 自身行为（换段、直聊回传与权限）
   {
     group: 'pm',
     key: 'pmRollover',
@@ -179,13 +181,14 @@ const PREF_CONTROLS: readonly PrefControlDef[] = [
   },
   {
     group: 'pm',
-    key: 'reportStyle',
-    label: 'PM 主动汇报时机',
-    hint: '控制工位推进过程中 PM 何时主动向你同步进度',
+    key: 'directOverrideNotify',
+    label: '直聊回传方式',
+    hint: '你跳过 PM 直接在工位会话追问完结后，PM 的同步方式：静默抄送仅写入账本不打扰，汇报摘要会主动唤醒 PM 汇总',
     control: 'segmented',
+    defaultValue: 'cc_only',
     options: [
-      { value: 'urgent', label: '仅完成或出错' },
-      { value: 'milestone', label: '关键节点也报' }
+      { value: 'cc_only', label: '静默抄送' },
+      { value: 'brief_summary', label: '汇报摘要' }
     ]
   },
   {
@@ -484,7 +487,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, '虚拟工作室'),
-                h('span', { className: 'pm-settings-sec-sub' }, '只管像素画布里小人何时撤下，不影响侧栏会话归档')
+                h('span', { className: 'pm-settings-sec-sub' }, '控制工位并发上限与像素画布小人停留时长，不影响侧栏归档')
               ),
               h('div', { className: 'pm-settings-card' }, ...deskControls.map(renderPrefRow))
             ),
@@ -496,7 +499,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, '会话管理'),
-                h('span', { className: 'pm-settings-sec-sub' }, '管理会话自动归档、接力续写与新任务默认模型')
+                h('span', { className: 'pm-settings-sec-sub' }, '管理会话自动归档、截断续写与新任务默认模型')
               ),
               h(
                 'div',
@@ -519,7 +522,7 @@ export function createPixelSettingsSection(React: ReactRuntime) {
                 'div',
                 { className: 'pm-settings-sec-hd' },
                 h('span', { className: 'pm-settings-sec-title' }, 'PM 自身行为'),
-                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 收工换段、汇报时机和工具权限')
+                h('span', { className: 'pm-settings-sec-sub' }, '管 PM 收工换段、直聊回传和工具权限')
               ),
               h(
                 'div',

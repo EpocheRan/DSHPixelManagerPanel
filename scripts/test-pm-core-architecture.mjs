@@ -903,7 +903,52 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
     'PmTimelineMinimap must support 6B structured lightweight milestone mode'
   );
 
-  console.log('[PASS] 8. TaskFacade (#15), Mode-Aware Banners (#13), 6B Milestone Rail (#6), Cold-Hot Strip (#10) verified');
+  // 8e. Settings cleanup: retired reportStyle/contextPolicy removed, auto-handoff always on,
+  //     maxConcurrentDesks & directOverrideNotify exposed in PixelSettingsSection, legacy JSON ignored
+  const settingsSrc = fs.readFileSync(
+    path.join(ROOT, 'src', 'client', 'components', 'PixelSettingsSection.ts'),
+    'utf8'
+  );
+  assert(
+    !settingsSrc.includes("key: 'reportStyle'") && !settingsSrc.includes("key: 'contextPolicy'"),
+    'PixelSettingsSection must remove reportStyle and contextPolicy controls'
+  );
+  assert(
+    settingsSrc.includes("key: 'maxConcurrentDesks'") && settingsSrc.includes("key: 'directOverrideNotify'"),
+    'PixelSettingsSection must expose maxConcurrentDesks and directOverrideNotify controls'
+  );
+  const pmEngineSrc = fs.readFileSync(path.join(ROOT, 'src', 'host', 'pm-engine.ts'), 'utf8');
+  assert(
+    !pmEngineSrc.includes('contextPolicy'),
+    'pm-engine.ts must always enable automatic worker handoff without contextPolicy notify bypass'
+  );
+  const tmpPrefs = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-core-arch-prefs-'));
+  try {
+    const storeDir = path.join(tmpPrefs, 'dsh-home');
+    const store = new pkg.PmStore(storeDir);
+    fs.mkdirSync(path.join(storeDir, 'plugins', 'pixel-pm'), { recursive: true });
+    fs.writeFileSync(
+      path.join(storeDir, 'plugins', 'pixel-pm', 'global-preferences.json'),
+      JSON.stringify({
+        isolation: 'worktree',
+        mergePolicy: 'auto_green',
+        contextPolicy: 'notify',
+        reportStyle: 'milestone',
+        maxConcurrentDesks: 8,
+        directOverrideNotify: 'brief_summary'
+      }),
+      'utf8'
+    );
+    const loaded = store.getGlobalPreferences();
+    assert.equal('contextPolicy' in loaded, false, 'Legacy contextPolicy must be stripped on load');
+    assert.equal('reportStyle' in loaded, false, 'Legacy reportStyle must be stripped on load');
+    assert.equal(loaded.maxConcurrentDesks, 8);
+    assert.equal(loaded.directOverrideNotify, 'brief_summary');
+  } finally {
+    fs.rmSync(tmpPrefs, { recursive: true, force: true });
+  }
+
+  console.log('[PASS] 8. TaskFacade (#15), Mode-Aware Banners (#13), 6B Milestone Rail (#6), Cold-Hot Strip (#10) & Settings Cleanup verified');
 }
 
 console.log('\n[PASS] All PM Core Architecture Redesign tests passed.');
