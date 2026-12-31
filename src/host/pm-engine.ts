@@ -58,6 +58,8 @@ export type CodingDispatchResult =
   | {
       readonly ok: true;
       readonly sessionId: string;
+      /** True when a conflict-resolution flow for this branch was already in flight (idempotent no-op). */
+      readonly alreadyResolving?: true;
       readonly requestedSessionId?: string;
       readonly handoffRedirected?: true;
       readonly handedOffToContinuation?: true;
@@ -133,6 +135,12 @@ function appendAutoMergeWorktreeGuidance(
     '【自动合并交付要求】当前工作区已开启「自动合并」：完成后请运行项目测试/校验；若存在仅在 git commit 时触发的门禁测试，请在当前 Worktree 分支直接执行正常 git commit（勿用 --no-verify）并确保全部通过且工作区干净，系统会在你完成后自动合回主分支。'
   ].join('\n');
 }
+
+/**
+ * Window after a conflict-resolution prompt is sent during which the agent may not yet report
+ * `running`; a second trigger inside it is treated as a duplicate of the first dispatch.
+ */
+const CONFLICT_DISPATCH_STARTUP_GRACE_MS = 10_000;
 
 const MERGE_CLOSURE_BOUNDARY_LINES: readonly string[] = [
   '边界（必须遵守）：',
@@ -272,6 +280,11 @@ function extractChunkText(chunk: { readonly text?: string; readonly delta?: stri
 
 export class PmEngine {
   private readonly workspaceDispatchChains = new Map<string, Promise<unknown>>();
+  private readonly conflictDispatchInFlight = new Map<string, Promise<CodingDispatchResult>>();
+  private readonly conflictDispatchGuard = new Map<
+    string,
+    { readonly sessionId: string; readonly dispatchedAt: number }
+  >();
 
   constructor(
     private readonly ctx: HostContext,
@@ -302,6 +315,24 @@ export class PmEngine {
     if (wsReg && typeof wsReg.archiveSession === 'function') {
       await wsReg.archiveSession(sessionId, { stopActivity: true }).catch(() => undefined);
     }
+  }
+
+  /**
+   * Clears the conflict-resolution single-flight guard of a session whose turn just settled,
+   * so the host may legitimately dispatch the next resolution attempt for that branch.
+   */
+  public noteSessionSettled(sessionId: string): void {
+    for (const [key, entry] of this.conflictDispatchGuard) {
+      if (entry.sessionId === sessionId) this.conflictDispatchGuard.delete(key);
+    }
+  }
+
+  /** True while a conflict-resolution agent for this branch is running or still starting up. */
+  private isConflictResolutionActive(key: string, sessionId: string): boolean {
+    const status = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status;
+    if (status === 'running' || status === 'confirm' || status === 'paused') return true;
+    const prior = this.conflictDispatchGuard.get(key);
+    return prior !== undefined && Date.now() - prior.dispatchedAt < CONFLICT_DISPATCH_STARTUP_GRACE_MS;
   }
 
   private async runLlmSingleTurn(
@@ -1389,6 +1420,46 @@ export class PmEngine {
         hint: '请刷新面板确认分支状态。'
       };
     }
+    // Single-flight: one conflict-resolution flow per branch at a time (no duplicate prompts).
+    const guardKey = `${archiveId}:${branch}`;
+    const inflight = this.conflictDispatchInFlight.get(guardKey);
+    if (inflight) {
+      const res = await inflight;
+      return res.ok ? { ...res, alreadyResolving: true } : res;
+    }
+    const activeSessionId =
+      this.conflictDispatchGuard.get(guardKey)?.sessionId ?? card.conflictResolveSessionId ?? undefined;
+    if (activeSessionId && this.isConflictResolutionActive(guardKey, activeSessionId)) {
+      return {
+        ok: true,
+        sessionId: activeSessionId,
+        alreadyResolving: true,
+        usedWorktree: true,
+        worktreeBranch: branch,
+        worktreeReused: true,
+        mutationClass: 'repo_mutation'
+      };
+    }
+    const run = this.runConflictResolutionDispatch(ws, archiveId, branch, card, activeTasks, guardKey);
+    this.conflictDispatchInFlight.set(guardKey, run);
+    try {
+      return await run;
+    } finally {
+      if (this.conflictDispatchInFlight.get(guardKey) === run) {
+        this.conflictDispatchInFlight.delete(guardKey);
+      }
+    }
+  }
+
+  private async runConflictResolutionDispatch(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    branch: string,
+    card: PmMeta['readyWorktrees'][number],
+    activeTasks: ActiveTasksProvider,
+    guardKey: string
+  ): Promise<CodingDispatchResult> {
+    const meta = this.store.getMetaByArchiveId(archiveId);
     const preflight = await this.worktreeOrchestrator.preflightMergeAsync(
       ws.path,
       branch,
@@ -1434,6 +1505,7 @@ export class PmEngine {
         });
         if (res.ok) {
           this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, res.sessionId);
+          this.conflictDispatchGuard.set(guardKey, { sessionId: res.sessionId, dispatchedAt: Date.now() });
           return res;
         }
         this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, null);
@@ -1441,7 +1513,7 @@ export class PmEngine {
     }
 
     // Fallback: create a fresh desk session bound directly to the existing worktree.
-    return this.withWorkspaceLock(archiveId, async () => {
+    const fallback = await this.withWorkspaceLock<CodingDispatchResult>(archiveId, async () => {
       const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
       if (!sessionController) {
         return {
@@ -1523,6 +1595,10 @@ export class PmEngine {
         mutationClass: 'repo_mutation'
       };
     });
+    if (fallback.ok) {
+      this.conflictDispatchGuard.set(guardKey, { sessionId: fallback.sessionId, dispatchedAt: Date.now() });
+    }
+    return fallback;
   }
 
   public async dispatchCommitGateFixup(

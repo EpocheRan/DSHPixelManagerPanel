@@ -906,7 +906,14 @@ export function createTaskDrawer(React: ReactRuntime) {
                     const isMergePending =
                       props.pendingMerge?.pmId === task.pmId && props.pendingMerge?.branch === task.worktree?.branch;
                     const effectiveDetailClass = isDismissing ? '' : detailClass;
-                    const effectiveDetailText = isDismissing ? '已读，即将离开工位...' : detailText;
+                    // Closure state is told in the row's existing detail line: no status capsules.
+                    const effectiveDetailText = isDismissing
+                      ? '已读，即将离开工位...'
+                      : mergeClosure?.state === 'agent_working'
+                        ? 'PM 已派工位自主收口，完成后自动合并'
+                        : mergeClosure?.state === 'needs_human'
+                          ? `合并收口需人工决策：${mergeClosure.reason ?? mergeClosure.blocker}`
+                          : detailText;
 
                     return h(
                       'div',
@@ -1064,45 +1071,22 @@ export function createTaskDrawer(React: ReactRuntime) {
                           ? h(
                               React.Fragment,
                               null,
-                              mergeClosure?.state === 'agent_working'
-                                ? h(
-                                    'span',
-                                    {
-                                      className: 'pm-studio-row-status merging',
-                                      'data-pm-merge-closure': 'agent_working',
-                                      title: `agent 自主收口中（第 ${mergeClosure.attempts} 次）：${mergeClosure.blocker}`
-                                    },
-                                    renderIcon(React, 'gitMerge', 11, '#a78bfa'),
-                                    h('span', null, 'agent 收口中…')
-                                  )
-                                : h(
-                                    'button',
-                                    {
-                                      type: 'button',
-                                      className: 'pm-studio-row-btn read-btn',
-                                      disabled: isMergePending,
-                                      'aria-busy': isMergePending ? 'true' : undefined,
-                                      'data-pm-merge-go': 'true',
-                                      onClick: (ev: MouseEvent) => {
-                                        ev.stopPropagation();
-                                        props.onFocusMergeBranch(task.pmId, task.worktree!.branch);
-                                      }
-                                    },
-                                    renderIcon(React, 'gitMerge', 12, '#34d399'),
-                                    h('span', null, isMergePending ? '合并中…' : '去合并')
-                                  ),
-                              mergeClosure?.state === 'needs_human'
-                                ? h(
-                                    'span',
-                                    {
-                                      className: 'pm-studio-row-status warn',
-                                      'data-pm-merge-closure': 'needs_human',
-                                      title: `需人工决策：${mergeClosure.reason ?? mergeClosure.blocker}`
-                                    },
-                                    renderIcon(React, 'alert', 11, '#facc15'),
-                                    h('span', null, '需人工决策')
-                                  )
-                                : null,
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'pm-studio-row-btn read-btn',
+                                  disabled: isMergePending,
+                                  'aria-busy': isMergePending ? 'true' : undefined,
+                                  'data-pm-merge-go': 'true',
+                                  onClick: (ev: MouseEvent) => {
+                                    ev.stopPropagation();
+                                    props.onFocusMergeBranch(task.pmId, task.worktree!.branch);
+                                  }
+                                },
+                                renderIcon(React, 'gitMerge', 12, '#34d399'),
+                                h('span', null, isMergePending ? '合并中…' : '去合并')
+                              ),
                               h(
                                 'button',
                                 {

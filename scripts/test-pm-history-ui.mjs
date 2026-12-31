@@ -291,10 +291,10 @@ async function testMergePendingCard() {
   };
 
   let tree = renderTree(baseProps);
-  const idleMerge = findByData(tree, 'data-pm-merge-pending', 'true');
-  assert(!idleMerge, 'idle merge card must not be marked pending');
+  const phaseBars = (node) => collect(node, (el) => typeof el.props?.['data-pm-merge-phase'] === 'string');
+  assert(phaseBars(tree).length === 0, 'idle merge card must not show a status bar');
   assert(textOf(tree).includes('合并到 main'), 'idle merge card must show the merge label');
-  assert(!textOf(tree).includes('正在预检冲突'), 'idle merge card must not show progress copy');
+  assert(!textOf(tree).includes('正在检测合并冲突'), 'idle merge card must not show phase copy');
   assert(textOf(tree).includes('检测到 1 处冲突'), 'conflicting card must warn that merge preflight will reject');
 
   tree = renderTree({
@@ -302,12 +302,11 @@ async function testMergePendingCard() {
     busy: true,
     pendingBranchAction: { pmId: 'pm-1', branch: 'pm/task-2b0li9', kind: 'merge' }
   });
-  const pending = findByData(tree, 'data-pm-merge-pending', 'true');
-  assert(pending, 'merge card must expose a pending marker immediately');
-  assert(pending.props.disabled === true, 'pending merge button must be disabled');
-  assert(pending.props['aria-busy'] === 'true', 'pending merge button must be aria-busy');
-  assert(textOf(pending).includes('合并中'), `pending merge label expected, got ${textOf(pending)}`);
-  assert(textOf(tree).includes('正在预检冲突并合并到目标分支'), 'pending merge must show progress copy');
+  const pending = phaseBars(tree);
+  assert(pending.length === 1, 'merge in flight must expose exactly one status bar');
+  assert(pending[0].props['data-pm-merge-phase'] === 'detecting', 'merge in flight must expose the detecting phase');
+  assert(textOf(pending[0]).includes('正在检测合并冲突'), `detecting phase copy expected, got ${textOf(pending[0])}`);
+  assert(!textOf(tree).includes('合并到 main'), 'buttons must be replaced by the single status bar while merging');
 
   tree = renderTree({
     ...baseProps,
@@ -321,7 +320,7 @@ async function testMergePendingCard() {
     'a pending card whose worktree session is still running must not render the merge action'
   );
   assert(
-    !findByData(tree, 'data-pm-merge-pending', 'true'),
+    phaseBars(tree).length === 0,
     'in-progress pending card must not expose merge pending UI'
   );
 
@@ -362,11 +361,13 @@ async function testMergePendingCard() {
     busy: true,
     pendingBranchAction: { pmId: 'pm-1', branch: 'pm/task-2b0li9', kind: 'keep' }
   });
-  const keeping = findByData(tree, 'data-pm-keep-pending', 'true');
-  assert(keeping && textOf(keeping).includes('处理中'), 'keep pending label must change immediately');
-  assert(textOf(tree).includes('正在暂缓合并并保留 Worktree'), 'keep pending must show progress copy');
+  const keeping = phaseBars(tree);
+  assert(
+    keeping.length === 1 && textOf(keeping[0]).includes('暂缓合并并保留 Worktree'),
+    'keep pending must show exactly one status bar with its phase copy'
+  );
 
-  console.log('[PASS] Merge/keep pending button labels, disabled/aria-busy and progress copy verified.');
+  console.log('[PASS] Merge/keep single status bar with phase copy verified.');
 }
 
 async function testNativeSessionPane() {

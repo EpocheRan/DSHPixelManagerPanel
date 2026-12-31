@@ -1465,12 +1465,6 @@ export const STUDIO_CSS = `
   color: color-mix(in srgb, #a78bfa 78%, var(--dsw-alias-label-primary, #ececf2));
 }
 
-.pm-studio-row-status.warn {
-  background: color-mix(in srgb, #facc15 12%, var(--dsw-alias-bg-layer-2, #22222c));
-  border: 1px solid color-mix(in srgb, #facc15 34%, var(--dsw-alias-border-l2, #373746));
-  color: color-mix(in srgb, #facc15 78%, var(--dsw-alias-label-primary, #ececf2));
-}
-
 .pm-studio-right-wrap {
   flex-shrink: 0;
   display: flex;

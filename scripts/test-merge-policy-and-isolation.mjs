@@ -87,7 +87,10 @@ const pkgMod = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).h
 
   const wbSrc = fs.readFileSync(path.join(ROOT, 'src', 'client', 'components', 'PmWorkbench.ts'), 'utf8');
   assert(wbSrc.includes('w.conflictResolving === true'), 'PmWorkbench must keep conflictResolving cards visible');
-  assert(wbSrc.includes('isButtonsDisabled') && wbSrc.includes('is-loading'), 'PmWorkbench must render all buttons disabled + is-loading during conflict resolution');
+  assert(
+    wbSrc.includes('resolveMergeCardProgress') && wbSrc.includes('data-pm-merge-phase'),
+    'PmWorkbench must render one phase status bar while a merge flow is active'
+  );
   console.log('[PASS] 2. Settings UI copy & PmWorkbench conflictResolving loading/disabled state verified');
 }
 

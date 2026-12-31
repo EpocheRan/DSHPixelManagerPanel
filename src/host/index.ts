@@ -1638,44 +1638,57 @@ export function apply(ctx: HostContext): void {
           if (mergeRes.hasConflicts) {
             const tries = autoMergeConflictRetries.get(branchKey) ?? 0;
             if (tries < MAX_AUTO_CONFLICT_RETRIES) {
-              autoMergeConflictRetries.set(branchKey, tries + 1);
               const dispatched = await pmEngine.dispatchConflictResolution(
                 ev.ws,
                 ev.archiveId,
                 ev.branch,
                 getLatestWorkspaceTasks
               );
-              store.appendPmMessage(
-                ev.archiveId,
-                ev.ws.name,
-                {
-                  role: 'sys',
-                  text: dispatched.ok
-                    ? `分支 \`${ev.branch}\` 自动合并遇到冲突，已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 解决冲突（第 ${tries + 1}/${MAX_AUTO_CONFLICT_RETRIES} 次），完成后将继续自动合并。`
-                    : `分支 \`${ev.branch}\` 自动合并遇冲突且派发解冲突失败：${dispatched.error}`
-                },
-                prefs.pmRollover
-              );
-              if (!dispatched.ok) {
-                runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
-                const notice = buildAutoMergeOutcomeFeedback({
-                  outcome: 'manual_fallback',
-                  branch: ev.branch,
-                  baseBranch: mergeRes.card?.baseBranch ?? 'main',
-                  title: ev.title,
-                  reason: `自动合并遇冲突且派发解冲突失败：${dispatched.error}`
-                });
-                void deliverPmAutoFeedbackNotice({
-                  archiveId: ev.archiveId,
-                  workspaceId: ev.ws.workspaceId,
-                  summary: notice.summary,
-                  messageText: notice.messageText,
-                  ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
-                  eventKind: 'auto_merge',
-                  topic: 'branch_blocked',
-                  sourceTitle: ev.title,
-                  worktreeBranch: ev.branch
-                });
+              if (dispatched.ok && dispatched.alreadyResolving) {
+                // Duplicate trigger: this branch already has one conflict-resolution flow running.
+                store.appendPmMessage(
+                  ev.archiveId,
+                  ev.ws.name,
+                  {
+                    role: 'sys',
+                    text: `分支 \`${ev.branch}\` 的冲突处理已在进行中（工位 \`${dispatched.sessionId.slice(0, 8)}\`），等待其完成后继续自动合并。`
+                  },
+                  prefs.pmRollover
+                );
+              } else {
+                autoMergeConflictRetries.set(branchKey, tries + 1);
+                store.appendPmMessage(
+                  ev.archiveId,
+                  ev.ws.name,
+                  {
+                    role: 'sys',
+                    text: dispatched.ok
+                      ? `分支 \`${ev.branch}\` 自动合并遇到冲突，已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 解决冲突（第 ${tries + 1}/${MAX_AUTO_CONFLICT_RETRIES} 次），完成后将继续自动合并。`
+                      : `分支 \`${ev.branch}\` 自动合并遇冲突且派发解冲突失败：${dispatched.error}`
+                  },
+                  prefs.pmRollover
+                );
+                if (!dispatched.ok) {
+                  runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
+                  const notice = buildAutoMergeOutcomeFeedback({
+                    outcome: 'manual_fallback',
+                    branch: ev.branch,
+                    baseBranch: mergeRes.card?.baseBranch ?? 'main',
+                    title: ev.title,
+                    reason: `自动合并遇冲突且派发解冲突失败：${dispatched.error}`
+                  });
+                  void deliverPmAutoFeedbackNotice({
+                    archiveId: ev.archiveId,
+                    workspaceId: ev.ws.workspaceId,
+                    summary: notice.summary,
+                    messageText: notice.messageText,
+                    ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                    eventKind: 'auto_merge',
+                    topic: 'branch_blocked',
+                    sourceTitle: ev.title,
+                    worktreeBranch: ev.branch
+                  });
+                }
               }
             } else {
               runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
@@ -1871,6 +1884,7 @@ export function apply(ctx: HostContext): void {
     });
 
     runtimeHub.setWorkerSettledHandler(async (report) => {
+      pmEngine.noteSessionSettled(report.sessionId);
       resourceGovernor.clearUserDirectActive(report.archiveId, report.sessionId);
       const prefs = store.resolveEffectivePreferences(report.archiveId);
       const meta = store.getMetaByArchiveId(report.archiveId);
@@ -3015,7 +3029,9 @@ export function apply(ctx: HostContext): void {
             sendJson(res, dispatched.ok ? 200 : 409, {
               ok: dispatched.ok,
               message: dispatched.ok
-                ? `已回派工位 \`${dispatched.sessionId.slice(0, 8)}\` 同步基线并解决分支 ${branch} 冲突`
+                ? dispatched.alreadyResolving
+                  ? `分支 ${branch} 的冲突处理已在进行中（工位 \`${dispatched.sessionId.slice(0, 8)}\`），请等待其完成`
+                  : `已回派工位 \`${dispatched.sessionId.slice(0, 8)}\` 同步基线并解决分支 ${branch} 冲突`
                 : `${dispatched.error} ${dispatched.hint}`,
               ...(dispatched.ok ? { sessionId: dispatched.sessionId } : { code: dispatched.code }),
               snapshot
