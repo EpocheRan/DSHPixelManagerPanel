@@ -11,7 +11,12 @@ function assert(cond, msg) {
   }
 }
 
-async function createHarness({ legacyGlobalPrefs = null, legacyProjectPrefs = null } = {}) {
+async function createHarness({
+  legacyGlobalPrefs = null,
+  legacyProjectPrefs = null,
+  initialGlobalDefaultModel = null,
+  extraCatalog = []
+} = {}) {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-pm-model-pref-'));
   const prevDshHome = process.env['DSH_HOME'];
   process.env['DSH_HOME'] = tmpRoot;
@@ -106,7 +111,8 @@ async function createHarness({ legacyGlobalPrefs = null, legacyProjectPrefs = nu
           }
         }
       ]
-    }
+    },
+    ...extraCatalog
   ];
 
   const liveSessions = new Map([
@@ -126,22 +132,49 @@ async function createHarness({ legacyGlobalPrefs = null, legacyProjectPrefs = nu
   const sessionModels = new Map([
     ['desk-existing-1', { provider: 'deepseek-official', model: 'deepseek-chat' }]
   ]);
+  // Faithfully mirrors DSH's modelSelection projection: only populated by `agent.model.select` / `model/selection` events,
+  // NOT by `agentOptions` alone.
+  const recordedProjections = new Map([
+    ['desk-existing-1', { next: { provider: 'deepseek-official', model: 'deepseek-chat' }, lastUsed: null }]
+  ]);
   const modelSelectCalls = [];
   const defaultModelSelections = [];
-  let globalDefaultModel = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'medium' };
+  let globalDefaultModel = initialGlobalDefaultModel ?? {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    reasoningEffort: 'medium'
+  };
   const promptCalls = [];
   const listeners = new Map();
   let nextSeq = 1;
   let registeredTool = null;
   let prefixHandler = null;
 
+  const emitHostEvent = (eventName, ...args) => {
+    const set = listeners.get(eventName);
+    if (!set) return;
+    for (const fn of [...set]) {
+      fn(...args);
+    }
+  };
+
   const makeAgent = (id) => ({
     id,
     model: {
       current: () => sessionModels.get(id),
       select: (sel) => {
-        modelSelectCalls.push({ sessionId: id, selection: { ...sel } });
-        sessionModels.set(id, { ...sel });
+        const copy = { ...sel };
+        modelSelectCalls.push({ sessionId: id, selection: copy });
+        sessionModels.set(id, copy);
+        recordedProjections.set(id, { next: copy, lastUsed: recordedProjections.get(id)?.lastUsed ?? null });
+        const sessObj = liveSessions.get(id);
+        if (sessObj) {
+          emitHostEvent(
+            'session/event',
+            { id: sessObj.id, header: { id: sessObj.id, cwd: sessObj.cwd, origin: sessObj.origin } },
+            { type: 'model/selection', seq: nextSeq++, time: Date.now(), data: copy }
+          );
+        }
       }
     },
     followup: () => undefined
@@ -212,6 +245,15 @@ async function createHarness({ legacyGlobalPrefs = null, legacyProjectPrefs = nu
         return s ? { id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin }, readEvents: async () => [] } : undefined;
       },
       list: () => [...liveSessions.values()].map((s) => ({ id: s.id, header: { id: s.id, cwd: s.cwd, origin: s.origin } }))
+    },
+    sessionProjections: {
+      getProjections: (session, keys) => {
+        if (!session?.id || (Array.isArray(keys) && !keys.includes('modelSelection'))) {
+          return { values: {} };
+        }
+        const entry = recordedProjections.get(session.id) ?? { next: null, lastUsed: null };
+        return { values: { modelSelection: entry } };
+      }
     },
     sessionController: {
       list: async () => ({
@@ -356,10 +398,43 @@ async function createHarness({ legacyGlobalPrefs = null, legacyProjectPrefs = nu
     tmpRoot,
     tool: registeredTool,
     callApi,
+    liveSessions,
     sessionModels,
+    recordedProjections,
     modelSelectCalls,
     defaultModelSelections,
     promptCalls,
+    emitHostEvent,
+    selectViaComposer: (sessionId, sel) => {
+      makeAgent(sessionId).model.select(sel);
+    },
+    openSse: async (delta = true) => {
+      assert(prefixHandler, 'HTTP prefix handler not registered');
+      const frames = [];
+      let closeListener = null;
+      const req = {
+        method: 'GET',
+        url: `/api/pixel-office-pm/events${delta ? '?delta=1' : ''}`,
+        on: (ev, fn) => {
+          if (ev === 'close') closeListener = fn;
+        },
+        off: () => undefined
+      };
+      const res = {
+        writeHead: () => undefined,
+        write: (chunk) => {
+          frames.push(String(chunk));
+        },
+        end: () => undefined,
+        on: () => undefined,
+        off: () => undefined
+      };
+      await prefixHandler(req, res);
+      return {
+        frames,
+        close: () => closeListener?.()
+      };
+    },
     setCatalog: (next) => {
       catalog = next;
     },
@@ -680,7 +755,263 @@ async function run() {
     }
   }
 
-  console.log('[OK] All 6 new-task-model-preference test suites passed!');
+  // =========================================================================
+  // Suites 7-9: PM blank-session durable model recording, bottom-composer live
+  //             model/reasoningEffort switch sync (SSE + snapshot + meta + dispatch),
+  //             and legacy blank session self-healing without clobbering user choice
+  // =========================================================================
+  {
+    const h = await createHarness({
+      initialGlobalDefaultModel: {
+        provider: 'antigravity',
+        model: 'gemini-neon',
+        reasoningEffort: 'high'
+      },
+      extraCatalog: [
+        {
+          provider: 'antigravity',
+          providerName: 'Antigravity',
+          models: [
+            {
+              id: 'gemini-neon',
+              name: 'Gemini Neon',
+              reasoning: {
+                efforts: [
+                  { id: 'low', name: 'Low' },
+                  { id: 'medium', name: 'Medium' },
+                  { id: 'high', name: 'High' }
+                ],
+                defaultEffort: 'high'
+              }
+            }
+          ]
+        }
+      ]
+    });
+
+    try {
+      const initSnap = (await h.callApi('GET', '/snapshot')).json;
+      const pmA = initSnap.leaders.find((l) => l.name === 'AlphaApp');
+      assert(pmA, 'Expected AlphaApp leader');
+
+      // Suite 7: New PM session created when global default is bridge (antigravity) falls back to deepseek-flash
+      // AND MUST record durable `model/selection` so native bottom composer matches Host & TaskModelPicker.
+      const ensured = (await h.callApi('POST', '/pm/ensure-session', { pmId: pmA.id })).json;
+      const pmSid = ensured.sessionId;
+      const projAfterCreate = h.recordedProjections.get(pmSid);
+      assert(
+        projAfterCreate?.next?.provider === 'deepseek-official' &&
+          projAfterCreate?.next?.model === 'deepseek-flash',
+        `Suite 7: New PM session MUST record durable model/selection matching agentOptions, got projection=${JSON.stringify(projAfterCreate)}`
+      );
+      const snapAfterCreate = (await h.callApi('GET', '/snapshot')).json;
+      const leaderAfterCreate = snapAfterCreate.leaders.find((l) => l.id === pmA.id);
+      assert(
+        leaderAfterCreate?.pmModelSelection?.provider === 'deepseek-official' &&
+          leaderAfterCreate?.pmModelSelection?.model === 'deepseek-flash',
+        `Suite 7: Snapshot pmModelSelection must match initial recorded PM model, got ${JSON.stringify(leaderAfterCreate?.pmModelSelection)}`
+      );
+
+      // Suite 8a: User switches PM model in native bottom composer to Antigravity / Gemini Neon High.
+      // runtime-hub MUST catch `session/event` (`model/selection`) on origin='side' PM session,
+      // persist pmModelLabel + pmModelSelection, dirty snapshot, and push SSE delta!
+      const sse = await h.openSse(true);
+      const framesBeforeSwitch = sse.frames.length;
+
+      h.selectViaComposer(pmSid, {
+        provider: 'antigravity',
+        model: 'gemini-neon',
+        reasoningEffort: 'high'
+      });
+
+      // Immediate GET /snapshot (before even waiting for SSE timer) must NOT return stale cached deepseek-flash
+      const snapAfterSwitch = (await h.callApi('GET', '/snapshot')).json;
+      const leaderAfterSwitch = snapAfterSwitch.leaders.find((l) => l.id === pmA.id);
+      assert(
+        leaderAfterSwitch?.pmModelSelection?.provider === 'antigravity' &&
+          leaderAfterSwitch?.pmModelSelection?.model === 'gemini-neon' &&
+          leaderAfterSwitch?.pmModelSelection?.reasoningEffort === 'high' &&
+          leaderAfterSwitch?.pmModelLabel === 'antigravity / gemini-neon',
+        `Suite 8a: Snapshot must immediately reflect composer model switch, got ${JSON.stringify({
+          sel: leaderAfterSwitch?.pmModelSelection,
+          label: leaderAfterSwitch?.pmModelLabel
+        })}`
+      );
+
+      // Wait for debounced SSE broadcast (120ms) and verify SSE pushed the update
+      await new Promise((r) => setTimeout(r, 200));
+      const newSsePayload = sse.frames.slice(framesBeforeSwitch).join('');
+      assert(
+        newSsePayload.includes('gemini-neon') && newSsePayload.includes('antigravity'),
+        `Suite 8a: SSE broadcast must push updated pmModelSelection to TaskModelPicker, got frames=${newSsePayload.slice(0, 400)}`
+      );
+
+      // Verify meta.json persisted both pmModelLabel and pmModelSelection (including reasoningEffort)
+      const metaPath = path.join(h.tmpRoot, 'plugins', 'pixel-pm', 'projects', pmA.archiveId, 'meta.json');
+      const persistedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      assert(
+        persistedMeta.pmModelLabel === 'antigravity / gemini-neon' &&
+          persistedMeta.pmModelSelection?.provider === 'antigravity' &&
+          persistedMeta.pmModelSelection?.model === 'gemini-neon' &&
+          persistedMeta.pmModelSelection?.reasoningEffort === 'high',
+        `Suite 8a: meta.json must persist live pmModelSelection with reasoningEffort, got ${JSON.stringify({
+          label: persistedMeta.pmModelLabel,
+          sel: persistedMeta.pmModelSelection
+        })}`
+      );
+
+      // Verify follow_pm dispatch uses the EXACT same switched model + reasoningEffort!
+      const dSwitched = await h.tool.execute({
+        action: 'dispatch_desk',
+        pmId: pmA.id,
+        title: 'Task After Composer Switch',
+        text: 'Implement feature with Gemini Neon High'
+      });
+      assert(
+        dSwitched.ok === true &&
+          dSwitched.modelSource === 'follow_pm' &&
+          dSwitched.appliedModel?.provider === 'antigravity' &&
+          dSwitched.appliedModel?.model === 'gemini-neon' &&
+          dSwitched.appliedModel?.reasoningEffort === 'high' &&
+          h.sessionModels.get(dSwitched.sessionId)?.provider === 'antigravity' &&
+          h.sessionModels.get(dSwitched.sessionId)?.model === 'gemini-neon' &&
+          h.sessionModels.get(dSwitched.sessionId)?.reasoningEffort === 'high',
+        `Suite 8a: follow_pm dispatch must use live switched PM model, got ${JSON.stringify(dSwitched)}`
+      );
+
+      // Suite 8b: ReasoningEffort-only switch (same provider/model, high -> medium) MUST ALSO sync snapshot, SSE & dispatch!
+      const framesBeforeEffortSwitch = sse.frames.length;
+      h.selectViaComposer(pmSid, {
+        provider: 'antigravity',
+        model: 'gemini-neon',
+        reasoningEffort: 'medium'
+      });
+      const snapAfterEffort = (await h.callApi('GET', '/snapshot')).json;
+      const leaderAfterEffort = snapAfterEffort.leaders.find((l) => l.id === pmA.id);
+      assert(
+        leaderAfterEffort?.pmModelSelection?.provider === 'antigravity' &&
+          leaderAfterEffort?.pmModelSelection?.model === 'gemini-neon' &&
+          leaderAfterEffort?.pmModelSelection?.reasoningEffort === 'medium',
+        `Suite 8b: ReasoningEffort-only switch must update snapshot pmModelSelection, got ${JSON.stringify(leaderAfterEffort?.pmModelSelection)}`
+      );
+      await new Promise((r) => setTimeout(r, 200));
+      assert(
+        sse.frames.slice(framesBeforeEffortSwitch).join('').includes('"medium"'),
+        'Suite 8b: ReasoningEffort-only switch must broadcast via SSE'
+      );
+      const dMedium = await h.tool.execute({
+        action: 'dispatch_desk',
+        pmId: pmA.id,
+        title: 'Task After Effort Switch',
+        text: 'Implement feature with Gemini Neon Medium'
+      });
+      assert(
+        dMedium.ok === true &&
+          dMedium.appliedModel?.reasoningEffort === 'medium' &&
+          h.sessionModels.get(dMedium.sessionId)?.reasoningEffort === 'medium',
+        `Suite 8b: follow_pm dispatch must reflect reasoningEffort-only switch, got ${JSON.stringify(dMedium)}`
+      );
+      sse.close();
+
+      // Suite 9: Legacy blank PM session (agentOptions present, projection empty) self-heals on ensure-session
+      // without clobbering sessions that already have a recorded user selection.
+      h.recordedProjections.set(pmSid, { next: null, lastUsed: null });
+      const selectCountBeforeHeal = h.modelSelectCalls.length;
+      const reEnsureBlank = (await h.callApi('POST', '/pm/ensure-session', { pmId: pmA.id })).json;
+      assert(
+        reEnsureBlank.ok &&
+          h.modelSelectCalls.length > selectCountBeforeHeal &&
+          h.recordedProjections.get(pmSid)?.next?.provider === 'antigravity' &&
+          h.recordedProjections.get(pmSid)?.next?.model === 'gemini-neon' &&
+          h.recordedProjections.get(pmSid)?.next?.reasoningEffort === 'medium',
+        `Suite 9a: Blank session with empty projection must materialize live agent model into model/selection, got proj=${JSON.stringify(h.recordedProjections.get(pmSid))}`
+      );
+      const selectCountAfterHeal = h.modelSelectCalls.length;
+      const reEnsureRecorded = (await h.callApi('POST', '/pm/ensure-session', { pmId: pmA.id })).json;
+      assert(
+        reEnsureRecorded.ok &&
+          h.modelSelectCalls.length === selectCountAfterHeal &&
+          h.recordedProjections.get(pmSid)?.next?.model === 'gemini-neon',
+        'Suite 9b: Re-ensuring session with recorded projection must NOT emit redundant select or overwrite user choice'
+      );
+
+      console.log('[PASS] Suites 7-9: blank PM durable model recording, live composer switch (SSE+snapshot+meta+dispatch), effort-only sync & legacy blank self-heal');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // =========================================================================
+  // Suite 10: TaskModelPicker renders human-readable PM modelName & effort label
+  //           for both project `follow_pm` and `inheritGlobal(follow_pm)`
+  // =========================================================================
+  {
+    const { createTaskModelPicker } = await import(
+      pathToFileURL(path.join(ROOT, 'dist', 'client', 'components', 'TaskModelPicker.js')).href
+    );
+    const stubReact = {
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      useState: (init) => [typeof init === 'function' ? init() : init, () => undefined],
+      useMemo: (fn) => fn(),
+      useEffect: () => undefined,
+      useRef: (init) => ({ current: init })
+    };
+    const collectText = (node) => {
+      if (node === null || node === undefined || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(collectText).join('');
+      if (typeof node === 'object') return collectText(node.children);
+      return '';
+    };
+    const TaskModelPicker = createTaskModelPicker(stubReact);
+    const availableModels = [
+      {
+        provider: 'antigravity',
+        providerName: 'Antigravity',
+        model: 'gemini-neon',
+        modelName: 'Gemini Neon',
+        reasoningEfforts: [
+          { id: 'medium', label: 'Medium' },
+          { id: 'high', label: 'High' }
+        ],
+        defaultReasoningEffort: 'high'
+      }
+    ];
+    const followTree = TaskModelPicker({
+      pmId: 'pm-ws-a',
+      scope: 'project',
+      inheritGlobal: false,
+      globalValue: { mode: 'follow_pm' },
+      value: { mode: 'follow_pm' },
+      availableModels,
+      pmModelSelection: { provider: 'antigravity', model: 'gemini-neon', reasoningEffort: 'high' },
+      onChange: () => undefined
+    });
+    const followText = collectText(followTree);
+    assert(
+      followText.includes('新任务固定跟随本项目 PM：Gemini Neon · High'),
+      `Suite 10a: TaskModelPicker follow_pm note must show matched modelName & effort label, got: ${followText}`
+    );
+
+    const globalFollowTree = TaskModelPicker({
+      pmId: 'pm-ws-a',
+      scope: 'project',
+      inheritGlobal: true,
+      globalValue: { mode: 'follow_pm' },
+      value: { mode: 'follow_pm' },
+      availableModels,
+      pmModelSelection: { provider: 'antigravity', model: 'gemini-neon', reasoningEffort: 'medium' },
+      onChange: () => undefined
+    });
+    const globalFollowText = collectText(globalFollowTree);
+    assert(
+      globalFollowText.includes('当前沿用全局设置：跟随 PM（Gemini Neon · Medium）'),
+      `Suite 10b: TaskModelPicker inheritGlobal(follow_pm) note must show live PM model, got: ${globalFollowText}`
+    );
+    console.log('[PASS] Suite 10: TaskModelPicker renders live PM modelName & effort label cleanly');
+  }
+
+  console.log('[OK] All 10 new-task-model-preference test suites passed!');
 }
 
 run().catch((err) => {

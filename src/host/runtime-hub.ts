@@ -36,10 +36,15 @@ import {
   type WorkspaceSessionRuntimeView
 } from './workspace-archive-governor.js';
 import {
+  extractModelSelectionFromProjectionValue,
+  extractModelSelectionFromSessionEvent,
+  formatModelLabel,
   isExternalAgentBridgeProvider,
   isExternalAgentBridgeProviderInContext,
   listAvailableModels,
-  readLivePmModelSelection
+  readLivePmModelSelection,
+  sameModelSelection,
+  type ResolvedModelSelection
 } from './model-catalog.js';
 import type { PmDispatchWaitGuard } from './pm-dispatch-wait-guard.js';
 import { SessionTimerTracker } from './session-timer-tracker.js';
@@ -909,15 +914,26 @@ export class RuntimeHub {
       this.childActivityTracker.onSessionEvent(sess.id, ev, sess.header);
       if (sess.header?.origin === 'subagent') return;
 
-      // Track PM Agent turn boundaries, user work-rounds, truncation & compaction events BEFORE skipping origin === 'side'
+      // Track PM Agent turn boundaries, model switches, user work-rounds, truncation & compaction events BEFORE skipping origin === 'side'
       if (
         ev.type === 'turn/start' ||
         ev.type === 'turn/end' ||
         ev.type === 'user/message' ||
-        ev.type === 'compaction/end'
+        ev.type === 'compaction/end' ||
+        ev.type === 'model/selection' ||
+        ev.type === 'request/header'
       ) {
         const pmMeta = this.store.findMetaByPmSessionId(sess.id);
         if (pmMeta) {
+          if (ev.type === 'model/selection' || ev.type === 'request/header') {
+            const eventSel = extractModelSelectionFromSessionEvent(ev);
+            const liveSel = readLivePmModelSelection(this.ctx, pmMeta);
+            const effectiveSel = ev.type === 'model/selection' ? (eventSel ?? liveSel) : (liveSel ?? eventSel);
+            this.syncPmModelSelectionToStore(pmMeta, sess.id, effectiveSel);
+            // Always dirty snapshot & broadcast so UI/TaskModelPicker refreshes even on reasoningEffort-only switches
+            this.scheduleBroadcast();
+            return;
+          }
           if (ev.type === 'turn/start') {
             const turnId = typeof ev.data?.['turn'] === 'number' ? ev.data['turn'] : undefined;
             this.waitGuard?.onPmTurnStart(pmMeta.archiveId, sess.id, { turnId });
@@ -1399,6 +1415,17 @@ export class RuntimeHub {
       this.scheduleBroadcast();
     });
 
+    on('agent/created', (payload) => {
+      const p = payload as { agent?: { id?: string } } | undefined;
+      const sid = p?.agent?.id;
+      if (!sid) return;
+      const pmMeta = this.store.findMetaByPmSessionId(sid);
+      if (!pmMeta) return;
+      const liveSel = readLivePmModelSelection(this.ctx, pmMeta);
+      this.syncPmModelSelectionToStore(pmMeta, sid, liveSel);
+      this.scheduleBroadcast();
+    });
+
     on('agent/status', (payload) => {
       const p = payload as { agent?: { id?: string }; status?: string } | undefined;
       const sid = p?.agent?.id;
@@ -1594,6 +1621,24 @@ export class RuntimeHub {
         }
       }
     };
+  }
+
+  private syncPmModelSelectionToStore(
+    pmMeta: PmMeta,
+    sessionId: string,
+    selection: ResolvedModelSelection | null
+  ): boolean {
+    if (!selection) return false;
+    const nextLabel = formatModelLabel(selection);
+    if (pmMeta.pmModelLabel === nextLabel && sameModelSelection(pmMeta.pmModelSelection, selection)) {
+      return false;
+    }
+    try {
+      this.store.setPmSessionId(pmMeta.archiveId, sessionId, nextLabel, selection);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public async refreshAvailableModels(): Promise<AvailableModelOption[]> {
@@ -2092,6 +2137,10 @@ export class RuntimeHub {
       for (const liveSession of sessionsSvc?.list() ?? []) {
         this.captureSessionWorktreeHistory(liveSession);
         this.captureLiveSessionTitle(liveSession);
+        const livePmMeta = this.store.findMetaByPmSessionId(liveSession.id);
+        if (livePmMeta) {
+          this.syncPmModelSelectionToStore(livePmMeta, liveSession.id, readLivePmModelSelection(this.ctx, livePmMeta));
+        }
       }
       const controller = this.ctx.get<HostSessionControllerService>('sessionController');
 
@@ -2134,6 +2183,13 @@ export class RuntimeHub {
             if (item.archived) this.archivedSessions.add(sid);
             if (item.pinned) this.pinnedSessions.add(sid);
             if (item.blank) this.blankSessions.add(sid);
+            const itemModelSel = extractModelSelectionFromProjectionValue(item.projections?.values?.['modelSelection']);
+            if (itemModelSel) {
+              const pmMetaForItem = this.store.findMetaByPmSessionId(sid);
+              if (pmMetaForItem) {
+                this.syncPmModelSelectionToStore(pmMetaForItem, sid, itemModelSel);
+              }
+            }
           }
           // Archived session set is now hydrated from DSH; unblock startup archive sweeps immediately.
           this.markLiveHydrationComplete();

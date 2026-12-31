@@ -19,6 +19,7 @@ import {
   type ArchiveDigest,
   type ArchiveDigestItem,
   type ChatMessage,
+  type ModelSelection,
   type OutputTruncationState,
   type PendingNoteTarget,
   type PmAttachmentBatch,
@@ -1391,6 +1392,11 @@ export class PmStore {
       : sourcePm
         ? sourceMeta.pmModelLabel
         : targetMeta.pmModelLabel ?? sourceMeta.pmModelLabel;
+    const chosenPmSelection = targetPm
+      ? targetMeta.pmModelSelection
+      : sourcePm
+        ? sourceMeta.pmModelSelection
+        : targetMeta.pmModelSelection ?? sourceMeta.pmModelSelection;
     const archivedPmSessions = uniqueStrings([
       ...(targetMeta.archivedPmSessions ?? []),
       ...(sourceMeta.archivedPmSessions ?? [])
@@ -1586,6 +1592,7 @@ export class PmStore {
       ...(quickQaSessionId !== undefined ? { quickQaSessionId } : {}),
       ...(chosenPm ? { pmSessionId: chosenPm } : {}),
       ...(chosenPmLabel !== undefined ? { pmModelLabel: chosenPmLabel } : {}),
+      ...(chosenPmSelection !== undefined ? { pmModelSelection: chosenPmSelection } : {}),
       ...(dispatchedSessions ? { dispatchedSessions } : {}),
       ...(mergedDispatchedSessionIds.length > 0 ? { dispatchedSessionIds: mergedDispatchedSessionIds } : {}),
       ...(archivedPmSessions.length > 0 ? { archivedPmSessions } : {}),
@@ -2395,13 +2402,19 @@ export class PmStore {
     return { meta: saved, removedSessionId: targetSid };
   }
 
-  public setPmSessionId(archiveId: string, sessionId: string | null, modelLabel?: string | null): PmMeta {
+  public setPmSessionId(
+    archiveId: string,
+    sessionId: string | null,
+    modelLabel?: string | null,
+    modelSelection?: ModelSelection | null
+  ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
     return this.saveMeta({
       ...meta,
       pmSessionId: sessionId,
       ...(modelLabel !== undefined ? { pmModelLabel: modelLabel } : {}),
+      ...(modelSelection !== undefined ? { pmModelSelection: modelSelection } : {}),
       updatedAt: new Date().toISOString()
     });
   }
@@ -2533,6 +2546,7 @@ export class PmStore {
       readonly oldSessionId: string | null;
       readonly newSessionId: string;
       readonly modelLabel?: string | null;
+      readonly modelSelection?: ModelSelection | null;
       readonly reason: 'offwork' | 'compacted_high' | 'stuck';
       readonly handoffBrief: string;
       readonly segmentSummary: string;
@@ -2599,6 +2613,7 @@ export class PmStore {
       ...meta,
       pmSessionId: input.newSessionId,
       ...(input.modelLabel !== undefined ? { pmModelLabel: input.modelLabel } : {}),
+      ...(input.modelSelection !== undefined ? { pmModelSelection: input.modelSelection } : {}),
       previousPmSessionIds,
       archivedPmSessions,
       pmGovernance: nextGov,

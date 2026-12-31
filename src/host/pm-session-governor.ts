@@ -1,4 +1,4 @@
-import type { PmMeta, PmPreferences } from '../contracts/office-panel.schema.js';
+import type { ModelSelection, PmMeta, PmPreferences } from '../contracts/office-panel.schema.js';
 import type { PmStore, WorkspaceDescriptor } from '../storage/pm-store.js';
 import { extractLatestHumanAttachmentBatch } from './attachment-forwarder.js';
 import {
@@ -106,6 +106,7 @@ export interface PmRotationRuntimeHooks {
   }) => Promise<{
     readonly sessionId: string;
     readonly modelLabel?: string | null;
+    readonly modelSelection?: ModelSelection | null;
     readonly dispose: () => Promise<void>;
   }>;
   readonly disposeOldPmHandle: (sessionId: string) => Promise<void>;
@@ -291,6 +292,7 @@ export class PmSessionGovernor {
       let created: {
         readonly sessionId: string;
         readonly modelLabel?: string | null;
+        readonly modelSelection?: ModelSelection | null;
         readonly dispose: () => Promise<void>;
       };
       try {
@@ -381,6 +383,7 @@ export class PmSessionGovernor {
         oldSessionId,
         newSessionId: created.sessionId,
         ...(created.modelLabel !== undefined ? { modelLabel: created.modelLabel } : {}),
+        ...(created.modelSelection !== undefined ? { modelSelection: created.modelSelection } : {}),
         reason: decision.reason,
         handoffBrief,
         segmentSummary,
