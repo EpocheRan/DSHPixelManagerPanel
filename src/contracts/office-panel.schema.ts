@@ -247,7 +247,11 @@ export const WorktreeInfoSchema = Type.Object({
   dirtyFiles: Type.Optional(Type.Integer({ minimum: 0 })),
   conflicts: Type.Integer({ minimum: 0 }),
   testsPassed: Type.Boolean(),
-  waitingMerge: Type.Boolean()
+  waitingMerge: Type.Boolean(),
+  /** Snapshot-only flag: auto_green settle/merge pipeline is actively running for this worktree. */
+  autoMerging: Type.Optional(Type.Boolean()),
+  /** Snapshot-only flag: auto_green fell back to manual intervention for this worktree. */
+  autoMergeFallback: Type.Optional(Type.Boolean())
 });
 
 export type WorktreeInfo = Static<typeof WorktreeInfoSchema>;
@@ -801,6 +805,10 @@ export const WorktreeAcceptanceCardSchema = Type.Object({
   sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
   /** Snapshot-only flag: a related worktree session is still running. Never persisted as ready. */
   inProgress: Type.Optional(Type.Boolean()),
+  /** Snapshot-only flag: automatic merge (auto_green) is actively queued/executing for this branch. */
+  autoMerging: Type.Optional(Type.Boolean()),
+  /** Snapshot-only flag: auto_green fell back to manual intervention for this branch. */
+  autoMergeFallback: Type.Optional(Type.Boolean()),
   /** True while PM has dispatched an automatic or manual conflict-resolution turn for this branch. */
   conflictResolving: Type.Optional(Type.Boolean()),
   /** Session ID currently resolving merge conflicts for this branch. */

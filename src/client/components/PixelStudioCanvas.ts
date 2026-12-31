@@ -1,6 +1,7 @@
 import type {
   OfficeTask,
   PmLeader,
+  PmPreferences,
   QuickQaSession,
   TaskStatus
 } from '../../contracts/office-panel.schema.js';
@@ -11,6 +12,7 @@ import {
   type DismissingReadTaskEntry
 } from '../desk-lifecycle.js';
 import { renderIcon } from '../icons.js';
+import { resolveTaskMergeUiPhase } from '../merge-ui-state.js';
 import { isUnreadDoneTask, taskVisualStatus } from '../session-selectors.js';
 import { getLeaderStandingQuickQas } from '../task-synthesis.js';
 import {
@@ -793,6 +795,7 @@ function createStaticBgCache(
 export interface PixelStudioCanvasProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly globalPreferences?: PmPreferences;
   readonly dismissingReadTasks?: Readonly<Record<string, DismissingReadTaskEntry>>;
   readonly worktreePalettes?: WorktreePaletteMap;
   readonly clockAnchor?: ClockAnchor | null;
@@ -1514,8 +1517,15 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           (x) => x.pmId === t.pmId && x.worktree?.branch === t.worktree?.branch
         ).length;
         const { className: cls, style: inlineStyle } = getWorktreeChipPresentation(pal, t.worktree);
+        const mergePhase = resolveTaskMergeUiPhase(t, leader, props.globalPreferences);
+        const mergeSuffix =
+          mergePhase === 'auto_merging'
+            ? ' · 自动合并中…'
+            : mergePhase === 'manual_merge' && t.worktree.waitingMerge
+              ? ' · 待合并'
+              : '';
         const label = detailed
-          ? `${t.worktree.branch}${peers > 1 ? ` · ${peers} 会话共享` : ''}${t.worktree.waitingMerge ? ' · 待合并' : ''}`
+          ? `${t.worktree.branch}${peers > 1 ? ` · ${peers} 会话共享` : ''}${mergeSuffix}`
           : t.worktree.branch;
         return h(
           'span',
@@ -1671,9 +1681,14 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                       : (task.childActivity.activeJobs ?? 0) > 0
                         ? '后台任务运行中'
                         : '等待主会话汇总'
-                  : task.status === 'done' && task.worktree?.waitingMerge
-                    ? '待 L3 预检合并'
-                    : sm.label
+                  : (() => {
+                      const taskMergePhase = resolveTaskMergeUiPhase(task, leader, props.globalPreferences);
+                      if (taskMergePhase === 'auto_merging') return '自动合并中…';
+                      if (taskMergePhase === 'manual_merge' && task.worktree?.waitingMerge) {
+                        return '待 L3 预检合并';
+                      }
+                      return sm.label;
+                    })()
             ),
             renderWorktreeChip(task, true),
             task.subagents > 0
@@ -1721,20 +1736,26 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             ? h('span', { className: 'pm-studio-ph-tag err' }, '报错')
             : t.status === 'confirm'
               ? h('span', { className: 'pm-studio-ph-tag warn' }, '待确认')
-              : t.status === 'done' && t.worktree?.waitingMerge
-                ? h('span', { className: 'pm-studio-ph-tag ok' }, '待合并')
-                : t.status === 'done'
-                  ? h('span', { className: 'pm-studio-ph-tag ok' }, '刚完成')
-                  : (() => {
-                      const runEl = computeTaskElapsedMs(t.timer, props.clockAnchor, getNowMs());
-                      return runEl !== null
-                        ? h(
-                            'span',
-                            { className: 'pm-studio-timer-chip' },
-                            formatWorkerTimerText(runEl, 'full', props.pixelScale)
-                          )
-                        : null;
-                    })();
+              : (() => {
+                  const rowMergePhase = resolveTaskMergeUiPhase(t, leader, props.globalPreferences);
+                  if (rowMergePhase === 'auto_merging') {
+                    return h('span', { className: 'pm-studio-ph-tag' }, '自动合并中');
+                  }
+                  if (rowMergePhase === 'manual_merge' && t.worktree?.waitingMerge) {
+                    return h('span', { className: 'pm-studio-ph-tag ok' }, '待合并');
+                  }
+                  if (t.status === 'done') {
+                    return h('span', { className: 'pm-studio-ph-tag ok' }, '刚完成');
+                  }
+                  const runEl = computeTaskElapsedMs(t.timer, props.clockAnchor, getNowMs());
+                  return runEl !== null
+                    ? h(
+                        'span',
+                        { className: 'pm-studio-timer-chip' },
+                        formatWorkerTimerText(runEl, 'full', props.pixelScale)
+                      )
+                    : null;
+                })();
         return h(
           'div',
           { key: t.id, className: `pm-studio-hover-row st-${t.status}` },

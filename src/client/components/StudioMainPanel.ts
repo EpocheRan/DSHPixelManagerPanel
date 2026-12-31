@@ -1013,6 +1013,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         h(PixelStudioCanvas, {
           leaders,
           tasks,
+          globalPreferences: snapshot?.globalPreferences,
           dismissingReadTasks,
           worktreePalettes,
           clockAnchor: clockAnchorRef.current,
@@ -1030,6 +1031,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         h(TaskDrawer, {
           leaders,
           tasks,
+          globalPreferences: snapshot?.globalPreferences,
           worktreePalettes,
           activePmId: activeLeader?.id ?? null,
           drawerExpanded: studioUiState.drawerExpanded,

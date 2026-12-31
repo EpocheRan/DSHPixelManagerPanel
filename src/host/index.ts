@@ -1267,6 +1267,7 @@ export function apply(ctx: HostContext): void {
       const branchKey = `${ev.archiveId}:${ev.branch}`;
       if (autoMergeInflight.has(branchKey)) return;
       autoMergeInflight.add(branchKey);
+      runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, true);
       const pmId = `pm-${ev.ws.workspaceId}`;
       const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
       const prefs = store.resolveEffectivePreferences(ev.archiveId);
@@ -1304,6 +1305,7 @@ export function apply(ctx: HostContext): void {
                 prefs.pmRollover
               );
               if (!fixup.ok) {
+                runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
                 const notice = buildAutoMergeOutcomeFeedback({
                   outcome: 'manual_fallback',
                   branch: ev.branch,
@@ -1323,6 +1325,7 @@ export function apply(ctx: HostContext): void {
                 });
               }
             } else {
+              runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
               store.appendPmMessage(
                 ev.archiveId,
                 ev.ws.name,
@@ -1350,6 +1353,7 @@ export function apply(ctx: HostContext): void {
                 worktreeBranch: ev.branch
               });
             }
+            runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
             runtimeHub.notifyChanged();
             return;
           }
@@ -1361,6 +1365,7 @@ export function apply(ctx: HostContext): void {
             ev.archiveId
           );
           if (!refreshedWt || (refreshedWt.committedFiles ?? 0) <= 0 || (refreshedWt.dirtyFiles ?? 0) > 0) {
+            runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
             runtimeHub.notifyChanged();
             return;
           }
@@ -1374,6 +1379,7 @@ export function apply(ctx: HostContext): void {
             () => runtimeHub.isBranchInProgress(ev.ws.workspaceId, refreshedWt.branch)
           );
           if (!card) {
+            runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
             runtimeHub.notifyChanged();
             return;
           }
@@ -1439,6 +1445,8 @@ export function apply(ctx: HostContext): void {
           }
           runtimeHub.scheduleReconcileCommittedWorktrees(true);
           runtimeHub.scheduleWorktreeGc(true);
+          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, false);
+          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
           runtimeHub.notifyChanged();
           return;
         }
@@ -1464,6 +1472,7 @@ export function apply(ctx: HostContext): void {
               prefs.pmRollover
             );
             if (!dispatched.ok) {
+              runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
               const notice = buildAutoMergeOutcomeFeedback({
                 outcome: 'manual_fallback',
                 branch: ev.branch,
@@ -1483,6 +1492,7 @@ export function apply(ctx: HostContext): void {
               });
             }
           } else {
+            runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
             worktreeOrchestrator.markBranchConflictResolving(ev.archiveId, ev.branch, null);
             store.appendPmMessage(
               ev.archiveId,
@@ -1511,14 +1521,18 @@ export function apply(ctx: HostContext): void {
               worktreeBranch: ev.branch
             });
           }
+          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
           runtimeHub.notifyChanged();
           return;
         }
         if (mergeRes.cardRemoved) {
+          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, false);
+          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
           runtimeHub.notifyChanged();
           return;
         }
         if (mergeRes.dirtyMain) {
+          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
           store.appendPmMessage(
             ev.archiveId,
             ev.ws.name,
@@ -1546,10 +1560,12 @@ export function apply(ctx: HostContext): void {
             sourceTitle: ev.title,
             worktreeBranch: ev.branch
           });
+          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
           runtimeHub.notifyChanged();
         }
         });
       } finally {
+        runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
         autoMergeInflight.delete(branchKey);
       }
     });
@@ -2613,6 +2629,7 @@ export function apply(ctx: HostContext): void {
               // A merge advances the base branch; re-check every other pending
               // card so a previously zero-conflict snapshot cannot stay stale,
               // and kick WorktreeGC to drain any deferred cleanup entries.
+              runtimeHub.setBranchAutoMergeFallback(archiveId, branch, false);
               runtimeHub.scheduleReconcileCommittedWorktrees(true);
               runtimeHub.scheduleWorktreeGc(true);
               sendJson(res, 200, { ...result, snapshot: runtimeHub.notifyChanged() });
@@ -2674,6 +2691,9 @@ export function apply(ctx: HostContext): void {
               return;
             }
             const result = worktreeOrchestrator.keepBranchUnmerged(archiveId, ws.name, branch);
+            if (result.ok) {
+              runtimeHub.setBranchAutoMergeFallback(archiveId, branch, false);
+            }
             const snapshot = result.ok ? runtimeHub.notifyChanged() : runtimeHub.getSnapshot();
             sendJson(res, result.ok ? 200 : 404, { ...result, snapshot });
             return;

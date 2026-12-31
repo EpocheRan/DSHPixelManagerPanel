@@ -320,6 +320,10 @@ export class RuntimeHub {
   private readonly pinnedSessions = new Set<string>();
   private readonly blankSessions = new Set<string>();
   private readonly reportingSessions = new Set<string>();
+  private readonly settlingSessions = new Set<string>();
+  private readonly autoMergingBranches = new Set<string>();
+  private readonly autoMergeFallbackBranches = new Set<string>();
+  private readonly sessionAutoMergeSignaled = new Set<string>();
   private readonly settledEventsCache = new Map<
     string,
     { readonly seq: number; readonly at: number; readonly events: readonly HostSessionEvent[] }
@@ -542,6 +546,34 @@ export class RuntimeHub {
     }) => Promise<void> | void
   ): void {
     this.autoMergeBranchHandler = handler;
+  }
+
+  public setBranchAutoMerging(archiveId: string, branch: string, active: boolean): void {
+    const key = `${archiveId}:${branch}`;
+    const changed = active ? !this.autoMergingBranches.has(key) : this.autoMergingBranches.has(key);
+    if (active) {
+      this.autoMergingBranches.add(key);
+    } else {
+      this.autoMergingBranches.delete(key);
+    }
+    if (changed) {
+      this.snapshotDirty = true;
+    }
+  }
+
+  public setBranchAutoMergeFallback(archiveId: string, branch: string, fallback: boolean): void {
+    const key = `${archiveId}:${branch}`;
+    const changed = fallback
+      ? !this.autoMergeFallbackBranches.has(key)
+      : this.autoMergeFallbackBranches.has(key);
+    if (fallback) {
+      this.autoMergeFallbackBranches.add(key);
+    } else {
+      this.autoMergeFallbackBranches.delete(key);
+    }
+    if (changed) {
+      this.snapshotDirty = true;
+    }
   }
 
   public isSessionLiveRunning(sessionId: string): boolean {
@@ -2482,16 +2514,26 @@ export class RuntimeHub {
 
   private cancelPendingSettle(sessionId: string): void {
     const timer = this.pendingSettleTimers.get(sessionId);
-    if (!timer) return;
-    clearTimeout(timer);
-    this.pendingSettleTimers.delete(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingSettleTimers.delete(sessionId);
+    }
+    if (this.sessionAutoMergeSignaled.delete(sessionId)) {
+      this.snapshotDirty = true;
+    }
   }
 
   private scheduleTurnSettled(sessionId: string): void {
     this.cancelPendingSettle(sessionId);
     const timer = setTimeout(() => {
       this.pendingSettleTimers.delete(sessionId);
-      if (this.isSessionRunning(sessionId)) return;
+      if (this.isSessionRunning(sessionId)) {
+        if (this.sessionAutoMergeSignaled.delete(sessionId)) {
+          this.scheduleBroadcast();
+        }
+        return;
+      }
+      this.settlingSessions.add(sessionId);
       void this.onSessionTurnSettled(sessionId);
     }, 350);
     (timer as { unref?: () => void }).unref?.();
@@ -2499,6 +2541,18 @@ export class RuntimeHub {
   }
 
   private async onSessionTurnSettled(sessionId: string): Promise<void> {
+    this.settlingSessions.add(sessionId);
+    try {
+      await this.runSessionTurnSettled(sessionId);
+    } finally {
+      this.settlingSessions.delete(sessionId);
+      if (this.sessionAutoMergeSignaled.delete(sessionId)) {
+        this.scheduleBroadcast();
+      }
+    }
+  }
+
+  private async runSessionTurnSettled(sessionId: string): Promise<void> {
     if (this.disposed) return;
     const wsReg = this.ctx.get<WorkspaceRegistryService>('workspaceRegistry');
     const sessions = this.ctx.get<HostSessionsService>('sessions');
@@ -2583,27 +2637,39 @@ export class RuntimeHub {
     const cleanCommitted =
       wt !== undefined && (wt.committedFiles ?? 0) > 0 && (wt.dirtyFiles ?? 0) === 0;
     if (wt && cleanCommitted) {
-      const card = await this.worktreeOrchestrator.recordBranchReadyForAcceptance(
-        bundle.meta.archiveId,
-        ws.title,
-        wsPath,
-        wt,
-        title,
-        sessionId,
-        () => this.isSessionRunning(sessionId) || this.isBranchInProgress(ws.id, wt.branch)
-      );
-      if (card) {
-        this.scheduleBroadcast();
-        if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler) {
-          await this.autoMergeBranchHandler({
-            kind: 'auto_merge',
-            archiveId: bundle.meta.archiveId,
-            ws: wsDesc,
-            branch: wt.branch,
-            worktreePath: wt.path,
-            sessionId,
-            title
-          });
+      const branchKey = `${bundle.meta.archiveId}:${wt.branch}`;
+      const willAutoMerge = prefs.mergePolicy === 'auto_green' && Boolean(this.autoMergeBranchHandler);
+      if (willAutoMerge) {
+        this.autoMergeFallbackBranches.delete(branchKey);
+        this.autoMergingBranches.add(branchKey);
+      }
+      try {
+        const card = await this.worktreeOrchestrator.recordBranchReadyForAcceptance(
+          bundle.meta.archiveId,
+          ws.title,
+          wsPath,
+          wt,
+          title,
+          sessionId,
+          () => this.isSessionRunning(sessionId) || this.isBranchInProgress(ws.id, wt.branch)
+        );
+        if (card) {
+          this.scheduleBroadcast();
+          if (willAutoMerge && this.autoMergeBranchHandler) {
+            await this.autoMergeBranchHandler({
+              kind: 'auto_merge',
+              archiveId: bundle.meta.archiveId,
+              ws: wsDesc,
+              branch: wt.branch,
+              worktreePath: wt.path,
+              sessionId,
+              title
+            });
+          }
+        }
+      } finally {
+        if (willAutoMerge && this.autoMergingBranches.delete(branchKey)) {
+          this.scheduleBroadcast();
         }
       }
     }
@@ -2612,15 +2678,25 @@ export class RuntimeHub {
     // before attempting auto-merge; under `confirm`, do not surface a dirty worktree.
     if (wt && (wt.dirtyFiles ?? 0) > 0) {
       if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler) {
-        await this.autoMergeBranchHandler({
-          kind: 'dirty_auto_commit',
-          archiveId: bundle.meta.archiveId,
-          ws: wsDesc,
-          branch: wt.branch,
-          worktreePath: wt.path,
-          sessionId,
-          title
-        });
+        const branchKey = `${bundle.meta.archiveId}:${wt.branch}`;
+        this.autoMergeFallbackBranches.delete(branchKey);
+        this.autoMergingBranches.add(branchKey);
+        this.scheduleBroadcast();
+        try {
+          await this.autoMergeBranchHandler({
+            kind: 'dirty_auto_commit',
+            archiveId: bundle.meta.archiveId,
+            ws: wsDesc,
+            branch: wt.branch,
+            worktreePath: wt.path,
+            sessionId,
+            title
+          });
+        } finally {
+          if (this.autoMergingBranches.delete(branchKey)) {
+            this.scheduleBroadcast();
+          }
+        }
       } else {
         // Release any conflictResolving lock if conflict-resolution turn left edits uncommitted
         const latestMeta = this.store.getMetaByArchiveId(bundle.meta.archiveId);
@@ -3705,6 +3781,8 @@ export class RuntimeHub {
         return readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn;
       });
       const runningScope = this.collectRunningWorktreeScope(wsEntity, ws.path, bundle.meta.archiveId);
+      const wsEffectivePrefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
+      const isAutoGreen = wsEffectivePrefs.mergePolicy === 'auto_green';
       const nowForCards = Date.now();
       const latestReadyWorktrees = bundle.meta.readyWorktrees.map((card) => {
         if (card.status !== 'pending') return card;
@@ -3722,9 +3800,21 @@ export class RuntimeHub {
           runningScope.branches.has(card.branch) ||
           anyPathOccupies(runningScope.paths, card.worktreePath);
         const conflictResolving = Boolean(card.conflictResolving) && (inProgress || withinStartupGrace);
+        const branchKey = `${bundle.meta.archiveId}:${card.branch}`;
+        const autoMerging =
+          isAutoGreen &&
+          !inProgress &&
+          !conflictResolving &&
+          (this.autoMergingBranches.has(branchKey) ||
+            (card.sourceSessionId !== undefined &&
+              (this.pendingSettleTimers.has(card.sourceSessionId) ||
+                this.settlingSessions.has(card.sourceSessionId))));
+        const autoMergeFallback = this.autoMergeFallbackBranches.has(branchKey);
         return {
           ...card,
           ...(inProgress ? { inProgress: true } : {}),
+          ...(autoMerging ? { autoMerging: true } : {}),
+          ...(autoMergeFallback ? { autoMergeFallback: true } : {}),
           ...(conflictResolving ? { conflictResolving: true } : { conflictResolving: false })
         };
       });
@@ -4050,13 +4140,49 @@ export class RuntimeHub {
           bundle.meta.archiveId,
           () => this.scheduleWorktreeRefreshBroadcast()
         );
+        const wtBranchKey = wt ? `${bundle.meta.archiveId}:${wt.branch}` : undefined;
+        const matchingCard = wt
+          ? latestReadyWorktrees.find((rw) => rw.branch === wt.branch)
+          : undefined;
         const hasPendingMerge = Boolean(
           wt &&
-            latestReadyWorktrees.some(
-              (rw) => rw.branch === wt.branch && rw.status === 'pending' && rw.inProgress !== true
-            )
+            matchingCard &&
+            matchingCard.status === 'pending' &&
+            matchingCard.inProgress !== true
         );
-        const enrichedWt = wt ? { ...wt, waitingMerge: hasPendingMerge } : undefined;
+        const isTaskAutoMerging = Boolean(
+          wt &&
+            wtBranchKey &&
+            isAutoGreen &&
+            status === 'done' &&
+            !isAckStandby &&
+            !isError &&
+            matchingCard?.status !== 'merged' &&
+            matchingCard?.status !== 'kept' &&
+            matchingCard?.conflictResolving !== true &&
+            (this.autoMergingBranches.has(wtBranchKey) ||
+              this.pendingSettleTimers.has(sid) ||
+              this.settlingSessions.has(sid))
+        );
+        if (isTaskAutoMerging) {
+          this.sessionAutoMergeSignaled.add(sid);
+        }
+        const isTaskAutoMergeFallback = Boolean(
+          wt &&
+            wtBranchKey &&
+            matchingCard?.status !== 'merged' &&
+            matchingCard?.status !== 'kept' &&
+            (this.autoMergeFallbackBranches.has(wtBranchKey) ||
+              Boolean(matchingCard?.autoMergeFallback))
+        );
+        const enrichedWt = wt
+          ? {
+              ...wt,
+              waitingMerge: hasPendingMerge,
+              ...(isTaskAutoMerging ? { autoMerging: true } : {}),
+              ...(isTaskAutoMergeFallback ? { autoMergeFallback: true } : {})
+            }
+          : undefined;
 
         const generatedTaskTitle = cleanRealSessionTitle(this.currentTaskTitles.get(sid)?.title);
         const title = this.resolveSessionTitle(sid, {
