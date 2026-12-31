@@ -1,4 +1,4 @@
-import { reportQuickQaViewing } from './api.js';
+import { reportSessionViewing } from './api.js';
 
 /** Heartbeat while the pane stays open and visible (covers plain "opened / visible" without interaction). */
 const VIEWING_HEARTBEAT_MS = 30_000;
@@ -45,7 +45,7 @@ export function startSessionViewingReporter(
     const now = Date.now();
     if (!force && now - lastReportedAt < VIEWING_INTERACTION_THROTTLE_MS) return;
     lastReportedAt = now;
-    void reportQuickQaViewing(sessionId).catch(() => undefined);
+    void reportSessionViewing(sessionId).catch(() => undefined);
   };
 
   const onInteraction = (): void => {

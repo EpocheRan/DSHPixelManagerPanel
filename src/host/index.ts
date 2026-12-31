@@ -2366,11 +2366,11 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
-          if (method === 'POST' && subPath === '/quick-qa/viewing') {
+          if (method === 'POST' && subPath === '/session/viewing') {
             const body = await readJsonBody(req);
             const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'].trim() : '';
-            // Viewing heartbeats only refresh the activity clock; they never mutate project state.
-            const ok = sessionId ? runtimeHub.reportQuickQaViewing(sessionId) : false;
+            // Viewing heartbeats only refresh the activity clock; they never change read state or dispatch.
+            const ok = sessionId ? runtimeHub.reportSessionViewing(sessionId) : false;
             sendJson(res, 200, { ok });
             return;
           }
