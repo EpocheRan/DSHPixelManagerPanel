@@ -240,6 +240,180 @@ export const PmAwaitingDispatchSchema = Type.Object({
 
 export type PmAwaitingDispatch = Static<typeof PmAwaitingDispatchSchema>;
 
+export const PmStudioActionSchema = Type.Union([
+  Type.Literal('snapshot'),
+  Type.Literal('dispatch_desk'),
+  Type.Literal('followup_desk'),
+  Type.Literal('start_quick_qa'),
+  Type.Literal('promote_quick_qa'),
+  Type.Literal('stop_session'),
+  Type.Literal('revoke_desk'),
+  Type.Literal('read_file'),
+  Type.Literal('write_file'),
+  Type.Literal('read_message_detail'),
+  Type.Literal('read_contract'),
+  Type.Literal('update_whiteboard'),
+  Type.Literal('add_pending_note'),
+  Type.Literal('rebind_archive')
+]);
+
+export type PmStudioAction = Static<typeof PmStudioActionSchema>;
+
+/** Single source of truth for the `pixel_pm_studio` tool `action` enum. */
+export const PM_STUDIO_ACTIONS: readonly PmStudioAction[] = [
+  'snapshot',
+  'dispatch_desk',
+  'followup_desk',
+  'start_quick_qa',
+  'promote_quick_qa',
+  'stop_session',
+  'revoke_desk',
+  'read_file',
+  'write_file',
+  'read_message_detail',
+  'read_contract',
+  'update_whiteboard',
+  'add_pending_note',
+  'rebind_archive'
+];
+
+export const PmStopSessionInputSchema = Type.Object({
+  action: Type.Literal('stop_session'),
+  pmId: Type.String({ minLength: 1 }),
+  sessionId: Type.String({ minLength: 1 })
+});
+
+export const PmSessionStopSummarySchema = Type.Object({
+  /** True when an executing turn was actually cancelled (false for idempotent already-ended stops). */
+  turnCancelled: Type.Boolean(),
+  /** Background jobs owned by the session whose cancellation was requested. */
+  killedJobs: Type.Integer({ minimum: 0 }),
+  /** Background jobs still winding down after the bounded wait. */
+  jobsStillStopping: Type.Integer({ minimum: 0 }),
+  /** Running descendant subagents that received an interrupt. */
+  interruptedSubagents: Type.Integer({ minimum: 0 }),
+  /** Still-pending queued prompts dropped so the stop holds (none of them had been processed). */
+  droppedQueuedPrompts: Type.Integer({ minimum: 0 })
+});
+
+export type PmSessionStopSummary = Static<typeof PmSessionStopSummarySchema>;
+
+export const PmStopSessionStatusSchema = Type.Union([
+  Type.Literal('stopped'),
+  Type.Literal('already_ended'),
+  Type.Literal('not_found'),
+  Type.Literal('stop_failed')
+]);
+
+export type PmStopSessionStatus = Static<typeof PmStopSessionStatusSchema>;
+
+export const PmStopSessionResultSchema = Type.Object({
+  ok: Type.Boolean(),
+  async: Type.Literal(false),
+  action: Type.Literal('stop_session'),
+  status: PmStopSessionStatusSchema,
+  /** Effective session that was stopped (latest worker of a handoff chain); empty only for a missing sessionId. */
+  sessionId: Type.String(),
+  requestedSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  workspaceName: Type.Optional(Type.String({ minLength: 1 })),
+  kind: Type.Optional(Type.Union([Type.Literal('desk'), Type.Literal('qa')])),
+  title: Type.Optional(Type.String({ minLength: 1 })),
+  stop: PmSessionStopSummarySchema,
+  /** Branch kept intact by the stop (null when the session has no isolated Worktree). */
+  worktreeBranch: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  code: Type.Optional(Type.String({ minLength: 1 })),
+  error: Type.Optional(Type.String({ minLength: 1 })),
+  nextStep: Type.String({ minLength: 1 })
+});
+
+export type PmStopSessionResult = Static<typeof PmStopSessionResultSchema>;
+
+export const PmRevokeDeskInputSchema = Type.Object({
+  action: Type.Literal('revoke_desk'),
+  pmId: Type.String({ minLength: 1 }),
+  sessionId: Type.String({ minLength: 1 }),
+  /** Must only be true after the human explicitly approved discarding commits that are not merged into the base branch. */
+  confirmUnmerged: Type.Optional(Type.Boolean())
+});
+
+export const PmRevokeDeskStatusSchema = Type.Union([
+  Type.Literal('revoked'),
+  Type.Literal('already_merged'),
+  Type.Literal('already_revoked'),
+  Type.Literal('already_cleaned'),
+  Type.Literal('blocked'),
+  Type.Literal('not_found'),
+  Type.Literal('failed')
+]);
+
+export type PmRevokeDeskStatus = Static<typeof PmRevokeDeskStatusSchema>;
+
+export const PmRevokeWorktreeOutcomeSchema = Type.Object({
+  hadWorktree: Type.Boolean(),
+  branch: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  worktreeRemoved: Type.Boolean(),
+  branchDeleted: Type.Boolean(),
+  /** Commits on the branch that are not merged into the base branch. */
+  aheadCommits: Type.Integer({ minimum: 0 }),
+  /** Uncommitted/untracked entries observed in the Worktree. */
+  dirtyFiles: Type.Integer({ minimum: 0 })
+});
+
+export type PmRevokeWorktreeOutcome = Static<typeof PmRevokeWorktreeOutcomeSchema>;
+
+export const PmRevokeCleanupSchema = Type.Object({
+  sessionArchived: Type.Boolean(),
+  canvasCleared: Type.Boolean(),
+  readStateCleared: Type.Boolean(),
+  awaitingCleared: Type.Boolean(),
+  feedbackEventsCleared: Type.Integer({ minimum: 0 }),
+  messageEnvelopesCleared: Type.Integer({ minimum: 0 }),
+  cardsRemoved: Type.Integer({ minimum: 0 })
+});
+
+export type PmRevokeCleanup = Static<typeof PmRevokeCleanupSchema>;
+
+export const PmRevokeDeskResultSchema = Type.Object({
+  ok: Type.Boolean(),
+  async: Type.Literal(false),
+  action: Type.Literal('revoke_desk'),
+  status: PmRevokeDeskStatusSchema,
+  /** Effective session that was revoked (latest worker of a handoff chain); empty only for a missing sessionId. */
+  sessionId: Type.String(),
+  requestedSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  workspaceName: Type.Optional(Type.String({ minLength: 1 })),
+  title: Type.Optional(Type.String({ minLength: 1 })),
+  stop: PmSessionStopSummarySchema,
+  worktree: PmRevokeWorktreeOutcomeSchema,
+  cleanup: PmRevokeCleanupSchema,
+  blocked: Type.Optional(Type.Boolean()),
+  needsConfirmation: Type.Optional(Type.Boolean()),
+  code: Type.Optional(Type.String({ minLength: 1 })),
+  error: Type.Optional(Type.String({ minLength: 1 })),
+  /** Uncommitted/untracked paths that caused a hard block (bounded preview). */
+  dirtyPaths: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+  nextStep: Type.String({ minLength: 1 })
+});
+
+export type PmRevokeDeskResult = Static<typeof PmRevokeDeskResultSchema>;
+
+export const PmStoppedSessionSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  stoppedAt: Type.String({ minLength: 1 }),
+  branch: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()]))
+});
+
+export type PmStoppedSession = Static<typeof PmStoppedSessionSchema>;
+
+export const PmRevokedSessionSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  revokedAt: Type.String({ minLength: 1 }),
+  branch: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  title: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+export type PmRevokedSession = Static<typeof PmRevokedSessionSchema>;
+
 export const WorktreeInfoSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   path: Type.String({ minLength: 1 }),
@@ -874,6 +1048,14 @@ export const PmMetaSchema = Type.Object({
   /** Persisted active child-agent & background-job tracking state per root session for restart recovery. */
   sessionChildActivities: Type.Optional(
     Type.Record(Type.String({ minLength: 1 }), SessionChildActivitySchema)
+  ),
+  /** Sessions stopped by PM (`stop_session`); frozen against auto-merge / GC / auto-return until the next dispatch. */
+  stoppedSessions: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), PmStoppedSessionSchema)
+  ),
+  /** Tombstones of desks revoked by PM (`revoke_desk`); `followup_desk` must refuse to revive them. */
+  revokedSessions: Type.Optional(
+    Type.Record(Type.String({ minLength: 1 }), PmRevokedSessionSchema)
   ),
   /** Latest work-round / migration archive digest shown at the top of PM conversation stream. */
   archiveDigest: Type.Optional(Type.Union([ArchiveDigestSchema, Type.Null()])),

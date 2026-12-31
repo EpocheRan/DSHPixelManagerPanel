@@ -475,6 +475,28 @@ export class MessageEngine {
     return state.envelopes.filter((e) => e.ackState === 'pending' || e.ackState === 'delivered').length;
   }
 
+  /**
+   * Drop every ledger envelope of one session (used by PM stop/revoke). Pending or delivered
+   * envelopes of that session can no longer wake the PM, so no stale report is replayed later.
+   */
+  public dropSessionEnvelopes(archiveId: string, sessionId: string): number {
+    if (!sessionId) return 0;
+    const state = this.archives.get(archiveId);
+    if (!state) return 0;
+    let removed = 0;
+    for (let i = state.envelopes.length - 1; i >= 0; i -= 1) {
+      const env = state.envelopes[i];
+      if (!env || env.sessionId !== sessionId) continue;
+      this.urgentNoticeOverrides.delete(env.id);
+      state.envelopes.splice(i, 1);
+      removed += 1;
+    }
+    if (removed === 0) return 0;
+    this.syncPendingEnvelopes(archiveId);
+    this.onChanged?.(archiveId);
+    return removed;
+  }
+
   public dispose(): void {
     this.disposed = true;
     for (const state of this.archives.values()) {

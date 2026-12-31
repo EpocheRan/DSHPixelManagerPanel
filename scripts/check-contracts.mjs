@@ -62,6 +62,85 @@ mod.assertValidContract(
   },
   'ForwardedAttachmentsSummary'
 );
+
+// PM stop-loss controls (stop_session / revoke_desk): input + result contracts
+for (const action of mod.PM_STUDIO_ACTIONS) {
+  mod.assertValidContract(mod.PmStudioActionSchema, action, 'PmStudioAction');
+}
+if (!mod.PM_STUDIO_ACTIONS.includes('stop_session') || !mod.PM_STUDIO_ACTIONS.includes('revoke_desk')) {
+  throw new Error('PM_STUDIO_ACTIONS must expose stop_session and revoke_desk');
+}
+mod.assertValidContract(
+  mod.PmStopSessionInputSchema,
+  { action: 'stop_session', pmId: 'pm-a', sessionId: 'sess-desk-1' },
+  'PmStopSessionInput'
+);
+const stopResultSample = {
+  ok: true,
+  async: false,
+  action: 'stop_session',
+  status: 'stopped',
+  sessionId: 'sess-desk-1',
+  requestedSessionId: 'sess-desk-1',
+  workspaceName: 'Demo',
+  kind: 'desk',
+  title: '修复登录',
+  stop: { turnCancelled: true, killedJobs: 1, jobsStillStopping: 0, interruptedSubagents: 0, droppedQueuedPrompts: 0 },
+  worktreeBranch: 'pm/fix-login',
+  nextStep: '会话已停止'
+};
+mod.assertValidContract(mod.PmStopSessionResultSchema, stopResultSample, 'PmStopSessionResult');
+mod.assertValidContract(
+  mod.PmRevokeDeskInputSchema,
+  { action: 'revoke_desk', pmId: 'pm-a', sessionId: 'sess-desk-1', confirmUnmerged: true },
+  'PmRevokeDeskInput'
+);
+const revokeResultSample = {
+  ok: false,
+  async: false,
+  action: 'revoke_desk',
+  status: 'blocked',
+  sessionId: 'sess-desk-1',
+  workspaceName: 'Demo',
+  stop: { turnCancelled: true, killedJobs: 0, jobsStillStopping: 0, interruptedSubagents: 0, droppedQueuedPrompts: 0 },
+  worktree: {
+    hadWorktree: true,
+    branch: 'pm/fix-login',
+    worktreeRemoved: false,
+    branchDeleted: false,
+    aheadCommits: 0,
+    dirtyFiles: 2
+  },
+  cleanup: {
+    sessionArchived: false,
+    canvasCleared: false,
+    readStateCleared: false,
+    awaitingCleared: false,
+    feedbackEventsCleared: 0,
+    messageEnvelopesCleared: 0,
+    cardsRemoved: 0
+  },
+  blocked: true,
+  code: 'UNCOMMITTED_CHANGES',
+  error: '存在未提交改动',
+  dirtyPaths: ['src/a.ts', 'src/b.ts'],
+  nextStep: '等待人工决策'
+};
+mod.assertValidContract(mod.PmRevokeDeskResultSchema, revokeResultSample, 'PmRevokeDeskResult');
+for (const [label, schema, payload] of [
+  ['PmStopSessionResult', mod.PmStopSessionResultSchema, { ...stopResultSample, status: 'silently_ok' }],
+  ['PmRevokeDeskResult', mod.PmRevokeDeskResultSchema, { ...revokeResultSample, status: 'silently_ok' }]
+]) {
+  let rejected = false;
+  try {
+    mod.assertValidContract(schema, payload, label);
+  } catch {
+    rejected = true;
+  }
+  if (!rejected) {
+    throw new Error(`${label} must reject an unknown status (no silent success)`);
+  }
+}
 mod.assertValidContract(
   mod.PmAutoFeedbackEventSchema,
   {
