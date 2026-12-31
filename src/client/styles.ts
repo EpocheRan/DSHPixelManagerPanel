@@ -4492,25 +4492,6 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
   display: none;
 }
 
-.pm-studio-target-switcher {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 4px 12px;
-  height: 30px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.08));
-  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 140, 0.06));
-  scrollbar-width: none;
-}
-
-.pm-studio-target-switcher::-webkit-scrollbar {
-  display: none;
-}
-
 .pm-studio-switcher-pill {
   display: inline-flex;
   align-items: center;
@@ -4540,19 +4521,6 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4e8ef7) 14%, transparent);
   color: var(--dsw-alias-label-primary, #ececec);
   font-weight: 600;
-}
-
-.pm-studio-switcher-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.pm-studio-switcher-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .pm-studio-notice-strip-anchor {
