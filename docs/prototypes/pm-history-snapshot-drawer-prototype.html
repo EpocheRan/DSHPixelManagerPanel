@@ -34,10 +34,6 @@
       --msg-user-border: rgba(78, 142, 247, 0.28);
       --msg-pm-bg: #1f1f27;
       --msg-pm-border: rgba(255, 255, 255, 0.1);
-      --msg-tool-bg: #17171d;
-      --msg-tool-border: rgba(255, 255, 255, 0.08);
-      --msg-sys-bg: rgba(152, 152, 168, 0.08);
-      --msg-sys-border: rgba(152, 152, 168, 0.2);
       --backdrop-bg: rgba(6, 7, 11, 0.68);
       --shadow-sheet: 0 -18px 48px rgba(0, 0, 0, 0.55);
       --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.42);
@@ -78,10 +74,6 @@
       --msg-user-border: rgba(37, 99, 235, 0.22);
       --msg-pm-bg: #ffffff;
       --msg-pm-border: rgba(15, 23, 42, 0.11);
-      --msg-tool-bg: #f8f9fc;
-      --msg-tool-border: rgba(15, 23, 42, 0.1);
-      --msg-sys-bg: rgba(15, 23, 42, 0.04);
-      --msg-sys-border: rgba(15, 23, 42, 0.13);
       --backdrop-bg: rgba(15, 23, 42, 0.44);
       --shadow-sheet: 0 -16px 40px rgba(15, 23, 42, 0.22);
       --shadow-float: 0 8px 20px rgba(15, 23, 42, 0.16);
@@ -980,6 +972,13 @@
       white-space: nowrap;
     }
 
+    .static-badge.tone-muted {
+      background: var(--bg-layer-2);
+      border-color: var(--border-l2);
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
     .sheet-controls {
       display: flex;
       align-items: center;
@@ -1068,30 +1067,6 @@
       scroll-behavior: smooth;
     }
 
-    .summary-banner {
-      padding: 10px 12px;
-      border-radius: 9px;
-      background: var(--bg-layer-2);
-      border: 1px solid var(--border-l1);
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      margin-bottom: 4px;
-    }
-
-    .summary-banner-label {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--text-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .summary-banner-text {
-      font-size: 12.5px;
-      color: var(--text-secondary);
-    }
-
     /* Message cards */
     .msg-item {
       border-radius: 10px;
@@ -1110,23 +1085,6 @@
     .msg-item.kind-pm {
       background: var(--msg-pm-bg);
       border-color: var(--msg-pm-border);
-    }
-
-    .msg-item.kind-system {
-      background: var(--msg-sys-bg);
-      border-color: var(--msg-sys-border);
-      padding: 8px 12px;
-    }
-
-    .msg-item.kind-system.is-truncation {
-      background: var(--accent-amber-soft);
-      border: 1px dashed var(--accent-amber-border);
-    }
-
-    .msg-item.kind-tool {
-      background: var(--msg-tool-bg);
-      border-color: var(--msg-tool-border);
-      padding: 8px 11px;
     }
 
     .msg-head {
@@ -1152,20 +1110,6 @@
       color: var(--text-primary);
     }
 
-    .kind-system .msg-role {
-      color: var(--text-secondary);
-    }
-
-    .kind-system.is-truncation .msg-role {
-      color: var(--accent-amber);
-    }
-
-    .kind-tool .msg-role {
-      color: var(--text-secondary);
-      font-family: var(--font-mono);
-      font-size: 11.2px;
-    }
-
     .msg-ts {
       font-family: var(--font-mono);
       font-size: 10.8px;
@@ -1179,46 +1123,6 @@
       color: var(--text-primary);
       white-space: pre-wrap;
       word-break: break-word;
-    }
-
-    .kind-system .msg-text {
-      font-size: 12px;
-      color: var(--text-secondary);
-    }
-
-    .kind-system.is-truncation .msg-text {
-      color: var(--text-primary);
-    }
-
-    .tool-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .tool-summary {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--text-secondary);
-      word-break: break-word;
-    }
-
-    .tool-status {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      padding: 1px 6px;
-      border-radius: 4px;
-      border: 1px solid var(--accent-emerald-border);
-      background: var(--accent-emerald-soft);
-      color: var(--accent-emerald);
-    }
-
-    .tool-status.warn {
-      border-color: var(--accent-rose-border);
-      background: var(--accent-rose-soft);
-      color: var(--accent-rose);
     }
 
     /* Empty state for legacy segment without snapshot */
@@ -1455,6 +1359,7 @@
               动作伪切段（无真实会话的诡异动作 record）与无效空壳已从 <code>segments.json</code> 与磁盘物理删除；表中操作列统一为「回看此段」单一按钮，不再出现旧的留存状态标签。老分段若无快照，点开后展示交接摘要与明确空态说明。
             </div>
           </div>
+          <div class="sec-hint">抽屉内容范围：仅用户消息与 agent 回复；思考过程与工具调用一律不落盘、不展示。示例分段正文为缩写示意，条数与体积按真实快照量级标注。</div>
         </div>
       </section>
 
@@ -1497,6 +1402,9 @@
             <p class="spec-p">
               真换段 <code>commitPmRotation</code> 在切换前一次性抓取当前 PM 会话的完整消息序列，序列化为静态只读 JSON 落盘；后续回看不再依赖原会话生命周期。
             </p>
+            <p class="spec-p">
+              <strong>快照内容边界（按最新拍板）：</strong>只落盘<strong>用户消息</strong>与 <strong>agent（PM）回复正文</strong>；<strong>思考过程、工具调用、系统事件一律不采集、不落盘、不展示</strong>。抽屉渲染即所见即所得，同时显著降低快照体积。
+            </p>
             <div class="spec-grid">
               <div>
                 <p class="spec-p" style="margin-bottom: 6px;"><strong>文件布局二选一对比：</strong></p>
@@ -1530,19 +1438,17 @@
   "sourceSessionId": "pm-sess-9f3a",
   "rolloverReason": "context-budget-85%",
   "snapshotCreatedAt": "2026-12-30T18:42:10+08:00",
-  "originalMessageCount": 41,
-  "messageCount": 27,
-  "truncatedCount": 14,
-  "byteSize": 518420,
+  "originalMessageCount": 26,
+  "messageCount": 14,
+  "truncatedCount": 12,
+  "byteSize": 274432,
+  "byteCap": 524288,
   "messages": [
     {
       "id": "m-001",
-      "kind": "user" | "pm" | "system" | "tool",
+      "kind": "user" | "pm",
       "ts": "2026-12-30T15:10:04+08:00",
-      "text": "正文纯文本（单条上限建议 8 KB）",
-      "toolName": "可选：如 run_command / dispatch_task",
-      "toolSummary": "可选：单行摘要（上限建议 512 B）",
-      "toolStatus": "可选：ok | warn"
+      "text": "正文纯文本（单条上限建议 8 KB）"
     }
   ]
 }</pre>
@@ -1550,11 +1456,11 @@
             </div>
             <div>
               <p class="spec-p" style="margin-bottom: 6px;">
-                <strong>体积上限与超限截断策略：</strong>单段快照设硬上限（建议 <strong>1 MB</strong>，或更紧 512 KB；单条正文 &le; 8 KB，工具仅存紧凑摘要不存原始大日志）。超出预算时采用<strong>「保头 20% + 保尾 80% + 中段插入截断标记」</strong>，确保初始诉求与收尾结论同时保留，并明确告知漏了多少条：
+                <strong>体积上限与超限截断策略：</strong>单段快照设硬上限（建议 <strong>1 MB</strong>，或更紧 512 KB；单条正文 &le; 8 KB）。超出预算时对用户/agent 对话消息采用<strong>「保头 20% + 保尾 80%」</strong>，中段省略并<strong>在抽屉头部元信息标注被截断条数</strong>（正文不再插入任何系统标记卡），确保初始诉求与收尾结论同时保留：
               </p>
               <div class="trunc-diagram" aria-label="保头尾截断策略示意图">
                 <div class="trunc-seg head">保留头部 ~20%（开场目标）</div>
-                <div class="trunc-seg mid">中段折叠截断（标注截断 N 条）</div>
+                <div class="trunc-seg mid">中段省略（头部标注截断 N 条）</div>
                 <div class="trunc-seg tail">保留尾部 ~80%（近期决策与收尾）</div>
               </div>
             </div>
@@ -1587,6 +1493,10 @@
                 <tr>
                   <td>网络与实时流</td>
                   <td><strong>不建 SSE / 不订阅事件总线</strong>，无轮询、无重试</td>
+                </tr>
+                <tr>
+                  <td>内容范围</td>
+                  <td>仅用户消息与 agent 回复正文；思考过程、工具调用、系统事件不展示</td>
                 </tr>
                 <tr>
                   <td>交互边界</td>
@@ -1642,7 +1552,7 @@
                   <span class="open-q-tag">待定</span>
                 </div>
                 <p class="open-q-desc">
-                  候选：512 KB（偏紧）/ <strong>1 MB（建议默认值）</strong> / 2 MB（宽松）。同时确认单条正文截断阈值（建议 8 KB）与工具摘要单条阈值（建议 512 B）。
+                  候选：512 KB（偏紧）/ <strong>1 MB（建议默认值）</strong> / 2 MB（宽松）。同时确认单条正文截断阈值（建议 8 KB）。示例分段 #1 按 512 KB 档演示截断。
                 </p>
               </div>
               <div class="open-q-item">
@@ -1651,7 +1561,7 @@
                   <span class="open-q-tag">待定</span>
                 </div>
                 <p class="open-q-desc">
-                  采用<strong>「保头 20% + 保尾 80%」</strong>（如示例分段 #2 所示），还是「仅保留末尾 N 条」？工具调用摘要是否优先于对话正文被折叠裁剪？
+                  采用<strong>「保头 20% + 保尾 80%」</strong>（如示例分段 #1 所示），还是「仅保留末尾 N 条」？截断只作用于用户消息与 agent 回复，头部标注被截断条数是否足够？
                 </p>
               </div>
               <div class="open-q-item">
@@ -1699,10 +1609,10 @@
             <div class="sheet-title-line">
               <h2 class="sheet-title" id="sheetTitle">历史分段快照</h2>
               <span class="static-badge" id="staticBadge"></span>
+              <span class="static-badge tone-muted" id="scopeBadge"></span>
             </div>
           </div>
           <div class="sheet-controls">
-            <button type="button" class="sheet-icon-btn" id="toggleToolsBtn" title="隐藏或显示工具调用摘要"></button>
             <button type="button" class="sheet-icon-btn" id="toggleHeightBtn" title="切换半屏 / 全屏"></button>
             <button type="button" class="sheet-icon-btn" id="closeDrawerBtn" title="关闭抽屉 (ESC)"></button>
           </div>
@@ -1794,18 +1704,10 @@
           addEl('rect', { x: '3', y: '4', width: '18', height: '14', rx: '3' });
           addEl('line', { x1: '8', y1: '21', x2: '16', y2: '21' });
           addEl('line', { x1: '12', y1: '18', x2: '12', y2: '21' });
-        } else if (name === 'tool') {
-          addEl('path', { d: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2 2.3-2.3z' });
-        } else if (name === 'info') {
-          addEl('circle', { cx: '12', cy: '12', r: '9' });
-          addEl('line', { x1: '12', y1: '16', x2: '12', y2: '12' });
-          addEl('line', { x1: '12', y1: '8', x2: '12.01', y2: '8' });
         } else if (name === 'archive') {
           addEl('rect', { x: '3', y: '4', width: '18', height: '5', rx: '1' });
           addEl('path', { d: 'M5 9v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9' });
           addEl('line', { x1: '10', y1: '14', x2: '14', y2: '14' });
-        } else if (name === 'filter') {
-          addEl('polygon', { points: '22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3' });
         }
         return svg;
       }
@@ -1834,44 +1736,26 @@
           rolloverLabel: '上下文预算达到 85% 自动换段',
           snapshotCreatedAt: '2026-12-30 18:42:10',
           hasSnapshot: true,
-          originalMessageCount: 41,
-          truncatedCount: 14,
-          byteSize: 518420,
+          originalMessageCount: 26,
+          truncatedCount: 12,
+          byteSize: 274432,
+          byteCap: 524288,
           sourceSessionId: 'pm-sess-9f3a',
           messages: [
-            { id: 'm01', kind: 'system', ts: '14:15:02', text: '已承接上一段（seg-20261229-01）交接摘要，载入 project.md 与 memory.md 约束。' },
-            { id: 'm02', kind: 'user', ts: '14:16:18', text: '今天重点把 worktree 自动合并前的校验卡死，别再出现脏工作区误合并的情况。先帮我摸一下现在三条门禁脚本覆盖到哪了。' },
-            { id: 'm03', kind: 'tool', ts: '14:16:25', toolName: 'inspect_test_suite', toolSummary: '扫描 scripts/test-merge-*.mjs（3 个文件），定位到工作区脏文件检查缺失场景', toolStatus: 'ok' },
-            { id: 'm04', kind: 'pm', ts: '14:17:04', text: '摸清了当前缺口：\n1. test-merge-policy-and-isolation 已覆盖分支命名隔离，但未校验未跟踪临时文件；\n2. 合并卡片按钮在主工作区存在未暂存修改时仍允许点击；\n3. 归档回执写入未在冲突回滚后清理残留标记。\n\n我拆成两个并行子任务分别处理测试补齐与 UI 门禁，先跑完再合流验证。' },
-            { id: 'm05', kind: 'tool', ts: '14:17:19', toolName: 'dispatch_worker_task', toolSummary: '派发 task-merge-guard（worktree: pm/task-merge-guard）负责合并门禁逻辑与单测', toolStatus: 'ok' },
-            { id: 'm06', kind: 'tool', ts: '14:17:24', toolName: 'dispatch_worker_task', toolSummary: '派发 task-merge-card-ui（worktree: pm/task-merge-card-ui）负责按钮灰态与提示文案', toolStatus: 'ok' },
-            { id: 'm07', kind: 'user', ts: '14:28:40', text: '注意 UI 文案里别放 Emoji，统一走咱们现有的 Crisp SVG 图标，提示语写短点，一眼能看懂为什么不能合并。' },
-            { id: 'm08', kind: 'pm', ts: '14:29:12', text: '收到，已同步给 UI 子任务：禁用态 tooltip 精简为「主工作区有未提交变更，请先提交或暂存后再合并」，图标沿用内置 alertCircle SVG。' },
-            {
-              id: 'm-trunc',
-              kind: 'system',
-              isTruncation: true,
-              ts: '14:35 - 17:12',
-              text: '快照超限保头尾截断：已省略中间 14 条过程消息（含 6 次子任务进度回报与 5 次工具调用摘要，约 196 KB），以下为保留的尾部 80% 关键决策与收尾上下文。'
-            },
-            { id: 'm23', kind: 'tool', ts: '17:14:05', toolName: 'check_worker_status', toolSummary: 'task-merge-guard 已完成提交（commit a91e4c2），pnpm test:merge-policy 全绿', toolStatus: 'ok' },
-            { id: 'm24', kind: 'tool', ts: '17:18:33', toolName: 'check_worker_status', toolSummary: 'task-merge-card-ui 首次自检触发 ast-grep 告警（检测到残留的危险 DOM 裸写），已打回自修', toolStatus: 'warn' },
-            { id: 'm25', kind: 'pm', ts: '17:19:02', text: '同步一下进度：后端门禁分支已通过全部单测；UI 分支在 pre-commit 时被 ast-grep 拦下 1 处裸写，子任务正在改成安全 DOM 渲染，预计 5 分钟内重跑完毕。' },
-            { id: 'm26', kind: 'user', ts: '17:21:15', text: '干得漂亮，门禁拦住就对了。等它修完一起合到测试分支，跑一遍 pnpm verify 看看全量有没有回退。' },
-            { id: 'm27', kind: 'tool', ts: '17:26:48', toolName: 'check_worker_status', toolSummary: 'task-merge-card-ui 重交通过（commit 7c20d11），ast-grep / typecheck 零告警', toolStatus: 'ok' },
-            { id: 'm28', kind: 'pm', ts: '17:27:30', text: 'UI 分支已修复并通过结构红线检查。接下来我按顺序合入两支改动，并执行合并真值测试与全量 verify。' },
-            { id: 'm29', kind: 'tool', ts: '17:30:11', toolName: 'run_merge_check', toolSummary: '合并 pm/task-merge-guard 与 pm/task-merge-card-ui，无代码冲突', toolStatus: 'ok' },
-            { id: 'm30', kind: 'tool', ts: '17:34:52', toolName: 'run_verify_gate', toolSummary: '执行 pnpm verify：openspec / typecheck / contracts / ast-grep / knip / promptfoo 全部通过', toolStatus: 'ok' },
-            { id: 'm31', kind: 'pm', ts: '17:35:20', text: '全量验证结果汇总：\n- OpenSpec 契约校验：通过\n- TypeScript + TypeBox 契约：通过\n- ast-grep 红线检查：0 违规\n- Knip 零死代码检查：0 报错\n- 合并真值与隔离专项测试：14/14 用例通过' },
-            { id: 'm32', kind: 'user', ts: '17:42:08', text: '顺手确认一下：如果用户点完自动合并中途取消了，归档回执会不会写出一条半残记录？' },
-            { id: 'm33', kind: 'tool', ts: '17:43:02', toolName: 'inspect_code', toolSummary: '复核 src/storage/archive-receipt.ts：回执仅在 git merge 返回 exitCode=0 后原子写入', toolStatus: 'ok' },
-            { id: 'm34', kind: 'pm', ts: '17:44:15', text: '已复核代码与单测：归档回执采用「先写 .tmp 再 rename」的原子策略，且严格挂在 merge exitCode === 0 之后；中途取消或冲突回滚不会产生半残回执文件。' },
-            { id: 'm35', kind: 'user', ts: '17:58:10', text: '太稳了。那这部分先收口，下一阶段我们把「历史 PM 分段回看」改成纯静态快照抽屉，顺便把之前的诡异动作 record 彻底清理掉。' },
-            { id: 'm36', kind: 'pm', ts: '17:59:04', text: '已记录到 project.md 下一阶段待办：\n1. 历史 PM 分段改纯静态快照落盘，抽屉离线只读渲染；\n2. 排查并物理清理无真实会话的空壳与动作伪切段。\n当前对话上下文已接近换段阈值，待你确认后我们进入下一分段继续设计原型。' },
-            { id: 'm37', kind: 'user', ts: '18:38:22', text: '行，先把本段收尾摘要写清楚，自动换段就行。' },
-            { id: 'm38', kind: 'tool', ts: '18:40:10', toolName: 'update_project_memory', toolSummary: '更新 project.md 里程碑与 memory.md 合并门禁约定', toolStatus: 'ok' },
-            { id: 'm39', kind: 'pm', ts: '18:41:35', text: '已完成本段收尾并更新项目记忆文件。即将触发平滑换段（context-budget-85%），本段完整对话将归档为静态快照供随时回看。' },
-            { id: 'm40', kind: 'system', ts: '18:42:10', text: '分段冻结完成：已生成静态快照 seg-20261230-02.messages.json（保留 26 条正文/工具记录 + 1 条截断标记，体积 506.3 KB），已交接至新段 seg-20261231-03。' }
+            { id: 'm01', kind: 'user', ts: '14:16:18', text: '今天重点把 worktree 自动合并前的校验卡死，别再出现脏工作区误合并的情况。先帮我摸一下现在三条门禁脚本覆盖到哪了。' },
+            { id: 'm02', kind: 'pm', ts: '14:17:04', text: '摸清了当前缺口：\n1. test-merge-policy-and-isolation 已覆盖分支命名隔离，但未校验未跟踪临时文件；\n2. 合并卡片按钮在主工作区存在未暂存修改时仍允许点击；\n3. 归档回执写入未在冲突回滚后清理残留标记。\n\n我拆成两个并行子任务分别处理测试补齐与 UI 门禁，先跑完再合流验证。' },
+            { id: 'm03', kind: 'user', ts: '14:28:40', text: '注意 UI 文案里别放 Emoji，统一走咱们现有的 Crisp SVG 图标，提示语写短点，一眼能看懂为什么不能合并。' },
+            { id: 'm04', kind: 'pm', ts: '14:29:12', text: '收到，已同步给 UI 子任务：禁用态 tooltip 精简为「主工作区有未提交变更，请先提交或暂存后再合并」，图标沿用内置 alertCircle SVG。' },
+            { id: 'm05', kind: 'pm', ts: '17:19:02', text: '同步一下进度：后端门禁分支已通过全部单测；UI 分支在 pre-commit 时被 ast-grep 拦下 1 处危险 DOM 裸写，子任务正在改成安全渲染，预计 5 分钟内重跑完毕。' },
+            { id: 'm06', kind: 'user', ts: '17:21:15', text: '干得漂亮，门禁拦住就对了。等它修完一起合到测试分支，跑一遍 pnpm verify 看看全量有没有回退。' },
+            { id: 'm07', kind: 'pm', ts: '17:27:30', text: 'UI 分支已修复并通过结构红线检查。接下来我按顺序合入两支改动，并执行合并真值测试与全量 verify。' },
+            { id: 'm08', kind: 'pm', ts: '17:35:20', text: '全量验证结果汇总：\n- OpenSpec 契约校验：通过\n- TypeScript + TypeBox 契约：通过\n- ast-grep 红线检查：0 违规\n- Knip 零死代码检查：0 报错\n- 合并真值与隔离专项测试：14/14 用例通过' },
+            { id: 'm09', kind: 'user', ts: '17:42:08', text: '顺手确认一下：如果用户点完自动合并中途取消了，归档回执会不会写出一条半残记录？' },
+            { id: 'm10', kind: 'pm', ts: '17:44:15', text: '已复核代码与单测：归档回执采用「先写 .tmp 再 rename」的原子策略，且严格挂在 merge exitCode === 0 之后；中途取消或冲突回滚不会产生半残回执文件。' },
+            { id: 'm11', kind: 'user', ts: '17:58:10', text: '太稳了。那这部分先收口，下一阶段我们把「历史 PM 分段回看」改成纯静态快照抽屉，顺便把之前的诡异动作 record 彻底清理掉。' },
+            { id: 'm12', kind: 'pm', ts: '17:59:04', text: '已记录到 project.md 下一阶段待办：\n1. 历史 PM 分段改纯静态快照落盘，抽屉离线只读渲染；\n2. 排查并物理清理无真实会话的空壳与动作伪切段。\n当前对话上下文已接近换段阈值，待你确认后我们进入下一分段继续设计原型。' },
+            { id: 'm13', kind: 'user', ts: '18:38:22', text: '行，先把本段收尾摘要写清楚，自动换段就行。' },
+            { id: 'm14', kind: 'pm', ts: '18:41:35', text: '已完成本段收尾并更新项目记忆文件。即将触发平滑换段（context-budget-85%），本段对话将归档为静态快照供随时回看。' }
           ]
         },
         {
@@ -1883,20 +1767,18 @@
           rolloverLabel: '里程碑收口后手动换段',
           snapshotCreatedAt: '2026-12-29 12:38:04',
           hasSnapshot: true,
-          originalMessageCount: 9,
+          originalMessageCount: 6,
           truncatedCount: 0,
-          byteSize: 6480,
+          byteSize: 5120,
+          byteCap: 524288,
           sourceSessionId: 'pm-sess-4b12',
           messages: [
-            { id: 'a01', kind: 'system', ts: '10:05:00', text: '新分段启动：seg-20261229-01（来源：里程碑规划）。' },
-            { id: 'a02', kind: 'user', ts: '10:06:14', text: '任务抽屉在 420px 以下的窄屏里，筛选按钮和搜索框会挤在一起，帮我把断点规则收一下。' },
-            { id: 'a03', kind: 'tool', ts: '10:06:40', toolName: 'read_layout_contract', toolSummary: '读取 src/client/task-drawer-layout.ts，确认 3 档响应式宽度常量', toolStatus: 'ok' },
-            { id: 'a04', kind: 'pm', ts: '10:07:32', text: '看了现有常量，建议按 3 档明确分级：\n- >= 520px：完整筛选标签 + 展开搜索栏；\n- 400px - 519px：保留图标 + 简短标签，搜索框自适应压缩；\n- < 400px：筛选芯片折叠为紧凑下拉按钮，保证搜索框不换行遮挡标题。' },
-            { id: 'a05', kind: 'user', ts: '10:15:20', text: '这个三级断点很清晰，就按这个改，顺便补一个布局单测防以后被样式改坏。' },
-            { id: 'a06', kind: 'tool', ts: '11:42:18', toolName: 'run_toolbar_test', toolSummary: '运行 pnpm test:task-drawer-toolbar：6/6 断点断言全部通过', toolStatus: 'ok' },
-            { id: 'a07', kind: 'pm', ts: '11:43:05', text: '布局规则与专项单测均已验收通过，桌面宽屏与窄抽屉模式都不再发生按钮挤压。' },
-            { id: 'a08', kind: 'user', ts: '12:36:50', text: '好的，这块定稿了，手动切一段留着下午专注做工作区隔离。' },
-            { id: 'a09', kind: 'system', ts: '12:38:04', text: '分段冻结完成：已生成静态快照 seg-20261229-01.messages.json（9 条完整记录，未截断，体积 6.3 KB）。' }
+            { id: 'a01', kind: 'user', ts: '10:06:14', text: '任务抽屉在 420px 以下的窄屏里，筛选按钮和搜索框会挤在一起，帮我把断点规则收一下。' },
+            { id: 'a02', kind: 'pm', ts: '10:07:32', text: '看了现有常量，建议按 3 档明确分级：\n- >= 520px：完整筛选标签 + 展开搜索栏；\n- 400px - 519px：保留图标 + 简短标签，搜索框自适应压缩；\n- < 400px：筛选芯片折叠为紧凑下拉按钮，保证搜索框不换行遮挡标题。' },
+            { id: 'a03', kind: 'user', ts: '10:15:20', text: '这个三级断点很清晰，就按这个改，顺便补一个布局单测防以后被样式改坏。' },
+            { id: 'a04', kind: 'pm', ts: '11:43:05', text: '布局规则与专项单测均已验收通过，桌面宽屏与窄抽屉模式都不再发生按钮挤压。' },
+            { id: 'a05', kind: 'user', ts: '12:36:50', text: '好的，这块定稿了，手动切一段留着下午专注做工作区隔离。' },
+            { id: 'a06', kind: 'pm', ts: '12:37:30', text: '收到，本段已定稿并写入交接摘要。手动切段后新段会承接 project.md 与 memory.md 约束，本段对话以静态快照形式留存。' }
           ]
         },
         {
@@ -1920,7 +1802,6 @@
       var state = {
         activeSegId: null,
         heightMode: 'half',
-        hideTools: false,
         specExpanded: true,
         theme: 'dark',
         lastTriggerEl: null
@@ -1941,7 +1822,7 @@
       var sheetMetaBar = document.getElementById('sheetMetaBar');
       var sheetScroll = document.getElementById('sheetScroll');
       var sheetFooterLeft = document.getElementById('sheetFooterLeft');
-      var toggleToolsBtn = document.getElementById('toggleToolsBtn');
+      var scopeBadge = document.getElementById('scopeBadge');
       var toggleHeightBtn = document.getElementById('toggleHeightBtn');
       var closeDrawerBtn = document.getElementById('closeDrawerBtn');
       var jumpBar = document.getElementById('jumpBar');
@@ -1965,6 +1846,10 @@
         clearChildren(staticBadge);
         staticBadge.appendChild(createSvgIcon('shield', 12));
         staticBadge.appendChild(document.createTextNode('静态快照 · 离线只读 · 不连接会话'));
+
+        clearChildren(scopeBadge);
+        scopeBadge.appendChild(createSvgIcon('user', 12));
+        scopeBadge.appendChild(document.createTextNode('仅用户消息与 agent 回复'));
 
         clearChildren(closeDrawerBtn);
         closeDrawerBtn.appendChild(createSvgIcon('close', 13));
@@ -2123,22 +2008,6 @@
         drawerSheet.style.height = '';
       }
 
-      function updateToolsBtnUI(seg) {
-        if (!seg || !seg.hasSnapshot) {
-          toggleToolsBtn.style.display = 'none';
-          return;
-        }
-        toggleToolsBtn.style.display = 'inline-flex';
-        clearChildren(toggleToolsBtn);
-        toggleToolsBtn.appendChild(createSvgIcon('filter', 12));
-        toggleToolsBtn.appendChild(document.createTextNode(state.hideTools ? '显示工具摘要' : '隐藏工具摘要'));
-        if (state.hideTools) {
-          toggleToolsBtn.classList.add('is-active');
-        } else {
-          toggleToolsBtn.classList.remove('is-active');
-        }
-      }
-
       function appendMetaChip(parent, labelText, valueText, isReason) {
         var chip = document.createElement('span');
         chip.className = 'meta-chip';
@@ -2172,21 +2041,34 @@
           false
         );
 
+        var userCount = 0;
+        var pmCount = 0;
+        (seg.messages || []).forEach(function (m) {
+          if (m.kind === 'user') userCount += 1;
+          else if (m.kind === 'pm') pmCount += 1;
+        });
+        var roleText = '用户 ' + userCount + ' · PM ' + pmCount;
+
         var countText;
         if (!seg.hasSnapshot) {
           countText = '0 条';
         } else if (seg.truncatedCount > 0) {
-          countText = '保留 ' + seg.messages.length + ' 条 / 原 ' + seg.originalMessageCount + ' 条（截断 ' + seg.truncatedCount + ' 条）';
+          countText = '保留 ' + seg.messages.length + ' 条（' + roleText + '）/ 原 ' + seg.originalMessageCount + ' 条 · 截断 ' + seg.truncatedCount + ' 条';
         } else {
-          countText = seg.messages.length + ' 条（完整）';
+          countText = seg.messages.length + ' 条（' + roleText + '，完整）';
         }
         appendMetaChip(sheetMetaBar, '消息条数', countText, false);
-        appendMetaChip(sheetMetaBar, '快照体积', formatBytes(seg.byteSize), false);
+
+        var sizeText = formatBytes(seg.byteSize);
+        if (seg.byteCap) {
+          sizeText += ' / 上限 ' + formatBytes(seg.byteCap);
+        }
+        appendMetaChip(sheetMetaBar, '快照体积', sizeText, false);
       }
 
       function buildMessageCard(msg) {
         var card = document.createElement('article');
-        card.className = 'msg-item kind-' + msg.kind + (msg.isTruncation ? ' is-truncation' : '');
+        card.className = 'msg-item kind-' + msg.kind;
 
         var head = document.createElement('div');
         head.className = 'msg-head';
@@ -2197,15 +2079,9 @@
         if (msg.kind === 'user') {
           role.appendChild(createSvgIcon('user', 13));
           role.appendChild(document.createTextNode('用户'));
-        } else if (msg.kind === 'pm') {
+        } else {
           role.appendChild(createSvgIcon('pm', 13));
           role.appendChild(document.createTextNode('PM'));
-        } else if (msg.kind === 'tool') {
-          role.appendChild(createSvgIcon('tool', 12));
-          role.appendChild(document.createTextNode('工具调用 · ' + (msg.toolName || 'tool')));
-        } else {
-          role.appendChild(createSvgIcon('info', 13));
-          role.appendChild(document.createTextNode(msg.isTruncation ? '系统 · 超限保头尾截断标记' : '系统事件'));
         }
 
         var ts = document.createElement('span');
@@ -2216,27 +2092,10 @@
         head.appendChild(ts);
         card.appendChild(head);
 
-        if (msg.kind === 'tool') {
-          var row = document.createElement('div');
-          row.className = 'tool-row';
-
-          var summary = document.createElement('span');
-          summary.className = 'tool-summary';
-          summary.textContent = msg.toolSummary || '';
-
-          var status = document.createElement('span');
-          status.className = 'tool-status' + (msg.toolStatus === 'warn' ? ' warn' : '');
-          status.textContent = msg.toolStatus === 'warn' ? 'WARN' : 'OK';
-
-          row.appendChild(summary);
-          row.appendChild(status);
-          card.appendChild(row);
-        } else {
-          var body = document.createElement('p');
-          body.className = 'msg-text';
-          body.textContent = msg.text || '';
-          card.appendChild(body);
-        }
+        var body = document.createElement('p');
+        body.className = 'msg-text';
+        body.textContent = msg.text || '';
+        card.appendChild(body);
 
         return card;
       }
@@ -2297,27 +2156,16 @@
           return;
         }
 
-        var sumBanner = document.createElement('div');
-        sumBanner.className = 'summary-banner';
-        var sumLabel = document.createElement('span');
-        sumLabel.className = 'summary-banner-label';
-        sumLabel.textContent = '本段交接摘要 · ' + seg.rolloverLabel;
-        var sumText = document.createElement('span');
-        sumText.className = 'summary-banner-text';
-        sumText.textContent = seg.summary;
-        sumBanner.appendChild(sumLabel);
-        sumBanner.appendChild(sumText);
-        sheetScroll.appendChild(sumBanner);
+        var visibleMessages = seg.messages.filter(function (msg) {
+          return msg.kind === 'user' || msg.kind === 'pm';
+        });
 
-        var visibleCount = 0;
-        seg.messages.forEach(function (msg) {
-          if (state.hideTools && msg.kind === 'tool') return;
+        visibleMessages.forEach(function (msg) {
           sheetScroll.appendChild(buildMessageCard(msg));
-          visibleCount += 1;
         });
 
         sheetScroll.scrollTop = 0;
-        updateJumpBarVisibility(visibleCount);
+        updateJumpBarVisibility(visibleMessages.length);
       }
 
       function updateJumpBarVisibility(visibleCount) {
@@ -2361,12 +2209,10 @@
         if (!seg) return;
 
         state.activeSegId = segId;
-        state.hideTools = false;
         state.heightMode = 'half';
         state.lastTriggerEl = triggerEl || null;
 
         updateHeightBtnUI();
-        updateToolsBtnUI(seg);
         renderDrawerMeta(seg);
         renderDrawerContent(seg);
 
@@ -2453,14 +2299,6 @@
         state.heightMode = state.heightMode === 'full' ? 'half' : 'full';
         updateHeightBtnUI();
         window.setTimeout(updateJumpBarVisibility, 240);
-      });
-
-      toggleToolsBtn.addEventListener('click', function () {
-        var seg = findSegment(state.activeSegId);
-        if (!seg || !seg.hasSnapshot) return;
-        state.hideTools = !state.hideTools;
-        updateToolsBtnUI(seg);
-        renderDrawerContent(seg);
       });
 
       jumpTopBtn.addEventListener('click', function () {
