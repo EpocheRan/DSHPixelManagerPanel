@@ -69,3 +69,53 @@ export function resolveTaskMergeUiPhase(
 
   return needsManualIntervention ? 'manual_merge' : 'none';
 }
+
+type MergeCardPhase = 'detecting' | 'resolving' | 'verifying' | 'keeping' | 'closure';
+
+export interface MergeCardProgress {
+  readonly phase: MergeCardPhase;
+  /** The single explanation line shown at a fixed position while this flow is active. */
+  readonly text: string;
+}
+
+/**
+ * Single source of truth for the one explanation line a merge card shows while a flow is
+ * active: no status capsules, just this line whose wording follows the current phase.
+ */
+export function resolveMergeCardProgress(input: {
+  readonly card: Pick<
+    WorktreeAcceptanceCard,
+    'branch' | 'baseBranch' | 'conflicts' | 'conflictResolving' | 'mergeClosure'
+  >;
+  readonly leaderId: string;
+  readonly pending?: {
+    readonly pmId: string;
+    readonly branch: string;
+    readonly kind: 'merge' | 'keep' | 'resolve_conflict';
+  } | null;
+}): MergeCardProgress | null {
+  const { card, leaderId } = input;
+  const pending =
+    input.pending && input.pending.pmId === leaderId && input.pending.branch === card.branch ? input.pending : null;
+  if (card.conflictResolving === true || pending?.kind === 'resolve_conflict') {
+    return {
+      phase: 'resolving',
+      text: `检测到合并冲突，PM 已自动派发工位同步 ${card.baseBranch} 并解决冲突，请稍候…`
+    };
+  }
+  if (card.mergeClosure?.state === 'agent_working') {
+    return {
+      phase: 'closure',
+      text: `PM 已派工位自主收口（${card.mergeClosure.blocker}），完成后自动合并，请稍候…`
+    };
+  }
+  if (pending?.kind === 'keep') {
+    return { phase: 'keeping', text: '正在暂缓合并并保留 Worktree，请稍候…' };
+  }
+  if (pending?.kind === 'merge') {
+    return card.conflicts > 0
+      ? { phase: 'detecting', text: '正在检测合并冲突，请稍候…' }
+      : { phase: 'verifying', text: `正在验证并合并到 ${card.baseBranch}，请稍候…` };
+  }
+  return null;
+}

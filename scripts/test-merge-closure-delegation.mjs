@@ -438,7 +438,11 @@ function findNodes(node, predicate, acc = []) {
       tree,
       mergeBtn,
       clicked,
-      pills: findNodes(tree, (n) => n.props && typeof n.props['data-pm-merge-closure'] === 'string'),
+      capsules: findNodes(
+        tree,
+        (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('pm-studio-row-status')
+      ),
+      closureMarkers: findNodes(tree, (n) => n.props && typeof n.props['data-pm-merge-closure'] === 'string'),
       banners: findNodes(tree, (n) => n.props && typeof n.props['data-pm-merge-feedback'] === 'string'),
       click: () => mergeBtn?.props?.onClick?.({ stopPropagation() {} })
     };
@@ -468,16 +472,20 @@ function findNodes(node, predicate, acc = []) {
   };
   assertValidContract(WorktreeAcceptanceCardSchema, workingCard, 'card with mergeClosure');
   const working = render({ card: workingCard });
-  assert.equal(working.mergeBtn, null, 'agent_working must replace the merge button with a status pill');
-  assert.equal(working.pills[0].props['data-pm-merge-closure'], 'agent_working');
-  assert(collectText(working.pills[0]).includes('agent 收口中…'));
+  assert(working.mergeBtn !== null, 'agent_working keeps the 去合并 action (idempotent while the agent works)');
+  assert.equal(working.closureMarkers.length, 0, 'agent_working must not render a status capsule');
+  assert.equal(working.capsules.length, 0, 'no row status capsule may remain');
+  assert(
+    collectText(working.tree).includes('PM 已派工位自主收口，完成后自动合并'),
+    'closure state is told in the row detail line'
+  );
 
   const needsHuman = render({
     card: { ...workingCard, mergeClosure: { ...workingCard.mergeClosure, state: 'needs_human', reason: '必须丢弃用户改动' } }
   });
   assert(needsHuman.mergeBtn !== null, 'needs_human must keep a retryable 去合并 button');
-  assert.equal(needsHuman.pills[0].props['data-pm-merge-closure'], 'needs_human');
-  assert(collectText(needsHuman.pills[0]).includes('需人工决策'));
+  assert.equal(needsHuman.closureMarkers.length, 0, 'needs_human must not render a status capsule');
+  assert(collectText(needsHuman.tree).includes('合并收口需人工决策：必须丢弃用户改动'));
 
   const failed = render({ props: { mergeFeedback: { kind: 'error', message: '合并未完成：主工作区存在未提交改动' } } });
   assert.equal(failed.banners[0].props['data-pm-merge-feedback'], 'error');
@@ -485,8 +493,8 @@ function findNodes(node, predicate, acc = []) {
 
   const autoMerging = render({ task: { ...task, worktree: { ...worktree, autoMerging: true } } });
   assert.equal(autoMerging.mergeBtn, null, 'auto-merge window must still never flash 去合并');
-  assert.equal(autoMerging.pills.length, 0);
-  console.log('[PASS] 6. Task drawer click passes branch; pending / agent / needs-human / failure feedback visible');
+  assert.equal(autoMerging.closureMarkers.length, 0);
+  console.log('[PASS] 6. Task drawer click passes branch; closure state in detail line, no status capsules');
 }
 
 // 7. Studio panel wires the click to the real host merge endpoint with the branch.

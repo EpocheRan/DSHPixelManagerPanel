@@ -58,6 +58,8 @@ export type CodingDispatchResult =
   | {
       readonly ok: true;
       readonly sessionId: string;
+      /** True when a conflict-resolution flow for this branch was already in flight (idempotent no-op). */
+      readonly alreadyResolving?: true;
       readonly requestedSessionId?: string;
       readonly handoffRedirected?: true;
       readonly handedOffToContinuation?: true;
@@ -133,6 +135,12 @@ function appendAutoMergeWorktreeGuidance(
     '【自动合并交付要求】当前工作区已开启「自动合并」：完成后请运行项目测试/校验；若存在仅在 git commit 时触发的门禁测试，请在当前 Worktree 分支直接执行正常 git commit（勿用 --no-verify）并确保全部通过且工作区干净，系统会在你完成后自动合回主分支。'
   ].join('\n');
 }
+
+/**
+ * Window after a conflict-resolution prompt is sent during which the agent may not yet report
+ * `running`; a second trigger inside it is treated as a duplicate of the first dispatch.
+ */
+const CONFLICT_DISPATCH_STARTUP_GRACE_MS = 10_000;
 
 const MERGE_CLOSURE_BOUNDARY_LINES: readonly string[] = [
   '边界（必须遵守）：',
@@ -272,6 +280,11 @@ function extractChunkText(chunk: { readonly text?: string; readonly delta?: stri
 
 export class PmEngine {
   private readonly workspaceDispatchChains = new Map<string, Promise<unknown>>();
+  private readonly conflictDispatchInFlight = new Map<string, Promise<CodingDispatchResult>>();
+  private readonly conflictDispatchGuard = new Map<
+    string,
+    { readonly sessionId: string; readonly dispatchedAt: number }
+  >();
 
   constructor(
     private readonly ctx: HostContext,
@@ -302,6 +315,24 @@ export class PmEngine {
     if (wsReg && typeof wsReg.archiveSession === 'function') {
       await wsReg.archiveSession(sessionId, { stopActivity: true }).catch(() => undefined);
     }
+  }
+
+  /**
+   * Clears the conflict-resolution single-flight guard of a session whose turn just settled,
+   * so the host may legitimately dispatch the next resolution attempt for that branch.
+   */
+  public noteSessionSettled(sessionId: string): void {
+    for (const [key, entry] of this.conflictDispatchGuard) {
+      if (entry.sessionId === sessionId) this.conflictDispatchGuard.delete(key);
+    }
+  }
+
+  /** True while a conflict-resolution agent for this branch is running or still starting up. */
+  private isConflictResolutionActive(key: string, sessionId: string): boolean {
+    const status = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status;
+    if (status === 'running' || status === 'confirm' || status === 'paused') return true;
+    const prior = this.conflictDispatchGuard.get(key);
+    return prior !== undefined && Date.now() - prior.dispatchedAt < CONFLICT_DISPATCH_STARTUP_GRACE_MS;
   }
 
   private async runLlmSingleTurn(
@@ -625,10 +656,13 @@ export class PmEngine {
       const prefs = this.store.resolveEffectivePreferences(archiveId);
       const resolvedTasks = resolveActiveTasks(activeTasks);
       const matchedTask = resolvedTasks.find((t) => (t.sessionId ?? t.id) === effectiveTargetId);
+      // A follow-up continues the same task: the original PM dispatch title always wins over
+      // any closure/fixup label, so engine follow-ups can never rename the desk.
+      const stableTitle = cleanRealSessionTitle(meta?.dispatchedSessions?.[effectiveTargetId]?.title);
       const resolvedTitle =
-        cleanRealSessionTitle(options?.title) ??
+        stableTitle ??
         cleanRealSessionTitle(matchedTask?.title) ??
-        cleanRealSessionTitle(meta?.dispatchedSessions?.[effectiveTargetId]?.title) ??
+        cleanRealSessionTitle(options?.title) ??
         summarizePromptAsTempTitle(promptText, 28) ??
         '开发任务';
       const mutationClass = resolveTaskMutationClass(options?.mutationClass, promptText);
@@ -1386,6 +1420,46 @@ export class PmEngine {
         hint: '请刷新面板确认分支状态。'
       };
     }
+    // Single-flight: one conflict-resolution flow per branch at a time (no duplicate prompts).
+    const guardKey = `${archiveId}:${branch}`;
+    const inflight = this.conflictDispatchInFlight.get(guardKey);
+    if (inflight) {
+      const res = await inflight;
+      return res.ok ? { ...res, alreadyResolving: true } : res;
+    }
+    const activeSessionId =
+      this.conflictDispatchGuard.get(guardKey)?.sessionId ?? card.conflictResolveSessionId ?? undefined;
+    if (activeSessionId && this.isConflictResolutionActive(guardKey, activeSessionId)) {
+      return {
+        ok: true,
+        sessionId: activeSessionId,
+        alreadyResolving: true,
+        usedWorktree: true,
+        worktreeBranch: branch,
+        worktreeReused: true,
+        mutationClass: 'repo_mutation'
+      };
+    }
+    const run = this.runConflictResolutionDispatch(ws, archiveId, branch, card, activeTasks, guardKey);
+    this.conflictDispatchInFlight.set(guardKey, run);
+    try {
+      return await run;
+    } finally {
+      if (this.conflictDispatchInFlight.get(guardKey) === run) {
+        this.conflictDispatchInFlight.delete(guardKey);
+      }
+    }
+  }
+
+  private async runConflictResolutionDispatch(
+    ws: WorkspaceDescriptor,
+    archiveId: string,
+    branch: string,
+    card: PmMeta['readyWorktrees'][number],
+    activeTasks: ActiveTasksProvider,
+    guardKey: string
+  ): Promise<CodingDispatchResult> {
+    const meta = this.store.getMetaByArchiveId(archiveId);
     const preflight = await this.worktreeOrchestrator.preflightMergeAsync(
       ws.path,
       branch,
@@ -1414,6 +1488,8 @@ export class PmEngine {
       ...MERGE_CLOSURE_BOUNDARY_LINES
     ].join('\n');
     const title = `解冲突：${branch.replace(/^pm\//, '').slice(0, 32)}`;
+    // The closure is a step of the original task, never a rename: keep the original task title.
+    const originalTaskTitle = cleanRealSessionTitle(card.titles[0]) ?? title;
 
     // Prefer continuing in the original desk session to preserve full context.
     const preferredSessionId =
@@ -1425,12 +1501,13 @@ export class PmEngine {
       if (hasOriginal) {
         this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, preferredSessionId);
         const res = await this.followupCodingSession(ws, archiveId, preferredSessionId, promptText, activeTasks, {
-          title: cleanRealSessionTitle(card.titles[0]) ?? title,
+          title: originalTaskTitle,
           isolationOverride: 'worktree',
           mutationClass: 'repo_mutation'
         });
         if (res.ok) {
           this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, res.sessionId);
+          this.conflictDispatchGuard.set(guardKey, { sessionId: res.sessionId, dispatchedAt: Date.now() });
           return res;
         }
         this.worktreeOrchestrator.markBranchConflictResolving(archiveId, branch, null);
@@ -1438,7 +1515,7 @@ export class PmEngine {
     }
 
     // Fallback: create a fresh desk session bound directly to the existing worktree.
-    return this.withWorkspaceLock(archiveId, async () => {
+    const fallback = await this.withWorkspaceLock<CodingDispatchResult>(archiveId, async () => {
       const sessionController = this.ctx.get<HostSessionControllerService>('sessionController');
       if (!sessionController) {
         return {
@@ -1453,7 +1530,7 @@ export class PmEngine {
         ws.workspaceId ? { workspaceId: ws.workspaceId } : { cwd: ws.path }
       );
       await sessionController
-        .rename({ sessionId: created.sessionId, title: title.slice(0, 60) })
+        .rename({ sessionId: created.sessionId, title: originalTaskTitle.slice(0, 60) })
         .catch(() => undefined);
 
       const bindRes = await this.worktreeOrchestrator.bindExistingWorktreeToSession(
@@ -1509,17 +1586,39 @@ export class PmEngine {
         conflictResolveStartedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
-      this.store.trackDispatchedSession(archiveId, created.sessionId, 'desk', title, 'repo_mutation');
+      this.store.trackDispatchedSession(
+        archiveId,
+        created.sessionId,
+        'desk',
+        originalTaskTitle,
+        'repo_mutation'
+      );
+      // Traceability: the replacement desk continues the original task in the same Worktree.
+      if (preferredSessionId && preferredSessionId !== created.sessionId) {
+        const nowIso = new Date().toISOString();
+        const lifecycle = this.store.getMetaByArchiveId(archiveId)?.sessionLifecycles?.[preferredSessionId];
+        this.store.upsertSessionLifecycle(archiveId, preferredSessionId, {
+          dispatchedByPm: true,
+          acknowledgedAt: lifecycle?.acknowledgedAt ?? nowIso,
+          lastTouchedAt: nowIso,
+          missionEnded: 'handed_off',
+          handoffChildSessionId: created.sessionId
+        });
+      }
       return {
         ok: true,
         sessionId: created.sessionId,
-        title,
+        title: originalTaskTitle,
         usedWorktree: true,
         worktreeBranch: branch,
         worktreeReused: true,
         mutationClass: 'repo_mutation'
       };
     });
+    if (fallback.ok) {
+      this.conflictDispatchGuard.set(guardKey, { sessionId: fallback.sessionId, dispatchedAt: Date.now() });
+    }
+    return fallback;
   }
 
   public async dispatchCommitGateFixup(
@@ -1561,10 +1660,12 @@ export class PmEngine {
       );
     }
     const promptText = buildMergeClosurePrompt(request);
-    const title = `合并收口：${request.branch.replace(/^pm\//, '').slice(0, 28)}`;
+    const meta = this.store.getMetaByArchiveId(request.archiveId);
+    const card = meta?.readyWorktrees.find((w) => w.branch === request.branch);
+    // A newly spawned closure desk keeps the original task title so the task stays recognizable.
+    const title =
+      cleanRealSessionTitle(card?.titles[0]) ?? `合并收口：${request.branch.replace(/^pm\//, '').slice(0, 28)}`;
     if (request.blocker.blocker !== 'dirty_main') {
-      const meta = this.store.getMetaByArchiveId(request.archiveId);
-      const card = meta?.readyWorktrees.find((w) => w.branch === request.branch);
       const preferredSessionId =
         card?.sourceSessionId ?? this.worktreeOrchestrator.findSessionIdForBranch(request.branch);
       if (preferredSessionId) {
