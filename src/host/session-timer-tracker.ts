@@ -27,6 +27,7 @@ interface InternalTimerRecord {
 
 export interface RehydrateTimerOptions {
   readonly dispatchedAtIso?: string;
+  readonly fallbackStartMs?: number;
   readonly isPaused?: boolean;
   readonly nowMs?: number;
 }
@@ -282,14 +283,20 @@ export class SessionTimerTracker {
       }
 
       const dispatchedMs = parseIsoEpochMs(options?.dispatchedAtIso);
+      const explicitFallbackMs =
+        typeof options?.fallbackStartMs === 'number' &&
+        Number.isFinite(options.fallbackStartMs) &&
+        options.fallbackStartMs > 0
+          ? Math.floor(options.fallbackStartMs)
+          : undefined;
       const resolvedStart = Math.min(
         nowMs,
-        openTurnStartMs ?? openUserMsgMs ?? dispatchedMs ?? nowMs
+        openTurnStartMs ?? openUserMsgMs ?? explicitFallbackMs ?? dispatchedMs ?? nowMs
       );
       const source: 'turn_start' | 'dispatch' | 'rehydrated' =
         openTurnStartMs !== undefined
           ? 'turn_start'
-          : openUserMsgMs !== undefined
+          : openUserMsgMs !== undefined || explicitFallbackMs !== undefined
             ? 'rehydrated'
             : dispatchedMs !== undefined
               ? 'dispatch'

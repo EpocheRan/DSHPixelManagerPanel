@@ -13,6 +13,10 @@ Host MUST 在插件启动/热重载恢复及运行期周期对账中，将所有
 - **WHEN** 父工位挂载的本地 subagent 已结束并处于 `idle` 状态，但因事件丢失仍残留在 `ChildActivityTracker` 活跃表中
 - **THEN** `reconcileStaleRuns` 在下一次对账时立即终结该子任务并释放父工位结算，无需等待 30 分钟孤儿超时
 
+#### Scenario: 已完工工位残留超时或脱离后台 shell 任务时重载与对账自动剔除且不重置计时器
+- **WHEN** 某工位早先执行 `pwsh`/shell 命令超时遗留一个仍在宿主 `jobs` 列表中的后台任务，随后工位继续完成后续步骤并已 `turn/end` 完工（或已读/已合并），之后触发插件热重载或周期对账
+- **THEN** `ChildActivityTracker` 识别该残留/已脱离/超期无活动的后台任务为非阻塞孤儿并从 `sessionChildActivities` 清理，工位立即收敛为 `done` 且绝不触发 `handleChildActivated` 从重载时刻 `00:00` 重新起表计时；真正仍在执行的活跃子任务在重载后亦须回溯真实启动时间续计而非归零重算
+
 ### Requirement: 持久化水位防重的幂等回传补发、直聊后自动合并与稳健串行合并队列
 Host MUST 在 `PmDispatchedSessionRecord` 与 `PmMeta` 契约中持久化回传水位（`lastReportedSeq`、`reportAfterUserSeq`、`lastMergedCommit`、`lastUserDirectSeq`）及未消费消息信封（`pendingMessageEnvelopes`）；在状态对账收敛为 `done`、`followup_desk` 续接完工或用户在工位直接对话并产出新 commit 后，Host MUST 基于持久化水位幂等补发缺失的 PM 回传并补触发 `auto_green` 自动合并，确保重复对账或再次重启绝不重复回传或重复合并；所有 PM 派发/追问入口 MUST 在发出 `prompt` 前完成回声打标以防 `followup_desk` 被误判为老板直聊；并发自动合并串行锁 MUST 将 `dist` 重建移出临界区且单个分支失败不阻塞队列后续分支，脏改动无法自动合并时 MUST 给出明确转人工回退状态而非静默卡死。
 

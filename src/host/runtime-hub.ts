@@ -397,6 +397,8 @@ export class RuntimeHub {
       ...childActivityOptions,
       resolveArchiveId: (sid) => this.resolveArchiveIdForSession(sid),
       isParentRunning: (sid) => this.runningSessions.has(sid),
+      isParentSessionSettledAfter: (rootSid, runStartedAtMs) =>
+        this.isParentSessionSettledAfter(rootSid, runStartedAtMs),
       onChildActivated: (rootSid) => this.handleChildActivated(rootSid),
       onReadyToSettle: (rootSid, resolution) => this.handlePostChildReadyToSettle(rootSid, resolution),
       onStateChanged: () => this.scheduleBroadcast()
@@ -415,13 +417,109 @@ export class RuntimeHub {
     return this.childActivityTracker;
   }
 
+  /**
+   * Authoritative check for whether a lingering background shell job (`job:*`) belongs to a parent session
+   * that has already completed/acknowledged/merged past `runStartedAtMs` (e.g., a timed-out `pwsh` command
+   * left behind after the agent recovered in subsequent steps and finished its turn).
+   */
+  private isParentSessionSettledAfter(rootSessionId: string, runStartedAtMs: number): boolean {
+    if (!rootSessionId) return false;
+    const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(rootSessionId);
+    if (
+      this.runningSessions.has(rootSessionId) ||
+      liveAgent?.status === 'running' ||
+      liveAgent?.status === 'paused' ||
+      liveAgent?.status === 'confirm'
+    ) {
+      return false;
+    }
+
+    const archiveId = this.resolveArchiveIdForSession(rootSessionId);
+    const meta = archiveId ? this.store.getMetaByArchiveId(archiveId) : null;
+    if (meta) {
+      const lc = meta.sessionLifecycles?.[rootSessionId];
+      if (lc?.missionEnded || lc?.archivedAt) {
+        return true;
+      }
+      const ackMs = lc?.acknowledgedAt ? Date.parse(lc.acknowledgedAt) : NaN;
+      if (Number.isFinite(ackMs) && runStartedAtMs > 0 && ackMs > runStartedAtMs) {
+        return true;
+      }
+      const dispatched = meta.dispatchedSessions?.[rootSessionId];
+      if (dispatched?.awaitingReport === false && meta.readCompletedSessionIds.includes(rootSessionId)) {
+        const dshState = this.dshReadStates.get(rootSessionId);
+        const persistedReadTurn = meta.readCompletedSessionTurns?.[rootSessionId];
+        const hasNewerUnread = Boolean(
+          dshState &&
+            (dshState.manualUnread ||
+              (persistedReadTurn !== undefined && dshState.completedTurn > persistedReadTurn))
+        );
+        if (!hasNewerUnread) {
+          return true;
+        }
+      }
+    }
+
+    const liveSession = this.ctx.get<HostSessionsService>('sessions')?.get(rootSessionId);
+    if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+      let events: readonly HostSessionEvent[] = [];
+      try {
+        events = liveSession.snapshotEvents();
+      } catch {
+        events = [];
+      }
+      let lastTurnEndTime = 0;
+      let lastTurnEndCompleted = false;
+      let hasLaterStepOrToolAfterJob = false;
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i];
+        if (!ev?.type) continue;
+        const evTime = typeof ev.time === 'number' && Number.isFinite(ev.time) ? ev.time : 0;
+        if (ev.type === 'turn/start' && evTime > lastTurnEndTime) {
+          // A newer open turn is in progress after the last turn/end.
+          return false;
+        }
+        if (ev.type === 'turn/end' && lastTurnEndTime === 0) {
+          const kind = (ev.data?.['reason'] as { readonly kind?: unknown } | undefined)?.kind;
+          lastTurnEndTime = evTime;
+          lastTurnEndCompleted = kind === 'completed';
+          continue;
+        }
+        if (
+          lastTurnEndCompleted &&
+          runStartedAtMs > 0 &&
+          evTime > runStartedAtMs + 1_000 &&
+          (ev.type === 'step/start' || ev.type === 'tool/call')
+        ) {
+          hasLaterStepOrToolAfterJob = true;
+          break;
+        }
+      }
+      if (lastTurnEndCompleted && runStartedAtMs > 0 && lastTurnEndTime > runStartedAtMs) {
+        if (hasLaterStepOrToolAfterJob) {
+          return true;
+        }
+        const awaiting = meta?.dispatchedSessions?.[rootSessionId]?.awaitingReport;
+        if (awaiting === false && Date.now() - lastTurnEndTime >= 5 * 60_000) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private handleChildActivated(rootSessionId: string): void {
     if (this.disposed || !rootSessionId) return;
     this.cancelPendingSettle(rootSessionId);
     this.completedSessions.delete(rootSessionId);
     this.errorSessions.delete(rootSessionId);
     if (!this.pausedSessions.has(rootSessionId)) {
-      this.sessionTimers.onRunningObserved(rootSessionId);
+      if (!this.sessionTimers.get(rootSessionId)) {
+        // Rehydrate from durable turn/start or earliest child startedAtMs so hot-reload never resets the timer to 00:00.
+        this.rehydrateSessionTimer(rootSessionId, true);
+      } else {
+        this.sessionTimers.onRunningObserved(rootSessionId);
+      }
     }
     const qaMeta = this.store.findMetaByQuickQaSessionId(rootSessionId);
     if (qaMeta) {
@@ -2529,10 +2627,14 @@ export class RuntimeHub {
       }
     }
     const dispatchedAtIso = this.store.findDispatchedSession(sessionId)?.record.dispatchedAt;
+    const earliestChildStartMs = isActive
+      ? this.childActivityTracker.getEarliestActiveRunStartMs(sessionId)
+      : undefined;
     const liveAgentStatus = this.ctx.get<HostAgentsService>('agents')?.get(sessionId)?.status;
     const isPaused = this.pausedSessions.has(sessionId) || liveAgentStatus === 'paused';
     this.sessionTimers.rehydrateFromEvents(sessionId, events, isActive, {
       ...(dispatchedAtIso ? { dispatchedAtIso } : {}),
+      ...(earliestChildStartMs !== undefined ? { fallbackStartMs: earliestChildStartMs } : {}),
       isPaused,
       nowMs
     });
