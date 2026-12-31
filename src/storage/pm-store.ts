@@ -2606,17 +2606,18 @@ export class PmStore {
       updatedAt: nowIso
     });
 
-    // Seal old segment and open a new continuous timeline segment bound to the new PM session.
-    const segments = this.readTimeline(archiveId, input.workspaceName);
+    // Seal old segment with its own summary/reason and open a fresh timeline segment bound to the new PM session.
+    const segments = [...this.readTimeline(archiveId, input.workspaceName)];
     const current = segments[segments.length - 1];
     if (current) {
-      if (!current.summary) current.summary = input.segmentSummary;
+      if (input.segmentSummary) current.summary = input.segmentSummary;
+      if (input.rolloverReasonText) current.rolloverReason = input.rolloverReasonText;
       if (input.oldSessionId && !current.pmSessionId) current.pmSessionId = input.oldSessionId;
     }
     const todayLabel = formatDateLabel(nowDate);
     const titlePrefix =
       input.reason === 'offwork'
-        ? `${todayLabel} 新时段`
+        ? '收工轻装新段'
         : input.reason === 'stuck'
           ? '高水位紧急衔接'
           : '后台衔接新段';
@@ -2624,8 +2625,6 @@ export class PmStore {
       id: `seg-${nowDate.getTime()}-${shortHash(input.newSessionId).slice(0, 4)}`,
       dateLabel: todayLabel,
       title: titlePrefix,
-      summary: input.segmentSummary,
-      rolloverReason: input.rolloverReasonText,
       pmSessionId: input.newSessionId,
       createdAt: nowIso,
       messages: []
@@ -2926,7 +2925,8 @@ export class PmStore {
     archiveId: string,
     workspaceName: string,
     oldPmSessionIds: readonly string[],
-    nowIso = new Date().toISOString()
+    nowIso = new Date().toISOString(),
+    sessionTimestamps?: Readonly<Record<string, string>>
   ): PmMeta {
     const meta = this.getMetaByArchiveId(archiveId);
     if (!meta) throw new Error(`Archive not found: ${archiveId}`);
@@ -2943,11 +2943,24 @@ export class PmStore {
       previousPmSessionIds,
       updatedAt: nowIso
     });
-    const segments = this.readTimeline(archiveId, workspaceName);
+    const segments = [...this.readTimeline(archiveId, workspaceName)];
+    const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
+    const earliestExistingMs = segments.reduce((min, seg) => {
+      const parsed = Date.parse(seg.createdAt);
+      return Number.isFinite(parsed) ? Math.min(min, parsed) : min;
+    }, nowMs);
     let timelineDirty = false;
+    let insertedIdx = 0;
     for (const oldId of filtered) {
       if (!segments.some((seg) => seg.pmSessionId === oldId)) {
-        const dt = new Date(nowIso);
+        const rawTs = sessionTimestamps?.[oldId];
+        const parsedRawMs = rawTs ? Date.parse(rawTs) : NaN;
+        const effectiveMs =
+          Number.isFinite(parsedRawMs) && parsedRawMs <= earliestExistingMs
+            ? parsedRawMs
+            : Math.min(nowMs, earliestExistingMs) - (insertedIdx + 1) * 60_000;
+        insertedIdx += 1;
+        const dt = new Date(effectiveMs);
         segments.unshift({
           id: `seg-legacy-${shortHash(oldId)}`,
           dateLabel: formatDateLabel(dt),
@@ -2955,14 +2968,25 @@ export class PmStore {
           summary: '存量旧 PM 隐藏会话已软归档留痕，可随时只读回看或恢复。',
           rolloverReason: '存量迁移归档',
           pmSessionId: oldId,
-          createdAt: nowIso,
+          createdAt: dt.toISOString(),
           messages: []
         });
         timelineDirty = true;
       }
     }
     if (timelineDirty) {
-      this.writeTimeline(archiveId, segments);
+      if (segments.length > 2) {
+        const active = segments[segments.length - 1]!;
+        const prior = segments.slice(0, -1).sort((a, b) => {
+          const am = Date.parse(a.createdAt);
+          const bm = Date.parse(b.createdAt);
+          if (Number.isFinite(am) && Number.isFinite(bm) && am !== bm) return am - bm;
+          return 0;
+        });
+        this.writeTimeline(archiveId, [...prior, active]);
+      } else {
+        this.writeTimeline(archiveId, segments);
+      }
     }
     return saved;
   }
@@ -3542,7 +3566,11 @@ export class PmStore {
     const needCtxRollover = current !== undefined && (current.messages.length >= 36 || charCount >= 22000);
 
     const createdNewSegment = !current || needDayRollover || needCtxRollover;
+    let sealedPrevSegment: PmHistorySegment | null = null;
     if (createdNewSegment) {
+      const meta = this.getMetaByArchiveId(archiveId);
+      const boundSessionId = current?.pmSessionId ?? meta?.pmSessionId ?? undefined;
+      const reasonText = needDayRollover ? '跨天自动轻装衔接' : '对话较长，后台自动轻装衔接';
       const summary = current
         ? current.messages
             .filter((m) => m.role === 'user' || m.role === 'ai')
@@ -3550,12 +3578,25 @@ export class PmStore {
             .map((m) => `${m.role === 'user' ? '需求' : '结论'}：${m.text.slice(0, 64)}`)
             .join('；')
         : undefined;
+      if (current) {
+        if (summary) {
+          current.summary = summary;
+        } else if (!current.summary) {
+          current.summary = '前文已自动归档并保留上下文要点。';
+        }
+        if (!current.rolloverReason) {
+          current.rolloverReason = reasonText;
+        }
+        if (boundSessionId && !current.pmSessionId) {
+          current.pmSessionId = boundSessionId;
+        }
+        sealedPrevSegment = current;
+      }
       const nextSeg: PmHistorySegment = {
         id: `seg-${now.getTime()}`,
         dateLabel: todayLabel,
-        title: needDayRollover ? `${todayLabel} 新时段` : '后台衔接新段',
-        summary: summary || '前文已自动归档并保留上下文要点。',
-        rolloverReason: needDayRollover ? '跨天自动轻装衔接' : '对话较长，后台自动轻装衔接',
+        title: needDayRollover ? '跨天新时段' : '长对话衔接新段',
+        ...(boundSessionId ? { pmSessionId: boundSessionId } : {}),
         createdAt: now.toISOString(),
         messages: [
           {
@@ -3574,6 +3615,19 @@ export class PmStore {
       });
     }
 
+    if (sealedPrevSegment) {
+      const histDir = path.join(this.findArchiveDir(archiveId), 'history');
+      fs.mkdirSync(histDir, { recursive: true });
+      const validatedPrev = assertValidContract(
+        PmHistorySegmentSchema,
+        sealedPrevSegment,
+        `PmHistorySegment(${sealedPrevSegment.id})`
+      );
+      this.writeFileAtomic(
+        path.join(histDir, `${validatedPrev.id}.json`),
+        JSON.stringify(validatedPrev, null, 2)
+      );
+    }
     const activeSegment = segments[segments.length - 1];
     if (activeSegment) {
       this.writeSingleTimelineSegment(archiveId, segments, activeSegment, createdNewSegment);

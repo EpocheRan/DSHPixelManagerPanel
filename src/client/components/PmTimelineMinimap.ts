@@ -1,5 +1,6 @@
 import type { PmHistorySegment, PmMessageEnvelope } from '../../contracts/office-panel.schema.js';
 import { renderIcon } from '../icons.js';
+import { stripLeadingDateLabel } from '../status-record-table.js';
 import type { ReactElementLike, ReactRuntime } from '../types.js';
 
 export interface PmTimelineMinimapProps {
@@ -342,7 +343,8 @@ function collectMinimapNodes(
     for (let s = 0; s < timeline.length - 1; s += 1) {
       const seg = timeline[s];
       if (!seg) continue;
-      const segTitle = collapseText(seg.title || `${seg.dateLabel} 历史段`, 72);
+      const cleanSegTitle = stripLeadingDateLabel(seg.title || '', seg.dateLabel) || '历史段';
+      const segTitle = collapseText(cleanSegTitle, 72);
       const segSub = normalizeDisplaySubtext(seg.summary ?? seg.messages[0]?.text, segTitle, 64).text;
       nodes.push({
         id: `seg-${seg.id}`,
