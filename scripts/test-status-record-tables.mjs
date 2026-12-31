@@ -93,7 +93,8 @@ function runUnitTests() {
   };
   const fallbackRows = normalizeHistorySegmentRows(mockLeader);
   assert(fallbackRows.length === 6, `Fallback priorSegments must keep all 6 prior segments, got ${fallbackRows.length}`);
-  assert(fallbackRows[0].sessionId === null, 'Fallback timeline row has null sessionId');
+  assert(fallbackRows[0].segmentId === 'seg-6', 'Newest sealed segment must come first');
+  assert(fallbackRows[0].snapshot === null, 'Segments without a snapshot expose null snapshot facts');
 
   // CSS semantic tokens & container queries check
   for (const selector of [
@@ -547,7 +548,6 @@ const archiveReasons = [
 
 const state = {
   activeWs: 'pm-a',
-  switchedSessions: [],
   restoredSessions: [],
   historyBannerDismissed: true,
   autoArchiveNotice: 'hide',
@@ -586,7 +586,22 @@ const state = {
             ? '存量旧 PM 隐藏会话已软归档留痕，可随时只读回看或恢复。'
             : '第 ' + (i + 1) + ' 阶段前文已自动衔接并只读留存，包含完整任务上下文摘要。',
           createdAt: '2026-12-' + String(29 - i).padStart(2, '0') + 'T10:00:00.000Z',
-          messages: []
+          messages: [],
+          ...(i === 5
+            ? {
+                snapshot: {
+                  capturedAt: '2026-12-24T18:42:10.000Z',
+                  startedAt: '2026-12-24T14:15:00.000Z',
+                  endedAt: '2026-12-24T18:42:00.000Z',
+                  sourceSessionId: 'session-pm-old-6',
+                  messageCount: 4,
+                  originalMessageCount: 16,
+                  truncatedCount: 12,
+                  byteSize: 274432,
+                  byteCap: 524288
+                }
+              }
+            : {})
         })),
         {
           id: 'seg-cur',
@@ -654,6 +669,33 @@ const state = {
 
 window.__e2eState = state;
 window.__restoreDelayMs = 80;
+window.fetch = (url) => {
+  if (String(url).includes('/history/segment-snapshot')) {
+    const segId = new URL(String(url), 'http://localhost').searchParams.get('segId');
+    const snapshot = segId === 'seg-6'
+      ? {
+          schemaVersion: 1,
+          segId,
+          sourceSessionId: 'session-pm-old-6',
+          rolloverReason: '收工 5 小时后台轻装衔接',
+          snapshotCreatedAt: '2026-12-24T18:42:10.000Z',
+          originalMessageCount: 16,
+          messageCount: 4,
+          truncatedCount: 12,
+          byteSize: 274432,
+          byteCap: 524288,
+          messages: [
+            { id: 'm1', role: 'user', text: '今天重点把 worktree 自动合并前的校验卡死，别再出现脏工作区误合并的情况。', ts: '2026-12-24T14:16:18.000Z' },
+            { id: 'm2', role: 'pm', text: '摸清了当前缺口：\\n1. test-merge-policy-and-isolation 已覆盖分支命名隔离，但未校验未跟踪临时文件；\\n2. 合并卡片按钮在主工作区存在未暂存修改时仍允许点击；\\n3. 归档回执写入未在冲突回滚后清理残留标记。', ts: '2026-12-24T14:17:04.000Z' },
+            { id: 'm3', role: 'user', text: '注意 UI 文案里别放 Emoji，统一走咱们现有的 Crisp SVG 图标。', ts: '2026-12-24T14:28:40.000Z' },
+            { id: 'm4', role: 'pm', text: '收到，已同步给 UI 子任务：禁用态 tooltip 精简为「主工作区有未提交变更，请先提交或暂存后再合并」。', ts: '2026-12-24T14:29:12.000Z' }
+          ]
+        }
+      : null;
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, snapshot }) });
+  }
+  return Promise.reject(new Error('offline test harness'));
+};
 
 const wbHost = document.getElementById('wb-host');
 let mounted = null;
@@ -684,9 +726,6 @@ function render() {
     },
     onSelectTarget: () => {},
     onOpenNativeSession: () => {},
-    onSwitchPmSession: (pmId, sid) => {
-      state.switchedSessions.push({ pmId, sid });
-    },
     onRecoverPmSession: () => {},
     onRecoverQaSession: () => {},
     onCloseQuickQa: () => {},
@@ -867,7 +906,7 @@ window.__ready = true;
 
     assert(initialCheck.hCount === 5, `History table must render 5 rows on page 1, got ${initialCheck.hCount}`);
     assert(initialCheck.aCount === 5, `Archive table must render 5 rows on page 1, got ${initialCheck.aCount}`);
-    assert(JSON.stringify(initialCheck.hHeaders) === JSON.stringify(['序号', '时段 / 标题', '摘要说明', '操作']), `Unexpected history headers: ${JSON.stringify(initialCheck.hHeaders)}`);
+    assert(JSON.stringify(initialCheck.hHeaders) === JSON.stringify(['序号', '时段 · 标题', '摘要说明', '操作']), `Unexpected history headers: ${JSON.stringify(initialCheck.hHeaders)}`);
     assert(JSON.stringify(initialCheck.aHeaders) === JSON.stringify(['序号', '会话标题', '归档原因', '操作']), `Unexpected archive headers: ${JSON.stringify(initialCheck.aHeaders)}`);
     assert(initialCheck.hInfo === '共 8 条 · 第 1 / 2 页', `Unexpected history page info: ${initialCheck.hInfo}`);
     assert(initialCheck.aInfo === '共 21 条 · 第 1 / 5 页', `Unexpected archive page info: ${initialCheck.aInfo}`);
@@ -1040,14 +1079,51 @@ window.__ready = true;
     await evalJs(`window.__setViewportAndTheme({ theme: 'dark', width: 780, height: 920 })`);
     await tick(60);
 
-    // 3. History table page 2 + switch PM segment action
+    // 3. History table page 2 + unified 回看此段 entry opens the static snapshot drawer
     await evalJs(`document.querySelector('[data-pm-history-page="2"]')?.click()`);
     await waitFor(`document.querySelector('[data-pm-history-page-info="true"]')?.textContent === '共 8 条 · 第 2 / 2 页'`, 'history page 2');
     const hPage2Count = await evalJs(`document.querySelectorAll('[data-pm-history-table="true"] tbody tr').length`);
     assert(hPage2Count === 3, `History page 2 must render 3 rows, got ${hPage2Count}`);
-    await evalJs(`document.querySelector('[data-pm-history-switch="session-pm-old-6"]')?.click()`);
-    const switched = await evalJs(`window.__e2eState.switchedSessions`);
-    assert(switched.length === 1 && switched[0].sid === 'session-pm-old-6', 'Clicking 回看此段 must invoke onSwitchPmSession');
+    const actionCells = await evalJs(`(() => {
+      const rows = [...document.querySelectorAll('[data-pm-history-table="true"] tbody tr')];
+      return {
+        buttons: rows.map((row) => row.querySelectorAll('td.col-action button').length),
+        labels: rows.map((row) => row.querySelector('td.col-action')?.textContent?.trim()),
+        hasReadonlyPill: Boolean(document.querySelector('[data-pm-history-table="true"] .pm-studio-tbl-pill'))
+      };
+    })()`);
+    assert(
+      actionCells.buttons.every((n) => n === 1) && actionCells.labels.every((l) => l === '回看此段'),
+      `Every history row must expose exactly one 回看此段 button: ${JSON.stringify(actionCells)}`
+    );
+    assert(!actionCells.hasReadonlyPill, 'The 只读留存 pill must be gone');
+    const captureDrawer = async (name) => {
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const outPath = path.join(screenshotDir, `status-tables-${name}.png`);
+      fs.writeFileSync(outPath, Buffer.from(shot.data, 'base64'));
+      savedScreenshots.push(outPath);
+    };
+    await evalJs(`document.querySelector('[data-pm-history-review="seg-6"]')?.click()`);
+    await waitFor(`Boolean(document.querySelector('[data-pm-snapshot-drawer="true"]'))`, 'snapshot drawer');
+    await waitFor(`document.querySelectorAll('[data-pm-snapshot-msg]').length === 4`, 'snapshot drawer messages');
+    assert(
+      (await evalJs(`document.querySelector('[data-pm-snapshot-details-toggle="true"]')?.getAttribute('aria-expanded')`)) === 'false',
+      'Snapshot details must stay collapsed by default'
+    );
+    await tick(320);
+    await captureDrawer('drawer-snapshot');
+    await evalJs(`document.querySelector('[data-pm-snapshot-details-toggle="true"]')?.click()`);
+    await waitFor(`Boolean(document.querySelector('[data-pm-snapshot-details="true"]'))`, 'snapshot details expanded');
+    const detailsText = await evalJs(`document.querySelector('[data-pm-snapshot-details="true"]')?.textContent`);
+    assert(detailsText.includes('截断 12 条 / 原 16 条'), `Details must report truncated count, got ${detailsText}`);
+    await evalJs(`document.querySelector('[data-pm-snapshot-close="true"]')?.click()`);
+    await waitFor(`!document.querySelector('[data-pm-snapshot-drawer="true"]')`, 'snapshot drawer closed');
+    await evalJs(`document.querySelector('[data-pm-history-review="seg-7"]')?.click()`);
+    await waitFor(`Boolean(document.querySelector('[data-pm-snapshot-empty="true"]'))`, 'snapshot drawer empty state');
+    await tick(320);
+    await captureDrawer('drawer-empty');
+    await evalJs(`document.querySelector('[data-pm-snapshot-close="true"]')?.click()`);
+    await waitFor(`!document.querySelector('[data-pm-snapshot-drawer="true"]')`, 'snapshot drawer closed');
 
     // 4. Archive table pagination to last page (page 5) -> restore sole item -> automatic clamp to page 4/4!
     await evalJs(`document.querySelector('[data-pm-archive-page="5"]')?.click()`);
@@ -1100,11 +1176,16 @@ window.__ready = true;
     );
     const wsBCheck = await evalJs(`(() => ({
       hInfo: document.querySelector('[data-pm-history-page-info="true"]')?.textContent,
-      readonlyBadge: document.querySelector('[data-pm-history-table="true"] .pm-studio-tbl-pill')?.textContent?.trim(),
+      reviewButtons: document.querySelectorAll('[data-pm-history-table="true"] td.col-action button').length,
+      tags: [...document.querySelectorAll('[data-pm-history-table="true"] [data-pm-history-tag]')].map((el) => el.textContent.trim()),
       aRows: document.querySelectorAll('[data-pm-archive-table="true"] tbody tr').length
     }))()`);
     assert(wsBCheck.hInfo === '共 2 条 · 第 1 / 1 页', `WS B history info mismatch: ${wsBCheck.hInfo}`);
-    assert(wsBCheck.readonlyBadge === '只读留存', `WS B fallback segment should show 只读留存 pill, got ${wsBCheck.readonlyBadge}`);
+    assert(wsBCheck.reviewButtons === 2, `WS B rows must each expose 回看此段, got ${wsBCheck.reviewButtons}`);
+    assert(
+      JSON.stringify(wsBCheck.tags) === JSON.stringify(['无快照 · 仅摘要', '无快照 · 仅摘要']),
+      `WS B rows without snapshot must show 无快照 · 仅摘要, got ${JSON.stringify(wsBCheck.tags)}`
+    );
     assert(wsBCheck.aRows === 3, `WS B should render 3 archive rows, got ${wsBCheck.aRows}`);
 
     // 7. Switch back to pm-a and test footer restore bars

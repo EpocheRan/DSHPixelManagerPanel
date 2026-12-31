@@ -566,7 +566,6 @@ export class PmSessionControl {
       ...(managed.title ? { title: managed.title } : {}),
       alsoForgetSessionIds: chain.ancestors
     });
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
     this.store.appendPmMessage(
       archiveId,
       ws.name,
@@ -575,8 +574,7 @@ export class PmSessionControl {
         text: `已撤销工位 \`${shortId(sessionId)}\`${managed.title ? `「${managed.title}」` : ''}${
           outcome.branch ? `，并回收 Worktree 与分支 \`${outcome.branch}\`` : ''
         }。`
-      },
-      prefs.pmRollover
+      }
     );
 
     const mergedByLifecycle =

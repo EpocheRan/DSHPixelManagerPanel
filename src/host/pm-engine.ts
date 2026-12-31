@@ -881,9 +881,8 @@ export class PmEngine {
       throw new Error('PM archive is not bound');
     }
 
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
     const clean = userText.trim();
-    this.store.appendPmMessage(archiveId, ws.name, { role: 'user', text: clean }, prefs.pmRollover);
+    this.store.appendPmMessage(archiveId, ws.name, { role: 'user', text: clean });
 
     // Silent background governance of user conventions vs uncertain boundary items
     if (EXPLICIT_RULE_RE.test(clean)) {
@@ -900,14 +899,14 @@ export class PmEngine {
     const isStatusQuery = /(进度|状态|汇报|目前|汇总|哪些任务|阻塞|待合并)/.test(clean) && !CODING_INTENT_RE.test(clean);
     if (isStatusQuery) {
       const reply = await this.generateManagementReply(ws, archiveId, activeTasks, clean);
-      this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: reply }, prefs.pmRollover);
+      this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: reply });
       return { reply, routedTo: 'pm_only' };
     }
 
     if (decision.route === 'quick_qa') {
       const qaAnswer = await this.answerQuickQa(ws, archiveId, clean, decision.suggestedTitle);
       const pmNote = `已将「${decision.suggestedTitle}」分流至桌旁简单问答（不占编码工位），点站立小人即可查看完整回复。`;
-      this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: pmNote }, prefs.pmRollover);
+      this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: pmNote });
       return { reply: qaAnswer, routedTo: 'quick_qa' };
     }
 
@@ -918,13 +917,13 @@ export class PmEngine {
         ? `（已分配独立 Git Worktree：${dispatched.worktreeBranch ?? '已隔离'}）`
         : '';
       const reply = `已为「${decision.suggestedTitle}」派发工作区一级开发会话 \`${dispatched.sessionId.slice(0, 8)}\`${wtLabel}，可在像素工位或原生侧边栏随时查看进展。`;
-      this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: reply }, prefs.pmRollover);
+      this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: reply });
       this.store.appendToManagedFile(archiveId, 'project.md', '当前主线', `推进：${decision.suggestedTitle}`);
       return { reply, dispatchedSessionId: dispatched.sessionId, routedTo: 'coding_desk' };
     }
 
     const blockedReply = `${dispatched.error}\n${dispatched.hint}`;
-    this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: blockedReply }, prefs.pmRollover);
+    this.store.appendPmMessage(archiveId, ws.name, { role: 'ai', text: blockedReply });
     return { reply: blockedReply, routedTo: 'pm_only' };
   }
 
@@ -1341,15 +1340,13 @@ export class PmEngine {
         }
       }
 
-      const rolloverPrefs = this.store.resolveEffectivePreferences(archiveId);
       this.store.appendPmMessage(
         archiveId,
         ws.name,
         {
           role: 'sys',
           text: `只读调研「${title}」已原位转入正式开发工位 \`${targetSid.slice(0, 8)}\`${usedWorktree ? '（独立 Worktree）' : ''}${hasInstruction ? '' : '（安静待命，未自动发送提示词）'}。`
-        },
-        rolloverPrefs.pmRollover
+        }
       );
       return {
         ok: true,
@@ -1608,7 +1605,6 @@ export class PmEngine {
       throw new Error(`待定口径不存在：${noteId}`);
     }
     const target = targetOverride ?? note.target;
-    const prefs = this.store.resolveEffectivePreferences(archiveId);
 
     if (target === 'memory.md') {
       this.store.removePendingNote(archiveId, noteId);
@@ -1616,8 +1612,7 @@ export class PmEngine {
       this.store.appendPmMessage(
         archiveId,
         ws.name,
-        { role: 'sys', text: `已沉淀至 \`memory.md\`：${note.text}` },
-        prefs.pmRollover
+        { role: 'sys', text: `已沉淀至 \`memory.md\`：${note.text}` }
       );
       return { action: 'memory.md' };
     }
@@ -1628,8 +1623,7 @@ export class PmEngine {
       this.store.appendPmMessage(
         archiveId,
         ws.name,
-        { role: 'sys', text: `已写入 \`project.md\`：${note.text}` },
-        prefs.pmRollover
+        { role: 'sys', text: `已写入 \`project.md\`：${note.text}` }
       );
       return { action: 'project.md' };
     }
@@ -1653,8 +1647,7 @@ export class PmEngine {
       {
         role: 'sys',
         text: `已派发正式规范变更任务 \`${dispatched.sessionId.slice(0, 8)}\`（按 OpenSpec 流程推进，未直接修改规范文件）：${note.text}`
-      },
-      prefs.pmRollover
+      }
     );
     return { action: 'change_task', sessionId: dispatched.sessionId };
   }
