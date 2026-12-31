@@ -1,0 +1,1915 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>告别“聊天流缝合怪”：共享黑板 + 通信总线 + 任务池重构方案（大白话可视版）</title>
+  <style>
+    :root {
+      --bg: #f5f7fc;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #edf1f8;
+      --bg-code: #f1f5fb;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --border: #d8e1ef;
+      --border-strong: #bfcde3;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.10);
+      --primary-border: rgba(37, 99, 235, 0.30);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.11);
+      --teal-border: rgba(13, 148, 136, 0.32);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --amber-border: rgba(217, 119, 6, 0.34);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --danger-border: rgba(220, 38, 38, 0.30);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --purple-border: rgba(124, 58, 237, 0.30);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.11);
+      --ok-border: rgba(22, 163, 74, 0.32);
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08);
+      --radius-sm: 8px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+      --svg-bg: #f8fafd;
+      --svg-card: #ffffff;
+      --svg-stroke: #cbd5e1;
+      --svg-text: #0f172a;
+      --svg-muted: #64748b;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-elevated: #11192c;
+      --bg-subtle: #18233b;
+      --bg-code: #0f1729;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #24324d;
+      --border-strong: #334668;
+      --primary: #60a5fa;
+      --primary-soft: rgba(96, 165, 250, 0.14);
+      --primary-border: rgba(96, 165, 250, 0.36);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --teal-border: rgba(45, 212, 191, 0.36);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.36);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.36);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --purple-border: rgba(167, 139, 250, 0.36);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.14);
+      --ok-border: rgba(74, 222, 128, 0.36);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+      --svg-bg: #0e1628;
+      --svg-card: #162138;
+      --svg-stroke: #2e4063;
+      --svg-text: #f1f5f9;
+      --svg-muted: #94a3b8;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; overflow-x: hidden; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--teal-soft);
+      border: 1px solid var(--teal-border);
+      color: var(--teal);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--ok-soft);
+      color: var(--ok);
+      border: 1px solid var(--ok-border);
+      white-space: nowrap;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+    .nav-links a:hover {
+      background: var(--bg-subtle);
+      color: var(--primary);
+    }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      white-space: nowrap;
+    }
+    .icon-btn:hover {
+      border-color: var(--primary-border);
+      background: var(--bg-subtle);
+    }
+
+    /* Layout */
+    .page {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 76px;
+    }
+    .section {
+      margin-top: 44px;
+      scroll-margin-top: 76px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .sec-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .sec-head h2 {
+      margin: 0;
+      font-size: 22px;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+    .sec-head p {
+      margin: 4px 0 0;
+      color: var(--text-muted);
+      font-size: 14px;
+    }
+
+    /* Hero */
+    .hero {
+      background: linear-gradient(135deg, color-mix(in srgb, var(--primary-soft) 72%, var(--bg-elevated)), color-mix(in srgb, var(--teal-soft) 65%, var(--bg-elevated)));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 28px 28px 24px;
+      box-shadow: var(--shadow-md);
+      position: relative;
+      overflow: hidden;
+    }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--teal);
+      background: var(--bg-elevated);
+      border: 1px solid var(--teal-border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 3vw, 33px);
+      line-height: 1.24;
+      letter-spacing: -0.025em;
+    }
+    .hero-sub {
+      margin: 0 0 18px;
+      font-size: 15.5px;
+      color: var(--text-secondary);
+      max-width: 920px;
+    }
+    .analogy-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--teal);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 20px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      box-shadow: var(--shadow-sm);
+    }
+    .analogy-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--teal-soft);
+      color: var(--teal);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .analogy-box p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      margin-bottom: 4px;
+    }
+    .kpi-val.ok { color: var(--ok); }
+    .kpi-val.primary { color: var(--primary); }
+    .kpi-val.teal { color: var(--teal); }
+    .kpi-val.purple { color: var(--purple); }
+    .kpi-desc {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    /* Cards & Grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card.danger-top { border-top: 3px solid var(--danger); }
+    .card.amber-top { border-top: 3px solid var(--amber); }
+    .card.ok-top { border-top: 3px solid var(--ok); }
+    .card.primary-top { border-top: 3px solid var(--primary); }
+    .card.teal-top { border-top: 3px solid var(--teal); }
+    .card.purple-top { border-top: 3px solid var(--purple); }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .card h3 {
+      margin: 0;
+      font-size: 16px;
+      line-height: 1.35;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .tag.danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
+    .tag.amber { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+    .tag.ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border); }
+    .tag.primary { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
+    .tag.teal { background: var(--teal-soft); color: var(--teal); border: 1px solid var(--teal-border); }
+    .tag.purple { background: var(--purple-soft); color: var(--purple); border: 1px solid var(--purple-border); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--primary);
+    }
+    pre.code-block {
+      margin: 10px 0 0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Diagram Container */
+    .diagram-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+    .diagram-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .diagram-title {
+      font-size: 15px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .diagram-box svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .diagram-caption {
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    /* Interactive 5-Zone Blackboard Explorer */
+    .bb-shell {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .bb-roof {
+      text-align: center;
+      padding: 10px 14px;
+      border-radius: 12px 12px 4px 4px;
+      background: linear-gradient(90deg, var(--primary-soft), var(--teal-soft));
+      border: 1px solid var(--border);
+      border-bottom: none;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: 0.04em;
+    }
+    .bb-tabs {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 0 0 12px 12px;
+      margin-bottom: 16px;
+    }
+    .bb-tab {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 12px 10px;
+      text-align: center;
+      cursor: pointer;
+      font-family: inherit;
+      transition: transform 0.14s, border-color 0.15s, box-shadow 0.15s, background 0.15s;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .bb-tab:hover {
+      border-color: var(--primary-border);
+      transform: translateY(-1px);
+    }
+    .bb-tab.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+    }
+    .bb-tab-name {
+      font-size: 15px;
+      font-weight: 800;
+    }
+    .bb-tab-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .bb-panel {
+      display: none;
+      animation: fadeIn 0.18s ease;
+    }
+    .bb-panel.active {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Segmented Switch */
+    .seg-bar {
+      display: inline-flex;
+      gap: 4px;
+      padding: 4px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      flex-wrap: wrap;
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .seg-btn.active {
+      background: var(--bg-elevated);
+      color: var(--primary);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Mode Showcase */
+    .mode-panel { display: none; animation: fadeIn 0.18s ease; }
+    .mode-panel.active { display: block; }
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .flow-step {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      position: relative;
+    }
+    .flow-step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 800;
+      margin-bottom: 6px;
+    }
+    .flow-step.bad { border-color: var(--danger-border); background: color-mix(in srgb, var(--danger-soft) 55%, var(--bg-elevated)); }
+    .flow-step.bad .flow-step-num { background: var(--danger); color: #fff; }
+    .flow-step.good { border-color: var(--ok-border); background: color-mix(in srgb, var(--ok-soft) 50%, var(--bg-elevated)); }
+    .flow-step.good .flow-step-num { background: var(--ok); color: #fff; }
+    .flow-step.alt { border-color: var(--primary-border); background: color-mix(in srgb, var(--primary-soft) 50%, var(--bg-elevated)); }
+    .flow-step.alt .flow-step-num { background: var(--primary); color: #fff; }
+    .flow-step h4 { margin: 0 0 4px; font-size: 14px; }
+    .flow-step p { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
+
+    /* UI Mockup Simulator */
+    .sim-frame {
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      background: var(--bg);
+      box-shadow: var(--shadow-md);
+      max-width: 720px;
+      margin: 14px auto 0;
+    }
+    .sim-topbar {
+      height: 44px;
+      padding: 0 14px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .sim-pills {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .sim-tab {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+    }
+    .sim-tab.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border: 1px solid var(--primary-border);
+    }
+    .sim-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--danger);
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 800;
+      margin-left: 4px;
+    }
+    .sim-banner-stack {
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: color-mix(in srgb, var(--danger-soft) 35%, var(--bg-elevated));
+      border-bottom: 1px solid var(--border);
+    }
+    .sim-banner-item {
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .sim-light-strip {
+      height: 30px;
+      padding: 0 14px;
+      background: var(--amber-soft);
+      border-bottom: 1px solid var(--amber-border);
+      color: var(--amber);
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sim-chat-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 250px;
+      position: relative;
+    }
+    .sim-msg {
+      max-width: 84%;
+      padding: 10px 13px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .sim-msg.user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .sim-msg.pm {
+      align-self: flex-start;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+    .sim-msg.dirty {
+      align-self: flex-end;
+      background: var(--danger-soft);
+      border: 1px dashed var(--danger);
+      color: var(--danger);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .sim-board-body {
+      padding: 14px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      min-height: 280px;
+    }
+    .sim-board-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+    }
+    .sim-board-card h5 {
+      margin: 0 0 6px;
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sim-mini-row {
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: var(--bg-subtle);
+      margin-top: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .sim-mini-btn {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+    .sim-composer {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elevated);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Table */
+    .table-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow-x: auto;
+      box-shadow: var(--shadow-sm);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+      font-weight: 800;
+      color: var(--text-secondary);
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    .col-good {
+      background: color-mix(in srgb, var(--ok-soft) 45%, transparent);
+      font-weight: 600;
+    }
+
+    /* Decisions */
+    .decision-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .decision-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .choice-btn {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-family: inherit;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .choice-btn:hover { border-color: var(--primary-border); }
+    .choice-btn.selected {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 20%, transparent);
+    }
+    .choice-title {
+      font-size: 13px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 3px;
+    }
+    .choice-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.48;
+    }
+    .decision-bar {
+      margin-top: 16px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--primary-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    ul.clean-list {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: 13.5px;
+    }
+    ul.clean-list li { margin-bottom: 6px; }
+
+    .footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3, .decision-grid { grid-template-columns: 1fr; }
+      .flow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .bb-panel.active { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 680px) {
+      .grid-2, .sim-board-body, .flow-steps { grid-template-columns: 1fr; }
+      .bb-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kpi-grid { grid-template-columns: 1fr; }
+      .hero { padding: 20px 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="6" rx="2"></rect>
+            <rect x="3" y="13" width="8" height="8" rx="2"></rect>
+            <rect x="13" y="13" width="8" height="8" rx="2"></rect>
+          </svg>
+        </span>
+        <span class="brand-title">DSHPixelManagerPanel · 架构重构蓝图</span>
+        <span class="status-pill">纯插件闭环 · 零依赖宿主</span>
+      </div>
+      <nav class="nav-links" aria-label="章节导航">
+        <a href="#sec-why">旧方案哪有毒</a>
+        <a href="#sec-arch">共享库 + 总线</a>
+        <a href="#sec-wakeup">不写脏怎么通信</a>
+        <a href="#sec-ui">界面与删债</a>
+        <a href="#sec-plan">路线与拍板</a>
+      </nav>
+      <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="切换明暗主题">
+        <svg id="themeIconMoon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <svg id="themeIconSun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line>
+          <line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+        <span id="themeToggleLabel">深色模式</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-eyebrow">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+        </svg>
+        2026-12-31 重新设计 · Studio Blackboard + Event Bus + Pool
+      </div>
+      <h1>告别“聊天流缝合怪”：<br/>用「共享黑板 + 通信总线 + 任务池」彻底解毒</h1>
+      <p class="hero-sub">
+        旧方案之所以越改越肿，是因为它把<strong>“老板和经理的聊天框”</strong>当成了万能数据库和传菜对讲机，还指望 DSH 宿主来帮忙兜底。
+        这次我们换个活法：<strong>聊天归聊天，干活走共享黑板和事件总线</strong>——全部在我们自己插件仓里闭环搞定，不用求宿主改一行源码，还能把两千行脆弱补丁真正砍掉。
+      </p>
+
+      <div class="analogy-box">
+        <span class="analogy-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+            <path d="M2 17l10 5 10-5"></path>
+            <path d="M2 12l10 5 10-5"></path>
+          </svg>
+        </span>
+        <p>
+          <strong>一句大白话听懂新旧区别：</strong><br/>
+          <strong>以前：</strong>后厨炒完菜，把 1,800 字的对讲机录音、采购单、菜品清单、贴条全塞进老板和店长的微信聊天里；为了不让老板看到穿帮，前端被迫雇 5 个保安守着屏幕把这些消息打马赛克。<br/>
+          <strong>现在：</strong>在店里竖一块<strong>共享大黑板（公告 / 工位 / 任务池 / 白板 / 完工账本）</strong>配一台<strong>内部叫号总线（Bus）</strong>。后厨干完活写黑板、叫号机亮灯；微信聊天框干干净净，只留老板和店长说人话。
+        </p>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">对 DSH 宿主源码依赖</div>
+          <div class="kpi-val ok">0 行改动</div>
+          <div class="kpi-desc">100% 在本插件仓闭环，不再画“等宿主给接口”的大饼</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">DOM 净化 + 刮取小地图</div>
+          <div class="kpi-val primary">2,465 → &lt;400 行</div>
+          <div class="kpi-desc">真正删掉正则擦屁股代码，彻底关掉 <code>characterData</code></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">全屏打开 PM 黑话泄露</div>
+          <div class="kpi-val teal">0 条穿帮</div>
+          <div class="kpi-desc">不再往对话历史硬塞 1,800 字 <code>[系统自动回传]</code></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">右侧聊天顶部外壳</div>
+          <div class="kpi-val purple">42px + 最多 1 条轻条</div>
+          <div class="kpi-desc">对话与共享板分治，彻底告别 6 层横幅叠罗汉</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 1 -->
+    <section class="section" id="sec-why">
+      <div class="sec-head">
+        <div class="sec-num">1</div>
+        <div>
+          <h2>先复盘：上一版“方案 B”到底哪里有毒？</h2>
+          <p>看清老坑，才不会在新方案里重蹈覆辙。以下是对照代码现状（提交 <code>89d0593</code>）挖出的 4 个真实毒点。</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <article class="card danger-top">
+          <div class="card-head">
+            <h3>毒点 1：拿“改宿主源码”当本仓治本前提</h3>
+            <span class="tag danger">最致命</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:14px;">
+            旧报告承诺“P1 补丁减半、全屏 0 暴露、P2 净化缩至 &lt;100 行、退役 717 行侧栏桥接”，但这些<strong>全要改 DSH 宿主本体</strong>。
+            结果在本仓落完之后，旧债一刀没删，反而多了空等宿主传参的 <code>nativeCapabilities</code> 空桩，活脱脱落成了“加厚版方案 A”。
+          </p>
+        </article>
+
+        <article class="card danger-top">
+          <div class="card-head">
+            <h3>毒点 2：补丁代码越治越胖，连 P0 都关不掉</h3>
+            <span class="tag danger">不减反增</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:14px;">
+            旧报告基线写着净化 + 小地图共 ~1,740 行、目标减半；但因为仍然往聊天流里写 <code>[系统自动回传]</code> 且宿主没暴露消息列表，
+            现在 <code>NativeConversationHost.ts</code>（1,363 行）+ <code>PmTimelineMinimap.ts</code>（1,102 行）反而涨到 <strong>2,465 行</strong>，<code>characterData: true</code> 也不敢关。
+          </p>
+        </article>
+
+        <article class="card amber-top">
+          <div class="card-head">
+            <h3>毒点 3：硬砍兜底丢了唤醒，脏水却还在流</h3>
+            <span class="tag amber">两头落空</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:14px;">
+            为了防止写脏，把 <code>controller.prompt(queue)</code> 兜底删了。结果：一方面 <code>liveAgent.followup</code> 只要成功，塞进去的<strong>依然是 <code>role:'user'</code> 的回传长文</strong>（前端照样得擦屁股）；另一方面一旦 <code>liveAgent</code> 没拉起来，PM 压根不知道工位干完活了。
+          </p>
+        </article>
+
+        <article class="card amber-top">
+          <div class="card-head">
+            <h3>毒点 4：一边藏原生导航，一边刮 DOM 重造轮子</h3>
+            <span class="tag amber">结构拧巴</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:14px;">
+            花几百行去隐藏 DSH 原生的 TurnNavigator，再花 1,102 行去硬刮 DSH 内部 DOM（<code>[data-chat-flow-kind]</code>）重画一个假小地图；
+            同时 <code>PmWorkbench.ts</code> 膨胀到 <strong>2,973 行</strong>，顶部通知“1 条铺开、2 条变胶囊+浮层”，两套逻辑同时维护。
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Chapter 2 -->
+    <section class="section" id="sec-arch">
+      <div class="sec-head">
+        <div class="sec-num">2</div>
+        <div>
+          <h2>新架构全景：共享黑板（Blackboard）+ 通信总线（Bus）+ 池（Pool）</h2>
+          <p>借鉴你图里“共享数据库 5 分区”的精髓，严格遵守 ADR-0001（1 个项目 = 1 个 PM + 工作连续性工位，不搞多角色群聊）。</p>
+        </div>
+      </div>
+
+      <!-- Full Architecture SVG -->
+      <div class="diagram-box">
+        <div class="diagram-head">
+          <div class="diagram-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.2">
+              <rect x="2" y="3" width="20" height="7" rx="2"></rect>
+              <rect x="2" y="14" width="9" height="7" rx="2"></rect>
+              <rect x="13" y="14" width="9" height="7" rx="2"></rect>
+            </svg>
+            图 2-1：三层解耦架构图（全部在插件 Host + Client 内闭环）
+          </div>
+          <span class="tag ok">零宿主改造依赖</span>
+        </div>
+
+        <svg viewBox="0 0 1000 450" role="img" aria-label="共享黑板与通信总线三层架构图">
+          <defs>
+            <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"></path>
+            </marker>
+            <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488"></path>
+            </marker>
+            <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"></path>
+            </marker>
+          </defs>
+
+          <rect x="6" y="6" width="988" height="438" rx="16" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+
+          <!-- Layer 1: Shared Blackboard -->
+          <rect x="36" y="24" width="928" height="122" rx="14" fill="var(--svg-card)" stroke="#0d9488" stroke-width="2"></rect>
+          <rect x="36" y="24" width="928" height="34" rx="14" fill="rgba(13,148,136,0.12)"></rect>
+          <text x="500" y="46" text-anchor="middle" font-size="14" font-weight="800" fill="#0d9488">
+            第一层：共享工作台数据库（Studio Blackboard · Host 单源持久化 · 带版本号 rev · 零污染 Git 工作区）
+          </text>
+
+          <!-- 5 Zones -->
+          <rect x="52" y="68" width="170" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="137" y="90" text-anchor="middle" font-size="13" font-weight="800" fill="var(--svg-text)">1. 公告（Signals）</text>
+          <text x="137" y="108" text-anchor="middle" font-size="11" fill="var(--svg-muted)">待合并 / 冲突 / 截断</text>
+          <text x="137" y="123" text-anchor="middle" font-size="10.5" fill="#d97706">处理完即消亡</text>
+
+          <rect x="234" y="68" width="170" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="319" y="90" text-anchor="middle" font-size="13" font-weight="800" fill="var(--svg-text)">2. 分工（工位名册）</text>
+          <text x="319" y="108" text-anchor="middle" font-size="11" fill="var(--svg-muted)">连续性工位 / 分支 / 忙闲</text>
+          <text x="319" y="123" text-anchor="middle" font-size="10.5" fill="#2563eb">单源已读 rev</text>
+
+          <rect x="416" y="68" width="170" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="501" y="90" text-anchor="middle" font-size="13" font-weight="800" fill="var(--svg-text)">3. 任务池（Pool）</text>
+          <text x="501" y="108" text-anchor="middle" font-size="11" fill="var(--svg-muted)">排队 / 执行 / 阻塞 / 待合并</text>
+          <text x="501" y="123" text-anchor="middle" font-size="10.5" fill="#7c3aed">切段不丢进度</text>
+
+          <rect x="598" y="68" width="170" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="683" y="90" text-anchor="middle" font-size="13" font-weight="800" fill="var(--svg-text)">4. 白板（Whiteboard）</text>
+          <text x="683" y="108" text-anchor="middle" font-size="11" fill="var(--svg-muted)">活共识 / 拍板约束 / 坑点</text>
+          <text x="683" y="123" text-anchor="middle" font-size="10.5" fill="#0d9488">PM 与工位共读共写</text>
+
+          <rect x="780" y="68" width="170" height="66" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="865" y="90" text-anchor="middle" font-size="13" font-weight="800" fill="var(--svg-text)">5. 完工记录（Ledger）</text>
+          <text x="865" y="108" text-anchor="middle" font-size="11" fill="var(--svg-muted)">结构化总结 + 产物索引</text>
+          <text x="865" y="123" text-anchor="middle" font-size="10.5" fill="#16a34a">取代 1800 字回传</text>
+
+          <!-- Vertical arrows Blackboard <-> Bus -->
+          <line x1="500" y1="146" x2="500" y2="184" stroke="#0d9488" stroke-width="2.4" marker-end="url(#arrTeal)" marker-start="url(#arrTeal)"></line>
+          <text x="514" y="170" font-size="11" font-weight="700" fill="#0d9488">原子写入 + 增量事件推送</text>
+
+          <!-- Layer 2: Event Bus -->
+          <rect x="96" y="188" width="808" height="70" rx="13" fill="rgba(37,99,235,0.10)" stroke="#2563eb" stroke-width="2"></rect>
+          <text x="500" y="214" text-anchor="middle" font-size="14.5" font-weight="800" fill="#2563eb">
+            第二层：Studio Event Bus（插件内部通信总线 · Host 内存广播 + SSE 推送）
+          </text>
+          <text x="500" y="238" text-anchor="middle" font-size="12" fill="var(--svg-text)">
+            统一承接：任务派发 · 工位结算 · 合并结果 · 公告增删 · 唤醒路由（默认静默入池 / 可选 1 行透明指针）
+          </text>
+
+          <!-- Branches down to Layer 3 -->
+          <path d="M 270 258 L 270 302" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrBlue)" marker-start="url(#arrBlue)"></path>
+          <text x="155" y="286" font-size="11" font-weight="700" fill="#2563eb">动态 Prompt 摘要 + Pull 工具</text>
+
+          <path d="M 730 258 L 730 302" stroke="#d97706" stroke-width="2.2" marker-end="url(#arrAmber)"></path>
+          <text x="742" y="286" font-size="11" font-weight="700" fill="#d97706">SSE 实时推送（0 DOM 刮取）</text>
+
+          <!-- Layer 3 Left: Agent Loop -->
+          <rect x="36" y="306" width="440" height="118" rx="13" fill="var(--svg-card)" stroke="#2563eb" stroke-width="1.8"></rect>
+          <text x="54" y="330" font-size="13.5" font-weight="800" fill="#2563eb">左侧回路：PM / 工位 / QA Agent</text>
+          <text x="54" y="352" font-size="12" fill="var(--svg-text)">• 每轮动态 systemPrompt 自动带 ≤300 字黑板摘要（只列未消费项）</text>
+          <text x="54" y="372" font-size="12" fill="var(--svg-text)">• 需要细节时调 pixel_pm_studio(read_board) 按需拉取，不灌全文</text>
+          <text x="54" y="392" font-size="12" fill="var(--svg-text)">• 聊天气泡里只留“人 ↔ PM”自然对话，彻底告别黑话与正则隐藏</text>
+          <text x="54" y="412" font-size="11.5" font-weight="700" fill="#16a34a">结果：聊天历史干干净净，PM 上下文不再爆炸</text>
+
+          <!-- Layer 3 Right: Client UI -->
+          <rect x="524" y="306" width="440" height="118" rx="13" fill="var(--svg-card)" stroke="#d97706" stroke-width="1.8"></rect>
+          <text x="542" y="330" font-size="13.5" font-weight="800" fill="#d97706">右侧回路：前端工作室 UI（对话 | 共享板 分治）</text>
+          <text x="542" y="352" font-size="12" fill="var(--svg-text)">• 左侧画布：像素小人亮灯、气泡提醒直接订阅 Bus/SSE</text>
+          <text x="542" y="372" font-size="12" fill="var(--svg-text)">• 「对话」Tab：纯净 DSH 原生聊天 + 最多 1 条 28px 轻提示</text>
+          <text x="542" y="392" font-size="12" fill="var(--svg-text)">• 「共享板」Tab：公告 / 任务池 / 白板 / 完工账本 + 内置轻预览</text>
+          <text x="542" y="412" font-size="11.5" font-weight="700" fill="#16a34a">结果：删掉 1,102 行刮 DOM 小地图与冗余补丁</text>
+        </svg>
+
+        <div class="diagram-caption">
+          <strong>为什么这套设计完全不用等 DSH 宿主改源码？</strong>因为 <code>systemPrompt.section</code> 动态注入、<code>pixel_pm_studio</code> 工具注册、Host 持久化存储、以及 SSE 推送，<strong>全都是我们插件今天就已经握在手里的真实能力</strong>（见 <code>src/host/index.ts</code> L422 &amp; L2365）。
+        </div>
+      </div>
+
+      <!-- Interactive 5-Zone Explorer -->
+      <div class="bb-shell">
+        <div class="bb-roof">点一下下面 5 个分区，大白话看懂“共享数据库”各自管什么</div>
+        <div class="bb-tabs" role="tablist" aria-label="共享数据库五分区说明">
+          <button type="button" class="bb-tab active" role="tab" aria-selected="true" data-bb-tab="signals">
+            <span class="bb-tab-name">公告</span>
+            <span class="bb-tab-sub">Signals · 急事板</span>
+          </button>
+          <button type="button" class="bb-tab" role="tab" aria-selected="false" data-bb-tab="roster">
+            <span class="bb-tab-name">分工</span>
+            <span class="bb-tab-sub">Roster · 工位名册</span>
+          </button>
+          <button type="button" class="bb-tab" role="tab" aria-selected="false" data-bb-tab="pool">
+            <span class="bb-tab-name">任务池</span>
+            <span class="bb-tab-sub">Task Pool · 派工池</span>
+          </button>
+          <button type="button" class="bb-tab" role="tab" aria-selected="false" data-bb-tab="whiteboard">
+            <span class="bb-tab-name">白板</span>
+            <span class="bb-tab-sub">Whiteboard · 活共识</span>
+          </button>
+          <button type="button" class="bb-tab" role="tab" aria-selected="false" data-bb-tab="ledger">
+            <span class="bb-tab-name">完工记录</span>
+            <span class="bb-tab-sub">Ledger · 交差账本</span>
+          </button>
+        </div>
+
+        <!-- Panel 1: Signals -->
+        <div class="bb-panel active" data-bb-panel="signals">
+          <div>
+            <div class="card-head">
+              <h3>1. 公告（Signals）—— 只贴“现在就得处理”的红灯</h3>
+              <span class="tag amber">有生命周期 · 办完就撕</span>
+            </div>
+            <p style="margin:0 0 8px;color:var(--text-secondary);font-size:14px;">
+              <strong>大白话：</strong>就像餐厅前厅最显眼的那块“紧急叫号牌”。只放真正需要老板或 PM 拍板的急事：有分支等着点合并、合并冲突了、工位输出被截断、或者 SSE 断连了。
+            </p>
+            <ul class="clean-list">
+              <li><strong>解决什么旧病：</strong>不再把 6 种不同横幅硬塞在聊天框头顶叠罗汉；合并完、确认完，公告状态切到 <code>resolved</code> 自动消失。</li>
+              <li><strong>在对话页怎么露脸：</strong>聊天页顶部最多只露一条 <code>28px</code> 细条（例如：<code>2 条待处理公告 · 点击查看</code>），绝不挡聊天。</li>
+            </ul>
+          </div>
+          <div class="card" style="padding:14px;">
+            <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">数据结构长这样（简明示意）</div>
+            <pre class="code-block">{
+  "id": "sig_merge_89",
+  "kind": "ready_to_merge",
+  "severity": "warn",
+  "title": "工位「修复登录态」待合并到 main",
+  "taskId": "task_a12",
+  "status": "open",   // open | acked | resolved
+  "createdAt": "2026-12-31T09:40:00Z"
+}</pre>
+          </div>
+        </div>
+
+        <!-- Panel 2: Roster -->
+        <div class="bb-panel" data-bb-panel="roster">
+          <div>
+            <div class="card-head">
+              <h3>2. 分工（工位花名册）—— 谁占着哪张桌子、干啥活</h3>
+              <span class="tag primary">按工作连续性 · 守 ADR-0001</span>
+            </div>
+            <p style="margin:0 0 8px;color:var(--text-secondary);font-size:14px;">
+              <strong>大白话：</strong>不是搞一堆虚头巴脑的角色扮演群聊，而是清清楚楚记着“项目里目前坐着几个实干工位、谁占着哪个 Git Worktree、现在是正在敲代码还是闲着等你验收、老板看过没有”。
+            </p>
+            <ul class="clean-list">
+              <li><strong>解决什么旧病：</strong>把工位状态和<strong>已读状态</strong>收成唯一真相源（带 <code>rev</code> 版本号），彻底告别前端乐观锁和 DSH 未读状态互相打架。</li>
+              <li><strong>附带好处：</strong>PM 派活前一眼就知道该往哪个老工位续接（<code>followup_desk</code>），不用再重复新开一堆碎片工位。</li>
+            </ul>
+          </div>
+          <div class="card" style="padding:14px;">
+            <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">数据结构长这样（简明示意）</div>
+            <pre class="code-block">{
+  "deskId": "desk_03",
+  "sessionId": "sess_9f2a...",
+  "mode": "coding_desk",  // coding_desk | quick_qa
+  "branch": "pm/auth-fix",
+  "state": "idle_completed",
+  "readRev": 42,          // 单源已读版本
+  "lastSummary": "已补齐单测，待合并"
+}</pre>
+          </div>
+        </div>
+
+        <!-- Panel 3: Task Pool -->
+        <div class="bb-panel" data-bb-panel="pool">
+          <div>
+            <div class="card-head">
+              <h3>3. 任务池（Task Pool）—— 先入池排队，再分派执行</h3>
+              <span class="tag purple">状态机 · 切段不失忆</span>
+            </div>
+            <p style="margin:0 0 8px;color:var(--text-secondary);font-size:14px;">
+              <strong>大白话：</strong>以前老板一口气提 4 个需求，全飘在聊天记录里，PM 聊几轮或一自动切段就忘了第 3 个。现在有任务池：PM 先把需求拆成一张张标准工单放进池里，按顺序或并发分给工位，每张单子都有明确状态。
+            </p>
+            <ul class="clean-list">
+              <li><strong>解决什么旧病：</strong>状态流转清晰（<code>queued → running → blocked → ready_to_merge → done</code>），即使 PM 换新会话段、重启软件，任务池原封不动。</li>
+              <li><strong>可扩展性：</strong>以后想做“前面任务合并完自动接力派下一个任务”，直接靠 Bus 监听池状态就能做到，天然支持。</li>
+            </ul>
+          </div>
+          <div class="card" style="padding:14px;">
+            <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">数据结构长这样（简明示意）</div>
+            <pre class="code-block">{
+  "taskId": "task_a12",
+  "title": "重构右侧聊天栏数据层",
+  "status": "running",
+  "assignedDeskId": "desk_03",
+  "dependsOn": ["task_a11"],
+  "acceptance": "单测全绿 + 无 TS 报错",
+  "updatedRev": 45
+}</pre>
+          </div>
+        </div>
+
+        <!-- Panel 4: Whiteboard -->
+        <div class="bb-panel" data-bb-panel="whiteboard">
+          <div>
+            <div class="card-head">
+              <h3>4. 白板（Whiteboard）—— 项目里的“活共识”草稿板</h3>
+              <span class="tag teal">PM 与工位共享 · 拒做传话筒</span>
+            </div>
+            <p style="margin:0 0 8px;color:var(--text-secondary);font-size:14px;">
+              <strong>大白话：</strong>办公室墙上那块随时能擦写的白板。记着“今天这波改造的共同目标、老板刚拍板的硬约束、刚才工位 A 踩到的环境坑”。PM 和工位都能通过工具读写它，不用每次开新工位都把几千字背景重新粘贴一遍。
+            </p>
+            <ul class="clean-list">
+              <li><strong>解决什么旧病：</strong>把原本散落的 <code>handoffBrief</code>、<code>pendingNotes</code> 和临时上下文收归一块；长期沉淀的再落进 <code>project.md</code> / <code>memory.md</code>。</li>
+              <li><strong>极大省 Token：</strong>工位干活踩出坑直接写白板，下一个工位直接看白板避坑，不需要 PM 当人肉中转站。</li>
+            </ul>
+          </div>
+          <div class="card" style="padding:14px;">
+            <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">数据结构长这样（简明示意）</div>
+            <pre class="code-block">{
+  "currentGoal": "落地 Blackboard + Bus 架构",
+  "pinnedDecisions": [
+    "不改 DSH 宿主源码，纯插件仓闭环",
+    "回传默认静默入池，不灌 1800 字全文"
+  ],
+  "gotchas": ["Windows 需用 pwsh 跑验证脚本"],
+  "updatedAt": "2026-12-31T10:00:00Z"
+}</pre>
+          </div>
+        </div>
+
+        <!-- Panel 5: Ledger -->
+        <div class="bb-panel" data-bb-panel="ledger">
+          <div>
+            <div class="card-head">
+              <h3>5. 完工记录（Settlement Ledger）—— 干完活直接登账本</h3>
+              <span class="tag ok">根治“回传写脏”的核心杀器</span>
+            </div>
+            <p style="margin:0 0 8px;color:var(--text-secondary);font-size:14px;">
+              <strong>大白话：</strong>工位干完活，不再冲进老板和经理的聊天室狂刷 1,800 字小作文，而是把“干了啥、改了哪些文件、产出了哪些报告/截图、是否通过测试”工整记进<strong>完工账本</strong>，顺手按一下总线铃铛。
+            </p>
+            <ul class="clean-list">
+              <li><strong>解决什么旧病：</strong>PM 聊天流彻底清零内部回传文本！前端直接拿账本渲染“里程碑 + 产物卡片 + 一键轻预览”，PM 也直接读账本摘要，用完标 <code>pmConsumed = true</code> 就不再占上下文。</li>
+              <li><strong>天然的历史时间轴：</strong>结合自动分段表，账本本身就是 100% 准确的项目时间线，再也不用去刮聊天 DOM。</li>
+            </ul>
+          </div>
+          <div class="card" style="padding:14px;">
+            <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">数据结构长这样（简明示意）</div>
+            <pre class="code-block">{
+  "recordId": "rec_20261231_04",
+  "taskId": "task_a12",
+  "outcome": "succeeded",
+  "summary": "已完成契约定义与单测（12/12 通过）",
+  "changedFiles": ["src/host/blackboard.ts"],
+  "deliverables": ["dlv_report_01"],
+  "pmConsumed": false
+}</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 3 -->
+    <section class="section" id="sec-wakeup">
+      <div class="sec-head">
+        <div class="sec-num">3</div>
+        <div>
+          <h2>最核心的解毒点：不往聊天流灌黑话，PM 怎么知道工位干完活了？</h2>
+          <p>这是整套架构的灵魂。点击下面三个按钮，直观对比“有毒旧做法”和“两种解毒新模式”。</p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <div class="diagram-head">
+          <div class="diagram-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--teal)" stroke-width="2.2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            交互对比：工位完工后的通信链路
+          </div>
+          <div class="seg-bar" role="group" aria-label="切换通信模式对比">
+            <button type="button" class="seg-btn" data-mode-btn="old">旧做法（有毒 · 塞黑话）</button>
+            <button type="button" class="seg-btn active" data-mode-btn="pull">新默认（静默入池 · 0 污染）</button>
+            <button type="button" class="seg-btn" data-mode-btn="pointer">新可选（1 行透明指针唤醒）</button>
+          </div>
+        </div>
+
+        <!-- Mode: Old -->
+        <div class="mode-panel" data-mode-panel="old">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="tag danger">现状痛点</span>
+            <span style="font-size:13.5px;color:var(--text-secondary);">后端硬往聊天历史塞长文 → 前端被迫用 1,363 行代码 + <code>characterData: true</code> 疯狂打补丁藏匿</span>
+          </div>
+          <div class="flow-steps">
+            <div class="flow-step bad">
+              <div class="flow-step-num">1</div>
+              <h4>拼 1,800 字内部小作文</h4>
+              <p>Host 把工位输出、分支名和内部约束（甚至含“严禁向用户报完成”）拼成超长文本。</p>
+            </div>
+            <div class="flow-step bad">
+              <div class="flow-step-num">2</div>
+              <h4>伪装成用户消息塞进聊天</h4>
+              <p>以 <code>role: 'user'</code> 塞进 PM 对话历史；如果 liveAgent 不在，直接掉线或污染人类队列。</p>
+            </div>
+            <div class="flow-step bad">
+              <div class="flow-step-num">3</div>
+              <h4>前端 5 处正则死命遮羞</h4>
+              <p>聊天气泡、悬浮 tooltip、输入框排队、时间轴全要写正则藏掉，还不敢关 <code>characterData</code>。</p>
+            </div>
+            <div class="flow-step bad">
+              <div class="flow-step-num">4</div>
+              <h4>全屏露馅 + 上下文撑爆</h4>
+              <p>一点“全屏打开”原形毕露；3 个工位完工就把 PM 上下文灌满，被迫频繁切段。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode: Pull (Recommended Default) -->
+        <div class="mode-panel active" data-mode-panel="pull">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="tag ok">推荐默认模式</span>
+            <span style="font-size:13.5px;color:var(--text-secondary);">写账本 + 总线推前端亮灯 + PM 下轮自动带摘要；<strong>聊天流 0 污染，DOM 净化代码直接下岗！</strong></span>
+          </div>
+          <div class="flow-steps">
+            <div class="flow-step good">
+              <div class="flow-step-num">1</div>
+              <h4>工位结算写入「完工记录」</h4>
+              <p>Host 把结论（≤200 字）、改动文件和产物路径写入共享库，更新任务池与公告状态。</p>
+            </div>
+            <div class="flow-step good">
+              <div class="flow-step-num">2</div>
+              <h4>Event Bus 秒推前端亮牌</h4>
+              <p>通过 SSE 立刻刷新左侧像素小人动画、对话顶部 1 行轻提示、共享板完工卡片（可立刻点轻预览/合并）。</p>
+            </div>
+            <div class="flow-step good">
+              <div class="flow-step-num">3</div>
+              <h4>动态 Prompt 自动带摘要</h4>
+              <p>用户下次发消息（或点卡片上「让 PM 汇总」按钮）时，PM 每轮动态 <code>systemPrompt</code> 自动带上 ≤300 字未消费账本摘要。</p>
+            </div>
+            <div class="flow-step good">
+              <div class="flow-step-num">4</div>
+              <h4>按需 Pull + 用完即消</h4>
+              <p>PM 若要细查某条记录，调 <code>pixel_pm_studio(read_board)</code> 按需拉取；回复完自动标 <code>pmConsumed=true</code>，不留历史垃圾。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode: Transparent Pointer -->
+        <div class="mode-panel" data-mode-panel="pointer">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="tag primary">可选开关：无人值守自动汇报</span>
+            <span style="font-size:13.5px;color:var(--text-secondary);">给喜欢“派完活去喝咖啡，回来看到 PM 已主动总结好”的用户；<strong>仍然零黑话、零 DOM 藏匿！</strong></span>
+          </div>
+          <div class="flow-steps">
+            <div class="flow-step alt">
+              <div class="flow-step-num">1</div>
+              <h4>同样先写「完工记录」+ Bus</h4>
+              <p>结构化事实永远先落共享库，前端先亮牌，绝不把 1,800 字详情塞进聊天消息。</p>
+            </div>
+            <div class="flow-step alt">
+              <div class="flow-step-num">2</div>
+              <h4>只发 1 行“大方可见”短指针</h4>
+              <p>只给 PM 推 1 句干净短信号：<code>[完工同步] 工位「xxx」已完成 (rec_04)，请简报。</code></p>
+            </div>
+            <div class="flow-step alt">
+              <div class="flow-step-num">3</div>
+              <h4>公开透明，前端无需遮掩</h4>
+              <p>这 1 句话本来就是体面的系统进度条，<strong>全屏打开也不丢人</strong>，前端彻底不用写正则去藏它！</p>
+            </div>
+            <div class="flow-step alt">
+              <div class="flow-step-num">4</div>
+              <h4>PM 读黑板摘要并写人话总结</h4>
+              <p>PM 从动态 Prompt 和共享库拿到事实，输出简洁汇报；上下文消耗比原来直降 80%+。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 4 -->
+    <section class="section" id="sec-ui">
+      <div class="sec-head">
+        <div class="sec-num">4</div>
+        <div>
+          <h2>界面长什么样？四大历史补丁债怎么“真删掉”？</h2>
+          <p>点击下面模拟器的 3 个标签，直接看右侧工作台改造前后的直观差别。</p>
+        </div>
+      </div>
+
+      <!-- Interactive UI Simulator -->
+      <div class="diagram-box">
+        <div class="diagram-head">
+          <div class="diagram-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2.2">
+              <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+              <line x1="9" y1="3" x2="9" y2="21"></line>
+            </svg>
+            图 4-1：右侧工作台交互原型对比（点击切换视图）
+          </div>
+          <div class="seg-bar" role="group" aria-label="切换右侧工作台模拟视图">
+            <button type="button" class="seg-btn" data-sim-btn="old">旧版：叠罗汉 + 刮 DOM 补丁</button>
+            <button type="button" class="seg-btn active" data-sim-btn="new-chat">新版：「对话」Tab（极致纯净）</button>
+            <button type="button" class="seg-btn" data-sim-btn="new-board">新版：「共享板」Tab（一站式）</button>
+          </div>
+        </div>
+
+        <!-- Sim: Old -->
+        <div class="mode-panel" data-sim-panel="old">
+          <div class="sim-frame">
+            <div class="sim-topbar">
+              <strong style="font-size:13px;">DSHPixelManagerPanel · PM 经理</strong>
+              <div class="sim-pills">
+                <span class="sim-tab active">对话</span>
+                <span class="sim-tab">项目状态</span>
+              </div>
+            </div>
+            <div class="sim-banner-stack">
+              <div class="sim-banner-item"><span>[待合并] 2 个分支待合并，点此展开...</span><span class="tag amber">占 64px</span></div>
+              <div class="sim-banner-item"><span>[产物托盘] 3 份报告，点预览会切走工作室...</span><span class="tag amber">占 78px</span></div>
+              <div class="sim-banner-item"><span>[归档建议 / 截断提示 / 历史分段 / 回传胶囊...]</span><span class="tag danger">叠成小山</span></div>
+            </div>
+            <div class="sim-chat-body" style="min-height:175px;">
+              <div class="sim-msg user">帮我把登录超时 bug 修一下</div>
+              <div class="sim-msg dirty">[系统自动回传·工位任务已完成] session=9f2a... (1,800 字内部指令，靠前端 DOM 正则硬隐藏，全屏就露馅)</div>
+              <div class="sim-msg pm">好的，我已经派工位去修了……（阅读区域被上方横幅挤成一道门缝，右侧还挂着 1,102 行刮 DOM 的小地图）</div>
+            </div>
+            <div class="sim-composer">
+              <span>原生输入框（背后跑着 characterData:true 逐字监听）</span>
+              <span class="tag danger">2,465 行补丁债</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sim: New Chat -->
+        <div class="mode-panel active" data-sim-panel="new-chat">
+          <div class="sim-frame">
+            <div class="sim-topbar">
+              <strong style="font-size:13px;">DSHPixelManagerPanel · PM 经理</strong>
+              <div class="sim-pills">
+                <span class="sim-tab active">对话</span>
+                <span class="sim-tab">共享板 <span class="sim-badge">3</span></span>
+                <span class="sim-tab" title="偏好设置">设置</span>
+              </div>
+            </div>
+            <div class="sim-light-strip">
+              <span>公告：1 个分支待合并 · 2 条新完工记录（绝不叠第二层）</span>
+              <span style="text-decoration:underline;cursor:pointer;" data-jump-board="true">去共享板处理 →</span>
+            </div>
+            <div class="sim-chat-body">
+              <div class="sim-msg user">帮我把登录超时 bug 修一下，顺便看下昨天的性能报告</div>
+              <div class="sim-msg pm">
+                已记入<strong>任务池</strong>并派给 <code>工位 #2</code> 处理登录超时；同时派了只读助手排查性能报告。进度和产出直接进「共享板」，这边保持干净。
+              </div>
+              <div class="sim-msg user">刚才两个工位结果怎么样？</div>
+              <div class="sim-msg pm">
+                （自动读到共享库 2 条未消费完工记录）都完成了：<br/>
+                1. 登录超时已修复，12 项单测全绿，分支在「共享板」等你一键合并；<br/>
+                2. 性能报告主要瓶颈在双 Observer，结论已同步写进项目「白板」。
+              </div>
+            </div>
+            <div class="sim-composer">
+              <span>100% 纯净 DSH 原生输入框 + 原生导航（0 正则隐藏 · 0 characterData 监听）</span>
+              <span class="tag ok">阅读区占比 &gt; 82%</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sim: New Board -->
+        <div class="mode-panel" data-sim-panel="new-board">
+          <div class="sim-frame">
+            <div class="sim-topbar">
+              <strong style="font-size:13px;">DSHPixelManagerPanel · 项目共享板</strong>
+              <div class="sim-pills">
+                <span class="sim-tab" style="cursor:pointer;" data-jump-chat="true">对话</span>
+                <span class="sim-tab active">共享板 <span class="sim-badge">3</span></span>
+                <span class="sim-tab">设置</span>
+              </div>
+            </div>
+            <div class="sim-board-body">
+              <div class="sim-board-card">
+                <h5><span>公告 · 待处理急事</span><span class="tag amber">1 条</span></h5>
+                <div class="sim-mini-row">
+                  <span><code>pm/auth-fix</code> 测试全绿待合并</span>
+                  <span class="sim-mini-btn">一键合并</span>
+                </div>
+              </div>
+              <div class="sim-board-card">
+                <h5><span>任务池 &amp; 工位花名册</span><span class="tag purple">2 活跃</span></h5>
+                <div class="sim-mini-row">
+                  <span>[执行中] 工位 #3 · 写单元测试</span>
+                  <span class="sim-mini-btn">切过去看</span>
+                </div>
+                <div class="sim-mini-row">
+                  <span>[排队中] 清理旧侧栏桥接代码</span>
+                  <span class="sim-mini-btn">立即派发</span>
+                </div>
+              </div>
+              <div class="sim-board-card">
+                <h5><span>完工记录 &amp; 产物账本</span><span class="tag ok">2 条未汇总</span></h5>
+                <div class="sim-mini-row">
+                  <span>登录超时修复 + 报告 HTML</span>
+                  <span class="sim-mini-btn">原位轻预览</span>
+                </div>
+                <div class="sim-mini-row">
+                  <span>让 PM 统一验收这两条完工记录</span>
+                  <span class="sim-mini-btn">让 PM 汇总</span>
+                </div>
+              </div>
+              <div class="sim-board-card">
+                <h5><span>项目白板（活共识）</span><span class="tag teal">PM/工位共享</span></h5>
+                <div class="sim-mini-row">
+                  <span>约束：不改 DSH 宿主源码，纯插件闭环</span>
+                </div>
+                <div class="sim-mini-row">
+                  <span>文档：<code>project.md</code> · <code>memory.md</code></span>
+                  <span class="sim-mini-btn">编辑</span>
+                </div>
+              </div>
+            </div>
+            <div class="sim-composer">
+              <span>所有状态来自共享数据库单一真相源（rev=45），历史分段与里程碑同源展示</span>
+              <span class="tag teal">0 行 DOM 刮取</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 Debt Kills -->
+      <div class="grid-2">
+        <div class="card ok-top">
+          <div class="card-head">
+            <h3>真删债 1：砍掉 DOM 净化正则，关掉 <code>characterData</code></h3>
+            <span class="tag ok">CPU 抖动根治</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">
+            聊天流里不再有 <code>[系统自动回传]</code>，<code>NativeConversationHost.ts</code> 里 600+ 行隐藏气泡、劫持悬浮框、劫持排队列表的正则代码整片删除，<code>characterData</code> 彻底关闭，流式吐字不再每字触发 DOM 扫描。
+          </p>
+        </div>
+
+        <div class="card ok-top">
+          <div class="card-head">
+            <h3>真删债 2：拆掉 1,102 行刮 DOM 小地图</h3>
+            <span class="tag ok">不怕 DSH 升级</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">
+            不再先隐藏 DSH 原生 TurnNavigator 再重造轮子！会话内跳转还给 DSH 原生；跨段历史与工位里程碑直接从共享库的<strong>完工记录 + 历史分段表</strong>画出来，零 DOM 属性依赖。
+          </p>
+        </div>
+
+        <div class="card ok-top">
+          <div class="card-head">
+            <h3>真删债 3：717 行侧栏猴补丁瘦身成原位导流器</h3>
+            <span class="tag ok">不再把工作室切飞</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">
+            <code>sidebar-right-bridge.ts</code> 不再动不动调用 <code>selectPanel(null)</code> 把整个虚拟工作室关掉再 24ms 死循环轮询；缩成 &lt;120 行的薄拦截器，把工作区文件点击直接导流到内置 <code>PmLightPreviewDrawer</code>。
+          </p>
+        </div>
+
+        <div class="card ok-top">
+          <div class="card-head">
+            <h3>真删债 4：共享库 <code>rev</code> 一锤定音，干掉双轨乐观锁</h3>
+            <span class="tag ok">绿勾不再反复横跳</span>
+          </div>
+          <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">
+            任务已读/未读以共享库单调递增的 <code>rev</code> 为唯一真相源，走 Bus/SSE 广播；DSH 原生的 <code>sessionStatus.mark</code> 退化为纯异步顺手同步，彻底删除客户端乐观锁对账补丁。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 5: Comparison + Roadmap + Decisions -->
+    <section class="section" id="sec-plan">
+      <div class="sec-head">
+        <div class="sec-num">5</div>
+        <div>
+          <h2>硬账本对比、3 步稳妥落地 &amp; 待你拍板的 3 个取舍</h2>
+          <p>每一步都在本插件仓独立闭环、独立验收，绝不再把“等宿主改 API”写进验收红线。</p>
+        </div>
+      </div>
+
+      <!-- Comparison Table -->
+      <div class="table-wrap" style="margin-bottom:20px;">
+        <table>
+          <thead>
+            <tr>
+              <th>对比维度</th>
+              <th>旧方案 B（当前实际落地态）</th>
+              <th class="col-good">新方案（共享黑板 + 通信总线 + 池）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>能不能全靠自己落地？</strong></td>
+              <td>不能（P1 尾项 &amp; 全部 P2 卡死在 DSH 宿主）</td>
+              <td class="col-good">100% 本插件仓闭环，今天就能动手改完</td>
+            </tr>
+            <tr>
+              <td><strong>DOM 净化 + 小地图代码量</strong></td>
+              <td>~2,465 行（不降反升），仍开 <code>characterData: true</code></td>
+              <td class="col-good">预计压到 &lt; 400 行，彻底关闭 <code>characterData</code></td>
+            </tr>
+            <tr>
+              <td><strong>全屏打开 PM 露馅率</strong></td>
+              <td>仍发 <code>role:'user'</code> 长文，依赖宿主隐藏</td>
+              <td class="col-good">0 条内部黑话泄露，聊天记录干干净净</td>
+            </tr>
+            <tr>
+              <td><strong>PM 上下文消耗</strong></td>
+              <td>每次工位完工永久塞 950~1,800 字</td>
+              <td class="col-good">动态 Prompt ≤ 300 字摘要，用完即消，按需 Pull</td>
+            </tr>
+            <tr>
+              <td><strong>右侧 UI 复杂度</strong></td>
+              <td><code>PmWorkbench.ts</code> 2,973 行，顶部横幅两套逻辑并存</td>
+              <td class="col-good">「对话 | 共享板」清晰分治，对话顶栏永不叠罗汉</td>
+            </tr>
+            <tr>
+              <td><strong>跨切段与多工位协同</strong></td>
+              <td>状态散落聊天流，切段易遗忘任务</td>
+              <td class="col-good">任务池 + 白板 + 完工账本跨段持久化</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 3-Phase Roadmap -->
+      <div class="grid-3" style="margin-bottom:22px;">
+        <div class="card primary-top">
+          <div class="card-head">
+            <h3>阶段 1：建共享库与事件总线底座</h3>
+            <span class="tag primary">Host + 契约</span>
+          </div>
+          <ul class="clean-list">
+            <li>在 <code>office-panel.schema.ts</code> 定义 5 分区 TypeBox 契约（公告 / 工位 / 任务池 / 白板 / 完工记录）。</li>
+            <li>新增 <code>StudioBlackboardStore</code>（受管目录持久化 + 单调 <code>rev</code>）与 <code>StudioEventBus</code>。</li>
+            <li>给 <code>pixel_pm_studio</code> 增加 <code>read_board / write_whiteboard / enqueue_task</code> 工具动作。</li>
+          </ul>
+        </div>
+
+        <div class="card teal-top">
+          <div class="card-head">
+            <h3>阶段 2：切回传链路 + 大删净化债</h3>
+            <span class="tag teal">核心解毒</span>
+          </div>
+          <ul class="clean-list">
+            <li>工位/QA/合并结算全部改为“写完工记录 + 公告 + 推 Bus”，停止往聊天流灌 1,800 字长文。</li>
+            <li>在 PM 动态 <code>systemPrompt.section</code> 注入 ≤300 字未消费黑板摘要。</li>
+            <li>删掉 <code>NativeConversationHost.ts</code> 回传正则净化、tooltip/队列劫持，彻底关闭 <code>characterData</code>。</li>
+          </ul>
+        </div>
+
+        <div class="card purple-top">
+          <div class="card-head">
+            <h3>阶段 3：上线「共享板」+ 瘦身外围</h3>
+            <span class="tag purple">体验起飞</span>
+          </div>
+          <ul class="clean-list">
+            <li>右侧工作台重构为「对话 | 共享板」，清理顶部双套横幅与空桩 <code>nativeCapabilities</code>。</li>
+            <li>下线 1,102 行刮 DOM 小地图，历史分段与完工里程碑改由共享库直出。</li>
+            <li>把 717 行 <code>sidebar-right-bridge.ts</code> 瘦身为内置轻预览导流器，已读收口为共享库 <code>rev</code> 单源。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Interactive 3 Decisions -->
+      <div class="card" style="padding:20px;">
+        <div class="card-head" style="margin-bottom:14px;">
+          <h3>动手写 OpenSpec 前，请你点选这 3 个取舍（默认已选中推荐项）</h3>
+          <span class="tag primary">可直接点选预览结论</span>
+        </div>
+
+        <div class="decision-grid">
+          <div class="decision-card">
+            <div style="font-size:14px;font-weight:800;">取舍 1：工位完工后怎么通知 PM？</div>
+            <button type="button" class="choice-btn selected" data-dec-group="d1" data-dec-val="1A">
+              <div class="choice-title"><span>1A · 默认静默入池 + 一键汇总</span><span class="tag ok">推荐</span></div>
+              <div class="choice-desc">前端立刻亮灯出结果卡，不碰聊天流；PM 下轮自动感知，也可点「让 PM 汇总」，另附无人值守开关。</div>
+            </button>
+            <button type="button" class="choice-btn" data-dec-group="d1" data-dec-val="1B">
+              <div class="choice-title"><span>1B · 默认发 1 行透明短指针唤醒</span></div>
+              <div class="choice-desc">每次完工自动在聊天里发 1 行清爽进度指针叫醒 PM 写汇报，不含黑话也不隐藏。</div>
+            </button>
+          </div>
+
+          <div class="decision-card">
+            <div style="font-size:14px;font-weight:800;">取舍 2：右侧 1,102 行小地图怎么处理？</div>
+            <button type="button" class="choice-btn selected" data-dec-group="d2" data-dec-val="2A">
+              <div class="choice-title"><span>2A · 下线刮 DOM 小地图，还给原生</span><span class="tag ok">推荐</span></div>
+              <div class="choice-desc">放手让 DSH 原生导航管当前会话，历史分段 + 完工轨迹进共享库里程碑视图，减债最彻底。</div>
+            </button>
+            <button type="button" class="choice-btn" data-dec-group="d2" data-dec-val="2B">
+              <div class="choice-title"><span>2B · 保留右侧微缩条，仅读共享库</span></div>
+              <div class="choice-desc">视觉上仍留右侧细轴，但不再刮聊天 DOM，只展示历史切段与工位完工节点。</div>
+            </button>
+          </div>
+
+          <div class="decision-card">
+            <div style="font-size:14px;font-weight:800;">取舍 3：「共享板」放哪里最顺手？</div>
+            <button type="button" class="choice-btn selected" data-dec-group="d3" data-dec-val="3A">
+              <div class="choice-title"><span>3A · 升级为「对话 | 共享板」双 Tab</span><span class="tag ok">推荐</span></div>
+              <div class="choice-desc">取代旧「项目状态」，把公告/任务池/白板/完工记录收进「共享板」，设置收进右上角按钮。</div>
+            </button>
+            <button type="button" class="choice-btn" data-dec-group="d3" data-dec-val="3B">
+              <div class="choice-title"><span>3B · 保留「项目状态」，新增第 3 个 Tab</span></div>
+              <div class="choice-desc">顶栏改为「对话 | 共享板 | 项目状态」三栏，配置与实时共享板物理分开。</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="decision-bar">
+          <div>
+            <div style="font-size:12px;color:var(--text-muted);font-weight:700;">当前已选拍板组合</div>
+            <div id="decisionSummary" style="font-size:15px;font-weight:800;color:var(--primary);">
+              1A（默认静默入池） / 2A（下线刮DOM小地图） / 3A（对话 | 共享板双Tab）
+            </div>
+          </div>
+          <span class="tag ok">选完后在对话里直接回 “按 1A 2A 3A 立项” 即可启动 OpenSpec</span>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div>
+        <strong>DSHPixelManagerPanel</strong> · 共享黑板 + 通信总线 + 任务池重构方案 · <strong>设计讨论稿（2026-12-31）</strong>
+      </div>
+      <div>
+        核心依据：<code>src/host/index.ts</code> · <code>NativeConversationHost.ts</code> · <code>PmTimelineMinimap.ts</code> · <code>PmWorkbench.ts</code> · <code>sidebar-right-bridge.ts</code> · <code>ADR-0001 / ADR-0002</code>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      // 1. Theme toggle
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('themeToggleBtn');
+      const themeLabel = document.getElementById('themeToggleLabel');
+      const iconSun = document.getElementById('themeIconSun');
+      const iconMoon = document.getElementById('themeIconMoon');
+
+      function applyTheme(theme) {
+        root.setAttribute('data-theme', theme);
+        const dark = theme === 'dark';
+        if (themeLabel) themeLabel.textContent = dark ? '亮色模式' : '深色模式';
+        if (iconSun) iconSun.style.display = dark ? 'inline' : 'none';
+        if (iconMoon) iconMoon.style.display = dark ? 'none' : 'inline';
+      }
+
+      const saved = (function () {
+        try { return localStorage.getItem('pm-bus-redesign-theme'); } catch (e) { return null; }
+      })();
+      const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      applyTheme(saved || (sysDark ? 'dark' : 'light'));
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+          applyTheme(next);
+          try { localStorage.setItem('pm-bus-redesign-theme', next); } catch (e) {}
+        });
+      }
+
+      // 2. 5-Zone Blackboard Tabs
+      const bbTabs = document.querySelectorAll('[data-bb-tab]');
+      const bbPanels = document.querySelectorAll('[data-bb-panel]');
+      bbTabs.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const target = btn.getAttribute('data-bb-tab');
+          bbTabs.forEach(function (b) {
+            const on = b.getAttribute('data-bb-tab') === target;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+          });
+          bbPanels.forEach(function (p) {
+            p.classList.toggle('active', p.getAttribute('data-bb-panel') === target);
+          });
+        });
+      });
+
+      // 3. Communication Mode Switcher
+      const modeBtns = document.querySelectorAll('[data-mode-btn]');
+      const modePanels = document.querySelectorAll('[data-mode-panel]');
+      modeBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const target = btn.getAttribute('data-mode-btn');
+          modeBtns.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-mode-btn') === target); });
+          modePanels.forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-mode-panel') === target); });
+        });
+      });
+
+      // 4. UI Simulator Switcher
+      const simBtns = document.querySelectorAll('[data-sim-btn]');
+      const simPanels = document.querySelectorAll('[data-sim-panel]');
+      function activateSim(target) {
+        simBtns.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-sim-btn') === target); });
+        simPanels.forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-sim-panel') === target); });
+      }
+      simBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () { activateSim(btn.getAttribute('data-sim-btn')); });
+      });
+      document.querySelectorAll('[data-jump-board]').forEach(function (el) {
+        el.addEventListener('click', function () { activateSim('new-board'); });
+      });
+      document.querySelectorAll('[data-jump-chat]').forEach(function (el) {
+        el.addEventListener('click', function () { activateSim('new-chat'); });
+      });
+
+      // 5. Decision Selector
+      const labels = {
+        '1A': '1A（默认静默入池）',
+        '1B': '1B（1行透明指针唤醒）',
+        '2A': '2A（下线刮DOM小地图）',
+        '2B': '2B（保留右侧微缩条·纯读共享库）',
+        '3A': '3A（对话 | 共享板双Tab）',
+        '3B': '3B（对话 | 共享板 | 项目状态三Tab）'
+      };
+      const picked = { d1: '1A', d2: '2A', d3: '3A' };
+      const summaryEl = document.getElementById('decisionSummary');
+      function updateSummary() {
+        if (summaryEl) {
+          summaryEl.textContent = labels[picked.d1] + ' / ' + labels[picked.d2] + ' / ' + labels[picked.d3];
+        }
+      }
+      document.querySelectorAll('[data-dec-group]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const g = btn.getAttribute('data-dec-group');
+          const v = btn.getAttribute('data-dec-val');
+          if (!g || !v) return;
+          picked[g] = v;
+          document.querySelectorAll('[data-dec-group="' + g + '"]').forEach(function (b) {
+            b.classList.toggle('selected', b.getAttribute('data-dec-val') === v);
+          });
+          updateSummary();
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

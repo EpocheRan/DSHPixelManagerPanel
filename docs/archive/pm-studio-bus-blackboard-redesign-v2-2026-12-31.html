@@ -1,0 +1,1665 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PM 架构重构 V2（红蓝对抗收敛版）：轻量完工账本 + 分级短卡唤醒 + 原位状态升级</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #ebf0f7;
+      --bg-code: #eef3fa;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --border: #d7e0ee;
+      --border-strong: #bccbe0;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.10);
+      --primary-border: rgba(37, 99, 235, 0.30);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.11);
+      --teal-border: rgba(13, 148, 136, 0.32);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --amber-border: rgba(217, 119, 6, 0.34);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --danger-border: rgba(220, 38, 38, 0.30);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --purple-border: rgba(124, 58, 237, 0.30);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.11);
+      --ok-border: rgba(22, 163, 74, 0.32);
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08);
+      --radius-sm: 8px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+      --svg-bg: #f8fafd;
+      --svg-card: #ffffff;
+      --svg-stroke: #cbd5e1;
+      --svg-text: #0f172a;
+      --svg-muted: #64748b;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-elevated: #11192c;
+      --bg-subtle: #18233b;
+      --bg-code: #0d1526;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #24324d;
+      --border-strong: #334668;
+      --primary: #60a5fa;
+      --primary-soft: rgba(96, 165, 250, 0.14);
+      --primary-border: rgba(96, 165, 250, 0.36);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --teal-border: rgba(45, 212, 191, 0.36);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.36);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.36);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --purple-border: rgba(167, 139, 250, 0.36);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.14);
+      --ok-border: rgba(74, 222, 128, 0.36);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+      --svg-bg: #0e1628;
+      --svg-card: #162138;
+      --svg-stroke: #2e4063;
+      --svg-text: #f1f5f9;
+      --svg-muted: #94a3b8;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; overflow-x: hidden; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--teal-soft);
+      color: var(--teal);
+      border: 1px solid var(--teal-border);
+      white-space: nowrap;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+    .nav-links a:hover {
+      background: var(--bg-subtle);
+      color: var(--primary);
+    }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      white-space: nowrap;
+    }
+    .icon-btn:hover {
+      border-color: var(--primary-border);
+      background: var(--bg-subtle);
+    }
+
+    /* Layout */
+    .page {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 28px 20px 80px;
+    }
+    .section {
+      margin-top: 46px;
+      scroll-margin-top: 76px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .sec-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .sec-head h2 {
+      margin: 0;
+      font-size: 22px;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+    .sec-head p {
+      margin: 4px 0 0;
+      color: var(--text-muted);
+      font-size: 14px;
+    }
+
+    /* Hero */
+    .hero {
+      background: linear-gradient(135deg, color-mix(in srgb, var(--primary-soft) 68%, var(--bg-elevated)), color-mix(in srgb, var(--teal-soft) 62%, var(--bg-elevated)));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 28px 28px 24px;
+      box-shadow: var(--shadow-md);
+    }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--primary);
+      background: var(--bg-elevated);
+      border: 1px solid var(--primary-border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(23px, 3vw, 32px);
+      line-height: 1.26;
+      letter-spacing: -0.025em;
+    }
+    .hero-sub {
+      margin: 0 0 18px;
+      font-size: 15px;
+      color: var(--text-secondary);
+      max-width: 980px;
+    }
+    .analogy-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--teal);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 20px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      box-shadow: var(--shadow-sm);
+    }
+    .analogy-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--teal-soft);
+      color: var(--teal);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .analogy-box p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      line-height: 1.25;
+    }
+    .kpi-val.ok { color: var(--ok); }
+    .kpi-val.teal { color: var(--teal); }
+    .kpi-val.primary { color: var(--primary); }
+    .kpi-note {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 5px;
+      line-height: 1.45;
+    }
+
+    /* Tags & Badges */
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .tag.ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border); }
+    .tag.amber { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+    .tag.danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
+    .tag.primary { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
+    .tag.teal { background: var(--teal-soft); color: var(--teal); border: 1px solid var(--teal-border); }
+    .tag.purple { background: var(--purple-soft); color: var(--purple); border: 1px solid var(--purple-border); }
+
+    /* Grids & Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card.hit-top { border-top: 3px solid var(--ok); }
+    .card.half-top { border-top: 3px solid var(--amber); }
+    .card.miss-top { border-top: 3px solid var(--purple); }
+    .card.primary-top { border-top: 3px solid var(--primary); }
+    .card.teal-top { border-top: 3px solid var(--teal); }
+
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-head h3 {
+      margin: 0;
+      font-size: 15.5px;
+      line-height: 1.38;
+    }
+
+    /* Filter Bar for Audit */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .seg-group {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .seg-btn.active {
+      background: var(--bg-elevated);
+      color: var(--primary);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .audit-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .audit-card[data-hidden="true"] {
+      display: none;
+    }
+    .audit-box {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-secondary);
+      line-height: 1.56;
+    }
+    .audit-fix {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--teal-soft) 65%, var(--bg-elevated));
+      border: 1px solid var(--teal-border);
+      font-size: 13px;
+      color: var(--text);
+      line-height: 1.56;
+    }
+
+    /* Diagram Container */
+    .diagram-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 16px;
+    }
+    .diagram-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .diagram-title {
+      font-weight: 800;
+      font-size: 14.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .diagram-box svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    /* 1+4 Data Model Strip */
+    .zone-strip {
+      display: grid;
+      grid-template-columns: 1.35fr repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .zone-item {
+      padding: 13px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .zone-item.new-ledger {
+      border: 2px solid var(--teal);
+      background: color-mix(in srgb, var(--teal-soft) 45%, var(--bg-elevated));
+    }
+    .zone-item h4 {
+      margin: 0;
+      font-size: 13.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .zone-item p {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    /* Edge Case Sandbox Tabs */
+    .sandbox-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .sandbox-panel {
+      display: none;
+      margin-top: 16px;
+    }
+    .sandbox-panel.active {
+      display: block;
+    }
+    .step-flow {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .step-node {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .step-idx {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--primary);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .step-node h4 {
+      margin: 2px 0 0;
+      font-size: 13.5px;
+    }
+    .step-node p {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.52;
+    }
+    .code-block {
+      margin: 12px 0 0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.58;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      color: var(--text);
+    }
+
+    /* UI Simulator */
+    .sim-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .sim-panel { display: none; margin-top: 14px; }
+    .sim-panel.active { display: block; }
+    .sim-frame {
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--bg);
+      box-shadow: var(--shadow-sm);
+    }
+    .sim-topbar {
+      height: 42px;
+      padding: 0 14px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .sim-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sim-tab {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .sim-tab.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary-border);
+    }
+    .sim-badge {
+      display: inline-block;
+      padding: 0 5px;
+      border-radius: 99px;
+      background: var(--teal);
+      color: #fff;
+      font-size: 10.5px;
+      margin-left: 3px;
+    }
+    .sim-capsule-strip {
+      height: 32px;
+      padding: 0 14px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      overflow-x: auto;
+    }
+    .sim-capsule {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-weight: 700;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .sim-capsule.merge {
+      border-color: var(--ok-border);
+      color: var(--ok);
+      background: var(--ok-soft);
+    }
+    .sim-chat-area {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 250px;
+      position: relative;
+    }
+    .sim-msg {
+      max-width: 84%;
+      padding: 10px 13px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.56;
+    }
+    .sim-msg.user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #ffffff;
+    }
+    .sim-msg.pm {
+      align-self: flex-start;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .sim-msg.short-card {
+      align-self: flex-start;
+      background: color-mix(in srgb, var(--teal-soft) 55%, var(--bg-elevated));
+      border: 1px solid var(--teal-border);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+    }
+    .sim-merge-bar {
+      margin: 0 14px 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--ok-soft) 65%, var(--bg-elevated));
+      border: 1px solid var(--ok-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .sim-btn {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+    .sim-btn.ok {
+      border-color: var(--ok-border);
+      background: var(--ok);
+      color: #ffffff;
+    }
+    .sim-composer {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elevated);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sim-status-grid {
+      padding: 14px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .sim-sec-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sim-sec-card.highlight {
+      border: 2px solid var(--teal);
+    }
+    .sim-sec-card h5 {
+      margin: 0;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sim-row {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow-x: auto;
+      box-shadow: var(--shadow-sm);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+      font-weight: 800;
+      color: var(--text-secondary);
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    .col-v2 {
+      background: color-mix(in srgb, var(--teal-soft) 42%, transparent);
+      font-weight: 600;
+    }
+
+    /* Roadmap */
+    .stage-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    ul.clean-list {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+    ul.clean-list li { margin-bottom: 5px; }
+
+    .footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 1020px) {
+      .kpi-grid, .stage-grid, .step-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .zone-strip { grid-template-columns: 1fr 1fr; }
+      .audit-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 680px) {
+      .kpi-grid, .grid-2, .grid-3, .stage-grid, .step-flow, .zone-strip, .sim-status-grid {
+        grid-template-columns: 1fr;
+      }
+      .hero { padding: 20px 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <polyline points="9 12 11 14 15 10"></polyline>
+          </svg>
+        </span>
+        <span class="brand-title">DSHPixelManagerPanel · 架构方案 V2</span>
+        <span class="status-pill">红蓝对抗收敛定稿</span>
+      </div>
+
+      <nav class="nav-links" aria-label="章节导航">
+        <a href="#sec-audit">1. 红队反馈裁决</a>
+        <a href="#sec-arch">2. V2 收敛架构</a>
+        <a href="#sec-edge">3. 三大死穴推演</a>
+        <a href="#sec-ui">4. 原位 UI 升级</a>
+        <a href="#sec-ledger">5. 诚实代码账本与路线</a>
+      </nav>
+
+      <button type="button" class="icon-btn" id="themeToggle" aria-label="切换亮色或深色主题">
+        <svg id="iconSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg id="iconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <span id="themeLabel">深色模式</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-eyebrow">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+        V2 修订报告 · 逐行核对仓库源码后对 MiniMax &amp; Kimi 挑战的完整回应与收敛
+      </div>
+      <h1>经受住红队挑战的 V2 方案：轻量完工账本 + 分级短卡唤醒 + 原位状态升级</h1>
+      <p class="hero-sub">
+        我们没有靠嘴辩解，而是把 MiniMax 和 Kimi 提出的 11 个挑战点逐一对照仓库源码（<code>pm-bridge-guard.ts</code>、<code>pm-dispatch-wait-guard.ts</code>、<code>runtime-hub.ts</code>、<code>ADR-0005</code>）做了司法级核验：<strong>5 个真命门全部采纳并重构，3 个半对半错精准纠偏，1 个纯误判当场澄清（省下几百行无效重写）</strong>。
+      </p>
+
+      <div class="analogy-box">
+        <span class="analogy-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+          </svg>
+        </span>
+        <p>
+          <strong>大白话一句话讲透 V1 → V2 改了什么：</strong><br />
+          V1 想「另盖一栋五层共享板大楼 + 工位干完活默认不叫醒老板（静默入池）」，被红队一针见血抓出<strong>“老板不在家就没人盯报错（丢了自治）、老聊天脏记录删不掉、并发查账会被防轮询保安拦死”</strong>三大硬伤。<br />
+          V2 果断瘦身为<strong>「不拆老楼，只加一本 40 条上限的《完工账本》 + 秘书递一张 180 字人话短卡叫醒老板 + 保安凭已完结账单号精准放行」</strong>——既彻底告别 1,800 字黑话塞聊天框，又 100% 守住后台自治、不死锁、不搞状态大搬家！
+        </p>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">DSH 宿主源码依赖</div>
+          <div class="kpi-val ok">0 依赖 · 双轨全通</div>
+          <div class="kpi-note">原生模型走 <code>sp.section</code>，外部桥接反代同步走 <code>pm-bridge-guard</code>，永不失明</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">PM 后台自治能力（ADR-0005）</div>
+          <div class="kpi-val primary">100% 保留</div>
+          <div class="kpi-note">废除死寂入池；默认用 ≤180 字干净人话短卡唤醒 PM，全屏打开也不露黑话</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">诚实代码净账本</div>
+          <div class="kpi-val teal">净减 ~800 行</div>
+          <div class="kpi-note">砍掉 ~1,300 行刮 DOM 小地图与双套横幅；新增 ~500 行强契约 TS；保留 ~130 行历史过滤</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">状态迁移与死锁风险</div>
+          <div class="kpi-val ok">0 搬家 · 0 死锁</div>
+          <div class="kpi-note">只增 1 张完工账本，保留现成 <code>sessionStatus.follow</code> 已读流；Guard 按已完结单号放行</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: Red-Team Audit -->
+    <section class="section" id="sec-audit">
+      <div class="sec-head">
+        <div class="sec-num">1</div>
+        <div>
+          <h2>红队（MiniMax + Kimi）反馈逐条裁决榜：源码说了算</h2>
+          <p>不和稀泥、不盲从。每一条反馈都拿仓库里的真实代码对质，明确什么全盘接受、什么必须纠偏。</p>
+        </div>
+      </div>
+
+      <div class="filter-bar">
+        <div class="seg-group" role="tablist" aria-label="按裁决结论筛选">
+          <button type="button" class="seg-btn active" data-audit-filter="all">全部反馈 (9)</button>
+          <button type="button" class="seg-btn" data-audit-filter="hit">命中命门 · 已采纳重构 (5)</button>
+          <button type="button" class="seg-btn" data-audit-filter="half">半对半错 · 源码纠偏 (3)</button>
+          <button type="button" class="seg-btn" data-audit-filter="miss">纯属误判 · 源码已解决 (1)</button>
+        </div>
+        <span style="font-size:12.5px;color:var(--text-muted);">点击按钮可按裁决类别过滤卡片</span>
+      </div>
+
+      <div class="audit-grid">
+        <!-- Audit 1 -->
+        <article class="card hit-top audit-card" data-audit-cat="hit">
+          <div class="card-head">
+            <h3>裁决 1：默认「静默入池」直接废掉 PM 后台自治，违背 ADR-0005</h3>
+            <span class="tag ok">命中命门 · 全面采纳</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>MiniMax 首发命中，Kimi 认同。<br />
+            <strong>源码核验：</strong><code>docs/adr/0005-*.md</code> 明确核心原则是「PM 后台零负担自治」。如果工位完工或报错默认不唤醒 PM，用户离开电脑时工位挂了没人重派、分支冲突没人兜底，PM 退化成“踢一脚动一下”的被动客服。
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>废除默认全静默！改为<strong>「分级短卡唤醒」</strong>——工位完工、报错、合并异常、截断耗尽时<strong>默认自动唤醒 PM</strong>，但把原先 1,800 字黑话替换成 <strong>≤180 字纯人话完工短卡 + <code>ledgerId</code></strong>；只有常规自动归档等纯背景事件才静默记账。
+          </div>
+        </article>
+
+        <!-- Audit 2 -->
+        <article class="card hit-top audit-card" data-audit-cat="hit">
+          <div class="card-head">
+            <h3>裁决 2：外部桥接反代会吞掉 SystemPrompt + 老会话磁盘已有脏消息</h3>
+            <span class="tag ok">命中命门 · 全面采纳</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>MiniMax 独家抓出核心盲区，Kimi 补充双份正则隐患。<br />
+            <strong>源码核验：</strong><code>src/host/pm-bridge-guard.ts</code> L141 证实外部桥接 Provider 会吞掉 <code>systemPrompt.section</code>，必须靠注入 <code>[PM 在岗状态更新]</code> 维持上下文；且老用户磁盘里已存有历史 <code>[系统自动回传]</code>，净化层全删会导致翻老记录露馅。
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong><br />
+            1. <strong>双轨同源摘要</strong>：未消费账本摘要同时供给原生 <code>sp.section</code> 和桥接 <code>PmBridgeGuardTracker</code>，桥接模型永不失明；<br />
+            2. <strong>诚实保留 ~130 行静态兼容过滤</strong>（合并双份正则为单文件 <code>pm-noise-filter.ts</code>），但<strong>立刻关闭 <code>characterData: true</code></strong>（因为桥接前缀和历史记录都是整块挂载，无需逐字监听打字流）。
+          </div>
+        </article>
+
+        <!-- Audit 3 -->
+        <article class="card hit-top audit-card" data-audit-cat="hit">
+          <div class="card-head">
+            <h3>裁决 3：多工位并发时，按需 Pull 会与防轮询守卫正面死锁</h3>
+            <span class="tag ok">命中命门 · 全面采纳</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>Kimi 独家中靶（直接点破 MiniMax 简单改成 1B 也会踩的坑）。<br />
+            <strong>源码核验：</strong><code>src/host/pm-dispatch-wait-guard.ts</code> L539 显示：当 PM 同时派了工位 A 和 B，A 先完工唤醒 PM 时 B 仍在 <code>awaitingByArchive</code> 里（<code>awaiting.length &gt; 0</code>）。若笼统拦截读操作，PM 读不到 A 的账单；若笼统放开，PM 又会疯狂轮询还在跑的 B！
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>在 <code>PmDispatchWaitGuard</code> 开设<strong>「已结算单号精准白名单」</strong>——新增 <code>read_ledger(ledgerId)</code>，<strong>仅当该 <code>ledgerId</code> 状态为已完结时无条件放行</strong>（且单轮同一单号限读 1 次、单次 ≤600 字）；对仍在跑的工位继续严防死守 <code>PM_AWAITING_WORKER_RETURN</code>！
+          </div>
+        </article>
+
+        <!-- Audit 4 -->
+        <article class="card hit-top audit-card" data-audit-cat="hit">
+          <div class="card-head">
+            <h3>裁决 4：另盖「共享板」搬走合并按钮违背 ADR-0005，且会让代码净增</h3>
+            <span class="tag ok">命中命门 · 全面采纳</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>MiniMax 命中。<br />
+            <strong>源码核验：</strong><code>ADR-0005</code> 决策 1 &amp; 3 明文规定保留 <code>对话 | 项目状态</code> 双标签、合并决策留在对话流内；且查阅 <code>PmWorkbench.ts</code> L1807 发现，现有 <code>项目状态</code> Tab <strong>早已实现了当前进展、待定口径、长期约定三块面板</strong>，推倒重造 5 分区操作台纯属重复造轮子！
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>不改名、不造第 3 Tab、不搬走对话内合并主路径！直接在现有 <strong><code>项目状态</code> Tab 原位增量嵌入 ~220 行「最近完工账本」折叠卡</strong>；对话顶部砍掉“&lt;2 铺开 / &gt;=2 变胶囊”的双套分裂渲染，统一为单行胶囊条。
+          </div>
+        </article>
+
+        <!-- Audit 5 -->
+        <article class="card hit-top audit-card" data-audit-cat="hit">
+          <div class="card-head">
+            <h3>裁决 5：单布尔 <code>pmConsumed</code> 易丢记忆 + PM 切段游标继承未定义 + 禁建双 SSE</h3>
+            <span class="tag ok">命中命门 · 全面采纳</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>MiniMax（双态确认 + 复用 SSE）与 Kimi（切段 <code>rev</code> 继承策略）联合命中。<br />
+            <strong>源码核验：</strong>若刚注入 Prompt 就标已消费，一旦本轮 LLM 网络报错中断，下轮记录就丢了；若 PM 自动切段（Rotation）后新会话从 <code>rev=0</code> 读会撑爆上下文，从最新读又会漏掉切段瞬间的完工单。
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong><br />
+            1. <strong>三态游标</strong>：<code>pending → injected → consumed</code>（仅在 <code>onPmTurnEnd</code> 正常收尾时才推进游标）；<br />
+            2. <strong>跨切段继承</strong>：<code>lastConsumedLedgerRev</code> 存在项目级 <code>ArchiveMeta.pmGovernance</code>，切段新会话原样继承，已读不重放、未读零遗漏；<br />
+            3. <strong>零新通道</strong>：100% 复用现有 <code>SseBroker</code>。
+          </div>
+        </article>
+
+        <!-- Audit 6 -->
+        <article class="card half-top audit-card" data-audit-cat="half">
+          <div class="card-head">
+            <h3>裁决 6：<code>runtime-hub.ts</code> L786 的 <code>sendViaControllerQueue</code> 是回传漏网之鱼？</h3>
+            <span class="tag amber">半对半错 · 精准纠偏</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>Kimi。<br />
+            <strong>源码核验：</strong>查证 <code>src/host/runtime-hub.ts</code> L754，该函数实为 <code>deliverContinuationPrompt</code>（专用于<strong>输出 Token 截断自动续写</strong>），并非工位完工回传通道。但 Kimi 歪打正着指出了 L803 <code>delivery.kind === 'pm'</code> 分支确实还留着一行退化调 <code>sendViaControllerQueue()</code> 的尾巴。
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>顺手用 3 行代码把 <code>deliverContinuationPrompt</code> 中 PM 分支的 <code>sendViaControllerQueue</code> 退化删掉（若 <code>followup</code> 失败直接标截断告警），把整个仓库所有可能污染 PM 输入队列的后门 100% 焊死。
+          </div>
+        </article>
+
+        <!-- Audit 7 -->
+        <article class="card half-top audit-card" data-audit-cat="half">
+          <div class="card-head">
+            <h3>裁决 7：动态加 300 字摘要会撞破 <code>GLOBAL_PROMPT_MAX_CHARS=2250</code> 门禁？</h3>
+            <span class="tag amber">半对半错 · 精准纠偏</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>MiniMax。<br />
+            <strong>源码核验：</strong>查证 <code>src/prompts/loader.ts</code> L70-76，<code>2250</code> 总预算门禁检查的是 <code>prompts/system/*.md</code> <strong>静态模板文件总字数</strong>，并不检查运行时拼入的 <code>project.md(1200) + memory.md(900)</code>，所以不会报错拦截 CI。但 MiniMax 对运行时上下文省流量的警告完全正确！
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>静态提示词严守“加一删一”不破 2,250 字红线；运行时未消费账本摘要设<strong>硬上限 ≤320 字（最多 3 条 1 行索引，超出提示按需调 <code>read_ledger</code>）</strong>，且一旦 <code>onPmTurnEnd</code> 消费完毕即归零（常态 0 字符）。
+          </div>
+        </article>
+
+        <!-- Audit 8 -->
+        <article class="card half-top audit-card" data-audit-cat="half">
+          <div class="card-head">
+            <h3>裁决 8：<code>sp.section({ text: () =&gt; ... })</code> 是否每轮重算是未知黑盒？</h3>
+            <span class="tag amber">半对半错 · 实证兜底</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>MiniMax &amp; Kimi。<br />
+            <strong>源码核验：</strong>查证 <code>src/host/index.ts</code> L427-475，当前生产环境的 <code>activeDesks</code>、<code>awaitingBlock</code>、<code>project.md</code> 全都是靠这个 <code>text: () =&gt; ...</code> 闭包每轮动态读取生效的。真正让它失效的不是缓存，而是前面裁决 2 抓出的“桥接反代吞 SystemPrompt”。
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>依然采纳红队“不靠猜”的工程态度——在 Stage 0 立项测试脚本中加入「原生多轮闭包动态求值 + 桥接多轮增量注入」双自动化断言，铁证全绿再动业务代码。
+          </div>
+        </article>
+
+        <!-- Audit 9 -->
+        <article class="card miss-top audit-card" data-audit-cat="miss" style="grid-column: 1 / -1;">
+          <div class="card-head">
+            <h3>裁决 9：用户在 DSH 原生侧栏点已读，插件 Host 没监听路径，单源已读必出双轨 Bug？</h3>
+            <span class="tag purple">纯属误判 · 源码早已打通（帮我们省下几百行弯路！）</span>
+          </div>
+          <div class="audit-box">
+            <strong>提出方：</strong>Kimi（认为代码中不存在原生已读事件到插件 Host 的监听流）。<br />
+            <strong>源码核验：</strong>查证 <code>src/host/runtime-hub.ts</code> L1971-2089，插件 Host <strong>早已上线了 <code>startDshSessionStatusFollow(signal)</code></strong>，通过 <code>for await (const frame of sessionStatus.follow(signal))</code> 实时监听 DSH 原生已读/未读帧并双向对账 <code>completedTurn / readTurn</code>（且有 <code>scripts/test-pm-read-state.mjs</code> 专项回归保护）！
+          </div>
+          <div class="audit-fix">
+            <strong>V2 方案调整：</strong>既然现有 Host 已读双向流已经非常成熟，V2 <strong>果断撤回 V1 里“推翻现有已读、改用共享库 rev 重写已读系统”的过度设计</strong>！不动 <code>readCompletedSessionIds</code> 与 <code>sessionStatus.follow</code> 一根毫毛，零回归风险、立省几百行白干活！
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Section 2: V2 Architecture -->
+    <section class="section" id="sec-arch">
+      <div class="sec-head">
+        <div class="sec-num">2</div>
+        <div>
+          <h2>V2 收敛架构：「1 张增量完工账本 + 4 个零双写投影 + 分级短卡唤醒」</h2>
+          <p>砍掉一切花架子和状态大搬家，保留“通信与状态从聊天长文中解耦”的核心精髓。</p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <div class="diagram-head">
+          <div class="diagram-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--teal)" stroke-width="2.2">
+              <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+              <line x1="3" y1="9" x2="21" y2="9"></line>
+              <line x1="9" y1="21" x2="9" y2="9"></line>
+            </svg>
+            图 2-1：V2 全链路闭环图（零宿主改动 · 零 Guard 死锁 · 原生与桥接双轨同源）
+          </div>
+          <span class="tag teal">V2 定稿数据流</span>
+        </div>
+
+        <svg viewBox="0 0 1040 430" role="img" aria-label="V2 完工账本与分级唤醒闭环架构图">
+          <defs>
+            <marker id="v2Blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"></path>
+            </marker>
+            <marker id="v2Teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488"></path>
+            </marker>
+            <marker id="v2Amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"></path>
+            </marker>
+          </defs>
+
+          <rect x="6" y="6" width="1028" height="418" rx="16" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+
+          <!-- Left: Worker Settlement -->
+          <rect x="28" y="42" width="215" height="145" rx="12" fill="var(--svg-card)" stroke="#2563eb" stroke-width="2"></rect>
+          <text x="135" y="70" text-anchor="middle" font-size="13.5" font-weight="800" fill="#2563eb">① 工位 / QA / 自动合并结算</text>
+          <text x="44" y="96" font-size="11.5" fill="var(--svg-text)">• 工位任务完成 / 报错 / 截断</text>
+          <text x="44" y="118" font-size="11.5" fill="var(--svg-text)">• 只读调研得出结论</text>
+          <text x="44" y="140" font-size="11.5" fill="var(--svg-text)">• Worktree 自动合入或冲突</text>
+          <text x="44" y="166" font-size="11" font-weight="700" fill="#0d9488">不再拼 1,800 字黑话塞聊天流！</text>
+
+          <!-- Center Top: Settlement Ledger -->
+          <rect x="295" y="34" width="430" height="160" rx="14" fill="var(--svg-card)" stroke="#0d9488" stroke-width="2.2"></rect>
+          <rect x="295" y="34" width="430" height="32" rx="14" fill="rgba(13,148,136,0.13)"></rect>
+          <text x="510" y="55" text-anchor="middle" font-size="13.5" font-weight="800" fill="#0d9488">② 新增唯一真表：SettlementLedger（有界环 ≤40 条/项目）</text>
+          <text x="315" y="88" font-size="11.5" fill="var(--svg-text)">• 字段：ledgerId(L-14) | rev++ | outcome | ≤200字摘要 | files | deliverables</text>
+          <text x="315" y="110" font-size="11.5" fill="var(--svg-text)">• 三态确认：pending → injected → consumed（仅 onPmTurnEnd 成功才推进）</text>
+          <text x="315" y="132" font-size="11.5" fill="var(--svg-text)">• 切段游标：ArchiveMeta.pmGovernance.lastConsumedLedgerRev 跨切段继承</text>
+          <text x="315" y="154" font-size="11" font-weight="700" fill="var(--svg-muted)">其余 4 区（待合并/工位已读/待定口径/长期约定）100% 复用现有存储零搬家</text>
+
+          <!-- Right Top: Existing SSE -> UI -->
+          <rect x="775" y="42" width="235" height="145" rx="12" fill="var(--svg-card)" stroke="var(--svg-stroke)" stroke-width="1.8"></rect>
+          <text x="892" y="70" text-anchor="middle" font-size="13.5" font-weight="800" fill="var(--svg-text)">③ 复用现有 SseBroker 推前端</text>
+          <text x="790" y="96" font-size="11.5" fill="var(--svg-text)">• 办公室像素小人亮绿勾 / 感叹号</text>
+          <text x="790" y="118" font-size="11.5" fill="var(--svg-text)">• 对话顶栏：统一单行胶囊条提醒</text>
+          <text x="790" y="140" font-size="11.5" fill="var(--svg-text)">• 项目状态 Tab：原位刷新完工账本</text>
+          <text x="790" y="166" font-size="11" font-weight="700" fill="#2563eb">点产物直接滑出内置轻预览抽屉</text>
+
+          <!-- Arrows Top -->
+          <line x1="243" y1="114" x2="288" y2="114" stroke="#0d9488" stroke-width="2.2" marker-end="url(#v2Teal)"></line>
+          <line x1="725" y1="114" x2="768" y2="114" stroke="#2563eb" stroke-width="2.2" marker-end="url(#v2Blue)"></line>
+
+          <!-- Bottom Left: Tiered Short Wakeup -->
+          <rect x="28" y="248" width="305" height="150" rx="12" fill="var(--svg-card)" stroke="#d97706" stroke-width="1.8"></rect>
+          <text x="180" y="274" text-anchor="middle" font-size="13" font-weight="800" fill="#d97706">④ 分级短卡唤醒（保住 ADR-0005 自治）</text>
+          <text x="44" y="298" font-size="11.5" fill="var(--svg-text)">• 完工/报错/冲突：liveAgent.followup 唤醒</text>
+          <text x="44" y="320" font-size="11.5" fill="var(--svg-text)">• 内容仅 ≤180 字人话短卡 + ledgerId（零黑话）</text>
+          <text x="44" y="342" font-size="11.5" fill="var(--svg-text)">• 严禁退化 prompt(queue)！若离线由⑤兜底</text>
+          <text x="44" y="368" font-size="11" font-weight="700" fill="#16a34a">全屏打开原生会话也是体面干净的人话通知</text>
+
+          <!-- Bottom Center: Dual-Track Digest -->
+          <rect x="366" y="248" width="310" height="150" rx="12" fill="var(--svg-card)" stroke="#0d9488" stroke-width="1.8"></rect>
+          <text x="521" y="274" text-anchor="middle" font-size="13" font-weight="800" fill="#0d9488">⑤ 原生 + 桥接双轨未消费摘要（≤320 字）</text>
+          <text x="382" y="298" font-size="11.5" fill="var(--svg-text)">• 原生模型：注入 sp.section 动态闭包</text>
+          <text x="382" y="320" font-size="11.5" fill="var(--svg-text)">• 桥接反代：同步拼入 pm-bridge-guard 状态块</text>
+          <text x="382" y="342" font-size="11.5" fill="var(--svg-text)">• 最多列 3 条 pending 索引，消费后归 0 字</text>
+          <text x="382" y="368" font-size="11" font-weight="700" fill="#0d9488">彻底堵死“桥接模型吞 SystemPrompt 失明”</text>
+
+          <!-- Bottom Right: Scoped Pull through Guard -->
+          <rect x="708" y="248" width="302" height="150" rx="12" fill="var(--svg-card)" stroke="#2563eb" stroke-width="1.8"></rect>
+          <text x="859" y="274" text-anchor="middle" font-size="13" font-weight="800" fill="#2563eb">⑥ Guard 精准白名单按需 Pull</text>
+          <text x="724" y="298" font-size="11.5" fill="var(--svg-text)">• PM 调 pixel_pm_studio(read_ledger, id)</text>
+          <text x="724" y="320" font-size="11.5" fill="var(--svg-text)">• 已完结单号：无视其他在跑工位，直接放行</text>
+          <text x="724" y="342" font-size="11.5" fill="var(--svg-text)">• 在跑工位：继续严格拦截防轮询</text>
+          <text x="724" y="368" font-size="11" font-weight="700" fill="#2563eb">单次硬限 ≤600 字 · 同轮同单限读 1 次</text>
+
+          <!-- Vertical Arrows from Ledger to 4/5/6 -->
+          <path d="M 390 194 L 180 242" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#v2Amber)"></path>
+          <line x1="515" y1="194" x2="515" y2="242" stroke="#0d9488" stroke-width="2" marker-end="url(#v2Teal)"></line>
+          <path d="M 635 194 L 850 242" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#v2Blue)"></path>
+        </svg>
+
+        <!-- 1 New Table + 4 Existing Projections -->
+        <div class="zone-strip">
+          <div class="zone-item new-ledger">
+            <h4>1. 完工账本（Ledger）<span class="tag teal">唯一新增表</span></h4>
+            <p>存每次工位/调研/合并的结构化产出（有界 40 条）与三态消费游标，彻底替代聊天流里的 1,800 字黑话回传。</p>
+          </div>
+          <div class="zone-item">
+            <h4>2. 公告信号<span class="tag primary">零双写投影</span></h4>
+            <p>直接投影现有 <code>readyWorktrees</code> + <code>truncation</code> + <code>sseStatus</code>，不另存一份。</p>
+          </div>
+          <div class="zone-item">
+            <h4>3. 工位名册与已读<span class="tag primary">保留成熟流</span></h4>
+            <p>直接沿用现有 <code>dispatchedSessions</code> + <code>sessionStatus.follow</code> 双向已读闭环，不动底层。</p>
+          </div>
+          <div class="zone-item">
+            <h4>4. 待办与防轮询池<span class="tag primary">原位小改</span></h4>
+            <p>直接沿用 <code>PmDispatchWaitGuard</code>，仅增加一条「已结算 <code>ledgerId</code> 读取白名单」。</p>
+          </div>
+          <div class="zone-item">
+            <h4>5. 项目活白板<span class="tag primary">现成复用</span></h4>
+            <p>直接沿用 <code>project.md</code> + <code>memory.md</code> + <code>pendingNotes</code>（已在项目状态 Tab 上线）。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: 3 Deadly Edge-Case Simulations -->
+    <section class="section" id="sec-edge">
+      <div class="sec-head">
+        <div class="sec-num">3</div>
+        <div>
+          <h2>三大凶险边界沙盘推演：红队担心的死穴怎么被逐个拆解？</h2>
+          <p>点击下方三个极限场景，看 V2 在代码执行层面的真实时序。</p>
+        </div>
+      </div>
+
+      <div class="sandbox-box">
+        <div class="seg-group" role="tablist" aria-label="边界场景切换">
+          <button type="button" class="seg-btn active" data-edge-btn="concurrent">场景 A：双工位并发（A 完工、B 仍在跑）防死锁</button>
+          <button type="button" class="seg-btn" data-edge-btn="bridge">场景 B：外部桥接反代模型 + 唤醒瞬时失败兜底</button>
+          <button type="button" class="seg-btn" data-edge-btn="rotation">场景 C：PM 后台自动切段（Rotation）游标无损交接</button>
+        </div>
+
+        <!-- Edge A -->
+        <div class="sandbox-panel active" data-edge-panel="concurrent">
+          <div class="step-flow">
+            <div class="step-node">
+              <span class="step-idx">1</span>
+              <h4>PM 同轮派出 A、B 两工位</h4>
+              <p>工位 A 修登录接口，工位 B 跑全量评测。<code>waitGuard</code> 记录 <code>awaiting=[A, B]</code> 并封口本轮。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">2</span>
+              <h4>工位 A 先完工，写入 L-14</h4>
+              <p><code>waitGuard.unlockSession(A)</code>（此时 <code>awaiting=[B]</code> 仍非空！）；账本写入 <code>L-14 (settled)</code>，发 150 字短卡唤醒 PM。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">3</span>
+              <h4>PM 调 <code>read_ledger("L-14")</code></h4>
+              <p>Guard 检查发现 <code>L-14</code> 已是完结记录 → <strong>精准白名单放行</strong>（返回 ≤600 字详情）；若 PM 调 <code>snapshot</code> 偷看 B → <strong>照常拦截</strong>！</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">4</span>
+              <h4>PM 汇报 A 结果并收尾</h4>
+              <p><code>onPmTurnEnd</code> 正常触发，<code>L-14</code> 状态从 <code>injected → consumed</code>，继续安静等 B 完工回传。</p>
+            </div>
+          </div>
+          <div class="code-block">// 发给 liveAgent.followup 的 ≤180 字人话短卡（无 [系统自动回传] 刺眼前缀，全屏打开也干净得体）：
+工位「修复登录超时」已完工（账单 #L-14，改动 3 个文件，验证通过，分支 pm/fix-auth 待合并）。如需核对改动明细可调用 pixel_pm_studio(action="read_ledger", ledgerId="L-14")。</div>
+        </div>
+
+        <!-- Edge B -->
+        <div class="sandbox-panel" data-edge-panel="bridge">
+          <div class="step-flow">
+            <div class="step-node">
+              <span class="step-idx">1</span>
+              <h4>PM 使用外部桥接反代模型</h4>
+              <p>桥接层吞掉了 <code>systemPrompt.section</code>；且假设工位完工瞬间 PM Agent 恰好处于离线/未挂载态，<code>followup</code> 返回 false。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">2</span>
+              <h4>绝不写脏队列，账本留存 pending</h4>
+              <p>Host 绝不回退 <code>controller.prompt(queue)</code>；<code>L-15</code> 保持 <code>pmAckState = 'pending'</code> 躺在项目账本里，前端胶囊立即亮起。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">3</span>
+              <h4>下轮对话 <code>pm-bridge-guard</code> 补位</h4>
+              <p>用户发话或点「让 PM 汇总」时，<code>PmBridgeGuardTracker</code> 算哈希发现新增未消费账单，自动在 <code>[PM 在岗状态更新]</code> 附带 2 行摘要。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">4</span>
+              <h4>若本轮中途报错，绝不吞单</h4>
+              <p>刚注入时仅标为 <code>injected</code>；若反代网络超时报错，未到正常完成态，游标不推进，下一轮重试依然带着 <code>L-15</code>！</p>
+            </div>
+          </div>
+          <div class="code-block">// 原生 sp.section 与桥接 pm-bridge-guard 共用同一个 ≤320 字纯函数输出：
+未决完工账本（共 1 条，详情调 read_ledger）：
+- #L-15 [error] 工位「迁移数据库脚本」执行失败（缺少环境变量 DB_URL）</div>
+        </div>
+
+        <!-- Edge C -->
+        <div class="sandbox-panel" data-edge-panel="rotation">
+          <div class="step-flow">
+            <div class="step-node">
+              <span class="step-idx">1</span>
+              <h4>旧 PM 会话已消费到 rev=18</h4>
+              <p>项目级 <code>ArchiveMeta.pmGovernance.lastConsumedLedgerRev = 18</code>（绑定在项目档案上，而非单个会话上）。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">2</span>
+              <h4>切段瞬间工位完工产生 rev=19</h4>
+              <p>旧会话达到上下文水位正在静默轮换（Rotation），<code>rev=19</code> 写入账本但尚未被旧会话完成消费。</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">3</span>
+              <h4>新 PM 会话启动并继承游标 18</h4>
+              <p>新会话读取 <code>lastConsumedLedgerRev = 18</code>：<strong>1~18 号历史账单 0 重放</strong>（绝不撑爆新上下文），<strong>19 号未决账单精准浮出</strong>！</p>
+            </div>
+            <div class="step-node">
+              <span class="step-idx">4</span>
+              <h4>配合 handoffBrief 无感接力</h4>
+              <p>新 PM 会话同时拿到前文交接摘要 + 19 号新完工单，用户感觉不到底层换了 Session，连续性 100% 闭合。</p>
+            </div>
+          </div>
+          <div class="code-block">// 游标推进伪代码（简单、确定、幂等）：
+const unconsumed = meta.settlementLedger.filter(item =&gt; item.rev &gt; meta.pmGovernance.lastConsumedLedgerRev);
+// 新会话切段时：保留 meta.pmGovernance.lastConsumedLedgerRev 不重置为 0，也不盲目跳到 maxRev！</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: In-Place UI Upgrade Simulator -->
+    <section class="section" id="sec-ui">
+      <div class="sec-head">
+        <div class="sec-num">4</div>
+        <div>
+          <h2>右侧工作台原位升级预览：严守 ADR-0005，不折腾用户习惯</h2>
+          <p>保持「对话 | 项目状态」双标签与对话流内合并可达性，只做“统一胶囊去抖动 + 原位嵌入完工账本 + 放权原生导航”。</p>
+        </div>
+      </div>
+
+      <div class="sim-wrap">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div class="seg-group" role="tablist" aria-label="V2 界面切换">
+            <button type="button" class="seg-btn active" data-v2sim-btn="chat">V2「对话」标签（合并留在原位 · 顶栏永不叠罗汉）</button>
+            <button type="button" class="seg-btn" data-v2sim-btn="status">V2「项目状态」标签（在现有面板原位嵌入完工账本）</button>
+          </div>
+          <span class="tag ok">符合 ADR-0005 全部约束</span>
+        </div>
+
+        <!-- V2 Chat Tab -->
+        <div class="sim-panel active" data-v2sim-panel="chat">
+          <div class="sim-frame">
+            <div class="sim-topbar">
+              <strong style="font-size:13px;">DSHPixelManagerPanel · PM 经理</strong>
+              <div class="sim-tabs">
+                <span class="sim-tab active">对话</span>
+                <span class="sim-tab" data-goto-status="true">项目状态 <span class="sim-badge">2</span></span>
+              </div>
+            </div>
+            <div class="sim-capsule-strip">
+              <span style="font-weight:700;color:var(--text-muted);">动态：</span>
+              <span class="sim-capsule merge">待合并 1 (pm/fix-auth)</span>
+              <span class="sim-capsule">新完工 1 (#L-14)</span>
+              <span class="sim-capsule">产物 2 份（点此浮层轻预览）</span>
+              <span class="sim-capsule">历史 3 段</span>
+            </div>
+            <div class="sim-chat-area">
+              <div class="sim-msg user">帮我把登录超时修一下，再让小兄弟查下那份性能报告。</div>
+              <div class="sim-msg pm">好，已派 <code>工位 #1</code> 修复登录超时，同时派了只读调研核对性能报告，完成后我直接向你汇报。</div>
+              <div class="sim-msg short-card">
+                <strong>[完工短卡 #L-14]</strong> 工位「修复登录超时」已完成（改动 3 个文件，测试全绿，分支 <code>pm/fix-auth</code> 待合并）。
+              </div>
+              <div class="sim-msg pm">
+                登录超时已经修好了！核心是给 token 刷新加了 5 秒兜底避免死等，12 项单测已过。你可以直接在下方点<strong>一键合并</strong>，或者点上方产物胶囊免切屏轻预览报告。
+              </div>
+            </div>
+            <div class="sim-merge-bar">
+              <span><strong>分支验收就绪：</strong><code>pm/fix-auth</code> → <code>main</code>（3 个文件改动 · 无冲突）</span>
+              <div style="display:flex;gap:6px;">
+                <span class="sim-btn">轻预览改动</span>
+                <span class="sim-btn ok">一键合并</span>
+              </div>
+            </div>
+            <div class="sim-composer">
+              <span>DSH 原生输入框 + 恢复原生会话导航（下线 1,102 行刮 DOM 小地图 · 已关闭 characterData 逐字监听）</span>
+              <span class="tag teal">老脏消息靠 130 行静态过滤兜底</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- V2 Status Tab -->
+        <div class="sim-panel" data-v2sim-panel="status">
+          <div class="sim-frame">
+            <div class="sim-topbar">
+              <strong style="font-size:13px;">DSHPixelManagerPanel · 项目状态（原位升级，零重造）</strong>
+              <div class="sim-tabs">
+                <span class="sim-tab" data-goto-chat="true">对话</span>
+                <span class="sim-tab active">项目状态 <span class="sim-badge">2</span></span>
+              </div>
+            </div>
+            <div class="sim-status-grid">
+              <div class="sim-sec-card">
+                <h5>1. 当前进展（沿用现有代码）<span class="tag primary">现成</span></h5>
+                <div class="sim-row">
+                  <span><code>pm/fix-auth</code> · 3 文件无冲突</span>
+                  <span class="sim-btn ok" style="cursor:pointer;" data-goto-chat="true">去合并</span>
+                </div>
+                <div class="sim-row">
+                  <span>[进行中] 只读调研：排查 30 会话性能瓶颈</span>
+                  <span class="tag amber">运行中</span>
+                </div>
+              </div>
+
+              <div class="sim-sec-card highlight">
+                <h5>2. 最近完工账本（V2 唯一新增 ~220 行）<span class="tag teal">新增嵌入</span></h5>
+                <div class="sim-row">
+                  <div>
+                    <strong>#L-14 修复登录超时</strong> <span class="tag ok">已向 PM 同步</span>
+                    <div style="color:var(--text-muted);margin-top:2px;">改动 3 文件 · 产出诊断 HTML 1 份</div>
+                  </div>
+                  <span class="sim-btn">轻预览</span>
+                </div>
+                <div class="sim-row">
+                  <div>
+                    <strong>#L-13 梳理顶栏高度叠层</strong> <span class="tag ok">已合入 main</span>
+                    <div style="color:var(--text-muted);margin-top:2px;">只读调研 · 结论已归入长期约定</div>
+                  </div>
+                  <span class="sim-btn">看摘要</span>
+                </div>
+              </div>
+
+              <div class="sim-sec-card">
+                <h5>3. 待定口径 pendingNotes（沿用现有代码）<span class="tag primary">现成</span></h5>
+                <div class="sim-row">
+                  <span>所有新方案报告统一输出到大白话单文件 HTML</span>
+                  <span class="sim-btn">转入约定</span>
+                </div>
+              </div>
+
+              <div class="sim-sec-card">
+                <h5>4. 项目主线与长期约定（沿用 status-record-table）<span class="tag primary">现成</span></h5>
+                <div class="sim-row">
+                  <span>project.md（1.1 KB） · memory.md（0.8 KB）</span>
+                  <span class="sim-btn">查看 / 编辑</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Honest Code Math & Staged Roadmap -->
+    <section class="section" id="sec-ledger">
+      <div class="sec-head">
+        <div class="sec-num">5</div>
+        <div>
+          <h2>诚实算总账：现状 vs V1 激进版 vs V2 收敛定稿版</h2>
+          <p>不虚报删代码行数、不隐瞒历史兼容成本，每一笔增减都落到具体文件。</p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:18%;">核心维度</th>
+              <th style="width:26%;">当前现状（<code>89d0593</code>）</th>
+              <th style="width:26%;">V1 初版（红队挑战前）</th>
+              <th style="width:30%;" class="col-v2">V2 收敛定稿版（吸纳红队后）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>工位完工后怎么通知 PM？</strong></td>
+              <td><code>followup</code> 塞 950~1,800 字 <code>[系统自动回传]</code> 原文；若失败则静默丢唤醒</td>
+              <td>默认静默入池不唤醒（被批违背 ADR-0005 后台自治）</td>
+              <td class="col-v2"><strong>默认发 ≤180 字人话短卡唤醒</strong> + 双轨未消费摘要兜底，保住 100% 自治且零黑话</td>
+            </tr>
+            <tr>
+              <td><strong>外部桥接反代模型兼容性</strong></td>
+              <td>靠 <code>pm-bridge-guard</code> 注入前缀</td>
+              <td>只想到 <code>sp.section</code>，桥接反代会吞掉导致失明</td>
+              <td class="col-v2"><strong>原生 <code>sp.section</code> + 桥接 <code>pm-bridge-guard</code> 同源双轨注入</strong>，零盲区</td>
+            </tr>
+            <tr>
+              <td><strong>多工位并发按需 Pull</strong></td>
+              <td>无结构化账本，原文硬塞上下文</td>
+              <td>笼统调 <code>read_board</code>，会撞上 <code>PM_AWAITING_WORKER_RETURN</code> 死锁</td>
+              <td class="col-v2"><strong>Guard 按已完结 <code>ledgerId</code> 精准白名单放行</strong>（单轮单条 ≤600 字），在跑工位继续防轮询</td>
+            </tr>
+            <tr>
+              <td><strong>状态存储与已读同步</strong></td>
+              <td>多处状态 + 已有成熟 <code>sessionStatus.follow</code></td>
+              <td>想另建 5 分区大库并重写单源已读（易引发迁移事故）</td>
+              <td class="col-v2"><strong>只增 1 张 40 条有界完工账本</strong>；保留现有 <code>sessionStatus.follow</code> 与白板存储不动</td>
+            </tr>
+            <tr>
+              <td><strong>右侧 UI 与合并路径</strong></td>
+              <td><code>&lt;2</code> 条铺开 / <code>&gt;=2</code> 条变胶囊两套逻辑分裂；2,973 行巨石组件</td>
+              <td>新建「共享板」把合并搬走（违背 ADR-0005，且需写 ~2,000 行新 UI）</td>
+              <td class="col-v2"><strong>严守 <code>对话 | 项目状态</code></strong>；合并留在对话流；顶部永远单行胶囊；原位增 ~220 行账本卡</td>
+            </tr>
+            <tr>
+              <td><strong>DOM 净化层与小地图净账</strong></td>
+              <td>~2,465 行（含 1,102 行刮 DOM 小地图 + 双份正则 + <code>characterData:true</code>）</td>
+              <td>乐观号称全删至 &lt;400 行（忽略磁盘老脏记录与桥接消息）</td>
+              <td class="col-v2"><strong>删 ~1,300 行（下线刮 DOM 小地图 + 合双套外壳），增 ~500 行 TS，保留 ~130 行静态过滤并关 <code>characterData</code> → 真实净减 ~800 行！</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="stage-grid">
+        <article class="card primary-top">
+          <div class="card-head">
+            <h3>Stage 0 · 门禁验证与立项</h3>
+            <span class="tag primary">0.5 天</span>
+          </div>
+          <ul class="clean-list">
+            <li>写 10 分钟自动化测试铁证：验证原生 <code>sp.section</code> 闭包每轮重算 + 桥接 <code>pm-bridge-guard</code> 状态哈希增量触发。</li>
+            <li>编写 OpenSpec 变更提案并通过 <code>pnpm openspec:check</code>（严守 AGENTS.md 红线 1）。</li>
+          </ul>
+        </article>
+
+        <article class="card teal-top">
+          <div class="card-head">
+            <h3>Stage 1 · 账本 + Guard 白名单</h3>
+            <span class="tag teal">1 ~ 1.5 天</span>
+          </div>
+          <ul class="clean-list">
+            <li>在 <code>office-panel.schema.ts</code> 定义 <code>SettlementLedgerEntrySchema</code> 与三态游标。</li>
+            <li>落地 ≤180 字短卡唤醒、双轨 ≤320 字未消费摘要、跨切段游标继承。</li>
+            <li>在 <code>PmDispatchWaitGuard</code> 放行已结算 <code>read_ledger</code>，顺手封死 <code>runtime-hub.ts</code> PM 续写 queue 退化。</li>
+          </ul>
+        </article>
+
+        <article class="card teal-top">
+          <div class="card-head">
+            <h3>Stage 2 · 原位 UI + 关逐字监听</h3>
+            <span class="tag teal">1 天</span>
+          </div>
+          <ul class="clean-list">
+            <li>在现有 <code>项目状态</code> Tab 嵌入「最近完工账本」折叠卡，直连 <code>PmLightPreviewDrawer</code>。</li>
+            <li>对话顶栏统一为单行胶囊条（删掉 &lt;2 / &gt;=2 双套分支），合并主操作保留在对话流。</li>
+            <li>双份正则收口为单文件 <code>pm-noise-filter.ts</code>，彻底关闭 <code>characterData: true</code>。</li>
+          </ul>
+        </article>
+
+        <article class="card primary-top">
+          <div class="card-head">
+            <h3>Stage 3 · 下线刮 DOM 小地图</h3>
+            <span class="tag ok">0.5 ~ 1 天</span>
+          </div>
+          <ul class="clean-list">
+            <li>恢复 DSH 原生 <code>TurnNavigator</code> 处理当前会话内跳转，保留滚动位置记忆。</li>
+            <li>历史分段查看完全由结构化分段数据驱动只读抽屉，退役 ~920 行脆弱 DOM 爬虫代码。</li>
+            <li>跑通 <code>pnpm verify</code>（TypeBox + ast-grep + Knip + Promptfoo）全绿收官。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>DSHPixelManagerPanel · V2 架构重构方案（经 MiniMax &amp; Kimi 红队挑战收敛定稿）</span>
+      <span>文档路径：docs/reports/pm-studio-bus-blackboard-redesign-v2-2026-12-31.html</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      // 1. Theme Toggle
+      var root = document.documentElement;
+      var themeBtn = document.getElementById('themeToggle');
+      var themeLabel = document.getElementById('themeLabel');
+      var iconSun = document.getElementById('iconSun');
+      var iconMoon = document.getElementById('iconMoon');
+
+      function applyTheme(theme) {
+        var dark = theme === 'dark';
+        root.setAttribute('data-theme', dark ? 'dark' : 'light');
+        if (themeLabel) themeLabel.textContent = dark ? '亮色模式' : '深色模式';
+        if (iconSun) iconSun.style.display = dark ? 'inline' : 'none';
+        if (iconMoon) iconMoon.style.display = dark ? 'none' : 'inline';
+      }
+
+      var saved = null;
+      try { saved = localStorage.getItem('pm-bus-redesign-v2-theme'); } catch (e) {}
+      var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      applyTheme(saved || (sysDark ? 'dark' : 'light'));
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+          applyTheme(next);
+          try { localStorage.setItem('pm-bus-redesign-v2-theme', next); } catch (e) {}
+        });
+      }
+
+      // 2. Red-Team Audit Filter
+      var filterBtns = document.querySelectorAll('[data-audit-filter]');
+      var auditCards = document.querySelectorAll('[data-audit-cat]');
+      filterBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var cat = btn.getAttribute('data-audit-filter');
+          filterBtns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+          auditCards.forEach(function (card) {
+            var match = cat === 'all' || card.getAttribute('data-audit-cat') === cat;
+            card.setAttribute('data-hidden', match ? 'false' : 'true');
+          });
+        });
+      });
+
+      // 3. Edge-Case Sandbox Tabs
+      var edgeBtns = document.querySelectorAll('[data-edge-btn]');
+      var edgePanels = document.querySelectorAll('[data-edge-panel]');
+      edgeBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = btn.getAttribute('data-edge-btn');
+          edgeBtns.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-edge-btn') === target); });
+          edgePanels.forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-edge-panel') === target); });
+        });
+      });
+
+      // 4. V2 UI Simulator Tabs
+      var simBtns = document.querySelectorAll('[data-v2sim-btn]');
+      var simPanels = document.querySelectorAll('[data-v2sim-panel]');
+      function switchSim(target) {
+        simBtns.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-v2sim-btn') === target); });
+        simPanels.forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-v2sim-panel') === target); });
+      }
+      simBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () { switchSim(btn.getAttribute('data-v2sim-btn')); });
+      });
+      document.querySelectorAll('[data-goto-status]').forEach(function (el) {
+        el.addEventListener('click', function () { switchSim('status'); });
+      });
+      document.querySelectorAll('[data-goto-chat]').forEach(function (el) {
+        el.addEventListener('click', function () { switchSim('chat'); });
+      });
+    })();
+  </script>
+</body>
+</html>
