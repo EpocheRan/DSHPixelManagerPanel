@@ -338,11 +338,11 @@ export function createTaskDrawer(React: ReactRuntime) {
       window.addEventListener('mouseup', onUp);
     };
 
+    const activeTasks = props.tasks.filter((task) => task.read !== true);
     const activePmTasks = activeLeader
-      ? props.tasks.filter((t) => t.pmId === activeLeader.id)
+      ? activeTasks.filter((t) => t.pmId === activeLeader.id)
       : [];
-    const scopedTasks = scope === 'current' && activeLeader ? activePmTasks : props.tasks;
-    const visibleTasks = scopedTasks.filter((task) => task.read !== true);
+    const visibleTasks = scope === 'current' && activeLeader ? activePmTasks : activeTasks;
 
     const dismissingMap = props.dismissingReadTasks ?? {};
     const leaderIndexById = new Map(props.leaders.map((l, idx) => [l.id, idx]));
@@ -547,7 +547,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                 onClick: () => selectScope('all')
               },
               h('span', null, '全部项目'),
-              h('span', { className: 'pm-studio-scope-cnt' }, String(props.tasks.length))
+              h('span', { className: 'pm-studio-scope-cnt' }, String(activeTasks.length))
             ),
             h(
               'button',
@@ -917,15 +917,25 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 renderIcon(React, 'branch', 10),
                                 h('span', null, task.worktree.branch)
                               )
-                            : h(
-                                'span',
-                                {
-                                  className: 'pm-studio-doc-chip',
-                                  title: '主工作区运行（未开独立 Worktree）'
-                                },
-                                renderIcon(React, 'folder', 10),
-                                h('span', null, '主工作区')
-                              ),
+                            : task.kind === 'qa'
+                              ? h(
+                                  'span',
+                                  {
+                                    className: 'pm-studio-qa-chip',
+                                    title: '桌旁只读调研助手（可在工作台转入工位）'
+                                  },
+                                  renderIcon(React, 'message', 10, '#38bdf8'),
+                                  h('span', null, '只读调研')
+                                )
+                              : h(
+                                  'span',
+                                  {
+                                    className: 'pm-studio-doc-chip',
+                                    title: '主工作区运行（未开独立 Worktree）'
+                                  },
+                                  renderIcon(React, 'folder', 10),
+                                  h('span', null, '主工作区')
+                                ),
                           h('span', { className: `pm-studio-tl-detail${effectiveDetailClass}` }, effectiveDetailText)
                         )
                       ),

@@ -168,10 +168,13 @@ export const QuickQaSessionSchema = Type.Object({
   status: Type.Optional(
     Type.Union([
       Type.Literal('running'),
+      Type.Literal('confirm'),
       Type.Literal('done'),
       Type.Literal('error')
     ])
   ),
+  /** True once the latest completed Q&A output has been read by the user. */
+  read: Type.Optional(Type.Boolean()),
   subagents: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 })),
   childActivity: Type.Optional(SessionChildActivitySchema),
   timer: Type.Optional(TaskTimerStateSchema),
@@ -252,6 +255,8 @@ export const OfficeTaskSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   pmId: Type.String({ minLength: 1 }),
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Task source role: seated coding desk ('desk', default) or standing Quick Q&A ('qa'). */
+  kind: Type.Optional(Type.Union([Type.Literal('desk'), Type.Literal('qa')])),
   status: TaskStatusSchema,
   /** Completed result already acknowledged as read (kept visible only while selected). */
   read: Type.Optional(Type.Boolean()),

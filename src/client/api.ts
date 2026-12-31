@@ -369,6 +369,14 @@ export async function markTaskRead(pmId: string, taskId: string): Promise<MarkTa
   return res;
 }
 
+export async function markQuickQaRead(pmId: string, sessionId: string): Promise<MarkTaskReadResponse> {
+  const res = await postJson<MarkTaskReadResponse>('/quick-qa/mark-read', { pmId, sessionId });
+  if (!res || res.ok !== true) {
+    throw new Error(res?.error || '标记已读失败，请稍后重试');
+  }
+  return res;
+}
+
 export function retryErrorTask(taskId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
   return postJson('/task/retry', { taskId });
 }

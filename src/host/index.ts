@@ -1765,6 +1765,27 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'POST' && subPath === '/quick-qa/mark-read') {
+            const body = await readJsonBody(req);
+            const result = await runtimeHub.markQuickQaRead(
+              String(body['pmId'] ?? ''),
+              String(body['sessionId'] ?? body['taskId'] ?? '')
+            );
+            const payload = assertValidContract(
+              MarkTaskReadResponseSchema,
+              {
+                ok: result.ok,
+                taskId: result.taskId,
+                ...(result.alreadyRead !== undefined ? { alreadyRead: result.alreadyRead } : {}),
+                ...(result.error ? { error: result.error } : {}),
+                snapshot: result.snapshot
+              },
+              'MarkQuickQaReadResponse'
+            );
+            sendJson(res, result.statusCode, payload);
+            return;
+          }
+
           if (method === 'POST' && subPath === '/task/mark-read') {
             const body = await readJsonBody(req);
             const result = await runtimeHub.markTaskRead(String(body['pmId'] ?? ''), String(body['taskId'] ?? ''));

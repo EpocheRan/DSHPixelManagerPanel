@@ -12,6 +12,7 @@ import {
 } from '../desk-lifecycle.js';
 import { renderIcon } from '../icons.js';
 import { isUnreadDoneTask, taskVisualStatus } from '../session-selectors.js';
+import { getLeaderStandingQuickQas } from '../task-synthesis.js';
 import {
   computeTaskElapsedMs,
   formatWorkerTimerText,
@@ -311,7 +312,7 @@ function drawStandingQuickQa(
   f: number,
   isSelected: boolean,
   isHover: boolean,
-  qaStatus: 'running' | 'done' | 'error',
+  qaStatus: 'running' | 'confirm' | 'done' | 'error' | 'idle',
   suppressThinkingBubble = false
 ): void {
   if (isSelected || isHover) {
@@ -337,11 +338,18 @@ function drawStandingQuickQa(
     px(ctx2d, x + 4, y - 3, 1, 1, '#ffffff');
     px(ctx2d, x + 5, y - 4, 1, 1, '#ffffff');
     px(ctx2d, x + 6, y - 5, 1, 1, '#ffffff');
+  } else if (qaStatus === 'confirm') {
+    px(ctx2d, x + 1, y - 6, 7, 7, '#facc15');
+    px(ctx2d, x + 2, y - 6, 5, 1, '#fef08a');
+    px(ctx2d, x + 3, y - 5, 3, 1, '#1a1608');
+    px(ctx2d, x + 5, y - 4, 1, 1, '#1a1608');
+    px(ctx2d, x + 4, y - 3, 1, 1, '#1a1608');
+    px(ctx2d, x + 4, y - 1, 1, 1, '#1a1608');
   } else if (qaStatus === 'error') {
     px(ctx2d, x + 1, y - 6, 7, 7, '#ef4444');
     px(ctx2d, x + 4, y - 5, 1, 3, '#ffffff');
     px(ctx2d, x + 4, y - 1, 1, 1, '#ffffff');
-  } else if (!suppressThinkingBubble) {
+  } else if (qaStatus === 'running' && !suppressThinkingBubble) {
     px(ctx2d, x - 1, y - 4, 8, 4, '#e0f2fe');
     const d = Math.floor(f / 26) % 3;
     px(ctx2d, x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
@@ -460,27 +468,17 @@ function drawTimerCapsulesOverlay(
 
 const QA_STEP_X = 11;
 
-function getLeaderStandingQuickQas(leader: PmLeader): readonly QuickQaSession[] {
-  if (leader.quickQas && leader.quickQas.length > 0) {
-    return leader.quickQas;
-  }
-  if (leader.quickQa) {
-    return [
-      {
-        ...leader.quickQa,
-        ...(leader.quickQa.sessionId
-          ? {}
-          : leader.quickQaSessionId
-            ? { sessionId: leader.quickQaSessionId }
-            : {})
-      }
-    ];
-  }
-  return [];
-}
-
 function getQaHitId(leaderId: string, qa: QuickQaSession, qIdx: number): string {
   return qa.sessionId ?? `${leaderId}:qa:${qIdx}`;
+}
+
+function isQuickQaActive(qa: QuickQaSession, qaTaskById: ReadonlyMap<string, OfficeTask>, leaderId: string, qIdx: number): boolean {
+  const hitId = getQaHitId(leaderId, qa, qIdx);
+  const matchedTask = qaTaskById.get(hitId) ?? (qa.sessionId ? qaTaskById.get(qa.sessionId) : undefined);
+  if (matchedTask) {
+    return matchedTask.read !== true;
+  }
+  return !(qa.status === 'done' && qa.read === true);
 }
 
 interface Hitbox {
@@ -506,6 +504,7 @@ interface PreparedLeaderGroup {
   readonly lay: BentoLayoutRaw;
   readonly sortedTasks: readonly OfficeTask[];
   readonly standingQas: readonly QuickQaSession[];
+  readonly qaTasks: readonly OfficeTask[];
   readonly hasError: boolean;
   readonly hasConfirm: boolean;
   readonly hasDone: boolean;
@@ -562,7 +561,10 @@ function buildLayoutCache(
   const gridW = gridCols * POD_W + (gridCols - 1) * POD_GAP_X;
   const gridStartX = Math.max(PAD_X, Math.floor((logicalW - gridW) / 2));
 
-  const bento = computeBentoPodLayoutsCore(leaders, tasks, {
+  const deskTasks = tasks.filter((t) => t.kind !== 'qa');
+  const qaTasksAll = tasks.filter((t) => t.kind === 'qa');
+
+  const bento = computeBentoPodLayoutsCore(leaders, deskTasks, {
     podW: POD_W,
     podH: POD_H,
     gapX: POD_GAP_X,
@@ -591,12 +593,21 @@ function buildLayoutCache(
   }
 
   const tasksByPm = new Map<string, OfficeTask[]>();
-  for (const t of tasks) {
+  for (const t of deskTasks) {
     const bucket = tasksByPm.get(t.pmId);
     if (bucket) {
       bucket.push(t);
     } else {
       tasksByPm.set(t.pmId, [t]);
+    }
+  }
+  const qaTasksByPm = new Map<string, OfficeTask[]>();
+  for (const t of qaTasksAll) {
+    const bucket = qaTasksByPm.get(t.pmId);
+    if (bucket) {
+      bucket.push(t);
+    } else {
+      qaTasksByPm.set(t.pmId, [t]);
     }
   }
 
@@ -608,7 +619,10 @@ function buildLayoutCache(
     if (!lay) return;
     const { x: bx, y: by, w: bw, h: bh, colSpan, desksPerRow, deskRows } = lay;
     const pmTasks = tasksByPm.get(leader.id) ?? [];
+    const pmQaTasks = qaTasksByPm.get(leader.id) ?? [];
     const sortedTasks = [...pmTasks].sort((a, b) => compareTasksByStableSeatOrder(a, b));
+    const standingQas = getLeaderStandingQuickQas(leader);
+    const qaTaskById = new Map(pmQaTasks.map((t) => [t.id, t]));
 
     let hasError = false;
     let hasConfirm = false;
@@ -621,6 +635,25 @@ function buildLayoutCache(
       else if (isUnreadDoneTask(t)) hasDone = true;
       else if (t.status === 'running') hasRunning = true;
     }
+    standingQas.forEach((qa, qIdx) => {
+      const matchedTask =
+        qaTaskById.get(getQaHitId(leader.id, qa, qIdx)) ??
+        (qa.sessionId ? qaTaskById.get(qa.sessionId) : undefined);
+      if (matchedTask) {
+        if (dismissingReadTasks?.[matchedTask.id] || matchedTask.read === true) return;
+        if (matchedTask.status === 'error') hasError = true;
+        else if (matchedTask.status === 'confirm') hasConfirm = true;
+        else if (matchedTask.status === 'done') hasDone = true;
+        else if (matchedTask.status === 'running') hasRunning = true;
+      } else {
+        const qaStatus = qa.status ?? 'done';
+        if (qaStatus === 'done' && qa.read === true) return;
+        if (qaStatus === 'error') hasError = true;
+        else if (qaStatus === 'confirm') hasConfirm = true;
+        else if (qaStatus === 'done') hasDone = true;
+        else if (qaStatus === 'running') hasRunning = true;
+      }
+    });
 
     const leaderStatus: PreparedLeaderGroup['leaderStatus'] = hasError
       ? 'error'
@@ -631,7 +664,6 @@ function buildLayoutCache(
           : hasRunning
             ? 'running'
             : 'idle';
-    const standingQas = getLeaderStandingQuickQas(leader);
     const hasQuickQa = standingQas.length > 0;
 
     groups.push({
@@ -640,6 +672,7 @@ function buildLayoutCache(
       lay,
       sortedTasks,
       standingQas,
+      qaTasks: pmQaTasks,
       hasError,
       hasConfirm,
       hasDone,
@@ -1001,6 +1034,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             lay: podLay,
             sortedTasks,
             standingQas,
+            qaTasks: pmQaTasks,
             hasError,
             hasConfirm,
             hasDone,
@@ -1013,7 +1047,12 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
             continue;
           }
           const totalDesks = desksPerRow * deskRows;
-          const activeTaskCount = sortedTasks.filter((task) => task.read !== true).length;
+          const qaTaskById = new Map(pmQaTasks.map((t) => [t.id, t]));
+          const activeDeskCount = sortedTasks.filter((task) => task.read !== true).length;
+          const activeQaCount = standingQas.filter((qa, qIdx) =>
+            isQuickQaActive(qa, qaTaskById, leader.id, qIdx)
+          ).length;
+          const activeTaskCount = activeDeskCount + activeQaCount;
 
           const isPodSelected = cur.activeTarget?.pmId === leader.id;
           const isPodHovered = hovered?.type === 'pod' && hovered.id === leader.id;
@@ -1106,7 +1145,11 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? cur.activeTarget.sessionId === qa.sessionId
                   : qIdx === standingQas.length - 1);
               const qaHover = hovered?.type === 'qa' && hovered.id === qaHitId;
-              const qaStatus = qa.status ?? 'done';
+              const matchedQaTask =
+                qaTaskById.get(qaHitId) ?? (qa.sessionId ? qaTaskById.get(qa.sessionId) : undefined);
+              const rawQaStatus = matchedQaTask?.status ?? qa.status ?? 'done';
+              const isQaRead = matchedQaTask ? matchedQaTask.read === true : qa.read === true;
+              const qaStatus = rawQaStatus === 'done' && isQaRead ? 'idle' : rawQaStatus;
               const qaElapsedMs =
                 qaStatus === 'running' && qa.timer
                   ? computeTaskElapsedMs(qa.timer, cur.clockAnchor, now)
@@ -1487,7 +1530,14 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
           standingQas[standingQas.length - 1]!;
         const last = matchedQa.logs[matchedQa.logs.length - 1];
         const preview = last?.text ?? '';
-        const qaStatus = matchedQa.status ?? 'done';
+        const matchedQaTask = props.tasks.find(
+          (t) =>
+            t.kind === 'qa' &&
+            t.pmId === leader.id &&
+            (t.id === (matchedQa.sessionId ?? '') || (matchedQa.sessionId && t.sessionId === matchedQa.sessionId))
+        );
+        const qaStatus = matchedQaTask?.status ?? matchedQa.status ?? 'done';
+        const isMatchedQaRead = matchedQaTask ? matchedQaTask.read === true : matchedQa.read === true;
         const qaTrunc = matchedQa.truncation?.truncated ? matchedQa.truncation : undefined;
         const qaChildSubagents = matchedQa.childActivity?.activeSubagents ?? matchedQa.subagents ?? 0;
         const qaChildJobs = matchedQa.childActivity?.activeJobs ?? 0;
@@ -1502,9 +1552,13 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                   ? `后台任务运行中 (${qaChildJobs})`
                   : qaStatus === 'running'
                     ? '调研中'
-                    : qaStatus === 'error'
-                      ? '异常'
-                      : '已完成';
+                    : qaStatus === 'confirm'
+                      ? '待确认'
+                      : qaStatus === 'error'
+                        ? '异常'
+                        : isMatchedQaRead
+                          ? '已读'
+                          : '已完成';
         const qaElapsed = computeTaskElapsedMs(
           matchedQa.timer,
           props.clockAnchor,
@@ -1638,10 +1692,17 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
       }
 
       const pmTasks = props.tasks
-        .filter((t) => t.pmId === leader.id && !props.dismissingReadTasks?.[t.id])
+        .filter((t) => t.pmId === leader.id && t.kind !== 'qa' && !props.dismissingReadTasks?.[t.id])
         .sort((a, b) => compareTasksByStableSeatOrder(a, b));
+      const pmQaTasks = props.tasks.filter(
+        (t) => t.pmId === leader.id && t.kind === 'qa' && !props.dismissingReadTasks?.[t.id]
+      );
+      const qaTaskById = new Map(pmQaTasks.map((t) => [t.id, t]));
       const activePmTasks = pmTasks.filter((t) => t.read !== true);
-      const totalCount = activePmTasks.length + standingQas.length;
+      const activeStandingQas = standingQas.filter((qa, qIdx) =>
+        isQuickQaActive(qa, qaTaskById, leader.id, qIdx)
+      );
+      const totalCount = activePmTasks.length + activeStandingQas.length;
       const urgentList = activePmTasks.filter((t) => t.status !== 'running');
       const runningList = activePmTasks.filter((t) => t.status === 'running');
 
@@ -1743,7 +1804,7 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                     ...runningList.map(renderHoverRow)
                   )
                 : null,
-              standingQas.length > 0
+              activeStandingQas.length > 0
                 ? h(
                     'div',
                     { className: 'pm-studio-hover-group' },
@@ -1751,9 +1812,9 @@ export function createPixelStudioCanvas(React: ReactRuntime) {
                       'div',
                       { className: 'pm-studio-hover-group-label' },
                       h('span', null, '简单问答'),
-                      h('span', null, String(standingQas.length))
+                      h('span', null, String(activeStandingQas.length))
                     ),
-                    ...standingQas.map((qa, qIdx) =>
+                    ...activeStandingQas.map((qa, qIdx) =>
                       h(
                         'div',
                         { key: getQaHitId(leader.id, qa, qIdx), className: 'pm-studio-hover-row st-qa' },
