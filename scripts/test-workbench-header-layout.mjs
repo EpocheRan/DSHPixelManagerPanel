@@ -300,17 +300,24 @@ function runVirtualDomTests() {
     );
   }
 
-  // 4. PM Leader header untouched (no 返回 PM button, no stale top model pill, keeps leader name + 2 tabs)
+  // 4. PM Leader header: compact single-row, tabs immediately right of title, no stale model pill
   {
     const { props, leader } = makeBaseProps({
       activeTarget: { type: 'leader', pmId: 'pm-dsh' }
     });
     const tree = PmWorkbench(props);
-    const wbTop = findFirst(tree, (n) => n.props?.className === 'pm-studio-wb-top');
-    const wbTabs = findFirst(tree, (n) => n.props?.className === 'pm-studio-wb-tabs');
+    const wbHead = findFirst(tree, (n) => n.props?.className === 'pm-studio-wb-head');
+    assert(wbHead?.props?.['data-pm-wb-head-compact'] === 'true', 'PM leader header must set data-pm-wb-head-compact="true"');
+    assert(wbHead.children.length === 2, `Expected 2 children in PM leader .pm-studio-wb-head, got ${wbHead.children.length}`);
+    assert(wbHead.children[0]?.props?.className === 'pm-studio-wb-top', 'PM leader .pm-studio-wb-top must be first child');
+    assert(wbHead.children[1]?.props?.className === 'pm-studio-wb-tabs', 'PM leader .pm-studio-wb-tabs must immediately follow .pm-studio-wb-top');
+    const wbTop = wbHead.children[0];
+    const wbTabs = wbHead.children[1];
     const topBtns = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
     assert(topBtns.length === 0, `PM leader .pm-studio-wb-top must not contain buttons, got ${JSON.stringify(topBtns)}`);
     assert(collectText(wbTop).includes(leader.name), 'PM leader header must still show leader.name');
+    const titleWrap = findFirst(wbTop, (n) => n.props?.title === leader.name);
+    assert(Boolean(titleWrap), 'PM leader title wrapper must expose full name via title tooltip for truncation');
     const modelPill = findFirst(wbTop, (n) => String(n.props?.className ?? '').includes('pm-studio-wb-model-pill'));
     assert(!modelPill, 'PM leader header must NOT render .pm-studio-wb-model-pill');
     assert(!collectText(wbTop).includes(leader.pmModelLabel), 'PM leader header must NOT render stale pmModelLabel');
@@ -394,6 +401,14 @@ async function runBrowserLayoutTests(screenshotDir) {
       (n) => n.props?.className === 'pm-studio-wb-head'
     )
   );
+  const longLeaderBase = makeBaseProps({ activeTarget: { type: 'leader', pmId: 'pm-dsh' } });
+  longLeaderBase.props.leader = {
+    ...longLeaderBase.leader,
+    name: '超长工作区项目标题验证-DSHPixelManagerPanel-Long-Project-Header-Name'
+  };
+  const leaderLongHeadHtml = renderVdomToHtml(
+    findFirst(PmWorkbench(longLeaderBase.props), (n) => n.props?.className === 'pm-studio-wb-head')
+  );
 
   const pageHtml = `<!doctype html>
 <html lang="zh-CN">
@@ -472,8 +487,12 @@ async function runBrowserLayoutTests(screenshotDir) {
     <div id="case-light-wide" class="theme-light" style="width:640px">${taskRunningHeadHtml}</div>
   </div>
   <div>
-    <div class="case-label">6. Dark Desktop (640px) - PM Leader Header (Unchanged)</div>
+    <div class="case-label">6. Dark Desktop (640px) - PM Leader Header (Tabs Next To Title)</div>
     <div id="case-dark-leader" class="theme-dark" style="width:640px">${leaderHeadHtml}</div>
+  </div>
+  <div>
+    <div class="case-label">7. Dark Narrow (300px) - PM Leader Header (Long Title Ellipsis + Unsquished Tabs)</div>
+    <div id="case-dark-leader-narrow" class="theme-dark" style="width:300px">${leaderLongHeadHtml}</div>
   </div>
 </body>
 </html>`;
@@ -616,12 +635,43 @@ async function runBrowserLayoutTests(screenshotDir) {
           };
         }
 
+        function measureLeaderCase(id, expectTruncated) {
+          const root = document.getElementById(id);
+          const head = root.querySelector('.pm-studio-wb-head');
+          const top = head.querySelector('.pm-studio-wb-top');
+          const tabs = head.querySelector('.pm-studio-wb-tabs');
+          const titleSpan = top.querySelector('span:last-child');
+          const tabBtns = [...tabs.querySelectorAll('.pm-studio-tab')];
+          const headRect = head.getBoundingClientRect();
+          const topRect = top.getBoundingClientRect();
+          const tabsRect = tabs.getBoundingClientRect();
+          const btnRects = tabBtns.map((b) => b.getBoundingClientRect());
+          return {
+            id,
+            expectTruncated,
+            headOverflow: head.scrollWidth - head.clientWidth,
+            headHeight: Math.round(headRect.height),
+            tabsGap: Math.round(tabsRect.left - topRect.right),
+            rightSpace: Math.round(headRect.right - tabsRect.right),
+            tabsInsideHead: tabsRect.left >= headRect.left && tabsRect.right <= headRect.right + 0.5,
+            sameRow: Math.abs((topRect.top + topRect.height / 2) - (tabsRect.top + tabsRect.height / 2)) <= 1.5,
+            tabsHeight: Math.round(tabsRect.height),
+            tabsWidth: Math.round(tabsRect.width),
+            tabsSingleRow: btnRects.length === 2 && Math.abs(btnRects[0].top - btnRects[1].top) <= 1,
+            tabsNotClipped: tabBtns.every((b) => b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().height <= 24),
+            titleTruncated: Boolean(titleSpan && titleSpan.scrollWidth > titleSpan.clientWidth),
+            tabLabels: tabBtns.map((b) => b.textContent.trim())
+          };
+        }
+
         return {
           darkWide: measureTaskCase('case-dark-wide', false),
           darkNarrow: measureTaskCase('case-dark-narrow', true),
           darkDoneNarrow: measureTaskCase('case-dark-done-narrow', true),
           lightWide: measureTaskCase('case-light-wide', false),
-          darkQa: measureQaCase('case-dark-qa')
+          darkQa: measureQaCase('case-dark-qa'),
+          darkLeaderWide: measureLeaderCase('case-dark-leader', false),
+          darkLeaderNarrow: measureLeaderCase('case-dark-leader-narrow', true)
         };
       })()`
     });
@@ -649,6 +699,28 @@ async function runBrowserLayoutTests(screenshotDir) {
     assert(metrics.darkQa.backAriaLabel === '返回 PM' && metrics.darkQa.backTitle === '返回 PM' && metrics.darkQa.backHasSvg, 'darkQa: back button must render chevLeft SVG + 返回 PM metadata');
     assert(metrics.darkQa.backLeftOfTitle && metrics.darkQa.titleLeftOfRight && metrics.darkQa.sameRow, `darkQa geometry failed: ${JSON.stringify(metrics.darkQa)}`);
     assert(JSON.stringify(metrics.darkQa.buttonOrder) === JSON.stringify(['返回', '转入工位', '结束问答']), `darkQa button order failed: ${JSON.stringify(metrics.darkQa.buttonOrder)}`);
+
+    for (const key of ['darkLeaderWide', 'darkLeaderNarrow']) {
+      const m = metrics[key];
+      assert(m.headOverflow <= 1, `${key}: PM leader header overflowed (${m.headOverflow}px)`);
+      assert(m.headHeight <= 44, `${key}: PM leader header must stay compact <= 44px, got ${m.headHeight}px`);
+      assert(m.tabsGap >= 6 && m.tabsGap <= 20, `${key}: tabs must sit right next to title (6..20px), got ${m.tabsGap}px`);
+      assert(m.tabsInsideHead, `${key}: tabs exceeded header bounds`);
+      assert(m.sameRow, `${key}: title and tabs must vertically center align`);
+      assert(m.tabsHeight <= 30 && m.tabsSingleRow && m.tabsNotClipped, `${key}: tabs wrapped or clipped: ${JSON.stringify(m)}`);
+      assert(JSON.stringify(m.tabLabels) === JSON.stringify(['对话', '项目状态']), `${key}: unexpected tab labels ${JSON.stringify(m.tabLabels)}`);
+      if (m.expectTruncated) {
+        assert(m.titleTruncated, `${key}: long project title must truncate cleanly on narrow width`);
+      }
+    }
+    assert(
+      metrics.darkLeaderWide.rightSpace > 120,
+      `darkLeaderWide: tabs must NOT be pinned to far right edge, rightSpace=${metrics.darkLeaderWide.rightSpace}px`
+    );
+    assert(
+      Math.abs(metrics.darkLeaderWide.tabsWidth - metrics.darkLeaderNarrow.tabsWidth) <= 1,
+      `darkLeaderNarrow: tabs must not shrink on narrow width (wide=${metrics.darkLeaderWide.tabsWidth}px, narrow=${metrics.darkLeaderNarrow.tabsWidth}px)`
+    );
 
     if (screenshotDir) {
       fs.mkdirSync(screenshotDir, { recursive: true });

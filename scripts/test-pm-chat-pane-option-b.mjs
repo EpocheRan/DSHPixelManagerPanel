@@ -707,13 +707,25 @@ async function runBrowserE2E() {
       const metrics = await evalJs(`(() => {
         const host = document.getElementById('wb-host');
         const head = document.querySelector('.pm-studio-wb-head');
+        const wbTop = head.querySelector('.pm-studio-wb-top');
+        const wbTabs = head.querySelector('.pm-studio-wb-tabs');
+        const tabBtns = [...wbTabs.querySelectorAll('.pm-studio-tab')];
+        const headRect = head.getBoundingClientRect();
+        const topRect = wbTop.getBoundingClientRect();
+        const tabsRect = wbTabs.getBoundingClientRect();
         const strip = document.querySelector('[data-pm-notice-strip="true"]');
         const chatHost = document.querySelector('.pm-studio-native-host');
         const hr = host.getBoundingClientRect();
         const cr = chatHost.getBoundingClientRect();
         return {
-          headH: Math.round(head.getBoundingClientRect().height),
+          headH: Math.round(headRect.height),
           hasModelPill: Boolean(head.querySelector('.pm-studio-wb-model-pill')),
+          tabsGapFromTitle: Math.round(tabsRect.left - topRect.right),
+          tabsRightMargin: Math.round(headRect.right - tabsRect.right),
+          tabsCenterDeltaY: Math.abs((tabsRect.top + tabsRect.height / 2) - (topRect.top + topRect.height / 2)),
+          tabsH: Math.round(tabsRect.height),
+          tabsSingleRow: tabBtns.length === 2 && Math.abs(tabBtns[0].getBoundingClientRect().top - tabBtns[1].getBoundingClientRect().top) <= 1,
+          tabsNotClipped: tabBtns.every((b) => b.scrollWidth <= b.clientWidth + 1),
           stripH: Math.round(strip.getBoundingClientRect().height),
           topChromeH: Math.round(cr.top - hr.top),
           chatH: Math.round(cr.height),
@@ -726,6 +738,18 @@ async function runBrowserE2E() {
       assert.equal(metrics.hasModelPill, false, 'PM header must NOT render .pm-studio-wb-model-pill');
       assert.equal(metrics.overflowX, false, `Horizontal overflow at ${JSON.stringify(cfg)}`);
       assert.ok(metrics.headH <= 44, `Compact header must be <= 44px, got ${metrics.headH}px`);
+      assert.ok(
+        metrics.tabsGapFromTitle >= 6 && metrics.tabsGapFromTitle <= 20,
+        `PM tabs switcher must sit directly to the right of title (gap 6..20px), got ${metrics.tabsGapFromTitle}px at ${JSON.stringify(cfg)}`
+      );
+      if (cfg.w >= 700) {
+        assert.ok(
+          metrics.tabsRightMargin > 120,
+          `PM tabs switcher must NOT be pinned to far right on wide viewport, right margin was ${metrics.tabsRightMargin}px`
+        );
+      }
+      assert.ok(metrics.tabsCenterDeltaY <= 1.5, `PM tabs must vertically align with title, deltaY=${metrics.tabsCenterDeltaY}`);
+      assert.ok(metrics.tabsH <= 30 && metrics.tabsSingleRow && metrics.tabsNotClipped, `PM tabs must stay single-row & unclipped: ${JSON.stringify(metrics)}`);
       assert.ok(metrics.stripH <= 36, `Notice strip must be <= 36px, got ${metrics.stripH}px`);
       assert.ok(metrics.topChromeH <= 112, `Total top chrome (incl. SSE banner!) must be <= 112px, got ${metrics.topChromeH}px`);
       assert.ok(metrics.chatH >= 680, `Chat reading area must remain spacious (>= 680px in 800px viewport), got ${metrics.chatH}px`);
