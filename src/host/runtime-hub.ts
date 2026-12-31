@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type OfficeTask,
   type OutputTruncationState,
+  type PmAutoFeedbackEvent,
   type PmDeliverableItem,
   type PmHistorySegment,
   type PmLeader,
@@ -477,6 +478,8 @@ export class RuntimeHub {
   /** Authoritative reading records streamed from DSH `sessionStatus.follow(signal)`. */
   private readonly dshReadStates = new Map<string, HostSessionReadState>();
   private dshReadBaselineReceived = false;
+  /** Bounded rolling ring of structured worker/merge auto-feedback events per archive. */
+  private readonly pmFeedbackEvents = new Map<string, PmAutoFeedbackEvent[]>();
   private dshReadBaselineReady: Promise<void> = Promise.resolve();
   private dshWorkspaceBaselineReceived = false;
   private dshWorkspaceBaselineReady: Promise<void> = Promise.resolve();
@@ -877,6 +880,19 @@ export class RuntimeHub {
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
     this.workerSettledHandler = handler;
+  }
+
+  public recordPmFeedbackEvent(archiveId: string, event: PmAutoFeedbackEvent): void {
+    const existing = this.pmFeedbackEvents.get(archiveId) ?? [];
+    const next = [event, ...existing.filter((e) => e.id !== event.id)].slice(0, 10);
+    this.pmFeedbackEvents.set(archiveId, next);
+    this.scheduleBroadcast();
+  }
+
+  public clearPmFeedbackEvents(archiveId: string): void {
+    if (!this.pmFeedbackEvents.has(archiveId)) return;
+    this.pmFeedbackEvents.delete(archiveId);
+    this.scheduleBroadcast();
   }
 
   public attachHostEvents(): () => void {
@@ -3798,6 +3814,10 @@ export class RuntimeHub {
         ...(bundle.meta.deliverables && bundle.meta.deliverables.length > 0
           ? { deliverables: bundle.meta.deliverables }
           : {}),
+        ...(() => {
+          const events = this.pmFeedbackEvents.get(bundle.meta.archiveId);
+          return events && events.length > 0 ? { recentFeedbackEvents: [...events] } : {};
+        })(),
         // Expose only ids still present in this workspace so clients can mask
         // stale DSH unread reminders after remount/reconnect without growing
         // every snapshot with old archive history.
@@ -3806,8 +3826,15 @@ export class RuntimeHub {
         pmSessionId: bundle.meta.pmSessionId ?? null,
         ...(pmTruncation ? { pmTruncation } : {}),
         pmSessionHistory: this.buildPmSessionHistory(bundle.meta),
-        pmModelLabel: bundle.meta.pmModelLabel ?? null,
-        pmModelSelection: readLivePmModelSelection(this.ctx, bundle.meta),
+        ...(() => {
+          const livePmModelSelection = readLivePmModelSelection(this.ctx, bundle.meta);
+          return {
+            pmModelLabel: livePmModelSelection
+              ? `${livePmModelSelection.provider} / ${livePmModelSelection.model}`
+              : (bundle.meta.pmModelLabel ?? null),
+            pmModelSelection: livePmModelSelection
+          };
+        })(),
         quickQaSessionId: bundle.meta.quickQaSessionId ?? null,
         quickQaSessionIds: [...qaHiddenSids],
         deskSeatOrder: { ...seatOrderMap },

@@ -13,6 +13,7 @@ export interface PmDeliverableTrayProps {
   ) => Promise<DeliverableOpenApiResponse>;
   readonly onDismissDeliverable: (pmId: string, deliverableId: string) => void;
   readonly onPreviewDeliverable?: (item: PmDeliverableItem) => void;
+  readonly onLightPreviewDeliverable?: (item: PmDeliverableItem) => void;
 }
 
 const DEFAULT_VISIBLE_COUNT = 2;
@@ -280,6 +281,23 @@ export function createPmDeliverableTray(React: ReactRuntime) {
             h(
               'div',
               { className: 'pm-studio-dlv-actions' },
+              props.onLightPreviewDeliverable
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-dlv-act-btn',
+                      title: '工作室内置轻预览（不跳离工作室）',
+                      'aria-label': `轻预览 ${item.fileName}`,
+                      'data-pm-deliverable-preview': 'true',
+                      onClick: (ev: MouseEvent) => {
+                        ev.stopPropagation();
+                        props.onLightPreviewDeliverable?.(item);
+                      }
+                    },
+                    renderIcon(React, 'eye', 12, 'currentColor')
+                  )
+                : null,
               h(
                 'button',
                 {

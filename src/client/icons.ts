@@ -31,7 +31,9 @@ export type IconName =
   | 'restore'
   | 'trash'
   | 'panelRight'
-  | 'clock';
+  | 'clock'
+  | 'eye'
+  | 'bell';
 
 export function renderIcon(
   React: ReactRuntime,
@@ -250,6 +252,20 @@ export function renderIcon(
         svgProps,
         h('circle', { cx: 12, cy: 12, r: 9 }),
         h('polyline', { points: '12 7 12 12 15.5 14' })
+      );
+    case 'eye':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z' }),
+        h('circle', { cx: 12, cy: 12, r: 3 })
+      );
+    case 'bell':
+      return h(
+        'svg',
+        svgProps,
+        h('path', { d: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9' }),
+        h('path', { d: 'M13.73 21a2 2 0 0 1-3.46 0' })
       );
   }
 }

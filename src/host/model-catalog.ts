@@ -220,55 +220,222 @@ export async function listAvailableModels(ctx: HostContext): Promise<AvailableMo
 }
 
 /**
+ * Read the PM session's recorded model selection synchronously from live agent or session projection
+ * without falling back to `pmModelLabel` or global `agentDefaultModel`.
+ */
+function readRecordedPmModelSelection(
+  ctx: HostContext,
+  meta: PmMeta | null | undefined
+): ResolvedModelSelection | null {
+  const pmSid = meta?.pmSessionId;
+  if (!pmSid) return null;
+
+  const agents = ctx.get<HostAgentsService>('agents');
+  const livePmAgent = agents?.get(pmSid);
+  const fromLiveModel = normalizeSelection(livePmAgent?.model?.current?.());
+  if (fromLiveModel) return fromLiveModel;
+
+  const fromLiveOptions = normalizeSelection(livePmAgent?.options);
+  if (fromLiveOptions) return fromLiveOptions;
+
+  const sessions = ctx.get<HostSessionsService>('sessions');
+  const pmSession = sessions?.get(pmSid);
+  const projections = ctx.get<HostSessionProjectionsService>('sessionProjections');
+  if (pmSession && projections && typeof projections.getProjections === 'function') {
+    try {
+      const res = projections.getProjections(pmSession, ['modelSelection']);
+      if (
+        'values' in res &&
+        res.values &&
+        typeof res.values['modelSelection'] === 'object' &&
+        res.values['modelSelection']
+      ) {
+        const ms = res.values['modelSelection'] as {
+          readonly next?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+          readonly lastUsed?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
+        };
+        const fromProj = normalizeSelection(ms.next ?? ms.lastUsed ?? undefined);
+        if (fromProj) return fromProj;
+      }
+    } catch {
+      // ignore optional projection errors
+    }
+  }
+  return null;
+}
+
+function parsePmModelLabel(meta: PmMeta | null | undefined): ResolvedModelSelection | null {
+  if (!meta?.pmModelLabel || !meta.pmModelLabel.includes('/')) return null;
+  const [rawProvider, ...rest] = meta.pmModelLabel.split('/');
+  return normalizeSelection({
+    provider: rawProvider,
+    model: rest.join('/')
+  });
+}
+
+async function resolveExplicitPmModelSelection(
+  ctx: HostContext,
+  meta: PmMeta | null | undefined
+): Promise<ResolvedModelSelection | null> {
+  const recorded = readRecordedPmModelSelection(ctx, meta);
+  if (recorded) return recorded;
+
+  const parsed = parsePmModelLabel(meta);
+  if (parsed) {
+    const stillAvailable = await isModelSelectionAvailable(ctx, parsed.provider, parsed.model);
+    if (stillAvailable) return parsed;
+  }
+  return null;
+}
+
+/**
+ * External agent bridges (e.g. antigravity/agy, claude-code, codex-cli, cursor-agent, *-acp)
+ * spawn a full external agent loop that is slow for quick PM turns and often drops system prompts.
+ * Prefer a fast direct LLM or pure API proxy when available.
+ */
+async function resolveDirectFastLlmSelection(ctx: HostContext): Promise<ResolvedModelSelection | null> {
+  const llm = ctx.get<HostLlmService>('llm');
+  if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
+    return null;
+  }
+  try {
+    const providers = llm.listProviders().filter((p) => !isExternalAgentBridgeProvider(p));
+    providers.sort((a, b) => {
+      const rank = (id: string) => (id === 'deepseek-official' ? 0 : id.includes('deepseek') ? 1 : 2);
+      return rank(a.id) - rank(b.id);
+    });
+    for (const p of providers) {
+      const models = await llm.listModels(p.id).catch(() => []);
+      if (!models || models.length === 0) continue;
+      const preferred =
+        models.find((m) => /flash|chat/i.test(m.id)) ??
+        models.find((m) => !/reasoner|r1/i.test(m.id)) ??
+        models[0];
+      if (preferred) {
+        return { provider: p.id, model: preferred.id };
+      }
+    }
+  } catch {
+    // fall back to default selection
+  }
+  return null;
+}
+
+interface PmOrQaAgentOptionsResolution {
+  readonly agentOptions?: {
+    readonly provider?: string;
+    readonly model?: string;
+    readonly reasoningEffort?: string;
+  };
+  readonly resolvedModel: ResolvedModelSelection | null;
+  readonly modelLabel: string | null;
+}
+
+/**
+ * Self-heal an already-live or just-resumed Agent that has no recorded or fallback model
+ * (e.g., an empty rotated PM session created prior to `agentOptions` wiring) without overwriting
+ * any valid existing model selection.
+ */
+export function ensureLiveAgentModelSelection(
+  agent:
+    | {
+        readonly model?: {
+          current?(): { readonly provider?: string; readonly model?: string } | undefined;
+          select?(selection: {
+            readonly provider: string;
+            readonly model: string;
+            readonly reasoningEffort?: string;
+          }): void;
+        };
+      }
+    | null
+    | undefined,
+  fallbackSelection: ResolvedModelSelection | null | undefined
+): boolean {
+  if (!agent?.model || typeof agent.model.select !== 'function') return false;
+  const cur = agent.model.current?.();
+  if (cur?.provider && cur?.model) return false;
+  if (!fallbackSelection?.provider || !fallbackSelection?.model) return false;
+  agent.model.select({
+    provider: fallbackSelection.provider,
+    model: fallbackSelection.model,
+    ...(fallbackSelection.reasoningEffort ? { reasoningEffort: fallbackSelection.reasoningEffort } : {})
+  });
+  return true;
+}
+
+/**
+ * Resolve `agentOptions` and fallback model selection for creating or resuming a hidden PM / Quick Q&A Agent.
+ * - Preserves/inherits the existing PM segment's valid model when `inheritFromMeta` is enabled.
+ * - Prefers a direct fast LLM when global `agentDefaultModel` is missing or points to an external Agent bridge (for PM).
+ * - Falls back to live dynamic getters bound to `agentDefaultModel` when no static selection is available at call time.
+ */
+export async function resolvePmOrQaAgentOptions(
+  ctx: HostContext,
+  options: {
+    readonly kind: 'pm' | 'qa';
+    readonly meta?: PmMeta | null;
+    readonly inheritFromMeta?: boolean;
+  }
+): Promise<PmOrQaAgentOptionsResolution> {
+  let resolvedModel: ResolvedModelSelection | null = null;
+  if (options.kind === 'pm' && options.inheritFromMeta && options.meta) {
+    resolvedModel = await resolveExplicitPmModelSelection(ctx, options.meta);
+  }
+
+  const defaultsSvc = ctx.get<HostAgentDefaultModelService>('agentDefaultModel');
+  const defaults = normalizeSelection(defaultsSvc?.currentSelection());
+  if (!resolvedModel) {
+    const shouldPreferFastDirect =
+      !defaults || (options.kind === 'pm' && isExternalAgentBridgeProviderInContext(ctx, defaults.provider));
+    if (shouldPreferFastDirect) {
+      resolvedModel = await resolveDirectFastLlmSelection(ctx);
+    }
+    if (!resolvedModel && defaults) {
+      resolvedModel = defaults;
+    }
+  }
+
+  const agentOptions = resolvedModel
+    ? {
+        provider: resolvedModel.provider,
+        model: resolvedModel.model,
+        ...(resolvedModel.reasoningEffort ? { reasoningEffort: resolvedModel.reasoningEffort } : {})
+      }
+    : defaultsSvc
+      ? {
+          get provider() {
+            return defaultsSvc.currentSelection()?.provider;
+          },
+          get model() {
+            return defaultsSvc.currentSelection()?.model;
+          },
+          get reasoningEffort() {
+            return defaultsSvc.currentSelection()?.reasoningEffort;
+          }
+        }
+      : undefined;
+
+  const modelLabel = resolvedModel ? `${resolvedModel.provider} / ${resolvedModel.model}` : null;
+  return {
+    ...(agentOptions ? { agentOptions } : {}),
+    resolvedModel,
+    modelLabel
+  };
+}
+
+/**
  * Synchronously read the PM session's current live model selection for UI snapshots & preselection.
  */
 export function readLivePmModelSelection(
   ctx: HostContext,
   meta: PmMeta | null
 ): ResolvedModelSelection | null {
-  const pmSid = meta?.pmSessionId;
-  if (pmSid) {
-    const agents = ctx.get<HostAgentsService>('agents');
-    const livePmAgent = agents?.get(pmSid);
-    const fromLiveModel = normalizeSelection(livePmAgent?.model?.current?.());
-    if (fromLiveModel) return fromLiveModel;
+  const recorded = readRecordedPmModelSelection(ctx, meta);
+  if (recorded) return recorded;
 
-    const fromLiveOptions = normalizeSelection(livePmAgent?.options);
-    if (fromLiveOptions) return fromLiveOptions;
-
-    const sessions = ctx.get<HostSessionsService>('sessions');
-    const pmSession = sessions?.get(pmSid);
-    const projections = ctx.get<HostSessionProjectionsService>('sessionProjections');
-    if (pmSession && projections && typeof projections.getProjections === 'function') {
-      try {
-        const res = projections.getProjections(pmSession, ['modelSelection']);
-        if (
-          'values' in res &&
-          res.values &&
-          typeof res.values['modelSelection'] === 'object' &&
-          res.values['modelSelection']
-        ) {
-          const ms = res.values['modelSelection'] as {
-            readonly next?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
-            readonly lastUsed?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
-          };
-          const fromProj = normalizeSelection(ms.next ?? ms.lastUsed ?? undefined);
-          if (fromProj) return fromProj;
-        }
-      } catch {
-        // ignore optional projection errors
-      }
-    }
-  }
-
-  if (meta?.pmModelLabel && meta.pmModelLabel.includes('/')) {
-    const [rawProvider, ...rest] = meta.pmModelLabel.split('/');
-    const parsed = normalizeSelection({
-      provider: rawProvider,
-      model: rest.join('/')
-    });
-    if (parsed) return parsed;
-  }
+  const parsed = parsePmModelLabel(meta);
+  if (parsed) return parsed;
 
   const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
   return normalizeSelection(defaults);
@@ -282,47 +449,8 @@ export async function resolveCurrentPmModelSelection(
   ctx: HostContext,
   meta: PmMeta | null
 ): Promise<ResolvedModelSelection | null> {
-  const pmSid = meta?.pmSessionId;
-  if (pmSid) {
-    const agents = ctx.get<HostAgentsService>('agents');
-    const livePmAgent = agents?.get(pmSid);
-    const fromLiveModel = normalizeSelection(livePmAgent?.model?.current?.());
-    if (fromLiveModel) return fromLiveModel;
-
-    const fromLiveOptions = normalizeSelection(livePmAgent?.options);
-    if (fromLiveOptions) return fromLiveOptions;
-
-    const sessions = ctx.get<HostSessionsService>('sessions');
-    const pmSession = sessions?.get(pmSid);
-    const projections = ctx.get<HostSessionProjectionsService>('sessionProjections');
-    if (pmSession && projections && typeof projections.getProjections === 'function') {
-      try {
-        const res = projections.getProjections(pmSession, ['modelSelection']);
-        if ('values' in res && res.values && typeof res.values['modelSelection'] === 'object' && res.values['modelSelection']) {
-          const ms = res.values['modelSelection'] as {
-            readonly next?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
-            readonly lastUsed?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } | null;
-          };
-          const fromProj = normalizeSelection(ms.next ?? ms.lastUsed ?? undefined);
-          if (fromProj) return fromProj;
-        }
-      } catch {
-        // ignore optional projection errors
-      }
-    }
-  }
-
-  if (meta?.pmModelLabel && meta.pmModelLabel.includes('/')) {
-    const [rawProvider, ...rest] = meta.pmModelLabel.split('/');
-    const parsed = normalizeSelection({
-      provider: rawProvider,
-      model: rest.join('/')
-    });
-    if (parsed) {
-      const stillAvailable = await isModelSelectionAvailable(ctx, parsed.provider, parsed.model);
-      if (stillAvailable) return parsed;
-    }
-  }
+  const explicit = await resolveExplicitPmModelSelection(ctx, meta);
+  if (explicit) return explicit;
 
   const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
   return normalizeSelection(defaults);

@@ -38,6 +38,19 @@ const CONTINUATION_FLOW_KINDS = new Set([
 ]);
 const EXPLICIT_RETRY_LABEL_RE = /^(?:重试|重新生成|再次尝试|继续重试|重新发送|retry|try\s*again|regenerate)$/i;
 const MAX_INCREMENTAL_PENDING_NODES = 48;
+const MAX_REMEMBERED_SCROLL_SESSIONS = 24;
+const rememberedSessionScrollTop = new Map<string, number>();
+
+function rememberSessionScrollTop(sessionId: string, scrollTop: number): void {
+  if (!sessionId || !Number.isFinite(scrollTop) || scrollTop < 0) return;
+  rememberedSessionScrollTop.delete(sessionId);
+  rememberedSessionScrollTop.set(sessionId, scrollTop);
+  while (rememberedSessionScrollTop.size > MAX_REMEMBERED_SCROLL_SESSIONS) {
+    const oldestKey = rememberedSessionScrollTop.keys().next().value as string | undefined;
+    if (oldestKey === undefined) break;
+    rememberedSessionScrollTop.delete(oldestKey);
+  }
+}
 
 function setHiddenAttr(el: Element, attr: string, hidden: boolean): void {
   if (hidden) {
@@ -441,6 +454,29 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
     const observedElRef = React.useRef<HTMLDivElement | null>(null);
     const sessionActiveRef = React.useRef<boolean>(sessionActive);
     sessionActiveRef.current = sessionActive;
+    const domMutationListenersRef = React.useRef<Set<() => void>>(new Set<() => void>());
+    const isMountedRef = React.useRef<boolean>(true);
+    const nativeCaps = props.nativeCapabilities;
+    const nativeCapsRef = React.useRef(nativeCaps);
+    nativeCapsRef.current = nativeCaps;
+
+    const subscribeDomMutations = React.useCallback((listener: () => void) => {
+      domMutationListenersRef.current.add(listener);
+      return () => {
+        domMutationListenersRef.current.delete(listener);
+      };
+    }, []);
+
+    const notifyDomMutationListeners = React.useCallback(() => {
+      if (domMutationListenersRef.current.size === 0) return;
+      for (const listener of domMutationListenersRef.current) {
+        try {
+          listener();
+        } catch {
+          // isolate subscriber failure
+        }
+      }
+    }, []);
 
     const bindSanitizer = React.useCallback(
       (root: HTMLDivElement | null) => {
@@ -455,12 +491,18 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         cleanupRef.current = null;
         observedElRef.current = root;
         const isPm = role === 'pm';
+        const caps = nativeCapsRef.current;
+        const needAutoFeedbackSanitize = isPm && !caps?.hideAutoFeedbackNotices;
+        const needTurnNavHide = isPm && !caps?.hideTurnNavigator;
+        const needStaleRetryGuard = !caps?.suppressStaleRetry;
         // Full sweep only on first bind / session switch. Subsequent renders
-        // are handled incrementally by the observer below.
-        if (isPm) {
+        // are handled incrementally by the single shared observer below.
+        if (needAutoFeedbackSanitize || needTurnNavHide) {
           sanitizePmAutoFeedbackDom(root, root);
         }
-        sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+        if (needStaleRetryGuard) {
+          sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+        }
 
         const consumedResetTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -535,27 +577,40 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             pendingNodes.clear();
             return;
           }
+          let mutatedForMinimap = false;
           if (fullSweepPending) {
             fullSweepPending = false;
             retrySweepPending = false;
             pendingNodes.clear();
-            if (isPm) sanitizePmAutoFeedbackDom(root, root);
-            sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+            if (needAutoFeedbackSanitize || needTurnNavHide) {
+              sanitizePmAutoFeedbackDom(root, root);
+              mutatedForMinimap = true;
+            }
+            if (needStaleRetryGuard) {
+              sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+            }
+            if (mutatedForMinimap) notifyDomMutationListeners();
             return;
           }
-          if (isPm && pendingNodes.size > 0) {
+          if ((needAutoFeedbackSanitize || needTurnNavHide) && pendingNodes.size > 0) {
             const batch = Array.from(pendingNodes);
             pendingNodes.clear();
             for (let i = 0; i < batch.length; i += 1) {
               const el = batch[i];
               if (el) sanitizeElementScope(el, root);
             }
+            mutatedForMinimap = true;
           } else {
             pendingNodes.clear();
           }
-          if (retrySweepPending) {
+          if (retrySweepPending && needStaleRetryGuard) {
             retrySweepPending = false;
             sanitizeStaleTurnRetryControls(root, sessionActiveRef.current);
+          } else {
+            retrySweepPending = false;
+          }
+          if (mutatedForMinimap) {
+            notifyDomMutationListeners();
           }
         };
 
@@ -570,6 +625,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
 
         const observer = new MutationObserver((records) => {
           let queued = false;
+          let notifyMinimapDirect = false;
           for (let i = 0; i < records.length; i += 1) {
             if (fullSweepPending) break;
             const rec = records[i];
@@ -585,6 +641,9 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
                 if (kind && TARGET_FLOW_KINDS.has(kind)) {
                   pendingNodes.add(flow);
                   queued = true;
+                  notifyMinimapDirect = true;
+                } else if (kind === 'compaction' || kind === 'manual-compaction') {
+                  notifyMinimapDirect = true;
                 }
                 continue;
               }
@@ -616,9 +675,16 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
               ) {
                 retrySweepPending = true;
                 queued = true;
+                if (targetEl.matches('[data-chat-flow]') || targetEl.closest('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"],[data-chat-flow-kind="compaction"],[data-chat-flow-kind="manual-compaction"]')) {
+                  notifyMinimapDirect = true;
+                }
               }
 
-              if (!isPm || rec.addedNodes.length === 0) continue;
+              if (!isPm || (rec.addedNodes.length === 0 && rec.removedNodes.length === 0)) continue;
+              if (rec.removedNodes.length > 0 && targetEl && !targetEl.closest('[data-chat-flow-kind="assistant"]')) {
+                notifyMinimapDirect = true;
+              }
+              if (rec.addedNodes.length === 0) continue;
 
               if (targetEl) {
                 const targetFlow = targetEl.closest('[data-chat-flow-kind]');
@@ -627,6 +693,9 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
                   if (kind && TARGET_FLOW_KINDS.has(kind)) {
                     pendingNodes.add(targetFlow);
                     queued = true;
+                    notifyMinimapDirect = true;
+                  } else if (kind === 'compaction' || kind === 'manual-compaction') {
+                    notifyMinimapDirect = true;
                   }
                   continue;
                 }
@@ -653,10 +722,14 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
                 }
                 const flowKind = addedEl.getAttribute('data-chat-flow-kind');
                 if (flowKind && !TARGET_FLOW_KINDS.has(flowKind)) {
+                  if (flowKind === 'compaction' || flowKind === 'manual-compaction') {
+                    notifyMinimapDirect = true;
+                  }
                   continue;
                 }
                 pendingNodes.add(addedEl);
                 queued = true;
+                notifyMinimapDirect = true;
                 if (pendingNodes.size >= MAX_INCREMENTAL_PENDING_NODES) {
                   fullSweepPending = true;
                   pendingNodes.clear();
@@ -668,6 +741,8 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
 
           if (queued || fullSweepPending || retrySweepPending) {
             scheduleFlush();
+          } else if (notifyMinimapDirect) {
+            notifyDomMutationListeners();
           }
         });
 
@@ -693,6 +768,17 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
     );
 
     React.useEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+        observedElRef.current = null;
+        containerRef.current = null;
+      };
+    }, []);
+
+    React.useEffect(() => {
       bindSanitizer(containerRef.current);
       return () => {
         cleanupRef.current?.();
@@ -712,7 +798,7 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         containerRef.current = el;
         if (el) {
           queueMicrotask(() => {
-            if (containerRef.current === el) {
+            if (isMountedRef.current && containerRef.current === el && el.isConnected) {
               bindSanitizer(el);
             }
           });
@@ -720,6 +806,42 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
       },
       [bindSanitizer]
     );
+
+    React.useEffect(() => {
+      const root = containerRef.current;
+      const sid = props.sessionId;
+      if (!root || !sid || typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return;
+      let scrollEl: HTMLElement | null = null;
+      const resolveScrollEl = (): HTMLElement | null => {
+        const found = root.querySelector('[data-conversation-scroll]');
+        return typeof HTMLElement !== 'undefined' && found instanceof HTMLElement ? found : null;
+      };
+      const onScroll = () => {
+        if (scrollEl) {
+          rememberSessionScrollTop(sid, scrollEl.scrollTop);
+        }
+      };
+      const bindAndRestore = () => {
+        const next = resolveScrollEl();
+        if (!next || next === scrollEl) return;
+        scrollEl?.removeEventListener('scroll', onScroll);
+        scrollEl = next;
+        const saved = rememberedSessionScrollTop.get(sid);
+        if (saved !== undefined && saved > 0 && next.scrollHeight > next.clientHeight) {
+          next.scrollTop = Math.min(saved, Math.max(0, next.scrollHeight - next.clientHeight));
+        }
+        next.addEventListener('scroll', onScroll, { passive: true });
+      };
+      bindAndRestore();
+      const restoreTimer = setTimeout(bindAndRestore, 140);
+      return () => {
+        clearTimeout(restoreTimer);
+        if (scrollEl) {
+          rememberSessionScrollTop(sid, scrollEl.scrollTop);
+          scrollEl.removeEventListener('scroll', onScroll);
+        }
+      };
+    }, [props.sessionId]);
 
     return h(
       'div',
@@ -745,7 +867,9 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
         ? h(PmTimelineMinimap, {
             containerRef,
             sessionId: props.sessionId,
-            timeline: props.timeline
+            timeline: props.timeline,
+            onSelectHistorySegment: props.onSelectHistorySegment,
+            subscribeDomMutations
           })
         : null
     );
@@ -757,6 +881,7 @@ export interface NativeSessionPaneProps {
   readonly headline: string;
   readonly role?: EmbeddedConversationRole;
   readonly timeline?: readonly PmHistorySegment[];
+  readonly onSelectHistorySegment?: (segmentId: string) => void;
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
@@ -1224,7 +1349,8 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
         renderSlot(PIXEL_STUDIO_CONV_SLOT, {
           headline: props.headline,
           role: props.role ?? 'desk',
-          timeline: props.timeline
+          timeline: props.timeline,
+          ...(props.onSelectHistorySegment ? { onSelectHistorySegment: props.onSelectHistorySegment } : {})
         })
       )
     );

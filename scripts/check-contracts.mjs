@@ -62,6 +62,34 @@ mod.assertValidContract(
   },
   'ForwardedAttachmentsSummary'
 );
+mod.assertValidContract(
+  mod.PmAutoFeedbackEventSchema,
+  {
+    id: 'fb-1',
+    kind: 'desk_done',
+    sessionId: 'sess-desk-1',
+    title: '优化 PM 聊天栏',
+    summary: '工位「优化 PM 聊天栏」已完成',
+    deliverableCount: 1,
+    createdAt: new Date().toISOString()
+  },
+  'PmAutoFeedbackEvent'
+);
+mod.assertValidContract(
+  mod.DeliverablePreviewResponseSchema,
+  {
+    ok: true,
+    fileName: 'report.html',
+    displayPath: 'docs/reports/report.html',
+    category: 'html',
+    mimeType: 'text/html',
+    sizeBytes: 1024,
+    contentKind: 'html',
+    content: '<!doctype html><html></html>',
+    truncated: false
+  },
+  'DeliverablePreviewResponse'
+);
 
 const res = mod.computeBentoPodLayouts(sampleLeaders, sampleTasks, {
   podW: 132,

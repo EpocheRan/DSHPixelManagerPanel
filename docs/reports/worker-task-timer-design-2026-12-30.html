@@ -1,0 +1,2451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DSHPixelManagerPanel · 马仔与小兄弟头顶任务执行计时器设计方案</title>
+<style>
+  :root {
+    --bg: #0a0d14;
+    --bg-elev: #111622;
+    --bg-card: #151c2b;
+    --bg-card-alt: #192235;
+    --bg-soft: #1d273b;
+    --border: #253149;
+    --border-strong: #344566;
+    --text: #e6edf7;
+    --text-muted: #93a3bd;
+    --text-dim: #6c7c98;
+    --blue: #5b8def;
+    --blue-bg: rgba(91, 141, 239, 0.13);
+    --blue-bd: rgba(91, 141, 239, 0.36);
+    --green: #34d399;
+    --green-bg: rgba(52, 211, 153, 0.12);
+    --green-bd: rgba(52, 211, 153, 0.35);
+    --amber: #fbbf24;
+    --amber-bg: rgba(251, 191, 36, 0.12);
+    --amber-bd: rgba(251, 191, 36, 0.35);
+    --red: #f87171;
+    --red-bg: rgba(248, 113, 113, 0.12);
+    --red-bd: rgba(248, 113, 113, 0.38);
+    --violet: #a78bfa;
+    --violet-bg: rgba(167, 139, 250, 0.13);
+    --violet-bd: rgba(167, 139, 250, 0.38);
+    --cyan: #38bdf8;
+    --cyan-bg: rgba(56, 189, 248, 0.12);
+    --cyan-bd: rgba(56, 189, 248, 0.36);
+    --radius: 14px;
+    --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SFMono-Regular', monospace;
+    --sans: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 560px at 14% -8%, rgba(52, 211, 153, 0.10), transparent 60%),
+      radial-gradient(960px 500px at 88% 0%, rgba(56, 189, 248, 0.11), transparent 56%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.58;
+    overflow-x: hidden;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.86em;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #cbd5f5;
+    word-break: break-word;
+  }
+
+  pre {
+    margin: 0;
+    padding: 14px 16px;
+    background: #0d121d;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+    color: #d6e2f5;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    backdrop-filter: blur(14px);
+    background: rgba(10, 13, 20, 0.90);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #10b981, #38bdf8);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 4px 16px rgba(52, 211, 153, 0.28);
+  }
+  .brand-title {
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .draft-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--cyan-bg);
+    border: 1px solid var(--cyan-bd);
+    color: var(--cyan);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .nav-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .nav-pills a {
+    color: var(--text-muted);
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    transition: 0.15s ease;
+    white-space: nowrap;
+  }
+  .nav-pills a:hover {
+    color: var(--text);
+    background: rgba(148, 163, 184, 0.10);
+    border-color: var(--border);
+  }
+
+  .wrap {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 24px 20px 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  .hero {
+    background: linear-gradient(180deg, rgba(21, 28, 43, 0.96), rgba(16, 22, 34, 0.94));
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .hero-kicker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: rgba(148, 163, 184, 0.08);
+    color: var(--text-muted);
+  }
+  .tag.green { background: var(--green-bg); border-color: var(--green-bd); color: var(--green); }
+  .tag.cyan { background: var(--cyan-bg); border-color: var(--cyan-bd); color: var(--cyan); }
+  .tag.blue { background: var(--blue-bg); border-color: var(--blue-bd); color: var(--blue); }
+  .tag.amber { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+  .tag.red { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+  .tag.violet { background: var(--violet-bg); border-color: var(--violet-bd); color: var(--violet); }
+
+  h1 {
+    margin: 0;
+    font-size: 24px;
+    line-height: 1.28;
+    letter-spacing: -0.01em;
+  }
+  .hero-sub {
+    margin: 0;
+    color: var(--text-muted);
+    max-width: 960px;
+    font-size: 14px;
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .kpi {
+    background: rgba(13, 18, 29, 0.72);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+  }
+  .kpi-val {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .kpi-desc {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .sec-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid rgba(52, 69, 102, 0.45);
+    padding-bottom: 12px;
+  }
+  .sec-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .sec-num {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: var(--blue-bg);
+    border: 1px solid var(--blue-bd);
+    color: var(--blue);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+  }
+  .sec-subtitle {
+    margin: 2px 0 0;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+
+  /* Interactive Studio Mockup */
+  .studio-shell {
+    background: #141219;
+    border: 1px solid #322c3c;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.42);
+  }
+  .studio-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: #1b1824;
+    border-bottom: 1px solid #2e2938;
+  }
+  .studio-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .studio-toolbar-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    font-size: 13px;
+    color: #eef2ff;
+  }
+  .studio-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    background: #110f17;
+    border: 1px solid #312c3c;
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: #9ba3b8;
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: 0.14s ease;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: #e2e8f0; background: rgba(255, 255, 255, 0.05); }
+  .seg-btn.active {
+    background: #2b3550;
+    color: #f8fafc;
+    box-shadow: inset 0 0 0 1px rgba(91, 141, 239, 0.45);
+  }
+  .action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    background: #16141e;
+    border-bottom: 1px solid #292433;
+  }
+  .action-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .mini-btn {
+    appearance: none;
+    border: 1px solid #323c54;
+    background: #1b2234;
+    color: #d6e2f5;
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: 0.14s ease;
+  }
+  .mini-btn:hover {
+    background: #24304a;
+    border-color: #4f6794;
+  }
+  .mini-btn.active-toggle {
+    background: rgba(52, 211, 153, 0.16);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #6ee7b7;
+  }
+  .telemetry {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #93a3bd;
+    flex-wrap: wrap;
+  }
+  .telemetry strong { color: #34d399; font-weight: 600; }
+
+  .canvas-stage {
+    position: relative;
+    width: 100%;
+    overflow: auto;
+    max-height: 520px;
+    background: #1c171b;
+  }
+  #officeCanvas {
+    display: block;
+    image-rendering: pixelated;
+    cursor: default;
+  }
+  .hover-card {
+    position: absolute;
+    pointer-events: none;
+    z-index: 25;
+    width: 248px;
+    background: rgba(15, 20, 32, 0.96);
+    border: 1px solid #344566;
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .hover-card.visible { display: flex; }
+  .hover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .hover-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #f1f5f9;
+  }
+  .hover-meta {
+    font-size: 11px;
+    color: #94a3b8;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .hover-timer-chip {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.38);
+    color: #6ee7b7;
+  }
+  .hover-timer-chip.paused {
+    background: rgba(251, 191, 36, 0.14);
+    border-color: rgba(251, 191, 36, 0.42);
+    color: #fde68a;
+  }
+  .hover-timer-chip.qa {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #7dd3fc;
+  }
+  .hover-timer-chip.muted {
+    background: rgba(148, 163, 184, 0.12);
+    border-color: rgba(148, 163, 184, 0.28);
+    color: #cbd5e1;
+  }
+
+  /* Zoomed Close-Up Cards */
+  .closeup-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .closeup-card {
+    background: #101521;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .closeup-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .closeup-title {
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .closeup-canvas-wrap {
+    background: #1c1a24;
+    border: 1px solid #2e2938;
+    border-radius: 9px;
+    height: 112px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .closeup-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.48;
+  }
+
+  /* Grids & Tables */
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .three-col {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .card {
+    background: #101624;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .card p, .card li {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 12.8px;
+  }
+  .card ul {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    background: #101624;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    min-width: 620px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(37, 49, 73, 0.72);
+    vertical-align: top;
+  }
+  th {
+    background: #141d30;
+    color: #c5d3eb;
+    font-weight: 700;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: none; }
+  td { color: var(--text-muted); }
+  td:first-child { min-width: 124px; }
+  td:first-child code { white-space: nowrap; }
+  td strong { color: var(--text); }
+
+  .diagram-box {
+    background: #0d121d;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    overflow-x: auto;
+  }
+  .diagram-box svg {
+    display: block;
+    width: 100%;
+    max-width: 1060px;
+    height: auto;
+    margin: 0 auto;
+  }
+
+  .decision-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .decision-card {
+    background: linear-gradient(180deg, rgba(25, 34, 53, 0.85), rgba(16, 22, 36, 0.92));
+    border: 1px solid var(--amber-bd);
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .decision-card .q {
+    font-weight: 700;
+    font-size: 13.5px;
+    color: #fef3c7;
+  }
+  .decision-card .rec {
+    font-size: 12.5px;
+    color: #a7f3d0;
+  }
+  .decision-card .alt {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .callout {
+    padding: 12px 15px;
+    border-radius: 10px;
+    border: 1px solid var(--blue-bd);
+    background: var(--blue-bg);
+    color: #dbeafe;
+    font-size: 12.8px;
+  }
+  .callout.green {
+    border-color: var(--green-bd);
+    background: var(--green-bg);
+    color: #d1fae5;
+  }
+
+  footer {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 12px;
+    padding-top: 8px;
+  }
+
+  @media (max-width: 1040px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .closeup-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col, .three-col, .decision-list { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 680px) {
+    .wrap { padding: 14px 12px 44px; gap: 16px; }
+    .hero, .section { padding: 16px 14px; }
+    h1 { font-size: 19px; }
+    .kpi-grid, .closeup-grid { grid-template-columns: 1fr; }
+    .topbar-inner { padding: 8px 12px; }
+    .nav-pills { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#06121a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="13" r="8"></circle>
+          <path d="M12 9v4l2.5 1.5"></path>
+          <path d="M9 2h6"></path>
+        </svg>
+      </div>
+      <span class="brand-title">DSHPixelManagerPanel · 头顶任务计时器设计</span>
+      <span class="draft-pill">设计方案 · 待拍板</span>
+    </div>
+    <nav class="nav-pills" aria-label="章节导航">
+      <a href="#summary">结论先行</a>
+      <a href="#mockup">交互原型</a>
+      <a href="#rules">对象与避让</a>
+      <a href="#fsm">计时状态机</a>
+      <a href="#data">契约与性能</a>
+      <a href="#visual">视觉规格</a>
+      <a href="#plan">实现与拍板</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- HERO / EXECUTIVE SUMMARY -->
+  <section id="summary" class="hero">
+    <div class="hero-kicker">
+      <span class="tag green">结论先行</span>
+      <span class="tag cyan">工位马仔 + Quick QA 小兄弟</span>
+      <span class="tag blue">单 RAF 零定时器 · 30+ 并发友好</span>
+      <span class="tag violet">设计态（未改动产品代码）</span>
+    </div>
+    <h1>在每个正在工作的马仔 / 小兄弟头顶显示当前任务执行时间</h1>
+    <p class="hero-sub">
+      核心思路：以 Host 侧 <code>RuntimeHub</code> 监听到的真实 <code>turn/start</code> 为唯一计时起点（支持热重载/重启后从 <code>session.snapshotEvents()</code> 尾扫恢复），通过 TypeBox 契约下发轻量的不可变时间戳锚点 + <code>serverTimeMs</code>；客户端复用既有的单条 Canvas <code>requestAnimationFrame</code> 渲染循环与 <code>performance.now()</code> 单调时钟偏移，在视觉层直接绘制高对比度像素风深色计时胶囊，零额外 <code>setInterval</code>、零 React 每秒重渲染、零头顶徽标遮挡。
+    </p>
+    <div class="kpi-grid">
+      <div class="kpi">
+        <span class="kpi-label">展示范围</span>
+        <span class="kpi-val">仅 running 状态常显</span>
+        <span class="kpi-desc">覆盖工位马仔与桌旁 Quick QA 小兄弟；PM 经理带王冠不显示；完成/待确认/报错/已读立即让位给现有 <code>✓ / ? / !</code> 徽标（悬浮卡仍保留精确用时）。</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">真实计时语义</span>
+        <span class="kpi-val">当前 Turn 开始为 00:00</span>
+        <span class="kpi-desc">锚定 <code>turn/start</code>（含 Worktree 创建预热段）；followup 再次提问重置为本轮起点；待确认/暂停冻结计时，恢复后无缝续计。</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">性能与时钟防抖</span>
+        <span class="kpi-val">0 定时器 · 单调时钟校准</span>
+        <span class="kpi-desc">30+ 会话并发复用现有 8 FPS 画布 RAF，计时绘制层耗时 &lt; 0.2 ms/帧；基于 <code>serverTimeMs + performance.now()</code> 免疫前后端时钟偏差与系统改时。</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">几何零冲突</span>
+        <span class="kpi-val">等宽 5 字符 + 双层错位</span>
+        <span class="kpi-desc">工位居中于头顶空廊（距表头 &ge;1.2px、距发顶 &ge;3px）；多并发小兄弟采用紧凑格式 + 奇偶双层错位，彻底避免 <code>QA_STEP_X=11</code> 重叠。</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- INTERACTIVE VISUAL MOCKUP -->
+  <section id="mockup" class="section">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">01</span>
+        <div>
+          <h2>交互式像素办公室实时原型（按真实坐标比例复刻）</h2>
+          <p class="sec-subtitle">忠实还原 <code>PixelStudioCanvas.ts</code> 的 <code>POD_W=132</code>、<code>stepX=26/27</code>、<code>QA_STEP_X=11</code>、三档缩放（1.45× / 1.75× / 2.15×）与现有 <code>✓ / ? / !</code> 徽标；鼠标悬停工位或小兄弟可预览悬浮卡。</p>
+        </div>
+      </div>
+      <span class="tag green">实时运行中 · 可点击交互</span>
+    </div>
+
+    <div class="studio-shell">
+      <div class="studio-toolbar">
+        <div class="studio-toolbar-left">
+          <span class="studio-toolbar-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5b8def" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <path d="M3 9h18M9 21V9"></path>
+            </svg>
+            虚拟工作室 · 头顶计时牌原型
+          </span>
+          <div class="seg" role="group" aria-label="场景预设">
+            <button type="button" class="seg-btn active" data-scene="standard">标准多状态对照</button>
+            <button type="button" class="seg-btn" data-scene="stress30">30+ 并发压力（34工位 + 6小兄弟）</button>
+          </div>
+        </div>
+        <div class="studio-toolbar-right">
+          <div class="seg" role="group" aria-label="显示策略">
+            <button type="button" class="seg-btn active" data-mode="always">常显</button>
+            <button type="button" class="seg-btn" data-mode="hover">仅悬停</button>
+            <button type="button" class="seg-btn" data-mode="off">隐藏</button>
+          </div>
+          <div class="seg" role="group" aria-label="缩放比例">
+            <button type="button" class="seg-btn" data-scale="1.45">小 1.45×</button>
+            <button type="button" class="seg-btn active" data-scale="1.75">中 1.75×</button>
+            <button type="button" class="seg-btn" data-scale="2.15">大 2.15×</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <div class="action-group">
+          <button type="button" class="mini-btn" id="btnFollowup">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5b8def" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path></svg>
+            模拟 Followup 重置（1号工位）
+          </button>
+          <button type="button" class="mini-btn" id="btnToggleConfirm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.2"><circle cx="12" cy="12" r="9"></circle><path d="M10 9v6M14 9v6"></path></svg>
+            模拟待确认暂停 / 恢复（2号工位）
+          </button>
+          <button type="button" class="mini-btn" id="btnTriggerDone">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.2"><path d="M20 6L9 17l-5-5"></path></svg>
+            模拟任务完成（观察终值保留）
+          </button>
+          <button type="button" class="mini-btn" id="btnDoneHoldToggle">
+            完成保留 2.5s 终值：关
+          </button>
+        </div>
+        <div class="telemetry">
+          <span>运行中：<strong id="statRunning">0</strong></span>
+          <span>计时层耗时：<strong id="statDrawMs">0.08 ms</strong></span>
+          <span>活跃定时器：<strong>0 个</strong></span>
+        </div>
+      </div>
+
+      <div class="canvas-stage" id="canvasStage">
+        <canvas id="officeCanvas" aria-label="虚拟工作室像素画布原型"></canvas>
+        <div class="hover-card" id="hoverCard">
+          <div class="hover-head">
+            <span id="hcStatus">进行中</span>
+            <span class="hover-timer-chip" id="hcTimer">00:12</span>
+          </div>
+          <div class="hover-title" id="hcTitle">任务标题</div>
+          <div class="hover-meta">
+            <span id="hcSub">状态说明</span>
+            <span id="hcPod">项目</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6 Close-up State Specimens -->
+    <div>
+      <h3 style="margin: 0 0 10px; font-size: 14px; color: #dbeafe;">4× 放大像素级状态对照（验证徽标零遮挡与多档时长格式）</h3>
+      <div class="closeup-grid">
+        <div class="closeup-card">
+          <div class="closeup-top">
+            <span class="closeup-title">工位运行中 · 刚启动</span>
+            <span class="tag green">00:12</span>
+          </div>
+          <div class="closeup-canvas-wrap"><canvas class="specimen" data-specimen="run12" width="180" height="104"></canvas></div>
+          <div class="closeup-note">深色半透明胶囊居中于马仔发顶上方 3px；左侧 2px 呼吸绿点取代原孤立像素点，右侧固定 5 字符 <code>mm:ss</code> 等宽数字，宽度稳定无抖动。</div>
+        </div>
+
+        <div class="closeup-card">
+          <div class="closeup-top">
+            <span class="closeup-title">工位运行中 · 常规与长耗时</span>
+            <span class="tag amber">03:45 / 12:30</span>
+          </div>
+          <div class="closeup-canvas-wrap"><canvas class="specimen" data-specimen="run345" width="180" height="104"></canvas></div>
+          <div class="closeup-note">&lt;10m 使用青绿低噪边框；&ge;10m 边框温和过渡至琥珀色（右工位），帮助在 30+ 并发中一眼识别慢任务，但不抢报错红徽标风头。</div>
+        </div>
+
+        <div class="closeup-card">
+          <div class="closeup-top">
+            <span class="closeup-title">超 1 小时 · 自适应防溢出</span>
+            <span class="tag red">1:02:03 / 1h02m</span>
+          </div>
+          <div class="closeup-canvas-wrap"><canvas class="specimen" data-specimen="runHour" width="180" height="104"></canvas></div>
+          <div class="closeup-note">大缩放（2.15×）空间充裕可完整显示 <code>1:02:03</code>；小/中缩放或邻座也在运行时自动紧凑为 5 字符 <code>1h02m</code>，悬浮卡始终显示精确 <code>1:02:03</code>。</div>
+        </div>
+
+        <div class="closeup-card">
+          <div class="closeup-top">
+            <span class="closeup-title">桌旁小兄弟 · 单/双并发错层</span>
+            <span class="tag cyan">00:28 + 1m42</span>
+          </div>
+          <div class="closeup-canvas-wrap"><canvas class="specimen" data-specimen="qaMulti" width="180" height="104"></canvas></div>
+          <div class="closeup-note">运行态用青色迷你计时胶囊替代原 8×4 省略号气泡；多小兄弟并排（<code>QA_STEP_X=11</code>）时自动奇偶错层 + 紧凑格式，绝不遮挡 PM 经理王冠。</div>
+        </div>
+
+        <div class="closeup-card">
+          <div class="closeup-top">
+            <span class="closeup-title">待确认（?）与报错（!）</span>
+            <span class="tag amber">隐藏计时牌</span>
+          </div>
+          <div class="closeup-canvas-wrap"><canvas class="specimen" data-specimen="confirmError" width="180" height="104"></canvas></div>
+          <div class="closeup-note">进入 <code>confirm</code> 冻结计时、进入 <code>error</code> 终止计时；头顶立即让位给 7×7 黄色 <code>?</code> / 红色 <code>!</code>，零视觉冲突；悬浮卡保留“已暂停 / 失败前耗时”。</div>
+        </div>
+
+        <div class="closeup-card">
+          <div class="closeup-top">
+            <span class="closeup-title">刚完成（✓）· 默认 vs 2.5s 终值</span>
+            <span class="tag green">无重叠方案</span>
+          </div>
+          <div class="closeup-canvas-wrap"><canvas class="specimen" data-specimen="doneCompare" width="180" height="104"></canvas></div>
+          <div class="closeup-note">左（推荐默认）：完成即收起计时牌、抬手亮绿勾 <code>✓</code>，悬浮卡可查终值。右（可选开关）：绿勾仍居右上，桌前下沿短暂闪现 2.5s 绿底终值牌后淡出。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: TARGETS & COLLISION MATRIX -->
+  <section id="rules" class="section">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">02</span>
+        <div>
+          <h2>展示对象、状态规则与头顶避让几何核算</h2>
+          <p class="sec-subtitle">基于 <code>PixelStudioCanvas.ts</code> 与 <code>bento-core.ts</code> 实测逻辑像素坐标，保证所有状态下与 <code>✓ / ? / !</code>、PM 王冠、悬浮卡 0 像素冲突。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>画布实体</th>
+            <th>状态</th>
+            <th>头顶计时牌</th>
+            <th>现有徽标 / 装饰</th>
+            <th>悬浮卡（Hover Card）显示</th>
+            <th>几何锚点与避让结论</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>工位马仔</strong><br/><code>OfficeTask</code></td>
+            <td><span class="tag blue">running</span></td>
+            <td><strong>显示并每秒跳动</strong></td>
+            <td>原 2×2 闪动绿点整合进胶囊左侧脉冲灯</td>
+            <td><code>执行中 · 已运行 03:45</code></td>
+            <td>锚点 <code>(dx + 8.5, dy - 1)</code>，胶囊位于 <code>by + 11..19</code>，上距项目名基线 <code>by + 9.5</code> &ge; 1.2px，下距发顶 <code>by + 22</code> &ge; 3px，宽 &le; 23.4 逻辑 px &lt; <code>stepX=26</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>工位马仔</strong></td>
+            <td><span class="tag amber">confirm</span></td>
+            <td><strong>隐藏</strong>（计时冻结）</td>
+            <td>右上 7×7 黄色 <code>?</code> <code>(dx+12, dy-4)</code></td>
+            <td><code>待确认（计时已暂停）· 已运行 02:14</code></td>
+            <td>完全让位给黄色 <code>?</code>，确保紧急审批信号不被计时牌削弱或遮挡。</td>
+          </tr>
+          <tr>
+            <td><strong>工位马仔</strong></td>
+            <td><span class="tag red">error</span></td>
+            <td><strong>隐藏</strong>（计时终结）</td>
+            <td>右上 7×7 红色 <code>!</code> <code>(dx+12, dy-4)</code></td>
+            <td><code>执行出错 · 本轮耗时 01:28</code></td>
+            <td>完全让位给红色 <code>!</code>；保留 <code>endedAtMs</code> 供排查异常耗时。</td>
+          </tr>
+          <tr>
+            <td><strong>工位马仔</strong></td>
+            <td><span class="tag green">done（未读）</span></td>
+            <td><strong>推荐立即隐藏</strong><br/>（可选 2.5s 桌沿终值）</td>
+            <td>抬手 + 右上 7×7 绿色 <code>✓</code></td>
+            <td><code>刚完成 · 本轮耗时 03:45</code></td>
+            <td>如开启可选“完成保留 2.5s 终值”，置于桌前下沿 <code>(dx+9, dy+21)</code> 而非头顶，与右上绿勾 <code>✓</code> 绝对分离。</td>
+          </tr>
+          <tr>
+            <td><strong>工位马仔</strong></td>
+            <td><span class="tag">已读待命 / 离场 / 归档</span></td>
+            <td><strong>不显示</strong></td>
+            <td>静坐 / 两段式淡出（<code>READ_EXIT_CADENCE</code>）</td>
+            <td><code>已读待命 · 上轮耗时 03:45</code></td>
+            <td>不制造无效静止数字噪声；归档后计时记录随会话移出画布。</td>
+          </tr>
+          <tr>
+            <td><strong>桌旁小兄弟</strong><br/><code>QuickQaSession</code></td>
+            <td><span class="tag cyan">running</span></td>
+            <td><strong>显示并每秒跳动</strong>（青色胶囊）</td>
+            <td>替代原 8×4 浅蓝三点思考气泡</td>
+            <td><code>调研中 · 已运行 00:28</code></td>
+            <td>单小兄弟位于 <code>(qx+4, qy-1.5)</code>（即 <code>by+18..25.5</code>）；多并发小兄弟（<code>QA_STEP_X=11</code>）自动启奇偶错层（偶 <code>qy-1.5</code> / 奇 <code>qy-9.5</code>）+ 紧凑格式，右距隔断、左距 PM 王冠 <code>(bx+18)</code> 均有余量。</td>
+          </tr>
+          <tr>
+            <td><strong>桌旁小兄弟</strong></td>
+            <td><span class="tag green">done</span> / <span class="tag red">error</span></td>
+            <td><strong>隐藏</strong></td>
+            <td>头顶 7×7 绿色 <code>✓</code> 或红色 <code>!</code></td>
+            <td><code>已完成 · 调研耗时 00:34</code></td>
+            <td>与现有完成/异常徽标平滑切换，0 重叠。</td>
+          </tr>
+          <tr>
+            <td><strong>项目经理 PM</strong><br/><code>PmLeader</code></td>
+            <td>任意状态</td>
+            <td><strong>不显示</strong></td>
+            <td>金色王冠 + 聚合状态徽标</td>
+            <td>显示各工位与小兄弟汇总列表（可附各自耗时）</td>
+            <td>PM 为总控聚合角色非单个执行任务；头顶保留王冠视觉锚点，不受任何干扰。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 3: TIMING SEMANTICS & STATE MACHINE -->
+  <section id="fsm" class="section">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">03</span>
+        <div>
+          <h2>计时语义与完整状态机（以真实当前 Turn 为准）</h2>
+          <p class="sec-subtitle">杜绝用 <code>createdAt</code>（会话创建时间）或 <code>updatedAt</code>（最后活跃心跳）充当计时起点；严格追踪单轮任务的净执行时长。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="diagram-box" aria-label="任务执行计时状态机图">
+      <svg viewBox="0 0 1020 330" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#5b8def" />
+          </marker>
+          <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+          </marker>
+          <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+          </marker>
+          <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171" />
+          </marker>
+        </defs>
+
+        <!-- IDLE -->
+        <rect x="20" y="122" width="145" height="76" rx="12" fill="#141c2c" stroke="#475569" stroke-width="1.6"/>
+        <text x="92" y="150" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="700" font-family="sans-serif">IDLE / 空闲</text>
+        <text x="92" y="170" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">runningSince = null</text>
+        <text x="92" y="186" text-anchor="middle" fill="#64748b" font-size="10.5" font-family="sans-serif">画布不显示计时牌</text>
+
+        <!-- RUNNING -->
+        <rect x="295" y="106" width="235" height="108" rx="12" fill="#0f2523" stroke="#34d399" stroke-width="2"/>
+        <text x="412" y="132" text-anchor="middle" fill="#6ee7b7" font-size="13.5" font-weight="700" font-family="sans-serif">RUNNING / 执行中（实时跳动）</text>
+        <text x="412" y="152" text-anchor="middle" fill="#d1fae5" font-size="11" font-family="monospace">elapsed = acc + (srvNow - since)</text>
+        <text x="412" y="171" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="sans-serif">起点：turn/start.time（含 WT 创建预热）</text>
+        <text x="412" y="189" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-family="sans-serif">马仔 + Quick QA 头顶显示胶囊</text>
+
+        <!-- PAUSED / CONFIRM -->
+        <rect x="305" y="252" width="215" height="66" rx="12" fill="#251f10" stroke="#fbbf24" stroke-width="1.8"/>
+        <text x="412" y="276" text-anchor="middle" fill="#fde68a" font-size="13" font-weight="700" font-family="sans-serif">PAUSED / 待确认暂停</text>
+        <text x="412" y="294" text-anchor="middle" fill="#fcd34d" font-size="10.5" font-family="monospace">acc += (pauseTs - since); since=null</text>
+        <text x="412" y="309" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="sans-serif">头顶切黄色 ? · 悬浮卡示冻结值</text>
+
+        <!-- DONE -->
+        <rect x="690" y="34" width="210" height="74" rx="12" fill="#10251c" stroke="#34d399" stroke-width="1.6"/>
+        <text x="795" y="59" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="700" font-family="sans-serif">DONE / 本轮完成</text>
+        <text x="795" y="77" text-anchor="middle" fill="#a7f3d0" font-size="10.5" font-family="monospace">acc += (endTs - since); endedAt</text>
+        <text x="795" y="94" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="sans-serif">头顶亮绿勾 ✓（可选桌沿留 2.5s）</text>
+
+        <!-- ERROR -->
+        <rect x="690" y="206" width="210" height="74" rx="12" fill="#271318" stroke="#f87171" stroke-width="1.6"/>
+        <text x="795" y="231" text-anchor="middle" fill="#fca5a5" font-size="13" font-weight="700" font-family="sans-serif">ERROR / 报错中止</text>
+        <text x="795" y="249" text-anchor="middle" fill="#fecaca" font-size="10.5" font-family="monospace">acc += (errTs - since); endedAt</text>
+        <text x="795" y="266" text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="sans-serif">头顶亮红感叹号 ! · 停止计时</text>
+
+        <!-- ARROWS -->
+        <!-- IDLE -> RUNNING -->
+        <path d="M 165 160 L 290 160" stroke="#5b8def" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+        <text x="228" y="143" text-anchor="middle" fill="#93c5fd" font-size="10.5" font-family="sans-serif">turn/start 或 dispatch</text>
+        <text x="228" y="156" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="monospace">acc=0, since=ts</text>
+
+        <!-- RUNNING -> PAUSED -->
+        <path d="M 360 214 L 360 248" stroke="#fbbf24" stroke-width="1.7" marker-end="url(#arr-amber)"/>
+        <text x="348" y="234" text-anchor="end" fill="#fde68a" font-size="10" font-family="sans-serif">agent/paused · 待审批</text>
+
+        <!-- PAUSED -> RUNNING -->
+        <path d="M 465 252 L 465 218" stroke="#34d399" stroke-width="1.7" marker-end="url(#arr-green)"/>
+        <text x="477" y="234" text-anchor="start" fill="#6ee7b7" font-size="10" font-family="sans-serif">agent/resumed（续计）</text>
+
+        <!-- RUNNING -> DONE -->
+        <path d="M 530 132 C 600 132, 620 71, 686 71" stroke="#34d399" stroke-width="1.8" marker-end="url(#arr-green)"/>
+        <text x="608" y="84" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-family="sans-serif">turn/end(ok) / idle</text>
+
+        <!-- RUNNING -> ERROR -->
+        <path d="M 530 186 C 600 186, 620 243, 686 243" stroke="#f87171" stroke-width="1.8" marker-end="url(#arr-red)"/>
+        <text x="608" y="228" text-anchor="middle" fill="#fca5a5" font-size="10.5" font-family="sans-serif">agent/error · aborted</text>
+
+        <!-- DONE -> RUNNING (Followup reset) -->
+        <path d="M 795 34 C 795 8, 412 8, 412 102" stroke="#5b8def" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-blue)"/>
+        <text x="605" y="22" text-anchor="middle" fill="#93c5fd" font-size="10.5" font-family="sans-serif">Followup 再次提问 / 重试 → 重置 acc = 0，开启新一轮 00:00</text>
+
+        <!-- ERROR -> RUNNING (Retry reset) -->
+        <path d="M 900 243 C 968 243, 968 152, 535 156" stroke="#5b8def" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#arr-blue)"/>
+        <text x="954" y="198" text-anchor="middle" fill="#93c5fd" font-size="10" font-family="sans-serif">重试</text>
+      </svg>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>关键边界场景</th>
+            <th>精确处理规则</th>
+            <th>对应代码/事件依据</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>真实起点 vs 创建/活跃时间</strong></td>
+            <td>严格以当前打开的 <code>turn/start</code> 事件时间戳 <code>ev.time</code> 为起点；绝不使用 <code>session.createdAt</code>（可能几小时前）或 <code>session.updatedAt</code>（每次工具输出都会刷新）。</td>
+            <td><code>runtime-hub.ts:513</code> 已监听 <code>turn/start</code>；<code>dsh-types.ts:136</code> <code>HostSessionEvent.time</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>Worktree 创建预热阶段</strong></td>
+            <td><code>dispatch_desk</code> 触发 Worktree 创建时（<code>isWtCreating=true</code>）马仔已显示 <code>running</code>。此时记录预热起点 <code>prewarmStartedAtMs</code>；随后 <code>turn/start</code> 到达时若属于同一次派发则沿用连续计时，避免刚跳到 <code>00:06</code> 又回弹 <code>00:00</code>。</td>
+            <td><code>runtime-hub.ts:2200, 2236</code> <code>isWtCreating</code> 逻辑。</td>
+          </tr>
+          <tr>
+            <td><strong>Followup / 再次提问</strong></td>
+            <td>上一轮结束后（<code>done/error/read</code>）收到新一轮 <code>turn/start</code>（或 <code>followup_desk</code> / 用户直接发消息），<strong>重置为 <code>00:00</code></strong>（<code>accumulatedMs = 0</code>），反映“当前正在执行的这一轮”耗时。运行中途收到 steer/补充消息不重置。</td>
+            <td><code>runtime-hub.ts:513</code> <code>turn/start</code> 清理旧完成态；同 turn 内重复 <code>api-session/status(true)</code> 幂等忽略。</td>
+          </tr>
+          <tr>
+            <td><strong>Quick QA 小兄弟起止与转正</strong></td>
+            <td>起点：<code>start_quick_qa</code> 派发 / 首个 <code>turn/start</code>；终点：<code>turn/end</code> / <code>agent/status=idle</code> / <code>error</code>。点击“转入工位”（<code>promote_quick_qa</code>）：若转正时老调研已结束并附带新开发指令，开启新轮 <code>00:00</code>；若仍在跑同一 turn 则无缝继承当前 <code>sessionId</code> 的计时状态。</td>
+            <td><code>runtime-hub.ts:1609, 2122</code>、<code>pm-engine.ts:1030</code>（同 <code>sessionId</code> 原地转正）。</td>
+          </tr>
+          <tr>
+            <td><strong>等待用户确认 / 人工暂停</strong></td>
+            <td>推荐默认<strong>暂停计时（净执行时间）</strong>：收到 <code>agent/paused</code> 或客户端 <code>pendingInteraction</code> 时结算已跑时长写入 <code>accumulatedMs</code> 并置 <code>runningSinceMs = undefined</code>；用户批准 <code>agent/resumed</code> 后重设 <code>runningSinceMs = now</code> 继续累加，避免用户离开吃午饭 1 小时把 AI 耗时污染成 <code>1:02:00</code>。</td>
+            <td><code>runtime-hub.ts:721-735</code> <code>agent/paused</code> &amp; <code>agent/resumed</code>；<code>task-synthesis.ts:74</code> <code>st?.pending</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>页面刷新 / 插件热重载 / Host 重启</strong></td>
+            <td><strong>刷新 / SSE 重连</strong>：直接读取 Host 内存态 <code>RuntimeHub</code> 下发的 <code>timer</code>，分秒不差。<br/><strong>插件热重载 / Host 重启</strong>：在 <code>hydrateFromHost()</code> 中对所有 <code>running=true</code> 会话尾扫 <code>liveSession.snapshotEvents()</code>，找到最后一个晚于 <code>turn/end</code> 的 <code>turn/start.time</code> 精确复原；若无事件日志则依次回退 <code>dispatchedSessions[sid].dispatchedAt</code> → 当前观测时刻（绝不回退旧 <code>createdAt</code>）。</td>
+            <td><code>runtime-hub.ts:950-1093</code> <code>hydrateFromHost()</code> &amp; <code>captureSessionWorktreeHistory()</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>服务端 vs 客户端时钟偏差 &amp; 系统改时</strong></td>
+            <td><code>StudioSnapshot</code> 附带 <code>serverTimeMs = Date.now()</code>；客户端收到快照时锚定 <code>{ serverMs: snap.serverTimeMs, monoMs: performance.now() }</code>。后续每帧用 <code>srvNow = serverMs + (performance.now() - monoMs)</code> 计算差值并 <code>Math.max(0, ...)</code> 钳制，完全免疫远程宿主机时差与本地 NTP 跳变。</td>
+            <td>客户端 <code>StudioMainPanel.ts</code> → <code>PixelStudioCanvas.ts</code> 传入单调时钟锚点。</td>
+          </tr>
+          <tr>
+            <td><strong>跨天 / 24 小时以上长任务</strong></td>
+            <td>纯 Unix Epoch 毫秒差运算，不依赖当日零点；超过 1h 自动切 <code>1h02m</code>（大缩放可 <code>1:02:03</code>），超过 24h 显示 <code>1d02h</code>（上限 <code>99d+</code>），悬浮卡展示完整 <code>1d 02:15:30</code>。</td>
+            <td>纯整数整除与取模格式化，零 <code>Date</code> 对象分配。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: DATA CONTRACT & PERFORMANCE -->
+  <section id="data" class="section">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">04</span>
+        <div>
+          <h2>数据契约（TypeBox）、事件同步与 30+ 并发性能架构</h2>
+          <p class="sec-subtitle">严格遵守 AGENTS.md 契约先行原则：唯一真源定义在 <code>src/contracts/office-panel.schema.ts</code>，不在业务代码手写重复类型。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5b8def" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+          新增契约字段（完全向后兼容）
+        </h3>
+        <pre><code>// src/contracts/office-panel.schema.ts
+export const TaskTimerStateSchema = Type.Object({
+  /** 当前轮次（含预热）最初开始时间（Host epoch ms） */
+  startedAtMs: Type.Integer({ minimum: 0 }),
+  /** 当前连续运行段起点；暂停/结束时省略 */
+  runningSinceMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** 此前已完成运行段累计时长（ms，支持暂停后恢复续计） */
+  accumulatedMs: Type.Integer({ minimum: 0 }),
+  /** 本轮结束时间戳（done/error 时填入，供悬浮卡展示终值） */
+  endedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** 是否在等待确认/人工暂停而冻结 */
+  paused: Type.Optional(Type.Boolean()),
+  /** 锚点来源（调试与恢复降级标识） */
+  source: Type.Optional(Type.Union([
+    Type.Literal('turn_start'),
+    Type.Literal('dispatch'),
+    Type.Literal('rehydrated')
+  ]))
+});
+
+// 挂载点（全部 Optional，零破坏迁移）：
+// 1. OfficeTaskSchema.timer?: TaskTimerStateSchema
+// 2. QuickQaSessionSchema.timer?: TaskTimerStateSchema
+// 3. StudioSnapshotSchema.serverTimeMs?: Type.Integer({ minimum: 0 })
+// 4. (可选拍板) PmPreferencesSchema.workerTimerDisplay?:
+//    'always' | 'hover' | 'off'</code></pre>
+      </div>
+
+      <div class="card">
+        <h3>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+          为什么“服务端下发锚点 + 客户端视觉层单循环计算”？
+        </h3>
+        <ul>
+          <li><strong>零每秒 SSE 广播</strong>：计时器不每秒推快照，仅在状态跃迁（<code>turn/start</code>、<code>paused</code>、<code>resumed</code>、<code>turn/end</code>、<code>error</code>）触发既有 <code>scheduleBroadcast()</code>。</li>
+          <li><strong>零额外 <code>setInterval</code> 与零 React 重渲染</strong>：<code>PixelStudioCanvas.ts</code> 本身已有受 <code>document.hidden</code> 与 <code>IntersectionObserver</code> 管控的单条 125ms（8 FPS）RAF 循环；计时牌在 <code>renderFrame()</code> 尾段直接绘制，绝不调用 <code>setState</code>。</li>
+          <li><strong>无需落盘持久化（零磁盘写放大）</strong>：在跑中的 turn 可由 DSH 原生 <code>session.snapshotEvents()</code> 的 <code>turn/start.time</code> 精确重建；不需要把毫秒计时写进 <code>pm-store.ts</code> 的 JSON 档案，避免破坏现有 <code>PmMeta</code> 写入频率。</li>
+          <li><strong>与 <code>selectCompactSessionList</code> 保持纯净</strong>：<code>session-selectors.ts</code> 刻意过滤了高频 <code>updatedAt</code>，本设计继续保持该优化不动，仅在 <code>task-synthesis.ts</code> 透传 <code>hostMatch?.timer</code>，并附带轻量客户端乐观起表兜底（当 DSH 客户端先于 Host SSE 切到 <code>running</code> 时暂用本地起表，Host 锚点到达即平滑对齐）。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout green">
+      <strong>30+ 会话并发性能预算（实测目标）：</strong>
+      单画布同时运行 35 个工位 + 6 个 Quick QA 时，计时叠加层仅执行 41 次纯整数算术 + <code>fillRect</code>/<code>fillText</code>，单帧增量 CPU 耗时 <strong>&lt; 0.25 ms</strong>（占 125ms 帧预算不到 <strong>0.2%</strong>），React 组件树重渲染次数 <strong>0 次/秒</strong>，SSE 流量增量 <strong>0 字节/秒</strong>，后台标签页或滚出视口时自动 0% CPU 休眠。
+    </div>
+  </section>
+
+  <!-- SECTION 5: VISUAL SPEC & DENOISING -->
+  <section id="visual" class="section">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">05</span>
+        <div>
+          <h2>像素风头顶计时牌视觉规格与 30+ 同屏降噪</h2>
+          <p class="sec-subtitle">采用「设备像素对齐的深色磨砂胶囊 + 1px 像素切角边框 + 2px 状态脉冲灯 + tabular-nums 等宽数字」，兼顾像素美学与 1.45× 小缩放可读性。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="three-col">
+      <div class="card">
+        <h3>色彩与对比度（WCAG AAA）</h3>
+        <ul>
+          <li><strong>背景底板</strong>：<code>rgba(10, 15, 26, 0.88)</code>（小兄弟：<code>rgba(8, 20, 34, 0.90)</code>），在深灰地板与各色工作台之上稳定隔离。</li>
+          <li><strong>数字主色</strong>：常规 <code>#f1f5f9</code>（对比度 &gt; 14:1）；&ge;10m <code>#fde68a</code>；&ge;30m <code>#fecaca</code>。</li>
+          <li><strong>像素边框</strong>：1px 实线（四角削 1px 呈像素胶囊感），常态青绿 <code>rgba(52,211,153,0.42)</code>，小兄弟亮青 <code>rgba(56,189,248,0.55)</code>，长耗时温升至琥珀/浅红。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>三档缩放与窄屏自适应</h3>
+        <ul>
+          <li><strong>小 1.45×</strong>：字号 <code>8.5px</code> bold mono，胶囊高 <code>12px</code> CSS，宽 <code>33px</code> CSS（占 <code>stepX=37.7px</code> 的 87%，留白 4.7px）。</li>
+          <li><strong>中 1.75×</strong>：字号 <code>9.5px</code> bold mono，胶囊高 <code>14px</code> CSS，宽 <code>39px</code> CSS（占 <code>stepX=45.5px</code> 的 85%，留白 6.5px）。</li>
+          <li><strong>大 2.15×</strong>：字号 <code>11px</code> bold mono，胶囊高 <code>15px</code> CSS，宽 <code>45px</code> CSS（超小时可扩展至 <code>52px</code> 显示 <code>1:02:03</code>）。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>30+ 同屏降噪与时长分级</h3>
+        <ul>
+          <li><strong>克制常显</strong>：深色低饱和底板 + 细边框，避免满屏荧光块；仅 <code>running</code> 显示，非运行态清零噪声。</li>
+          <li><strong>格式分级</strong>：<code>&lt;1h → mm:ss</code>（00:12、03:45）；<code>1h–9h → 1:02:03</code>（大缩放）或 <code>1h02m</code>（小/中防撞）；<code>10h–23h → 12h05</code>；<code>&ge;24h → 1d02h</code>。</li>
+          <li><strong>可选快捷开关</strong>：标题栏缩放组旁可增设 1 个小计时器图标按钮，支持在「常显 / 仅悬停 / 隐藏」间一键切换。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: IMPLEMENTATION PLAN, ACCEPTANCE & DECISIONS -->
+  <section id="plan" class="section">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num">06</span>
+        <div>
+          <h2>最小改动实现清单、验收测试与待拍板项</h2>
+          <p class="sec-subtitle">遵循仓库六条工程红线（OpenSpec 先行 → TypeBox 契约 → ast-grep 无 Emoji/裸 innerHTML → Knip 零死代码 → <code>pnpm verify</code> 全绿）。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>层级</th>
+            <th>涉及文件</th>
+            <th>最小改动内容</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>0. 规范</strong></td>
+            <td><code>openspec/changes/worker-task-timer/</code></td>
+            <td>新增 <code>proposal.md</code> 与 <code>specs/pixel-office-pm/spec.md</code>、<code>specs/pm-session-governance/spec.md</code>，跑通 <code>pnpm openspec:check</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>1. 契约</strong></td>
+            <td><code>src/contracts/office-panel.schema.ts</code></td>
+            <td>新增 <code>TaskTimerStateSchema</code>；在 <code>OfficeTaskSchema</code>、<code>QuickQaSessionSchema</code> 挂载可选 <code>timer</code>；<code>StudioSnapshotSchema</code> 新增 <code>serverTimeMs</code>；若拍板需要开关则扩展 <code>PmPreferencesSchema</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>2. 纯工具</strong></td>
+            <td><code>src/client/task-timer.ts</code>（新文件）</td>
+            <td>封装纯函数：<code>computeTaskElapsedMs(timer, clockAnchor, monoNow)</code>、<code>formatWorkerTimerText(ms, variant)</code>、<code>resolveTimerTier(ms)</code>，便于单元测试与画布/悬浮卡共用。</td>
+          </tr>
+          <tr>
+            <td><strong>3. Host 运行时</strong></td>
+            <td><code>src/host/runtime-hub.ts</code></td>
+            <td>维护 <code>sessionTimers: Map&lt;string, TaskTimerState&gt;</code>；在 <code>turn/start</code>、<code>turn/end</code>、<code>agent/paused</code>、<code>agent/resumed</code>、<code>agent/status</code>、<code>api-session/status</code>、<code>api-session/error</code>、<code>agent/error</code>、<code>api-session/removed</code> 更新状态；在 <code>hydrateFromHost()</code> 尾扫 <code>snapshotEvents()</code> 恢复运行中 turn；在 <code>buildSnapshot()</code> 注入 <code>serverTimeMs</code> 及马仔/小兄弟的 <code>timer</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>4. 客户端合成</strong></td>
+            <td><code>src/client/task-synthesis.ts</code><br/><code>src/client/components/StudioMainPanel.ts</code></td>
+            <td><code>task-synthesis.ts</code> 透传 <code>hostMatch?.timer</code> 并处理 <code>confirm</code> 态冻结与乐观起表；<code>StudioMainPanel.ts</code> 在收到快照时更新 <code>clockAnchorRef</code> 并传入 <code>PixelStudioCanvas</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>5. 画布与悬浮卡</strong></td>
+            <td><code>src/client/components/PixelStudioCanvas.ts</code><br/>（可选 <code>PixelSettingsSection.ts</code>）</td>
+            <td>在 <code>renderFrame()</code> 尾段增加 <code>drawTimerCapsulesOverlay()</code> 统一绘制工位与小兄弟计时胶囊（含多小兄弟奇偶错层与可选 2.5s 完成终值）；在 <code>renderHoverCard()</code> 补充运行/暂停/完成精确耗时。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>测试与截图验收清单</h3>
+      <ul>
+        <li><strong>单测（纯逻辑 + 状态机）</strong>：覆盖起表/每秒推进/Followup 重置/Worktree 预热衔接/暂停冻结与恢复续计/报错终结/Quick QA 转正继承与重置/±10 分钟时钟偏差校准/跨天 26h 格式化。</li>
+        <li><strong>集成验收（重启与刷新）</strong>：页面刷新、SSE 断线重连、插件热重载后，正在跑的工位与小兄弟能按真实 <code>turn/start.time</code> 恢复原耗时而非归零。</li>
+        <li><strong>视觉与截图验收</strong>：宽屏（1440px）与窄屏（720px）下检查三档缩放（1.45× / 1.75× / 2.15×）：确认无 <code>✓ / ? / !</code> / 王冠遮挡、多小兄弟错层不撞车、30+ 并发流畅且帧耗时 &lt; 0.5ms。</li>
+        <li><strong>工程门禁</strong>：<code>pnpm verify</code> 全绿（<code>typecheck</code>、<code>contracts:check</code>、<code>openspec:check</code>、<code>ast-grep</code> 无 Emoji/裸 innerHTML、<code>knip --production</code> 零死代码）。</li>
+      </ul>
+    </div>
+
+    <div>
+      <h3 style="margin: 0 0 10px; font-size: 14px; color: #fde68a;">待用户拍板确认（4 项）</h3>
+      <div class="decision-list">
+        <div class="decision-card">
+          <div class="q">拍板 1：等待用户确认（confirm / 暂停）时是否暂停计时？</div>
+          <div class="rec">推荐：暂停计时（只计净执行时长），头顶隐藏计时牌并亮黄色 ?，悬浮卡标注“已暂停 · 已运行 mm:ss”。</div>
+          <div class="alt">备选：继续按总挂钟时间计时（含用户等待审批时间），便于衡量任务整体阻塞时长。</div>
+        </div>
+        <div class="decision-card">
+          <div class="q">拍板 2：任务完成瞬间，头顶是否短暂保留终值？</div>
+          <div class="rec">推荐：完成即立即收起头顶计时牌并亮绿勾 ✓，悬浮卡与任务抽屉可随时查看最终耗时（最清爽、零额外动画干扰）。</div>
+          <div class="alt">备选：完成瞬间在工位桌前下沿短暂保留 2.5s 绿色终值牌再淡出（不与右上绿勾冲突）。</div>
+        </div>
+        <div class="decision-card">
+          <div class="q">拍板 3：是否需要显示模式开关（常显 / 仅悬停 / 隐藏）？</div>
+          <div class="rec">推荐：默认常显，并在工作室标题栏缩放按钮旁提供 1 个轻量开关图标（或放在偏好设置），照顾 30+ 重度并发用户的降噪需求。</div>
+          <div class="alt">备选：保持界面极致简洁，不新增开关，固定运行态常显。</div>
+        </div>
+        <div class="decision-card">
+          <div class="q">拍板 4：长耗时温升变色（&ge;10m 琥珀 / &ge;30m 浅红）是否启用？</div>
+          <div class="rec">推荐：启用温和边框/数字微调（10m 琥珀、30m 浅红），在 30+ 并发下快速定位卡顿或长任务。</div>
+          <div class="alt">备选：全时段统一单色（马仔青绿、小兄弟亮青），视觉最克制统一。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    DSHPixelManagerPanel · 头顶任务执行计时器设计稿（2026-12-30）· 单文件离屏自包含 · 无外部依赖 · 无 Emoji
+  </footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var WALL_H = 30;
+  var POD_W = 132;
+  var POD_H = 58;
+  var POD_GAP_X = 8;
+  var POD_GAP_Y = 8;
+  var PAD_X = 10;
+  var PAD_TOP = 38;
+  var QA_STEP_X = 11;
+  var ROW_STRIDE_Y = 62;
+
+  var WORKTREE_PALETTES = [
+    { body: '#233f4f', top: '#355f76', badge: '#38bdf8' },
+    { body: '#362659', top: '#503a82', badge: '#a78bfa' },
+    { body: '#1e4234', top: '#2e634e', badge: '#34d399' },
+    { body: '#4e4618', top: '#756924', badge: '#fbbf24' },
+    { body: '#4d2534', top: '#74384e', badge: '#fb7185' },
+    { body: '#1c4344', top: '#2a6567', badge: '#2dd4bf' }
+  ];
+
+  var state = {
+    scene: 'standard',
+    mode: 'always',
+    scale: 1.75,
+    doneHoldEnabled: false,
+    hovered: null,
+    startMono: performance.now(),
+    lastDrawMs: 0.08,
+    hitboxes: [],
+    mapW: 480,
+    mapH: 220
+  };
+
+  function makeTimer(initialSec, running, paused) {
+    var now = performance.now();
+    if (running) {
+      return {
+        accumulatedMs: initialSec * 1000,
+        runningSinceMono: now,
+        paused: false,
+        endedMono: null
+      };
+    }
+    return {
+      accumulatedMs: initialSec * 1000,
+      runningSinceMono: null,
+      paused: Boolean(paused),
+      endedMono: paused ? null : now - 5000
+    };
+  }
+
+  function getElapsedMs(timer, nowMono) {
+    if (!timer) return 0;
+    if (timer.runningSinceMono !== null && !timer.paused) {
+      return timer.accumulatedMs + Math.max(0, nowMono - timer.runningSinceMono);
+    }
+    return timer.accumulatedMs;
+  }
+
+  function formatTimer(ms, compactMode, scale) {
+    var totalSec = Math.max(0, Math.floor(ms / 1000));
+    var days = Math.floor(totalSec / 86400);
+    var hours = Math.floor((totalSec % 86400) / 3600);
+    var mins = Math.floor((totalSec % 3600) / 60);
+    var secs = totalSec % 60;
+    var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+
+    if (compactMode === 'full') {
+      if (days > 0) return days + 'd ' + pad(hours) + ':' + pad(mins) + ':' + pad(secs);
+      if (hours > 0) return hours + ':' + pad(mins) + ':' + pad(secs);
+      return pad(mins) + ':' + pad(secs);
+    }
+    if (compactMode === 'ultra') {
+      if (days > 0) return days + 'd' + hours + 'h';
+      if (hours > 0) return hours + 'h' + pad(mins);
+      if (mins > 0) return mins + 'm' + pad(secs);
+      return secs + 's';
+    }
+    if (days > 0) return Math.min(99, days) + 'd' + pad(hours) + 'h';
+    if (hours > 0) {
+      if (hours < 10 && scale >= 2.1) {
+        return hours + ':' + pad(mins) + ':' + pad(secs);
+      }
+      return hours + 'h' + pad(mins) + 'm';
+    }
+    return pad(mins) + ':' + pad(secs);
+  }
+
+  function buildStandardData() {
+    return {
+      leaders: [
+        {
+          id: 'pm-core',
+          name: 'PixelPanel 主仓',
+          short: 'PIXEL',
+          accent: '#5b8def',
+          shirt: '#3a66c4',
+          hair: '#2a2232',
+          skin: '#f3c6a5',
+          quickQas: [
+            { id: 'qa-1', title: '查 RuntimeHub 事件流', status: 'running', timer: makeTimer(28, true, false) },
+            { id: 'qa-2', title: '核对 bento-core 间距', status: 'running', timer: makeTimer(102, true, false) }
+          ]
+        },
+        {
+          id: 'pm-api',
+          name: 'Runtime 网关',
+          short: 'GATEWAY',
+          accent: '#a78bfa',
+          shirt: '#6d4db8',
+          hair: '#1e1b2e',
+          skin: '#ecc1a0',
+          quickQas: [
+            { id: 'qa-3', title: '确认 SSE 心跳周期', status: 'done', timer: makeTimer(34, false, false) }
+          ]
+        }
+      ],
+      tasks: [
+        { id: 't-1', pmId: 'pm-core', title: '实现头顶计时胶囊渲染', status: 'running', subagents: 1, worktreeIdx: 0, timer: makeTimer(12, true, false) },
+        { id: 't-2', pmId: 'pm-core', title: '接入 turn/start 与暂停语义', status: 'running', subagents: 2, worktreeIdx: 1, timer: makeTimer(225, true, false) },
+        { id: 't-3', pmId: 'pm-core', title: '夜间全量回归（长耗时）', status: 'running', subagents: 0, worktreeIdx: 2, timer: makeTimer(3723, true, false) },
+        { id: 't-4', pmId: 'pm-core', title: '等待审批：合并迁移脚本', status: 'confirm', subagents: 0, worktreeIdx: 3, timer: makeTimer(134, false, true) },
+        { id: 't-5', pmId: 'pm-core', title: '更新 OpenSpec 与契约校验', status: 'done', read: false, subagents: 0, worktreeIdx: -1, timer: makeTimer(198, false, false) },
+        { id: 't-6', pmId: 'pm-core', title: '编译校验脚本异常排查', status: 'error', subagents: 0, worktreeIdx: 4, timer: makeTimer(88, false, false) },
+        { id: 't-7', pmId: 'pm-api', title: '压缩快照载荷（慢任务演示）', status: 'running', subagents: 1, worktreeIdx: 5, timer: makeTimer(745, true, false) },
+        { id: 't-8', pmId: 'pm-api', title: '已读工位（安静待命）', status: 'done', read: true, subagents: 0, worktreeIdx: -1, timer: makeTimer(62, false, false) }
+      ]
+    };
+  }
+
+  function buildStress30Data() {
+    var pods = [
+      { id: 's-1', name: 'Core Engine', short: 'CORE', accent: '#5b8def', shirt: '#3a66c4', qa: 2, count: 9 },
+      { id: 's-2', name: 'UI Canvas', short: 'CANVAS', accent: '#34d399', shirt: '#2b7a5e', qa: 2, count: 9 },
+      { id: 's-3', name: 'Storage & Archive', short: 'STORE', accent: '#a78bfa', shirt: '#6d4db8', qa: 1, count: 8 },
+      { id: 's-4', name: 'QA & E2E Lab', short: 'E2ELAB', accent: '#f59e0b', shirt: '#9c6216', qa: 1, count: 8 }
+    ];
+    var leaders = [];
+    var tasks = [];
+    var taskCounter = 1;
+    var sampleSecs = [9, 24, 48, 95, 162, 238, 410, 680, 1290, 2140, 3825, 15, 73, 312, 845];
+    for (var p = 0; p < pods.length; p++) {
+      var pod = pods[p];
+      var qas = [];
+      for (var q = 0; q < pod.qa; q++) {
+        qas.push({
+          id: pod.id + '-qa-' + q,
+          title: '并行快速问答 #' + (q + 1),
+          status: 'running',
+          timer: makeTimer(14 + p * 19 + q * 47, true, false)
+        });
+      }
+      leaders.push({
+        id: pod.id,
+        name: pod.name,
+        short: pod.short,
+        accent: pod.accent,
+        shirt: pod.shirt,
+        hair: '#242030',
+        skin: '#f0c4a3',
+        quickQas: qas
+      });
+      for (var i = 0; i < pod.count; i++) {
+        var st = 'running';
+        var paused = false;
+        if (i === pod.count - 1 && p === 1) { st = 'confirm'; paused = true; }
+        else if (i === pod.count - 1 && p === 2) { st = 'done'; }
+        else if (i === pod.count - 1 && p === 3) { st = 'error'; }
+        var sec = sampleSecs[(taskCounter * 3 + p) % sampleSecs.length];
+        tasks.push({
+          id: 'stress-' + taskCounter,
+          pmId: pod.id,
+          title: '并发工位任务 #' + taskCounter,
+          status: st,
+          read: false,
+          subagents: (taskCounter % 4 === 0) ? 2 : 0,
+          worktreeIdx: taskCounter % 6,
+          timer: makeTimer(sec, st === 'running', paused)
+        });
+        taskCounter++;
+      }
+    }
+    return { leaders: leaders, tasks: tasks };
+  }
+
+  var datasets = {
+    standard: buildStandardData(),
+    stress30: buildStress30Data()
+  };
+
+  function px(ctx, x, y, w, h, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  }
+
+  function drawWoodFloor(ctx, mapW, mapH) {
+    var fullW = Math.ceil(mapW) + 2;
+    px(ctx, 0, WALL_H, fullW, mapH - WALL_H + 2, '#241e22');
+    var plankColors = ['#262024', '#231d21', '#282226', '#251f23'];
+    for (var y = WALL_H; y < mapH + 6; y += 6) {
+      var r = Math.floor((y - WALL_H) / 6);
+      px(ctx, 0, y, fullW, 5, plankColors[r % plankColors.length]);
+      px(ctx, 0, y + 5, fullW, 1, '#1c171b');
+      var offset = (r % 3) * 18;
+      for (var x = offset; x < fullW; x += 48) {
+        px(ctx, x, y, 1, 5, '#1c171b');
+        px(ctx, x + 1, y, 1, 5, 'rgba(255,235,215,0.025)');
+      }
+    }
+  }
+
+  function drawBackWall(ctx, mapW, f) {
+    var fullW = Math.ceil(mapW) + 2;
+    px(ctx, 0, 0, fullW, WALL_H - 2, '#2a2634');
+    px(ctx, 0, WALL_H - 4, fullW, 4, '#38303b');
+    px(ctx, 0, WALL_H - 1, fullW, 1, '#1a151b');
+    var usableW = Math.max(0, mapW - 58);
+    var b = 0;
+    for (var wx = 12; wx + 44 < usableW; wx += 58) {
+      if (b === 2 && usableW > 190) {
+        px(ctx, wx, 6, 36, 15, '#4a3a35');
+        px(ctx, wx + 2, 8, 32, 11, '#e2e8f0');
+        px(ctx, wx + 5, 10, 10, 2, '#5b8def');
+        px(ctx, wx + 5, 14, 14, 2, '#34d399');
+        px(ctx, wx + 21, 10, 8, 2, '#f59e0b');
+        px(ctx, wx + 21, 14, 10, 2, '#a78bfa');
+      } else {
+        px(ctx, wx, 5, 36, 16, '#3f3848');
+        px(ctx, wx + 2, 7, 32, 12, '#121a2e');
+        px(ctx, wx + 17, 7, 2, 12, '#3f3848');
+        px(ctx, wx + 6, 10, 1, 1, '#fef08a');
+        px(ctx, wx + 27, 9, 1, 1, '#93c5fd');
+        px(ctx, wx + 4, 14, 6, 5, '#1a2642');
+        px(ctx, wx + 11, 13, 5, 6, '#223052');
+        px(ctx, wx + 21, 14, 6, 5, '#19243d');
+        px(ctx, wx + 28, 12, 5, 7, '#202e4d');
+      }
+      var lx = wx + 44;
+      if (lx + 6 < usableW) {
+        px(ctx, lx, 10, 4, 5, '#fbbf24');
+        px(ctx, lx + 1, 11, 2, 3, '#fef3c7');
+      }
+      b++;
+    }
+    if (mapW >= 95) {
+      var cx = mapW - 54;
+      px(ctx, cx, 16, 24, 13, '#4b3832');
+      px(ctx, cx, 16, 24, 2, '#694e45');
+      px(ctx, cx + 3, 10, 8, 7, '#3c4358');
+      px(ctx, cx + 5, 12, 4, 3, '#171a24');
+      px(ctx, cx + 8, 11, 2, 1, Math.floor(f / 30) % 2 ? '#34d399' : '#065f46');
+      px(ctx, cx + 15, 13, 4, 3, '#f8fafc');
+      var sx = mapW - 24;
+      px(ctx, sx, 6, 18, 23, '#24293a');
+      px(ctx, sx + 2, 8, 14, 19, '#141724');
+      for (var r = 0; r < 5; r++) {
+        px(ctx, sx + 4, 10 + r * 3.5, 10, 2, '#282f46');
+        var on = (Math.floor(f / 20) + r) % 3 !== 0;
+        px(ctx, sx + 12, 10 + r * 3.5, 2, 2, on ? '#34d399' : '#18362f');
+      }
+    }
+  }
+
+  function drawMiniMonitor(ctx, x, y, status, accent, f) {
+    px(ctx, x + 3, y + 6, 3, 1, '#42475e');
+    px(ctx, x, y, 9, 6, '#2e3347');
+    px(ctx, x + 1, y + 1, 7, 4,
+      status === 'empty' ? '#161924' :
+      status === 'error' ? '#2c1217' :
+      status === 'done' ? '#0c261d' : '#0f1629');
+    if (status === 'running') {
+      var s = Math.floor(f / 16) % 3;
+      px(ctx, x + 2, y + 2, 3 + s, 1, accent);
+      px(ctx, x + 2, y + 4, 5 - (s % 2), 1, '#34d399');
+    } else if (status === 'confirm') {
+      px(ctx, x + 2, y + 2, 5, 1, '#facc15');
+      px(ctx, x + 2, y + 4, 4, 1, '#a16207');
+    } else if (status === 'error') {
+      px(ctx, x + 2, y + 2, 5, 1, '#f87171');
+      px(ctx, x + 2, y + 4, 5, 1, '#ef4444');
+    } else if (status === 'done') {
+      px(ctx, x + 2, y + 2, 5, 1, '#34d399');
+      px(ctx, x + 2, y + 4, 3, 1, '#6ee7b7');
+    } else if (status === 'idle') {
+      px(ctx, x + 2, y + 3, 4, 1, '#3f475c');
+    }
+  }
+
+  function drawGreenDoneBubble(ctx, bx, by) {
+    px(ctx, bx, by, 7, 7, '#16a34a');
+    px(ctx, bx + 1, by, 5, 1, '#4ade80');
+    px(ctx, bx + 1, by + 4, 1, 1, '#ffffff');
+    px(ctx, bx + 2, by + 5, 1, 1, '#ffffff');
+    px(ctx, bx + 3, by + 4, 1, 1, '#ffffff');
+    px(ctx, bx + 4, by + 3, 1, 1, '#ffffff');
+    px(ctx, bx + 5, by + 2, 1, 1, '#ffffff');
+  }
+
+  function drawDeskSurface(ctx, dx, dy, task) {
+    if (!task) {
+      px(ctx, dx, dy + 13, 18, 7, '#3a3442');
+      px(ctx, dx, dy + 13, 18, 2, '#4e4659');
+      return;
+    }
+    if (task.worktreeIdx >= 0) {
+      var pal = WORKTREE_PALETTES[task.worktreeIdx % WORKTREE_PALETTES.length];
+      px(ctx, dx, dy + 13, 18, 7, pal.body);
+      px(ctx, dx, dy + 13, 18, 2, pal.top);
+      px(ctx, dx + 1, dy + 19, 16, 1, pal.badge);
+      px(ctx, dx + 14, dy + 15, 1, 3, pal.badge);
+      px(ctx, dx + 16, dy + 15, 1, 2, pal.badge);
+      px(ctx, dx + 15, dy + 17, 1, 1, pal.badge);
+    } else {
+      px(ctx, dx, dy + 13, 18, 7, '#523f2e');
+      px(ctx, dx, dy + 13, 18, 2, '#735a43');
+      px(ctx, dx + 1, dy + 19, 16, 1, '#9c7c5c');
+      px(ctx, dx + 1, dy + 15, 4, 3, '#efe6d5');
+      px(ctx, dx + 2, dy + 16, 2, 1, '#9c7c5c');
+    }
+  }
+
+  function drawSubagentPapers(ctx, x, y, count) {
+    var stacks = Math.min(3, count);
+    for (var i = 0; i < stacks; i++) {
+      var sy = y - i * 2;
+      px(ctx, x, sy, 5, 3, '#cbd5e1');
+      px(ctx, x + 1, sy, 4, 2, '#f8fafc');
+      px(ctx, x + 1, sy + 1, 3, 1, i % 2 === 0 ? '#5b8def' : '#34d399');
+    }
+  }
+
+  function drawSeatedChar(ctx, x, y, opts, f) {
+    var bob = opts.isWorking ? Math.floor(f / 12) % 2 : 0;
+    var cy = y + bob;
+    px(ctx, x - 1, y + 5, 9, 6, '#2a2d3d');
+    px(ctx, x, cy + 7, 7, 5, opts.shirt);
+    px(ctx, x + 1, cy + 7, 5, 1, opts.accent);
+
+    if (opts.raiseHand) {
+      px(ctx, x - 1, cy + 8, 1, 3, opts.skin);
+      px(ctx, x + 7, cy + 3, 1, 5, opts.shirt);
+      px(ctx, x + 7, cy + 1, 2, 2, opts.skin);
+    } else if (opts.isWorking) {
+      var a = Math.floor(f / 10) % 2;
+      px(ctx, x - 1, cy + 8 + a, 1, 2, opts.skin);
+      px(ctx, x + 7, cy + 9 - a, 1, 2, opts.skin);
+    } else {
+      px(ctx, x - 1, cy + 9, 1, 2, opts.skin);
+      px(ctx, x + 7, cy + 9, 1, 2, opts.skin);
+    }
+
+    px(ctx, x + 1, cy + 2, 5, 5, opts.skin);
+    px(ctx, x, cy + 1, 7, 2, opts.hair);
+    var blink = f % 340 >= 330;
+    px(ctx, x + 2, cy + (blink ? 5 : 4), 1, 1, '#12131d');
+    px(ctx, x + 4, cy + (blink ? 5 : 4), 1, 1, '#12131d');
+
+    if (opts.isLeader) {
+      px(ctx, x + 1, cy - 1, 5, 1, '#facc15');
+      px(ctx, x + 1, cy - 2, 1, 1, '#fef08a');
+      px(ctx, x + 3, cy - 2, 1, 1, '#fef08a');
+      px(ctx, x + 5, cy - 2, 1, 1, '#fef08a');
+    } else {
+      px(ctx, x, cy + 3, 1, 2, opts.accent);
+      px(ctx, x + 6, cy + 3, 1, 2, opts.accent);
+    }
+
+    if (opts.status === 'error') {
+      px(ctx, x + 7, cy - 5, 7, 7, '#dc2626');
+      px(ctx, x + 8, cy - 5, 5, 1, '#f87171');
+      px(ctx, x + 10, cy - 4, 1, 3, '#ffffff');
+      px(ctx, x + 10, cy + 0, 1, 1, '#ffffff');
+    } else if (opts.status === 'confirm') {
+      px(ctx, x + 7, cy - 5, 7, 7, '#facc15');
+      px(ctx, x + 8, cy - 5, 5, 1, '#fef08a');
+      px(ctx, x + 9, cy - 4, 3, 1, '#1a1608');
+      px(ctx, x + 11, cy - 3, 1, 1, '#1a1608');
+      px(ctx, x + 10, cy - 2, 1, 1, '#1a1608');
+      px(ctx, x + 10, cy + 0, 1, 1, '#1a1608');
+    } else if (opts.raiseHand || opts.status === 'done') {
+      drawGreenDoneBubble(ctx, x + 7, cy - 5);
+    } else if (opts.status === 'running' && opts.showLegacyDot) {
+      var on = Math.floor(f / 22) % 2 === 0;
+      px(ctx, x + 8, cy - 1, 2, 2, on ? '#34d399' : '#1b7a58');
+    }
+  }
+
+  function drawStandingQuickQa(ctx, x, y, f, isHover, qaStatus, hideThinkingBubble) {
+    if (isHover) {
+      px(ctx, x - 2, y - 6, 12, 24, 'rgba(56, 189, 248, 0.2)');
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 0.75;
+      ctx.strokeRect(x - 1.5, y - 5.5, 11, 23);
+    }
+    px(ctx, x + 1, y + 15, 6, 2, 'rgba(0,0,0,0.4)');
+    px(ctx, x + 1, y + 12, 2, 4, '#334155');
+    px(ctx, x + 5, y + 12, 2, 4, '#334155');
+    px(ctx, x + 1, y + 7, 6, 5, '#cbd5e1');
+    px(ctx, x + 2, y + 8, 4, 2, '#38bdf8');
+    px(ctx, x, y + 8, 1, 3, '#f3c6a5');
+    px(ctx, x + 7, y + 8, 1, 3, '#f3c6a5');
+    px(ctx, x + 1, y + 2, 6, 5, '#f3c6a5');
+    px(ctx, x + 1, y + 1, 6, 2, '#1e293b');
+    px(ctx, x + 2, y + 4, 1, 1, '#0f172a');
+    if (qaStatus === 'done') {
+      px(ctx, x + 1, y - 6, 7, 7, '#10b981');
+      px(ctx, x + 2, y - 3, 1, 1, '#ffffff');
+      px(ctx, x + 3, y - 2, 1, 1, '#ffffff');
+      px(ctx, x + 4, y - 3, 1, 1, '#ffffff');
+      px(ctx, x + 5, y - 4, 1, 1, '#ffffff');
+      px(ctx, x + 6, y - 5, 1, 1, '#ffffff');
+    } else if (qaStatus === 'error') {
+      px(ctx, x + 1, y - 6, 7, 7, '#ef4444');
+      px(ctx, x + 4, y - 5, 1, 3, '#ffffff');
+      px(ctx, x + 4, y - 1, 1, 1, '#ffffff');
+    } else if (!hideThinkingBubble) {
+      px(ctx, x - 1, y - 4, 8, 4, '#e0f2fe');
+      var d = Math.floor(f / 26) % 3;
+      px(ctx, x, y - 2, 1, 1, d === 0 ? '#0284c7' : '#7dd3fc');
+      px(ctx, x + 2, y - 2, 1, 1, d === 1 ? '#0284c7' : '#7dd3fc');
+      px(ctx, x + 4, y - 2, 1, 1, d === 2 ? '#0284c7' : '#7dd3fc');
+    }
+  }
+
+  // Screen-space crisp pixel-corner timer pill
+  function drawTimerCapsule(ctx, cfg) {
+    var scale = cfg.scale;
+    var dpr = cfg.dpr;
+    var cx = Math.round(cfg.anchorX * scale);
+    var bottomY = Math.round(cfg.anchorBottomY * scale);
+    var fontSize = scale <= 1.5 ? 8.5 : scale <= 1.85 ? 9.5 : 11;
+    if (cfg.kind === 'qa' && cfg.ultra) fontSize = Math.max(8, fontSize - 0.8);
+    var pillH = scale <= 1.5 ? 12 : scale <= 1.85 ? 14 : 15;
+    if (cfg.kind === 'qa' && cfg.ultra) pillH = Math.max(11, pillH - 1);
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = cfg.alpha !== undefined ? cfg.alpha : 1;
+    ctx.font = '700 ' + fontSize + 'px "Cascadia Code", "JetBrains Mono", Consolas, monospace';
+    var textW = Math.ceil(ctx.measureText(cfg.text).width);
+    var dotSize = scale <= 1.5 ? 2 : 3;
+    var hasDot = cfg.showDot !== false;
+    var padX = scale <= 1.5 ? 3 : 4;
+    var innerGap = hasDot ? (scale <= 1.5 ? 2 : 3) : 0;
+    var pillW = textW + padX * 2 + (hasDot ? dotSize + innerGap : 0);
+    var x = Math.round(cx - pillW / 2);
+    var y = Math.round(bottomY - pillH);
+
+    // Optional stem for upper staggered QA tier
+    if (cfg.stemPx && cfg.stemPx > 0) {
+      ctx.fillStyle = cfg.borderColor;
+      ctx.fillRect(cx, y + pillH, 1, Math.round(cfg.stemPx));
+    }
+
+    // Crisp pixel-cut corner dark capsule
+    ctx.fillStyle = cfg.bgColor;
+    ctx.fillRect(x + 1, y, pillW - 2, pillH);
+    ctx.fillRect(x, y + 1, pillW, pillH - 2);
+
+    // 1px pixel-stepped border
+    ctx.fillStyle = cfg.borderColor;
+    ctx.fillRect(x + 1, y, pillW - 2, 1);
+    ctx.fillRect(x + 1, y + pillH - 1, pillW - 2, 1);
+    ctx.fillRect(x, y + 1, 1, pillH - 2);
+    ctx.fillRect(x + pillW - 1, y + 1, 1, pillH - 2);
+
+    // Pulsing square LED dot
+    if (hasDot) {
+      var dotY = Math.round(y + (pillH - dotSize) / 2);
+      ctx.fillStyle = cfg.dotColor;
+      ctx.fillRect(x + padX, dotY, dotSize, dotSize);
+    }
+
+    // Monospace text
+    ctx.fillStyle = cfg.textColor;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    var textX = x + padX + (hasDot ? dotSize + innerGap : 0);
+    ctx.fillText(cfg.text, textX, Math.round(y + pillH / 2) + 0.5);
+    ctx.restore();
+  }
+
+  function resolveTimerStyle(elapsedMs, kind, f, isDoneFlash) {
+    if (isDoneFlash) {
+      return {
+        bgColor: 'rgba(11, 34, 24, 0.92)',
+        borderColor: 'rgba(52, 211, 153, 0.72)',
+        dotColor: '#34d399',
+        textColor: '#a7f3d0'
+      };
+    }
+    var pulse = Math.floor(f / 14) % 2 === 0;
+    if (kind === 'qa') {
+      return {
+        bgColor: 'rgba(8, 22, 36, 0.92)',
+        borderColor: 'rgba(56, 189, 248, 0.58)',
+        dotColor: pulse ? '#38bdf8' : '#0284c7',
+        textColor: '#e0f2fe'
+      };
+    }
+    var mins = elapsedMs / 60000;
+    if (mins >= 30) {
+      return {
+        bgColor: 'rgba(30, 14, 18, 0.92)',
+        borderColor: 'rgba(248, 113, 113, 0.58)',
+        dotColor: pulse ? '#f87171' : '#991b1b',
+        textColor: '#fecaca'
+      };
+    }
+    if (mins >= 10) {
+      return {
+        bgColor: 'rgba(28, 22, 10, 0.92)',
+        borderColor: 'rgba(251, 191, 36, 0.52)',
+        dotColor: pulse ? '#fbbf24' : '#92400e',
+        textColor: '#fde68a'
+      };
+    }
+    return {
+      bgColor: 'rgba(11, 16, 28, 0.90)',
+      borderColor: 'rgba(52, 211, 153, 0.44)',
+      dotColor: pulse ? '#34d399' : '#0f766e',
+      textColor: '#f1f5f9'
+    };
+  }
+
+  function layoutPods(leaders, tasks, logicalW) {
+    var gridCols = Math.max(1, Math.floor((logicalW - PAD_X * 2 + POD_GAP_X) / (POD_W + POD_GAP_X)));
+    var gridW = gridCols * POD_W + (gridCols - 1) * POD_GAP_X;
+    var gridStartX = Math.max(PAD_X, Math.floor((logicalW - gridW) / 2));
+    var occupied = [];
+    var layouts = [];
+    var maxRowEnd = 1;
+
+    function isFree(r, c, rs, cs) {
+      if (c + cs > gridCols) return false;
+      for (var rr = r; rr < r + rs; rr++) {
+        for (var cc = c; cc < c + cs; cc++) {
+          if (occupied[rr] && occupied[rr][cc]) return false;
+        }
+      }
+      return true;
+    }
+    function mark(r, c, rs, cs) {
+      for (var rr = r; rr < r + rs; rr++) {
+        if (!occupied[rr]) occupied[rr] = [];
+        for (var cc = c; cc < c + cs; cc++) occupied[rr][cc] = true;
+      }
+    }
+
+    for (var i = 0; i < leaders.length; i++) {
+      var leader = leaders[i];
+      var pmTasks = tasks.filter(function (t) { return t.pmId === leader.id; });
+      var qaCount = leader.quickQas.length;
+      var needsDouble = pmTasks.length >= 4 || qaCount > 5;
+      var colSpan = (needsDouble && gridCols >= 2) ? 2 : 1;
+      var w = colSpan * POD_W + (colSpan - 1) * POD_GAP_X;
+      var maxQaPerRow = colSpan === 2 ? 7 : 5;
+      var qaCols = Math.min(qaCount, maxQaPerRow);
+      var qaRows = qaCount > 0 ? Math.ceil(qaCount / maxQaPerRow) : 0;
+      var dividerOffset = 47 + Math.max(0, qaCols - 1) * QA_STEP_X;
+      var deskStartOffset = dividerOffset + 5;
+      var stepX = colSpan === 2 ? 27 : 26;
+      var padRight = colSpan === 2 ? 4 : 2;
+      var desksPerRow = Math.max(1, Math.floor((w - deskStartOffset - padRight) / stepX));
+      var deskRows = Math.max(1, Math.ceil(Math.max(1, pmTasks.length) / desksPerRow));
+      var rowSpan = Math.max(deskRows, qaRows || 1);
+
+      var placed = false;
+      for (var r = 0; !placed; r++) {
+        for (var c = 0; c <= gridCols - colSpan; c++) {
+          if (isFree(r, c, rowSpan, colSpan)) {
+            mark(r, c, rowSpan, colSpan);
+            var x = gridStartX + c * (POD_W + POD_GAP_X);
+            var y = PAD_TOP + r * (POD_H + POD_GAP_Y);
+            layouts.push({
+              leader: leader,
+              tasks: pmTasks,
+              colSpan: colSpan,
+              rowSpan: rowSpan,
+              x: x,
+              y: y,
+              w: w,
+              h: rowSpan * POD_H + (rowSpan - 1) * POD_GAP_Y,
+              desksPerRow: desksPerRow,
+              deskRows: rowSpan,
+              maxQaPerRow: maxQaPerRow,
+              dividerX: x + dividerOffset,
+              deskStartX: x + deskStartOffset,
+              stepX: stepX
+            });
+            maxRowEnd = Math.max(maxRowEnd, r + rowSpan);
+            placed = true;
+            break;
+          }
+        }
+      }
+    }
+    return { layouts: layouts, totalRows: maxRowEnd };
+  }
+
+  var mainCanvas = document.getElementById('officeCanvas');
+  var canvasStage = document.getElementById('canvasStage');
+  var hoverCard = document.getElementById('hoverCard');
+  var statRunning = document.getElementById('statRunning');
+  var statDrawMs = document.getElementById('statDrawMs');
+
+  function renderMainOffice(nowMono) {
+    var data = datasets[state.scene];
+    var scale = state.scale;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var stageW = Math.max(300, canvasStage.clientWidth || 900);
+    var minLogicalW = PAD_X * 2 + POD_W;
+    var targetCssW = Math.max(stageW, Math.ceil(minLogicalW * scale));
+    var logicalW = targetCssW / scale;
+
+    var bento = layoutPods(data.leaders, data.tasks, logicalW);
+    var logicalH = PAD_TOP + bento.totalRows * POD_H + Math.max(0, bento.totalRows - 1) * POD_GAP_Y + 26;
+    var targetCssH = Math.max(220, Math.ceil(logicalH * scale));
+    var bufW = Math.round(targetCssW * dpr);
+    var bufH = Math.round(targetCssH * dpr);
+
+    if (mainCanvas.width !== bufW || mainCanvas.height !== bufH) {
+      mainCanvas.width = bufW;
+      mainCanvas.height = bufH;
+      mainCanvas.style.width = targetCssW + 'px';
+      mainCanvas.style.height = targetCssH + 'px';
+    }
+    state.mapW = logicalW;
+    state.mapH = targetCssH / scale;
+
+    var ctx = mainCanvas.getContext('2d');
+    if (!ctx) return;
+
+    var f = Math.floor((nowMono - state.startMono) / (1000 / 60));
+    ctx.save();
+    ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+
+    drawWoodFloor(ctx, state.mapW, state.mapH);
+    drawBackWall(ctx, state.mapW, f);
+
+    var hitboxes = [];
+    var timerQueue = [];
+    var runningCount = 0;
+
+    for (var gi = 0; gi < bento.layouts.length; gi++) {
+      var g = bento.layouts[gi];
+      var leader = g.leader;
+      var bx = g.x, by = g.y, bw = g.w, bh = g.h;
+      var hasError = false, hasConfirm = false, hasDone = false, hasRunning = false;
+      for (var ti = 0; ti < g.tasks.length; ti++) {
+        var tk = g.tasks[ti];
+        if (tk.status === 'error') hasError = true;
+        else if (tk.status === 'confirm') hasConfirm = true;
+        else if (tk.status === 'done' && !tk.read) hasDone = true;
+        else if (tk.status === 'running') hasRunning = true;
+      }
+      var leaderStatus = hasError ? 'error' : hasConfirm ? 'confirm' : hasDone ? 'done' : hasRunning ? 'running' : 'idle';
+
+      px(ctx, bx, by, bw, bh, '#1c1a24');
+      px(ctx, bx, by, bw, 2, '#463a39');
+      px(ctx, bx, by + 2, 1, bh - 2, '#352c2e');
+      px(ctx, bx + bw - 1, by + 2, 1, bh - 2, '#352c2e');
+      px(ctx, bx, by + bh - 1, bw, 1, '#2b242a');
+
+      ctx.fillStyle = leader.accent;
+      ctx.font = 'bold 5.5px monospace';
+      ctx.fillText(leader.short, bx + 5, by + 9.5);
+
+      var activeCount = g.tasks.filter(function (t) { return !t.read; }).length;
+      ctx.fillStyle = hasError ? '#f87171' : hasConfirm ? '#facc15' : hasDone ? '#34d399' : hasRunning ? '#5b8def' : '#64748b';
+      ctx.font = 'bold 5px monospace';
+      ctx.fillText(String(activeCount), bx + bw - (activeCount >= 10 ? 14 : 10), by + 9.5);
+
+      var lx = bx + 6;
+      var ly = by + 19;
+      px(ctx, lx, ly + 14, 21, 8, '#574138');
+      px(ctx, lx, ly + 14, 21, 2, '#73574b');
+      px(ctx, lx, ly + 22, 2, 3, '#3b2c26');
+      px(ctx, lx + 19, ly + 22, 2, 3, '#3b2c26');
+
+      drawSeatedChar(ctx, lx + 7, ly + 2, {
+        isLeader: true,
+        skin: leader.skin,
+        hair: leader.hair,
+        shirt: leader.shirt,
+        accent: leader.accent,
+        status: leaderStatus,
+        isWorking: hasRunning,
+        raiseHand: hasDone,
+        showLegacyDot: true
+      }, f + gi * 31);
+      drawMiniMonitor(ctx, lx + 2, ly + 12, leaderStatus, leader.accent, f + gi * 13);
+
+      // Quick QAs
+      var runningQaIndices = [];
+      for (var qk = 0; qk < leader.quickQas.length; qk++) {
+        if (leader.quickQas[qk].status === 'running') runningQaIndices.push(qk);
+      }
+      var hasAdjacentRunningQa = runningQaIndices.length >= 2;
+      for (var qi = 0; qi < leader.quickQas.length; qi++) {
+        var qa = leader.quickQas[qi];
+        var qRow = Math.floor(qi / g.maxQaPerRow);
+        var qCol = qi % g.maxQaPerRow;
+        var qx = lx + 24 + qCol * QA_STEP_X;
+        var qy = ly + 8 + qRow * ROW_STRIDE_Y;
+        var qaHovered = state.hovered && state.hovered.type === 'qa' && state.hovered.id === qa.id;
+        var qaShowTimer = qa.status === 'running' && (state.mode === 'always' || (state.mode === 'hover' && qaHovered));
+        if (qa.status === 'running') runningCount++;
+
+        drawStandingQuickQa(ctx, qx, qy, f + gi * 19 + qi * 11, qaHovered, qa.status, qaShowTimer);
+        hitboxes.push({ type: 'qa', id: qa.id, item: qa, leader: leader, x: qx - 1, y: qy - 6, w: 10, h: 24 });
+
+        if (qaShowTimer) {
+          var qaElapsed = getElapsedMs(qa.timer, nowMono);
+          var upperTier = hasAdjacentRunningQa && (qCol % 2 === 1);
+          timerQueue.push({
+            kind: 'qa',
+            anchorX: qx + (qCol === 0 ? 5.5 : 4),
+            anchorBottomY: upperTier ? (qy - 9.5) : (qy - 1.5),
+            stemPx: upperTier ? (8 * scale) : 0,
+            ultra: hasAdjacentRunningQa,
+            text: formatTimer(qaElapsed, hasAdjacentRunningQa ? 'ultra' : 'pill', scale),
+            elapsedMs: qaElapsed,
+            isDoneFlash: false,
+            alpha: 1
+          });
+        }
+      }
+
+      for (var divY = by + 14; divY < by + bh - 4; divY += 4) {
+        px(ctx, g.dividerX, divY, 1, 2, '#342e3d');
+      }
+
+      // Desks
+      var totalDesks = g.desksPerRow * g.deskRows;
+      for (var sIdx = 0; sIdx < totalDesks; sIdx++) {
+        var rIdx = Math.floor(sIdx / g.desksPerRow);
+        var cIdx = sIdx % g.desksPerRow;
+        var dx = g.deskStartX + cIdx * g.stepX;
+        var dy = by + 20 + rIdx * ROW_STRIDE_Y;
+        var task = g.tasks[sIdx];
+        var tHover = task && state.hovered && state.hovered.type === 'task' && state.hovered.id === task.id;
+
+        if (task && tHover) {
+          var hl = task.status === 'error' ? '#f87171' : task.status === 'confirm' ? '#facc15' : (task.status === 'done' && !task.read) ? '#34d399' : leader.accent;
+          px(ctx, dx - 2, dy - 5, 22, 32, hl + '26');
+          ctx.strokeStyle = hl;
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(dx - 1.5, dy - 4.5, 21, 31);
+        }
+
+        drawDeskSurface(ctx, dx, dy, task);
+        if (task) {
+          var visStatus = task.read ? 'idle' : task.status;
+          var isRun = task.status === 'running';
+          if (isRun) runningCount++;
+          var showRunPill = isRun && (state.mode === 'always' || (state.mode === 'hover' && tHover));
+
+          drawSeatedChar(ctx, dx + 5, dy + 1, {
+            isLeader: false,
+            skin: '#eec3a4',
+            hair: '#262b40',
+            shirt: '#394158',
+            accent: leader.accent,
+            status: visStatus,
+            isWorking: isRun,
+            raiseHand: task.status === 'done' && !task.read,
+            showLegacyDot: !showRunPill
+          }, f + sIdx * 17);
+          drawMiniMonitor(ctx, dx + 4, dy + 11, visStatus, leader.accent, f + sIdx * 11);
+          if (task.subagents > 0) drawSubagentPapers(ctx, dx + 12, dy + 16, task.subagents);
+
+          hitboxes.push({ type: 'task', id: task.id, item: task, leader: leader, x: dx - 2, y: dy - 5, w: 22, h: 32 });
+
+          if (showRunPill) {
+            var el = getElapsedMs(task.timer, nowMono);
+            timerQueue.push({
+              kind: 'worker',
+              anchorX: dx + 8.5,
+              anchorBottomY: dy - 1,
+              text: formatTimer(el, 'pill', scale),
+              elapsedMs: el,
+              isDoneFlash: false,
+              alpha: 1
+            });
+          } else if (
+            state.doneHoldEnabled &&
+            state.mode !== 'off' &&
+            task.status === 'done' &&
+            !task.read &&
+            task.timer &&
+            task.timer.endedMono !== null
+          ) {
+            var sinceEnd = nowMono - task.timer.endedMono;
+            if (sinceEnd >= 0 && sinceEnd < 2500) {
+              var fadeAlpha = sinceEnd < 1700 ? 1 : Math.max(0, 1 - (sinceEnd - 1700) / 800);
+              var doneEl = getElapsedMs(task.timer, nowMono);
+              timerQueue.push({
+                kind: 'worker',
+                anchorX: dx + 9,
+                anchorBottomY: dy + 28,
+                text: formatTimer(doneEl, 'pill', scale),
+                elapsedMs: doneEl,
+                isDoneFlash: true,
+                alpha: fadeAlpha
+              });
+            }
+          }
+        } else {
+          px(ctx, dx + 5, dy + 7, 7, 5, '#25222f');
+          drawMiniMonitor(ctx, dx + 4, dy + 11, 'empty', leader.accent, f);
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // Dedicated overlay pass for timer capsules (measure draw cost)
+    var t0 = performance.now();
+    for (var k = 0; k < timerQueue.length; k++) {
+      var item = timerQueue[k];
+      var sty = resolveTimerStyle(item.elapsedMs, item.kind, f, item.isDoneFlash);
+      drawTimerCapsule(ctx, {
+        anchorX: item.anchorX,
+        anchorBottomY: item.anchorBottomY,
+        stemPx: item.stemPx || 0,
+        scale: scale,
+        dpr: dpr,
+        text: item.text,
+        kind: item.kind,
+        ultra: Boolean(item.ultra),
+        bgColor: sty.bgColor,
+        borderColor: sty.borderColor,
+        dotColor: sty.dotColor,
+        textColor: sty.textColor,
+        showDot: !item.isDoneFlash,
+        alpha: item.alpha
+      });
+    }
+    var drawCost = performance.now() - t0;
+    state.lastDrawMs = state.lastDrawMs * 0.8 + drawCost * 0.2;
+    state.hitboxes = hitboxes;
+
+    statRunning.textContent = String(runningCount);
+    statDrawMs.textContent = state.lastDrawMs.toFixed(2) + ' ms';
+    updateHoverCard(nowMono);
+  }
+
+  // Render 4x static/live close-up specimens
+  function renderSpecimens(nowMono) {
+    var f = Math.floor((nowMono - state.startMono) / (1000 / 60));
+    var canvases = document.querySelectorAll('canvas.specimen');
+    for (var i = 0; i < canvases.length; i++) {
+      var cv = canvases[i];
+      var kind = cv.getAttribute('data-specimen');
+      var ctx = cv.getContext('2d');
+      if (!ctx) continue;
+      var scale = 2.6;
+      var dpr = 1;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = '#1c1a24';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.imageSmoothingEnabled = false;
+
+      if (kind === 'run12') {
+        var dx = 25, dy = 14;
+        drawDeskSurface(ctx, dx, dy, { worktreeIdx: 0 });
+        drawSeatedChar(ctx, dx + 5, dy + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#5b8def', status: 'running', isWorking: true, raiseHand: false, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, dx + 4, dy + 11, 'running', '#5b8def', f);
+        ctx.restore();
+        var sec12 = 12000 + ((nowMono - state.startMono) % 45000);
+        var sty12 = resolveTimerStyle(sec12, 'worker', f, false);
+        drawTimerCapsule(ctx, { anchorX: dx + 8.5, anchorBottomY: dy - 1, scale: scale, dpr: dpr, text: formatTimer(sec12, 'pill', 2.15), kind: 'worker', bgColor: sty12.bgColor, borderColor: sty12.borderColor, dotColor: sty12.dotColor, textColor: sty12.textColor });
+      } else if (kind === 'run345') {
+        var dx1 = 10, dx2 = 40, dy1 = 14;
+        drawDeskSurface(ctx, dx1, dy1, { worktreeIdx: 1 });
+        drawSeatedChar(ctx, dx1 + 5, dy1 + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#5b8def', status: 'running', isWorking: true, raiseHand: false, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, dx1 + 4, dy1 + 11, 'running', '#5b8def', f);
+        drawDeskSurface(ctx, dx2, dy1, { worktreeIdx: 3 });
+        drawSeatedChar(ctx, dx2 + 5, dy1 + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#a78bfa', status: 'running', isWorking: true, raiseHand: false, showLegacyDot: false }, f + 12);
+        drawMiniMonitor(ctx, dx2 + 4, dy1 + 11, 'running', '#a78bfa', f + 12);
+        ctx.restore();
+        var sA = 225000 + ((nowMono - state.startMono) % 60000);
+        var sB = 750000 + ((nowMono - state.startMono) % 60000);
+        var stA = resolveTimerStyle(sA, 'worker', f, false);
+        var stB = resolveTimerStyle(sB, 'worker', f, false);
+        drawTimerCapsule(ctx, { anchorX: dx1 + 8.5, anchorBottomY: dy1 - 1, scale: scale, dpr: dpr, text: formatTimer(sA, 'pill', 1.75), kind: 'worker', bgColor: stA.bgColor, borderColor: stA.borderColor, dotColor: stA.dotColor, textColor: stA.textColor });
+        drawTimerCapsule(ctx, { anchorX: dx2 + 8.5, anchorBottomY: dy1 - 1, scale: scale, dpr: dpr, text: formatTimer(sB, 'pill', 1.75), kind: 'worker', bgColor: stB.bgColor, borderColor: stB.borderColor, dotColor: stB.dotColor, textColor: stB.textColor });
+      } else if (kind === 'runHour') {
+        var hx1 = 10, hx2 = 41, hy = 14;
+        drawDeskSurface(ctx, hx1, hy, { worktreeIdx: 2 });
+        drawSeatedChar(ctx, hx1 + 5, hy + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#34d399', status: 'running', isWorking: true, raiseHand: false, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, hx1 + 4, hy + 11, 'running', '#34d399', f);
+        drawDeskSurface(ctx, hx2, hy, { worktreeIdx: 4 });
+        drawSeatedChar(ctx, hx2 + 5, hy + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#f87171', status: 'running', isWorking: true, raiseHand: false, showLegacyDot: false }, f + 9);
+        drawMiniMonitor(ctx, hx2 + 4, hy + 11, 'running', '#f87171', f + 9);
+        ctx.restore();
+        var sH = 3723000 + ((nowMono - state.startMono) % 60000);
+        var stH = resolveTimerStyle(sH, 'worker', f, false);
+        drawTimerCapsule(ctx, { anchorX: hx1 + 8.5, anchorBottomY: hy - 1, scale: scale, dpr: dpr, text: formatTimer(sH, 'pill', 2.15), kind: 'worker', bgColor: stH.bgColor, borderColor: stH.borderColor, dotColor: stH.dotColor, textColor: stH.textColor });
+        drawTimerCapsule(ctx, { anchorX: hx2 + 8.5, anchorBottomY: hy - 1, scale: scale, dpr: dpr, text: formatTimer(sH, 'pill', 1.75), kind: 'worker', bgColor: stH.bgColor, borderColor: stH.borderColor, dotColor: stH.dotColor, textColor: stH.textColor });
+      } else if (kind === 'qaMulti') {
+        var plx = 8, ply = 12;
+        px(ctx, plx, ply + 14, 21, 8, '#574138');
+        px(ctx, plx, ply + 14, 21, 2, '#73574b');
+        drawSeatedChar(ctx, plx + 7, ply + 2, { isLeader: true, skin: '#f3c6a5', hair: '#2a2232', shirt: '#3a66c4', accent: '#5b8def', status: 'running', isWorking: true, raiseHand: false, showLegacyDot: true }, f);
+        drawMiniMonitor(ctx, plx + 2, ply + 12, 'running', '#5b8def', f);
+        var qx1 = plx + 25, qx2 = plx + 36, qy = ply + 8;
+        drawStandingQuickQa(ctx, qx1, qy, f, false, 'running', true);
+        drawStandingQuickQa(ctx, qx2, qy, f + 11, false, 'running', true);
+        ctx.restore();
+        var q1s = 28000 + ((nowMono - state.startMono) % 30000);
+        var q2s = 102000 + ((nowMono - state.startMono) % 30000);
+        var qSt = resolveTimerStyle(q1s, 'qa', f, false);
+        drawTimerCapsule(ctx, { anchorX: qx1 + 4, anchorBottomY: qy - 1.5, scale: scale, dpr: dpr, text: formatTimer(q1s, 'ultra', 1.75), kind: 'qa', ultra: true, bgColor: qSt.bgColor, borderColor: qSt.borderColor, dotColor: qSt.dotColor, textColor: qSt.textColor });
+        drawTimerCapsule(ctx, { anchorX: qx2 + 4, anchorBottomY: qy - 9.5, stemPx: 8 * scale, scale: scale, dpr: dpr, text: formatTimer(q2s, 'ultra', 1.75), kind: 'qa', ultra: true, bgColor: qSt.bgColor, borderColor: qSt.borderColor, dotColor: qSt.dotColor, textColor: qSt.textColor });
+      } else if (kind === 'confirmError') {
+        var cx1 = 10, cx2 = 40, cy = 14;
+        drawDeskSurface(ctx, cx1, cy, { worktreeIdx: 3 });
+        drawSeatedChar(ctx, cx1 + 5, cy + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#facc15', status: 'confirm', isWorking: false, raiseHand: false, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, cx1 + 4, cy + 11, 'confirm', '#facc15', f);
+        drawDeskSurface(ctx, cx2, cy, { worktreeIdx: 4 });
+        drawSeatedChar(ctx, cx2 + 5, cy + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#f87171', status: 'error', isWorking: false, raiseHand: false, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, cx2 + 4, cy + 11, 'error', '#f87171', f);
+        ctx.restore();
+      } else if (kind === 'doneCompare') {
+        var ex1 = 10, ex2 = 40, ey = 10;
+        drawDeskSurface(ctx, ex1, ey, { worktreeIdx: -1 });
+        drawSeatedChar(ctx, ex1 + 5, ey + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#34d399', status: 'done', isWorking: false, raiseHand: true, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, ex1 + 4, ey + 11, 'done', '#34d399', f);
+        drawDeskSurface(ctx, ex2, ey, { worktreeIdx: 2 });
+        drawSeatedChar(ctx, ex2 + 5, ey + 1, { isLeader: false, skin: '#eec3a4', hair: '#262b40', shirt: '#394158', accent: '#34d399', status: 'done', isWorking: false, raiseHand: true, showLegacyDot: false }, f);
+        drawMiniMonitor(ctx, ex2 + 4, ey + 11, 'done', '#34d399', f);
+        ctx.restore();
+        var doneSt = resolveTimerStyle(198000, 'worker', f, true);
+        drawTimerCapsule(ctx, { anchorX: ex2 + 9, anchorBottomY: ey + 27.5, scale: scale, dpr: dpr, text: '03:18', kind: 'worker', showDot: false, bgColor: doneSt.bgColor, borderColor: doneSt.borderColor, dotColor: doneSt.dotColor, textColor: doneSt.textColor });
+      }
+    }
+  }
+
+  function updateHoverCard(nowMono) {
+    if (!state.hovered) {
+      hoverCard.classList.remove('visible');
+      return;
+    }
+    var h = state.hovered;
+    var el = getElapsedMs(h.item.timer, nowMono);
+    var formatted = formatTimer(el, 'full', state.scale);
+    var hcStatus = document.getElementById('hcStatus');
+    var hcTimer = document.getElementById('hcTimer');
+    var hcTitle = document.getElementById('hcTitle');
+    var hcSub = document.getElementById('hcSub');
+    var hcPod = document.getElementById('hcPod');
+
+    hcTitle.textContent = h.item.title;
+    hcPod.textContent = h.leader.short;
+    hcTimer.className = 'hover-timer-chip';
+
+    if (h.type === 'qa') {
+      hcStatus.textContent = h.item.status === 'running' ? '小兄弟 · 调研中' : h.item.status === 'error' ? '小兄弟 · 异常' : '小兄弟 · 已完成';
+      hcStatus.style.color = '#38bdf8';
+      hcTimer.textContent = (h.item.status === 'running' ? '已运行 ' : '耗时 ') + formatted;
+      hcTimer.classList.add(h.item.status === 'running' ? 'qa' : 'muted');
+      hcSub.textContent = h.item.status === 'running' ? '计时起点：本轮 turn/start' : '本轮已结束，悬停可查终值';
+    } else {
+      var st = h.item.read ? 'read' : h.item.status;
+      if (st === 'running') {
+        hcStatus.textContent = '工位 · 工作中';
+        hcStatus.style.color = '#34d399';
+        hcTimer.textContent = '已运行 ' + formatted;
+        hcSub.textContent = '本轮实时计时中（单调时钟防偏）';
+      } else if (st === 'confirm') {
+        hcStatus.textContent = '工位 · 待确认';
+        hcStatus.style.color = '#facc15';
+        hcTimer.textContent = '已暂停 ' + formatted;
+        hcTimer.classList.add('paused');
+        hcSub.textContent = '等待审批中，批准后从 ' + formatted + ' 续计';
+      } else if (st === 'error') {
+        hcStatus.textContent = '工位 · 报错中止';
+        hcStatus.style.color = '#f87171';
+        hcTimer.textContent = '耗时 ' + formatted;
+        hcTimer.classList.add('muted');
+        hcSub.textContent = '头顶让位给红色 !，点击重试重置';
+      } else if (st === 'done') {
+        hcStatus.textContent = '工位 · 刚完成';
+        hcStatus.style.color = '#34d399';
+        hcTimer.textContent = '总耗时 ' + formatted;
+        hcTimer.classList.add('muted');
+        hcSub.textContent = '头顶已亮绿勾，点击查看结果';
+      } else {
+        hcStatus.textContent = '工位 · 已读待命';
+        hcStatus.style.color = '#94a3b8';
+        hcTimer.textContent = '上轮 ' + formatted;
+        hcTimer.classList.add('muted');
+        hcSub.textContent = '再次提问将自动重置为 00:00';
+      }
+    }
+    hoverCard.classList.add('visible');
+  }
+
+  mainCanvas.addEventListener('mousemove', function (ev) {
+    var rect = mainCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    var lx = ((ev.clientX - rect.left) / rect.width) * state.mapW;
+    var ly = ((ev.clientY - rect.top) / rect.height) * state.mapH;
+    var found = null;
+    for (var i = 0; i < state.hitboxes.length; i++) {
+      var hb = state.hitboxes[i];
+      if (lx >= hb.x && lx <= hb.x + hb.w && ly >= hb.y && ly <= hb.y + hb.h) {
+        found = hb;
+        break;
+      }
+    }
+    state.hovered = found;
+    mainCanvas.style.cursor = found ? 'pointer' : 'default';
+    if (found) {
+      var stageRect = canvasStage.getBoundingClientRect();
+      var left = Math.min(Math.max(10, ev.clientX - stageRect.left + canvasStage.scrollLeft + 14), Math.max(10, canvasStage.scrollWidth - 260));
+      var top = Math.min(Math.max(10, ev.clientY - stageRect.top + canvasStage.scrollTop + 12), Math.max(10, canvasStage.scrollHeight - 108));
+      hoverCard.style.left = left + 'px';
+      hoverCard.style.top = top + 'px';
+    }
+    updateHoverCard(performance.now());
+  });
+
+  mainCanvas.addEventListener('mouseleave', function () {
+    state.hovered = null;
+    hoverCard.classList.remove('visible');
+  });
+
+  function bindSeg(attr, onSelect) {
+    var btns = document.querySelectorAll('[' + attr + ']');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function (ev) {
+        var target = ev.currentTarget;
+        var val = target.getAttribute(attr);
+        var siblings = target.parentElement.querySelectorAll('.seg-btn');
+        for (var j = 0; j < siblings.length; j++) siblings[j].classList.remove('active');
+        target.classList.add('active');
+        onSelect(val);
+      });
+    }
+  }
+
+  bindSeg('data-scene', function (v) { state.scene = v; state.hovered = null; });
+  bindSeg('data-mode', function (v) { state.mode = v; });
+  bindSeg('data-scale', function (v) { state.scale = Number(v); });
+
+  document.getElementById('btnFollowup').addEventListener('click', function () {
+    var t = datasets.standard.tasks[0];
+    t.status = 'running';
+    t.read = false;
+    t.timer = makeTimer(0, true, false);
+  });
+
+  document.getElementById('btnToggleConfirm').addEventListener('click', function () {
+    var t = datasets.standard.tasks[1];
+    var now = performance.now();
+    if (t.status === 'running') {
+      t.timer.accumulatedMs = getElapsedMs(t.timer, now);
+      t.timer.runningSinceMono = null;
+      t.timer.paused = true;
+      t.status = 'confirm';
+    } else {
+      t.timer.runningSinceMono = now;
+      t.timer.paused = false;
+      t.status = 'running';
+    }
+  });
+
+  document.getElementById('btnTriggerDone').addEventListener('click', function () {
+    var t = datasets.standard.tasks[0];
+    var now = performance.now();
+    if (t.status === 'running') {
+      t.timer.accumulatedMs = getElapsedMs(t.timer, now);
+      t.timer.runningSinceMono = null;
+      t.timer.endedMono = now;
+      t.status = 'done';
+      t.read = false;
+    } else {
+      t.status = 'running';
+      t.read = false;
+      t.timer = makeTimer(0, true, false);
+    }
+  });
+
+  var doneHoldBtn = document.getElementById('btnDoneHoldToggle');
+  doneHoldBtn.addEventListener('click', function () {
+    state.doneHoldEnabled = !state.doneHoldEnabled;
+    doneHoldBtn.textContent = '完成保留 2.5s 终值：' + (state.doneHoldEnabled ? '开' : '关');
+    doneHoldBtn.classList.toggle('active-toggle', state.doneHoldEnabled);
+  });
+
+  var lastFrame = 0;
+  function loop(now) {
+    if (now - lastFrame >= 125) {
+      lastFrame = now;
+      renderMainOffice(now);
+      renderSpecimens(now);
+    }
+    requestAnimationFrame(loop);
+  }
+  renderMainOffice(performance.now());
+  renderSpecimens(performance.now());
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

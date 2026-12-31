@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { PmDeliverableCategory, PmDeliverableItem } from '../contracts/office-panel.schema.js';
+import type {
+  DeliverablePreviewResponse,
+  PmDeliverableCategory,
+  PmDeliverableItem
+} from '../contracts/office-panel.schema.js';
 import type { HostDesktopFilesService, HostSessionEvent } from './dsh-types.js';
 
 const MAX_STORED_DELIVERABLES = 40;
@@ -827,6 +831,149 @@ export async function openDeliverableWithOsApp(params: {
       ok: false,
       code: 'OPEN_FAILED',
       error: `无法调用系统默认应用打开 ${item.fileName}：${msg}`
+    };
+  }
+}
+
+const PREVIEW_HTML_MAX_BYTES = 1_500_000;
+const PREVIEW_IMAGE_MAX_BYTES = 5_000_000;
+const PREVIEW_TEXT_MAX_BYTES = 512_000;
+
+function resolvePreviewMimeType(ext: string, category: PmDeliverableCategory): string {
+  const clean = ext.toLowerCase().replace(/^\./, '');
+  if (clean === 'html' || clean === 'htm') return 'text/html; charset=utf-8';
+  if (clean === 'svg') return 'image/svg+xml';
+  if (clean === 'png') return 'image/png';
+  if (clean === 'jpg' || clean === 'jpeg') return 'image/jpeg';
+  if (clean === 'webp') return 'image/webp';
+  if (clean === 'gif') return 'image/gif';
+  if (clean === 'bmp') return 'image/bmp';
+  if (clean === 'md') return 'text/markdown; charset=utf-8';
+  if (clean === 'csv') return 'text/csv; charset=utf-8';
+  if (clean === 'tsv') return 'text/tab-separated-values; charset=utf-8';
+  if (clean === 'json') return 'application/json; charset=utf-8';
+  if (category === 'document' || category === 'data') return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+/**
+ * Safely reads a trusted deliverable file for in-studio light preview without leaving Virtual Studio.
+ * Enforces the same realpath & workspace confinement guarantees as `openDeliverableWithOsApp`.
+ */
+export function readDeliverablePreview(params: {
+  readonly item: PmDeliverableItem | undefined;
+  readonly workspacePath: string;
+  readonly extraAllowedRoots?: readonly (string | undefined)[];
+}): DeliverablePreviewResponse {
+  const { item, workspacePath, extraAllowedRoots = [] } = params;
+  if (!item) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      error: '未找到对应的产物记录，可能已被清理或不属于当前项目'
+    };
+  }
+
+  const verified = resolveTrustedDeliverablePath(item.filePath, workspacePath, extraAllowedRoots, [workspacePath]);
+  if (!verified.ok) {
+    if (verified.code === 'OUTSIDE_WORKSPACE') {
+      return {
+        ok: false,
+        code: 'OUTSIDE_WORKSPACE',
+        error: '安全策略已拦截：文件路径不在当前工作区允许范围内'
+      };
+    }
+    return {
+      ok: false,
+      code: 'FILE_MISSING',
+      error: `文件已不存在，可能已被移动或删除：${item.displayPath}`
+    };
+  }
+
+  const { realPath, sizeBytes } = verified.location;
+  const ext = item.extension.toLowerCase().replace(/^\./, '');
+  const mimeType = resolvePreviewMimeType(ext, item.category);
+  const baseMeta = {
+    ok: true as const,
+    fileName: item.fileName,
+    displayPath: item.displayPath,
+    category: item.category,
+    mimeType,
+    sizeBytes
+  };
+
+  try {
+    if (item.category === 'html' || HTML_EXTS.has(ext)) {
+      if (sizeBytes > PREVIEW_HTML_MAX_BYTES) {
+        return {
+          ...baseMeta,
+          contentKind: 'unsupported',
+          error: `HTML 文件较大（${(sizeBytes / (1024 * 1024)).toFixed(1)} MB），请直接用默认浏览器打开以获得完整体验`
+        };
+      }
+      const html = fs.readFileSync(realPath, 'utf8');
+      return {
+        ...baseMeta,
+        contentKind: 'html',
+        content: html,
+        truncated: false
+      };
+    }
+
+    if (item.category === 'image' || IMAGE_EXTS.has(ext)) {
+      if (sizeBytes > PREVIEW_IMAGE_MAX_BYTES) {
+        return {
+          ...baseMeta,
+          contentKind: 'unsupported',
+          error: `图片较大（${(sizeBytes / (1024 * 1024)).toFixed(1)} MB），请使用系统看图应用打开`
+        };
+      }
+      const buf = fs.readFileSync(realPath);
+      const dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+      return {
+        ...baseMeta,
+        contentKind: 'image',
+        content: dataUrl,
+        truncated: false
+      };
+    }
+
+    if (
+      item.category === 'document' ||
+      item.category === 'data' ||
+      DOCUMENT_EXTS.has(ext) ||
+      DATA_EXTS.has(ext) ||
+      ext === 'json' ||
+      ext === 'log'
+    ) {
+      const fd = fs.openSync(realPath, 'r');
+      try {
+        const readLen = Math.min(sizeBytes, PREVIEW_TEXT_MAX_BYTES);
+        const buf = Buffer.allocUnsafe(readLen);
+        const bytesRead = readLen > 0 ? fs.readSync(fd, buf, 0, readLen, 0) : 0;
+        const text = buf.subarray(0, bytesRead).toString('utf8');
+        return {
+          ...baseMeta,
+          contentKind: 'text',
+          content: text,
+          truncated: sizeBytes > PREVIEW_TEXT_MAX_BYTES
+        };
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+
+    return {
+      ...baseMeta,
+      contentKind: 'unsupported',
+      error: `暂不支持在工作室内直接渲染 ${item.extension || item.category} 文件，请一键调用系统默认应用打开`
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      code: 'PREVIEW_READ_FAILED',
+      error: `读取预览内容失败：${msg}`
     };
   }
 }

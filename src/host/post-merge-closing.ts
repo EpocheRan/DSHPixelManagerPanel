@@ -36,7 +36,7 @@ export function buildWorkerSettledFeedbackPayload(
   const shortId = report.sessionId.replace(/^session-/, '').slice(0, 8);
   const cleanTitle =
     report.title.replace(/\s+/g, ' ').trim().slice(0, 40) || (report.kind === 'qa' ? '只读调研' : '工位任务');
-  const maxReportChars = report.kind === 'qa' ? 1200 : 2600;
+  const maxReportChars = report.kind === 'qa' ? 950 : 1800;
   const clipped =
     report.outputText.length > maxReportChars
       ? `${report.outputText.slice(0, maxReportChars)}\n...(已截断)`

@@ -300,7 +300,7 @@ function runVirtualDomTests() {
     );
   }
 
-  // 4. PM Leader header untouched (no 返回 PM button, keeps leader name + model badge + 2 tabs)
+  // 4. PM Leader header untouched (no 返回 PM button, no stale top model pill, keeps leader name + 2 tabs)
   {
     const { props, leader } = makeBaseProps({
       activeTarget: { type: 'leader', pmId: 'pm-dsh' }
@@ -311,6 +311,9 @@ function runVirtualDomTests() {
     const topBtns = findAll(wbTop, (n) => n.type === 'button').map((b) => collectText(b));
     assert(topBtns.length === 0, `PM leader .pm-studio-wb-top must not contain buttons, got ${JSON.stringify(topBtns)}`);
     assert(collectText(wbTop).includes(leader.name), 'PM leader header must still show leader.name');
+    const modelPill = findFirst(wbTop, (n) => String(n.props?.className ?? '').includes('pm-studio-wb-model-pill'));
+    assert(!modelPill, 'PM leader header must NOT render .pm-studio-wb-model-pill');
+    assert(!collectText(wbTop).includes(leader.pmModelLabel), 'PM leader header must NOT render stale pmModelLabel');
     const tabLabels = findAll(wbTabs, (n) => n.type === 'button').map((b) => collectText(b));
     assert(JSON.stringify(tabLabels) === JSON.stringify(['对话', '项目状态']), `PM leader tabs corrupted: ${JSON.stringify(tabLabels)}`);
   }

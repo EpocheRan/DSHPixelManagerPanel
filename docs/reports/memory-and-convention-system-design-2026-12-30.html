@@ -1,0 +1,2528 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>记忆与约定系统诊断与重构方案（设计稿 · 未实施）</title>
+<style>
+  :root {
+    --bg: #f6f8fc;
+    --bg-card: #ffffff;
+    --bg-subtle: #f1f5f9;
+    --bg-soft-blue: #eff6ff;
+    --bg-soft-green: #ecfdf5;
+    --bg-soft-amber: #fffbeb;
+    --bg-soft-red: #fef2f2;
+    --bg-soft-violet: #f5f3ff;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-muted: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --blue: #2563eb;
+    --blue-dark: #1d4ed8;
+    --green: #059669;
+    --green-dark: #047857;
+    --amber: #d97706;
+    --amber-dark: #b45309;
+    --red: #dc2626;
+    --red-dark: #b91c1c;
+    --violet: #7c3aed;
+    --violet-dark: #6d28d9;
+    --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    --shadow-lg: 0 10px 28px rgba(15, 23, 42, 0.08);
+    --radius: 14px;
+    --radius-sm: 9px;
+    --svg-node: #ffffff;
+    --svg-sub-bg: #f8fafc;
+    --svg-text: #0f172a;
+    --svg-muted: #475569;
+    --svg-line: #94a3b8;
+    --code-bg: #f1f5f9;
+    --code-ink: #0f172a;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0f1117;
+    --bg-card: #171a23;
+    --bg-subtle: #1f2430;
+    --bg-soft-blue: #172542;
+    --bg-soft-green: #0d2b22;
+    --bg-soft-amber: #2e220f;
+    --bg-soft-red: #311519;
+    --bg-soft-violet: #23193b;
+    --ink: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --border: #2a3142;
+    --border-strong: #3b445b;
+    --blue: #60a5fa;
+    --blue-dark: #93c5fd;
+    --green: #34d399;
+    --green-dark: #6ee7b7;
+    --amber: #fbbf24;
+    --amber-dark: #fcd34d;
+    --red: #f87171;
+    --red-dark: #fca5a5;
+    --violet: #a78bfa;
+    --violet-dark: #c4b5fd;
+    --shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --svg-node: #1d2230;
+    --svg-sub-bg: #151924;
+    --svg-text: #f1f5f9;
+    --svg-muted: #94a3b8;
+    --svg-line: #64748b;
+    --code-bg: #111520;
+    --code-ink: #e2e8f0;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.65;
+    font-size: 15px;
+    overflow-x: hidden;
+  }
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    word-break: break-word;
+  }
+  pre {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Sticky Header */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    text-decoration: none;
+    color: var(--ink);
+    font-weight: 800;
+    font-size: 14.5px;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--blue);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .draft-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    background: var(--bg-soft-amber);
+    color: var(--amber-dark);
+    border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .nav-links a {
+    text-decoration: none;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    transition: background .15s, color .15s;
+  }
+  .nav-links a:hover {
+    background: var(--bg-subtle);
+    color: var(--blue);
+  }
+  .theme-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--ink);
+    padding: 5px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .theme-btn:hover { border-color: var(--blue); color: var(--blue); }
+
+  /* Layout */
+  .container {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 24px 20px 64px;
+  }
+  section { margin-top: 44px; scroll-margin-top: 72px; }
+  .sec-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .sec-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .sec-num {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--blue);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .sec-num.red { background: var(--red); }
+  .sec-num.green { background: var(--green); }
+  .sec-num.violet { background: var(--violet); }
+  .sec-num.amber { background: var(--amber); }
+  h1 { margin: 12px 0 10px; font-size: clamp(24px, 3.2vw, 34px); line-height: 1.25; letter-spacing: -0.02em; }
+  h2 { margin: 0; font-size: clamp(19px, 2.2vw, 23px); line-height: 1.3; }
+  h3 { margin: 0 0 8px; font-size: 16px; line-height: 1.35; }
+  .sec-desc { margin: 0; font-size: 13.5px; color: var(--ink-muted); }
+
+  /* Cards & Pills */
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    box-shadow: var(--shadow);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .pill.red { background: var(--bg-soft-red); color: var(--red-dark); border: 1px solid color-mix(in srgb, var(--red) 28%, transparent); }
+  .pill.amber { background: var(--bg-soft-amber); color: var(--amber-dark); border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent); }
+  .pill.green { background: var(--bg-soft-green); color: var(--green-dark); border: 1px solid color-mix(in srgb, var(--green) 28%, transparent); }
+  .pill.blue { background: var(--bg-soft-blue); color: var(--blue-dark); border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent); }
+  .pill.violet { background: var(--bg-soft-violet); color: var(--violet-dark); border: 1px solid color-mix(in srgb, var(--violet) 28%, transparent); }
+  .pill.gray { background: var(--bg-subtle); color: var(--ink-2); border: 1px solid var(--border); }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(135deg, var(--bg-card) 0%, var(--bg-soft-blue) 100%);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 28px;
+    box-shadow: var(--shadow-lg);
+  }
+  .hero-badges { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .hero-lead { margin: 0 0 20px; font-size: 15.5px; color: var(--ink-2); max-width: 880px; }
+  .hero-compare {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .compare-box {
+    border-radius: 12px;
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+  }
+  .compare-box.bad { border-left: 4px solid var(--red); }
+  .compare-box.good { border-left: 4px solid var(--green); }
+  .compare-box h3 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin-bottom: 8px; }
+  .compare-box p { margin: 0; font-size: 13.8px; color: var(--ink-2); }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .kpi-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 15px;
+  }
+  .kpi-val { font-size: 24px; font-weight: 900; line-height: 1.15; letter-spacing: -0.02em; }
+  .kpi-val.red { color: var(--red); }
+  .kpi-val.amber { color: var(--amber); }
+  .kpi-val.green { color: var(--green); }
+  .kpi-val.blue { color: var(--blue); }
+  .kpi-label { font-size: 13px; font-weight: 700; margin-top: 4px; color: var(--ink); }
+  .kpi-sub { font-size: 12px; color: var(--ink-muted); margin-top: 4px; line-height: 1.45; }
+
+  /* Grids */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+
+  /* Audit Verdict Cards */
+  .verdict-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .verdict-card.red { border-top-color: var(--red); }
+  .verdict-card.amber { border-top-color: var(--amber); }
+  .verdict-card.green { border-top-color: var(--green); }
+  .verdict-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .verdict-title { font-size: 15px; font-weight: 800; margin: 0; }
+  .verdict-plain { margin: 0; font-size: 13.6px; color: var(--ink-2); }
+  .verdict-fact {
+    font-size: 12.4px;
+    color: var(--ink-muted);
+    background: var(--bg-subtle);
+    padding: 8px 10px;
+    border-radius: 8px;
+  }
+
+  /* Metaphor Callout */
+  .metaphor-box {
+    background: var(--bg-soft-amber);
+    border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+    border-left: 4px solid var(--amber);
+    border-radius: var(--radius);
+    padding: 16px 20px;
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .metaphor-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--amber) 16%, transparent);
+    color: var(--amber-dark);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  /* Interactive 8-Stage Lifecycle */
+  .stage-strip {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .stage-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--ink);
+    border-radius: 10px;
+    padding: 10px 6px;
+    cursor: pointer;
+    text-align: center;
+    transition: all .15s;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+  .stage-btn:hover { border-color: var(--blue); transform: translateY(-1px); }
+  .stage-btn.active {
+    background: var(--bg-soft-blue);
+    border-color: var(--blue);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 22%, transparent);
+  }
+  .stage-idx { font-size: 11px; font-weight: 800; color: var(--ink-muted); }
+  .stage-name { font-size: 13px; font-weight: 800; }
+  .stage-dot { width: 8px; height: 8px; border-radius: 999px; }
+  .stage-dot.red { background: var(--red); }
+  .stage-dot.amber { background: var(--amber); }
+  .stage-detail {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    background: var(--bg-subtle);
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 16px;
+  }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.3px; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--bg-subtle); font-weight: 700; color: var(--ink); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+
+  /* Collapsible Technical Details */
+  details.tech-box {
+    border: 1px dashed var(--border-strong);
+    border-radius: 11px;
+    background: var(--bg-subtle);
+    padding: 10px 14px;
+  }
+  details.tech-box summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink-2);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  details.tech-box summary::-webkit-details-marker { display: none; }
+  details.tech-box[open] summary { margin-bottom: 10px; color: var(--blue); }
+
+  /* Diagrams */
+  .diagram-wrap {
+    width: 100%;
+    overflow-x: auto;
+    padding: 6px 0;
+  }
+  .diagram-wrap svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 680px;
+  }
+
+  /* Interactive Simulator */
+  .sim-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .mode-switch {
+    display: inline-flex;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .mode-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    padding: 6px 14px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .mode-btn.active.old { background: var(--red); color: #fff; }
+  .mode-btn.active.new { background: var(--green); color: #fff; }
+  .preset-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .preset-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--ink-2);
+    padding: 7px 12px;
+    border-radius: 999px;
+    font-size: 12.8px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .preset-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .preset-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .custom-input-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .custom-input-row input {
+    flex: 1 1 260px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    background: var(--bg-card);
+    color: var(--ink);
+    font-size: 13.5px;
+    font-family: inherit;
+  }
+  .btn-primary {
+    border: none;
+    background: var(--blue);
+    color: #fff;
+    padding: 8px 15px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-primary:hover { background: var(--blue-dark); }
+  .btn-ghost {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--ink-2);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-ghost:hover { border-color: var(--blue); color: var(--blue); }
+  .sim-flow {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .sim-step {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sim-step.good { border-top: 3px solid var(--green); }
+  .sim-step.bad { border-top: 3px solid var(--red); }
+  .sim-step.warn { border-top: 3px solid var(--amber); }
+  .sim-step-kicker { font-size: 11.5px; font-weight: 800; color: var(--ink-muted); }
+  .sim-step-title { font-size: 14px; font-weight: 800; color: var(--ink); }
+  .sim-step-body { font-size: 12.8px; color: var(--ink-2); line-height: 1.5; }
+  .sim-action-bar {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--bg-soft-blue);
+    border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .sim-action-btns { display: flex; gap: 7px; flex-wrap: wrap; }
+
+  /* Enforcement Ladder */
+  .ladder { display: flex; flex-direction: column; gap: 10px; }
+  .ladder-row {
+    display: grid;
+    grid-template-columns: 190px 1fr 180px;
+    gap: 12px;
+    align-items: center;
+    padding: 13px 16px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+  }
+  .ladder-rank { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 14px; }
+  .ladder-badge {
+    width: 26px; height: 26px; border-radius: 7px;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 12px; font-weight: 800; flex-shrink: 0;
+  }
+  .strength-bar { height: 8px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; }
+  .strength-fill { height: 100%; border-radius: 999px; }
+
+  /* Scenario Walkthrough Tabs */
+  .tab-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .tab-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--ink-2);
+    padding: 7px 13px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .tab-btn.active { background: var(--violet); color: #fff; border-color: var(--violet); }
+  .ba-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .ba-panel { border-radius: 12px; padding: 16px; border: 1px solid var(--border); }
+  .ba-panel.before { background: var(--bg-soft-red); border-color: color-mix(in srgb, var(--red) 28%, transparent); }
+  .ba-panel.after { background: var(--bg-soft-green); border-color: color-mix(in srgb, var(--green) 28%, transparent); }
+  .ba-list { margin: 8px 0 0; padding-left: 18px; font-size: 13.4px; color: var(--ink-2); }
+  .ba-list li { margin-bottom: 6px; }
+
+  /* Decision Picker */
+  .q-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .q-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .q-opt {
+    text-align: left;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-subtle);
+    color: var(--ink);
+    padding: 10px 12px;
+    border-radius: 9px;
+    font-size: 13.2px;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .q-opt:hover { border-color: var(--blue); }
+  .q-opt.selected {
+    background: var(--bg-soft-blue);
+    border-color: var(--blue);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 18%, transparent);
+  }
+  .summary-bar {
+    margin-top: 14px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--bg-card);
+    border: 1px solid var(--blue);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .footer {
+    margin-top: 48px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  @media (max-width: 960px) {
+    .hero-compare, .grid-2, .grid-3, .ba-grid, .stage-detail { grid-template-columns: 1fr; }
+    .kpi-grid, .grid-4, .sim-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stage-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .ladder-row { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 600px) {
+    .container { padding: 16px 14px 48px; }
+    .hero { padding: 18px 16px; }
+    .kpi-grid, .grid-4, .sim-flow { grid-template-columns: 1fr; }
+    .stage-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topbar-inner { padding: 9px 14px; }
+  }
+  @media print {
+    .topbar, .theme-btn, .sim-action-bar, .custom-input-row { display: none !important; }
+    body { background: #fff; color: #000; }
+    .card, .hero, .verdict-card, .q-card { box-shadow: none; break-inside: avoid; }
+    details.tech-box { display: block; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/><path d="M12 12L4 7.5"/>
+        </svg>
+      </span>
+      <span>记忆与约定系统 · 体检与重构方案</span>
+      <span class="draft-tag">设计稿 · 未实施</span>
+    </a>
+    <nav class="nav-links" aria-label="章节导航">
+      <a href="#diagnosis">现状体检</a>
+      <a href="#architecture">四本账架构</a>
+      <a href="#simulator">命运模拟器</a>
+      <a href="#enforcement">长出牙齿</a>
+      <a href="#lifecycle-loop">防腐与走查</a>
+      <a href="#roadmap">路线与拍板</a>
+    </nav>
+    <button id="themeToggle" class="theme-btn" type="button" aria-label="切换深浅色主题">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+      </svg>
+      <span id="themeLabel">深色模式</span>
+    </button>
+  </div>
+</header>
+
+<main id="top" class="container">
+
+  <!-- HERO: ONE-SCREEN EXECUTIVE SUMMARY -->
+  <section class="hero" style="margin-top: 0;">
+    <div class="hero-badges">
+      <span class="pill amber">设计稿 · 未实施（纯只读分析与方案）</span>
+      <span class="pill blue">实盘取证：最新 main 源码 + 13 个真实项目档案 + 134 条提交</span>
+      <span class="pill gray">2026-12-30</span>
+    </div>
+    <h1>大白话说透：为什么现在的“记忆与约定”像摆设？以后怎么真正用起来？</h1>
+    <p class="hero-lead">
+      你之前的直觉<strong>绝大部分是对的</strong>：自动正则已经彻底空转、白名单扫出来的规范 AI 一个字看不见、靠模型自觉记笔记基本没发生、真干活的开发工位更是完全读不到 <code>memory.md</code>。只有极少数地方真接了线（比如系统提示词会读前 900 字、合并分支会往交付里加一行），但远远撑不起“越做越顺手”。
+    </p>
+
+    <div class="hero-compare">
+      <div class="compare-box bad">
+        <h3>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
+          现在为什么像摆设
+        </h3>
+        <p>
+          <strong>进不来：</strong>旧正则挂在废弃接口上 0 次触发；靠 PM 自觉记，13 个项目里 11 个仍是空白模板。<br>
+          <strong>传不到：</strong>仓库规范只给人类看；<code>memory.md</code> 只给 PM 看，真正写代码的工位默认一条都收不到。<br>
+          <strong>管不住：</strong>文字没挂钩程序校验/模板/门禁，超过 900 字还会被硬切甚至误覆盖；过时坑也没人清。
+        </p>
+      </div>
+      <div class="compare-box good">
+        <h3>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          改造后会变成什么样
+        </h3>
+        <p>
+          <strong>分清四本账：</strong>事实自动从代码/Git 刷，规矩必须你点头，猜测先进候选箱绝不乱生效。<br>
+          <strong>精准送到车间：</strong>派活时按任务类型自动挑 3–8 条相关规矩塞进工位任务包，并在卡片上亮牌让你核对。<br>
+          <strong>长出真牙齿：</strong>每条规矩必选执行手段（硬校验 / 门禁 / 模板 / 清单 / 软偏好），软偏好连错 2 次自动提醒升级！
+        </p>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val red">13 / 13</div>
+        <div class="kpi-label">项目主线仍是默认占位</div>
+        <div class="kpi-sub">扫描全部 13 个真实档案，<code>project.md</code> 的“当前主线”100% 停在「等待分配首个研发目标」或「暂无」。</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val red">0 条</div>
+        <div class="kpi-label">待定口径与正则实际命中</div>
+        <div class="kpi-sub">13 个项目累计派发 128+ 任务，<code>pendingNotes</code> 全为 0；自动正则挂在前端不再调用的旧接口上。</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val amber">0%</div>
+        <div class="kpi-label">开发工位自动读到记忆</div>
+        <div class="kpi-sub">只有 PM 和只读小问答能读 <code>memory.md</code>；干活的工位和仓库白名单规范均未接通。</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val amber">已现毒记忆</div>
+        <div class="kpi-label">过期限制仍在误导 PM</div>
+        <div class="kpi-sub"><code>DSHProductManager</code> 档案仍留着“小问答无法回传”的旧结论，每轮注入并误导 PM 报错信息。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: FORENSIC AUDIT -->
+  <section id="diagnosis">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num red">1</span>
+        <h2>现状体检：你点名质疑的每一块，实测真相是什么？</h2>
+      </div>
+      <p class="sec-desc">不护短、也不瞎黑：真生效的如实记功，真摆设的亮出实锤</p>
+    </div>
+
+    <div class="grid-3" style="margin-bottom: 14px;">
+      <article class="verdict-card red">
+        <div class="verdict-head">
+          <h3 class="verdict-title">1. 自动正则抓约定</h3>
+          <span class="pill red">双重失效 · 死代码</span>
+        </div>
+        <p class="verdict-plain">
+          <strong>结论：</strong>代码里确实写了，但<strong>设计上本来就脆弱，且线上根本没在跑</strong>。
+        </p>
+        <p class="verdict-plain">
+          它只认“以后/一律/必须/默认”等 9 个词，真跑起来你随口一句“必须先把这 bug 修了”也会被硬当成长期规矩；而且它只挂在旧接口 <code>/pm/message</code> 上，前端换成原生对话框后<strong>触发次数 = 0</strong>。
+        </p>
+        <div class="verdict-fact">代码位置：<code>src/host/pm-engine.ts:174-175, 828-834</code> · 前端调用：0 处</div>
+      </article>
+
+      <article class="verdict-card red">
+        <div class="verdict-head">
+          <h3 class="verdict-title">2. 白名单扫描仓库规范</h3>
+          <span class="pill red">100% 展示摆设</span>
+        </div>
+        <p class="verdict-plain">
+          <strong>结论：</strong>确实扫了 <code>AGENTS.md</code>、<code>CLAUDE.md</code>、<code>openspec/specs</code>、<code>docs/adr</code>，但<strong>只传给界面给人类看，AI 一个字都收不到</strong>。
+        </p>
+        <p class="verdict-plain">
+          拼 PM、小问答、工位的系统提示词时完全没读 <code>repoSources</code>；全部 13 个真实项目里用户手动增删记录也全都是空的。
+        </p>
+        <div class="verdict-fact">代码位置：<code>pm-store.ts:141-146, 1901-1944</code> · 提示词注入：0 字</div>
+      </article>
+
+      <article class="verdict-card red">
+        <div class="verdict-head">
+          <h3 class="verdict-title">3. “自判准入规则”与文档分节</h3>
+          <span class="pill red">纸面口号 · 零审计</span>
+        </div>
+        <p class="verdict-plain">
+          <strong>结论：</strong>所谓“模型自己判断该不该写进去、拿不准就进待定口径”，<strong>全靠提示词里半句话让模型自觉</strong>，没程序检查、没记录反馈。
+        </p>
+        <p class="verdict-plain">
+          ADR-0004 写的冷热分层、时间戳、状态淘汰一行代码没实现；Markdown 分节也只是纯文本标题，插入新行连默认的 <code>- 暂无</code> 都不会删。
+        </p>
+        <div class="verdict-fact">实测结果：13 个项目 <code>pendingNotes</code> 全是 0 条；<code>pm-leader.md</code> 仅半句口头提醒</div>
+      </article>
+    </div>
+
+    <div class="grid-2" style="margin-bottom: 16px;">
+      <article class="verdict-card amber">
+        <div class="verdict-head">
+          <h3 class="verdict-title">4. project.md 与 memory.md：并非完全断线，但处于“半残废”</h3>
+          <span class="pill amber">部分接线 · 严重失真</span>
+        </div>
+        <p class="verdict-plain">
+          <strong>如实说明生效部分：</strong>它们确实会被注入到 PM 和桌旁小问答的系统提示词里；合并 Worktree 分支时也会自动往 <code>project.md</code> 近期交付里插一行；在界面手改保存也会立刻生效。
+        </p>
+        <p class="verdict-plain">
+          <strong>为什么依然像摆设（5 个致命伤）：</strong>
+          (1) 85% 项目的 <code>memory.md</code> 是空白模板，100% 项目的“当前主线”没更新过；
+          (2) 模块地图按字母截前 10 项，本仓库连 <code>src/</code> 和 <code>prompts/</code> 都没扫进去；
+          (3) 干活的开发工位默认 0 注入，PM 记得但工位不知道；
+          (4) 只喂前 1200 / 900 字，却只给 PM 整篇覆盖的 <code>write_file</code>，超长一写就会抹掉后半段老规矩；
+          (5) 没过期检查，<code>DSHProductManager</code> 里已出现持续误导 PM 的过时“毒记忆”。
+        </p>
+        <div class="verdict-fact">源码：<code>host/index.ts:328-329, 2526-2532</code> · <code>worktree-orchestrator.ts:2906</code></div>
+      </article>
+
+      <article class="verdict-card green">
+        <div class="verdict-head">
+          <h3 class="verdict-title">5. 真正在起作用的规矩，其实是谁撑起来的？</h3>
+          <span class="pill green">实证对照 · 关键启示</span>
+        </div>
+        <p class="verdict-plain">
+          复盘本仓库 134 次提交与 46 个派发任务后发现：<strong>所有真正被稳定遵守的规矩，没一条是靠 <code>memory.md</code> 管住的</strong>——全都是后来写进了代码、开关或门禁：
+        </p>
+        <p class="verdict-plain">
+          • 「写报告不占 Worktree」→ 靠代码路由（<code>mutationClass</code>）生效<br>
+          • 「大报告分批落盘」→ 靠强制注入全工位的模板 + 截断续写引擎生效<br>
+          • 「派活后别轮询」→ 靠硬拦截器（<code>PmDispatchWaitGuard</code>）生效<br>
+          • 「新任务用指定模型 / 合并策略」→ 靠结构化偏好开关生效（仅 <code>reportStyle</code> 未接线）<br>
+          • 「禁 Emoji / 校验通过才能提」→ 靠 <code>pnpm verify</code> + Git 钩子生效
+        </p>
+        <div class="verdict-fact">核心启示：文字记事只能兜底软偏好；重要规矩必须能“转成程序动作或强制注入”！</div>
+      </article>
+    </div>
+
+    <!-- Plain-language Metaphor -->
+    <div class="metaphor-box" style="margin-bottom: 18px;">
+      <div class="metaphor-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>
+      </div>
+      <div>
+        <div style="font-weight: 800; font-size: 14.8px; margin-bottom: 4px;">一句话大白话总诊断</div>
+        <div style="font-size: 13.8px; color: var(--ink-2);">
+          现在的记忆系统就像：<strong>买了一把生锈剪刀（旧正则，已经锁在废弃接口里没通电），发了一张空白便利贴（<code>project.md</code>/<code>memory.md</code>），口头嘱咐主管“觉得重要就自己抄”；书架上摆着公司规章（仓库白名单）却把玻璃门锁死，只给老板看、不让员工看；好不容易手写了两条规矩，只贴在主管桌上（PM），车间干活的工人（工位）一张看不见；而且贴纸一旦超过 900 字，系统就拿剪刀把下半截剪掉。</strong>
+        </div>
+      </div>
+    </div>
+
+    <!-- 8-Stage Lifecycle Breakpoint Explorer -->
+    <div class="card" style="margin-bottom: 16px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0;">全生命周期 8 环节断点体检（点击任意环节查看现状与根因）</h3>
+          <div style="font-size:12.8px; color:var(--ink-muted);">红点 = 彻底断开或空转 · 黄点 = 半截残缺</div>
+        </div>
+        <span class="pill red" id="stageStatusPill">彻底空转</span>
+      </div>
+      <div class="stage-strip" id="stageStrip" role="tablist" aria-label="记忆生命周期8环节"></div>
+      <div class="stage-detail" id="stageDetail"></div>
+    </div>
+
+    <!-- Real Archive Evidence Table -->
+    <div class="card">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0;">13 个真实项目档案全量体检证据（实盘扫描 <code>~/.dsh/plugins/pixel-pm/projects/</code>）</h3>
+          <div style="font-size:12.8px; color:var(--ink-muted);">截至 2026-12-30 17:02，无编造、无美化的真实盘点</div>
+        </div>
+        <span class="pill gray">共 13 个档案 · 128+ 次任务派发</span>
+      </div>
+
+      <div class="table-wrap" style="margin-bottom: 14px;">
+        <table>
+          <thead>
+            <tr>
+              <th>代表项目档案</th>
+              <th>实际迭代规模</th>
+              <th>project.md 现状</th>
+              <th>memory.md 现状</th>
+              <th>待定 / 白名单自定义</th>
+              <th>诊断结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>DSHPixelManagerPanel</strong><br><span style="font-size:11.5px; color:var(--ink-muted);">当前主项目（c335f53c）</span></td>
+              <td>134 次提交<br>65 次合并 · 46 任务</td>
+              <td>主线仍写「等待分配首个研发目标」；地图缺 <code>src/</code> 与 <code>prompts/</code>；11 行交付里 5 行坏成「会话 session-」，末尾还留着「暂无」</td>
+              <td>仅 2 条（169 字），还是在被用户批评硬塞任务后才补写</td>
+              <td><code>0</code> / <code>0</code></td>
+              <td><span class="pill red">严重失真</span></td>
+            </tr>
+            <tr>
+              <td><strong>DSHCortexCV</strong><br><span style="font-size:11.5px; color:var(--ink-muted);">高频活跃项目（1ab50e68）</span></td>
+              <td>45 次派发任务</td>
+              <td>主线「等待分配」、交付「暂无」（197 字默认模板）</td>
+              <td>仅 1 条出厂默认句（62 字，0 沉淀）</td>
+              <td><code>0</code> / <code>0</code></td>
+              <td><span class="pill red">零沉淀空转</span></td>
+            </tr>
+            <tr>
+              <td><strong>DSHProductManager</strong><br><span style="font-size:11.5px; color:var(--ink-muted);">产品项目（e6a96009）</span></td>
+              <td>7 次派发 + 100+ 历史会话</td>
+              <td>主线「等待分配」、交付「暂无」（215 字默认模板）</td>
+              <td>688 字，<strong>含已过时毒记忆</strong>：仍写着“小问答无回传，别承诺同步结果”</td>
+              <td><code>0</code> / <code>0</code></td>
+              <td><span class="pill amber">过时毒记忆</span></td>
+            </tr>
+            <tr>
+              <td><strong>其余 10 个项目汇总</strong><br><span style="font-size:11.5px; color:var(--ink-muted);">Downloads / DSHOneMoreStep 等</span></td>
+              <td>合计 30 次派发</td>
+              <td>10/10 主线仍是默认占位；仅 1 个有 1 行坏标题交付</td>
+              <td>10/10 全部是 56–71 字出厂默认模板，一字未增</td>
+              <td>全为 <code>0</code> / <code>0</code></td>
+              <td><span class="pill red">出厂即躺平</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details class="tech-box">
+        <summary>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          展开技术取证原文（源码行号、真实正则、残缺 project.md 与过时毒记忆实证）
+        </summary>
+        <div class="grid-2">
+          <div>
+            <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">1) 废弃的自动正则（<code>src/host/pm-engine.ts:174-175, 828-834</code>）</div>
+            <pre>const EXPLICIT_RULE_RE = /(以后|一律|禁止|必须|约定|不要改|默认|保持|统一用)/;
+const UNCERTAIN_SPEC_RE = /(需求|规格|字段|列顺序|接口|协议|规范|spec|adr)/i;
+// 仅在 POST /api/pixel-office-pm/pm/message 触发，src/client/api.ts 零调用</pre>
+            <div style="font-size:12.5px; font-weight:700; margin:10px 0 6px;">2) 真实过时毒记忆（<code>DSHProductManager--e6a96009/memory.md:15-18</code>）</div>
+            <pre>## 简单问答回传限制（实测）
+- 2026-12-29 08:55:05 该次问答已完成，但 logs 仍为 []...
+- 派发时只说「已拉起桌旁只读问答」，不要承诺「结果出来我同步」；
+  需要正文时请用户粘贴，或走能回传结果的工位。
+// 现状：引擎早已实现 Quick QA 自动回传，但无过期校验，此条目仍在误导 PM！</pre>
+          </div>
+          <div>
+            <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">3) 真实的残缺 <code>project.md</code>（<code>DSHPixelManagerPanel--c335f53c</code>）</div>
+            <pre>## 当前主线
+- 等待分配首个研发目标
+## 核心模块地图
+- `AGENTS.md` ... `openspec/` ... `package.json`  // 字母前10截断，漏掉 src/ 与 prompts/!
+## 近期交付
+- 已合并 `pm/worktree-ejpzod` → `main`（会话 session-）
+... (共 5 条损坏标题) ...
+- 暂无   // appendToManagedFile 永不清除占位符</pre>
+            <div style="font-size:12.5px; font-weight:700; margin:10px 0 6px;">4) 额外实测断口</div>
+            <pre>• host/index.ts:328-329：注入硬截断 project.md(1200字) / memory.md(900字)
+• host/index.ts:152-166：工位仅注入 worker-batch-output.md，0 记忆注入
+• host/index.ts:349-357：handoffBrief 无过期时间，会一直留在提示词直到下次换段
+• PmPreferences.reportStyle：在 src/host/ 中 0 处消费</pre>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- SECTION 2: TARGET ARCHITECTURE (4 BOOKS + AUTHORITY PYRAMID) -->
+  <section id="architecture">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num green">2</span>
+        <h2>完整解决方案总览：把糊成一团的记忆，拆成“四本各管一摊的账”</h2>
+      </div>
+      <p class="sec-desc">先分清谁是事实、谁是规矩、谁是踩坑、谁是草稿，绝不混写、绝不污染你的项目代码</p>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <h3 style="margin-bottom: 10px;">新架构全景图：四本账分工 + 谁说了算（优先级金字塔）</h3>
+      <div class="diagram-wrap">
+        <svg viewBox="0 0 1080 370" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="四本账分层架构与权威优先级图">
+          <defs>
+            <marker id="aBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+            <marker id="aGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+            <marker id="aAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
+          </defs>
+
+          <!-- Left: 4 Books -->
+          <text x="355" y="22" text-anchor="middle" fill="var(--svg-muted)" font-size="12.5" font-weight="800">左侧：四本各司其职的账（单一事实源，互不打架）</text>
+
+          <!-- Book 1: Facts -->
+          <rect x="16" y="38" width="330" height="145" rx="12" fill="var(--svg-node)" stroke="#2563eb" stroke-width="2"/>
+          <rect x="30" y="52" width="102" height="22" rx="6" fill="#dbeafe"/>
+          <text x="81" y="67" text-anchor="middle" fill="#1d4ed8" font-size="11.5" font-weight="800">1. 项目事实账</text>
+          <text x="142" y="67" fill="var(--svg-muted)" font-size="11.5">Facts · 客观现状</text>
+          <text x="30" y="92" fill="var(--svg-text)" font-size="12.5" font-weight="700">装啥：项目简介、真目录、校验命令、最近真交付</text>
+          <text x="30" y="114" fill="var(--svg-muted)" font-size="12">怎么来：机器定期从 Git / package.json 自动刷新</text>
+          <text x="30" y="135" fill="var(--svg-muted)" font-size="12">存哪：仓库规范为源 + 档案 project.md 自动快照</text>
+          <text x="30" y="156" fill="#1d4ed8" font-size="11.5" font-weight="700">保护：底部留「人工置顶主线」区，机器永不覆盖</text>
+
+          <!-- Book 2: Conventions -->
+          <rect x="364" y="38" width="330" height="145" rx="12" fill="var(--svg-node)" stroke="#059669" stroke-width="2"/>
+          <rect x="378" y="52" width="102" height="22" rx="6" fill="#d1fae5"/>
+          <text x="429" y="67" text-anchor="middle" fill="#047857" font-size="11.5" font-weight="800">2. 明确约定账</text>
+          <text x="490" y="67" fill="var(--svg-muted)" font-size="11.5">Conventions · 规矩与偏好</text>
+          <text x="378" y="92" fill="var(--svg-text)" font-size="12.5" font-weight="700">装啥：硬红线（必有执行牙齿）+ 软偏好（风格习惯）</text>
+          <text x="378" y="114" fill="var(--svg-muted)" font-size="12">怎么来：用户显式立规，或从候选箱点“采纳”转正</text>
+          <text x="378" y="135" fill="var(--svg-muted)" font-size="12">存哪：DSH 档案 conventions.json（团队规范走仓库变更）</text>
+          <text x="378" y="156" fill="#047857" font-size="11.5" font-weight="700">作用域：全局 / 本项目 / 仅写代码 / 仅写报告 / 目录</text>
+
+          <!-- Book 3: Lessons -->
+          <rect x="16" y="202" width="330" height="145" rx="12" fill="var(--svg-node)" stroke="#7c3aed" stroke-width="2"/>
+          <rect x="30" y="216" width="102" height="22" rx="6" fill="#ede9fe"/>
+          <text x="81" y="231" text-anchor="middle" fill="#6d28d9" font-size="11.5" font-weight="800">3. 过程经验账</text>
+          <text x="142" y="231" fill="var(--svg-muted)" font-size="11.5">Lessons · 踩坑与决策</text>
+          <text x="30" y="256" fill="var(--svg-text)" font-size="12.5" font-weight="700">装啥：重复踩坑根因、临时绕过、为什么选 A 不选 B</text>
+          <text x="30" y="278" fill="var(--svg-muted)" font-size="12">怎么来：故障修好或同类错 ≥2 次后提炼，附证据</text>
+          <text x="30" y="299" fill="var(--svg-muted)" font-size="12">存哪：DSH 档案 lessons.json（大事归 DECISION-LOG）</text>
+          <text x="30" y="320" fill="#6d28d9" font-size="11.5" font-weight="700">防毒机制：强制带有效期（如 14 天到期提醒复核）</text>
+
+          <!-- Book 4: Candidates -->
+          <rect x="364" y="202" width="330" height="145" rx="12" fill="var(--svg-node)" stroke="#d97706" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="378" y="216" width="102" height="22" rx="6" fill="#fef3c7"/>
+          <text x="429" y="231" text-anchor="middle" fill="#b45309" font-size="11.5" font-weight="800">4. 待确认候选箱</text>
+          <text x="490" y="231" fill="var(--svg-muted)" font-size="11.5">Candidates · 隔离缓冲池</text>
+          <text x="378" y="256" fill="var(--svg-text)" font-size="12.5" font-weight="700">装啥：对话纠偏提炼的疑似规矩、AI 的建议草稿</text>
+          <text x="378" y="278" fill="var(--svg-muted)" font-size="12">铁律：隔离存放，未点“采纳”绝对不注入、不执行！</text>
+          <text x="378" y="299" fill="var(--svg-muted)" font-size="12">操作：采纳生效 / 改一下采纳 / 拒绝 / 同类不再提</text>
+          <text x="378" y="320" fill="#b45309" font-size="11.5" font-weight="700">上限 10 条，7 天未理自动清理，不攒垃圾</text>
+
+          <!-- Right: Conflict Arbitration Pyramid -->
+          <text x="900" y="22" text-anchor="middle" fill="var(--svg-muted)" font-size="12.5" font-weight="800">右侧：打架时听谁的？（5 级裁决顺序）</text>
+          <rect x="732" y="38" width="332" height="309" rx="12" fill="var(--svg-sub-bg)" stroke="var(--svg-line)" stroke-width="1.4"/>
+
+          <rect x="752" y="54" width="292" height="44" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+          <text x="898" y="73" text-anchor="middle" fill="#1e3a8a" font-size="12.5" font-weight="800">第 1 顺位 · 真实代码与 Git 现状</text>
+          <text x="898" y="90" text-anchor="middle" fill="#1e40af" font-size="11">事实永远大于旧笔记，代码改了旧记忆立即让位</text>
+
+          <rect x="752" y="108" width="292" height="44" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+          <text x="898" y="127" text-anchor="middle" fill="#064e3b" font-size="12.5" font-weight="800">第 2 顺位 · 仓库正式规范（AGENTS/OpenSpec）</text>
+          <text x="898" y="144" text-anchor="middle" fill="#065f46" font-size="11">由白名单真正读入核心条款，团队与 CI 共同背书</text>
+
+          <rect x="752" y="162" width="292" height="44" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+          <text x="898" y="181" text-anchor="middle" fill="#4c1d95" font-size="12.5" font-weight="800">第 3 顺位 · 用户拍板的硬规矩（Conventions）</text>
+          <text x="898" y="198" text-anchor="middle" fill="#5b21b6" font-size="11">按「目录/任务类型 &gt; 本项目 &gt; 全局」就近覆盖</text>
+
+          <rect x="752" y="216" width="292" height="44" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+          <text x="898" y="235" text-anchor="middle" fill="#78350f" font-size="12.5" font-weight="800">第 4 顺位 · 软偏好（风格/语气/汇报密度）</text>
+          <text x="898" y="252" text-anchor="middle" fill="#92400e" font-size="11">明确标为偏好，冲突时让位于硬规矩与用户当次指令</text>
+
+          <rect x="752" y="270" width="292" height="44" rx="8" fill="var(--svg-node)" stroke="#94a3b8" stroke-width="1.4"/>
+          <text x="898" y="289" text-anchor="middle" fill="var(--svg-text)" font-size="12.5" font-weight="800">第 5 顺位 · 过程踩坑经验（Lessons）</text>
+          <text x="898" y="306" text-anchor="middle" fill="var(--svg-muted)" font-size="11">仅作避坑参考，到期未复核自动降权停止注入</text>
+
+          <text x="898" y="336" text-anchor="middle" fill="#dc2626" font-size="11" font-weight="700">候选箱（Candidates）不参与排序，未确认绝不生效</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-bottom: 10px;">怕术语看不懂？先把全文会用到的 6 个词翻成大白话</h3>
+      <div class="grid-3">
+        <div style="background:var(--bg-subtle); padding:12px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--blue);">单一事实源（SSOT）</div>
+          <div style="font-size:12.8px; color:var(--ink-2); margin-top:4px;">同一条信息只在一个权威地方记账，别处只引用不抄第二份，避免两头各改各的打架。</div>
+        </div>
+        <div style="background:var(--bg-subtle); padding:12px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--green);">作用域（Scope）</div>
+          <div style="font-size:12.8px; color:var(--ink-2); margin-top:4px;">这条规矩“管多宽”：是所有项目都管（全局），只管本项目，还是只管“写报告”这一类任务。</div>
+        </div>
+        <div style="background:var(--bg-subtle); padding:12px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--violet);">TypeBox 契约</div>
+          <div style="font-size:12.8px; color:var(--ink-2); margin-top:4px;">相当于“填表校验模具”：每条记忆必须填齐编号、来源、有效期等格子，少填或乱填程序直接拦下。</div>
+        </div>
+        <div style="background:var(--bg-subtle); padding:12px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--amber);">Token 预算</div>
+          <div style="font-size:12.8px; color:var(--ink-2); margin-top:4px;">每次开会前递给 AI 的“字数上限”。给太少忘事，给太多废话挤占脑容量，必须精选 3–8 条。</div>
+        </div>
+        <div style="background:var(--bg-subtle); padding:12px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--red);">零工作区污染</div>
+          <div style="font-size:12.8px; color:var(--ink-2); margin-top:4px;">PM 自己的草稿和个人习惯全存在 DSH 自己的目录，绝不往你的项目 Git 文件夹乱建隐藏文件。</div>
+        </div>
+        <div style="background:var(--bg-subtle); padding:12px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--blue);">执行牙齿（Enforcement）</div>
+          <div style="font-size:12.8px; color:var(--ink-2); margin-top:4px;">不是光写句“请务必注意”，而是把规矩接进程序校验、自动模板或提交检查，让 AI 想忘都难。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: INTERACTIVE SIMULATOR + 5-GATE ADMISSION -->
+  <section id="simulator">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num violet">3</span>
+        <h2>采集与准入：干掉脆弱正则，用“5 道门禁 + 命运模拟器”亲自试跑</h2>
+      </div>
+      <p class="sec-desc">不再靠关键词乱抓，也不再靠模型瞎猜：切一下「旧系统 / 新系统」，点下面任意一句话看它的命运</p>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <div class="sim-toolbar">
+        <div>
+          <h3 style="margin:0;">交互式「约定命运模拟器」</h3>
+          <div style="font-size:12.6px; color:var(--ink-muted);">点选预设句子或自己输一句，切换旧/新系统直观对比；新系统还可亲自点“采纳 / 拒绝”</div>
+        </div>
+        <div class="mode-switch" role="group" aria-label="切换旧系统与新系统">
+          <button type="button" class="mode-btn old" id="modeOldBtn" data-mode="old">旧系统（现在）</button>
+          <button type="button" class="mode-btn active new" id="modeNewBtn" data-mode="new">新系统（设计稿）</button>
+        </div>
+      </div>
+
+      <div class="preset-list" id="simPresets"></div>
+
+      <div class="custom-input-row">
+        <input id="simCustomInput" type="text" placeholder="也可以自己输一句试试，比如：以后改 UI 都不许用 emoji / 帮我把按钮改蓝 / 默认端口是多少？" aria-label="输入测试语句">
+        <button type="button" class="btn-primary" id="simCustomRun">试跑这句话</button>
+      </div>
+
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; padding:10px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border);">
+        <div style="font-size:13.5px;">
+          <span style="font-weight:800; color:var(--ink-muted); margin-right:6px;">当前测试语句：</span>
+          <strong id="simQuoteText"></strong>
+        </div>
+        <span class="pill blue" id="simOutcomeBadge"></span>
+      </div>
+
+      <div class="sim-flow" id="simFlow"></div>
+
+      <div class="sim-action-bar" id="simActionBar">
+        <div style="font-size:13px;" id="simActionMsg"></div>
+        <div class="sim-action-btns" id="simActionBtns"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+        <h3 style="margin:0;">取代旧“自判规则”的 5 道硬门禁（每条信息必须过这 5 关，才算正式规矩）</h3>
+        <span class="pill red">旧正则处理方案：直接下线直写，最多降级为“弹窗问一句”</span>
+      </div>
+
+      <div class="diagram-wrap" style="margin-bottom: 14px;">
+        <svg viewBox="0 0 1080 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="5道准入门禁决策流程图">
+          <defs>
+            <marker id="gArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/></marker>
+            <marker id="gOk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+            <marker id="gNo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
+          </defs>
+
+          <!-- 5 Gates -->
+          <rect x="14" y="26" width="184" height="92" rx="10" fill="var(--svg-node)" stroke="#2563eb" stroke-width="1.8"/>
+          <text x="106" y="50" text-anchor="middle" fill="#2563eb" font-size="11.5" font-weight="800">第 1 关 · 判性质</text>
+          <text x="106" y="72" text-anchor="middle" fill="var(--svg-text)" font-size="12.5" font-weight="700">是不是长期复用？</text>
+          <text x="106" y="94" text-anchor="middle" fill="var(--svg-muted)" font-size="11">临时改按钮/闲聊直接丢弃</text>
+
+          <rect x="228" y="26" width="184" height="92" rx="10" fill="var(--svg-node)" stroke="#2563eb" stroke-width="1.8"/>
+          <text x="320" y="50" text-anchor="middle" fill="#2563eb" font-size="11.5" font-weight="800">第 2 关 · 查出处</text>
+          <text x="320" y="72" text-anchor="middle" fill="var(--svg-text)" font-size="12.5" font-weight="700">有没有真实证据？</text>
+          <text x="320" y="94" text-anchor="middle" fill="var(--svg-muted)" font-size="11">须附原话/提交/报错日志</text>
+
+          <rect x="442" y="26" width="184" height="92" rx="10" fill="var(--svg-node)" stroke="#7c3aed" stroke-width="1.8"/>
+          <text x="534" y="50" text-anchor="middle" fill="#7c3aed" font-size="11.5" font-weight="800">第 3 关 · 去重查冲突</text>
+          <text x="534" y="72" text-anchor="middle" fill="var(--svg-text)" font-size="12.5" font-weight="700">和旧规矩打架吗？</text>
+          <text x="534" y="94" text-anchor="middle" fill="var(--svg-muted)" font-size="11">重复合并+1 · 冲突亮红灯</text>
+
+          <rect x="656" y="26" width="184" height="92" rx="10" fill="var(--svg-node)" stroke="#d97706" stroke-width="1.8"/>
+          <text x="748" y="50" text-anchor="middle" fill="#d97706" font-size="11.5" font-weight="800">第 4 关 · 定账本与牙齿</text>
+          <text x="748" y="72" text-anchor="middle" fill="var(--svg-text)" font-size="12.5" font-weight="700">管多宽？怎么执行？</text>
+          <text x="748" y="94" text-anchor="middle" fill="var(--svg-muted)" font-size="11">没牙齿只能标“软偏好”</text>
+
+          <rect x="870" y="26" width="194" height="92" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+          <text x="967" y="50" text-anchor="middle" fill="#047857" font-size="11.5" font-weight="800">第 5 关 · 人类盖章</text>
+          <text x="967" y="72" text-anchor="middle" fill="#064e3b" font-size="12.5" font-weight="800">进候选箱等你点头</text>
+          <text x="967" y="94" text-anchor="middle" fill="#065f46" font-size="11">采纳 / 改写 / 拒绝 / 不再问</text>
+
+          <!-- Pass arrows -->
+          <line x1="198" y1="72" x2="225" y2="72" stroke="#059669" stroke-width="2" marker-end="url(#gOk)"/>
+          <line x1="412" y1="72" x2="439" y2="72" stroke="#059669" stroke-width="2" marker-end="url(#gOk)"/>
+          <line x1="626" y1="72" x2="653" y2="72" stroke="#059669" stroke-width="2" marker-end="url(#gOk)"/>
+          <line x1="840" y1="72" x2="867" y2="72" stroke="#059669" stroke-width="2" marker-end="url(#gOk)"/>
+
+          <!-- Drop boxes -->
+          <line x1="106" y1="118" x2="106" y2="152" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#gNo)"/>
+          <rect x="26" y="156" width="160" height="46" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.2"/>
+          <text x="106" y="176" text-anchor="middle" fill="#b91c1c" font-size="11.5" font-weight="700">一次性指令直接丢弃</text>
+          <text x="106" y="193" text-anchor="middle" fill="#991b1b" font-size="10.5">不打扰、不污染记忆</text>
+
+          <line x1="320" y1="118" x2="320" y2="152" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#gNo)"/>
+          <rect x="240" y="156" width="160" height="46" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.2"/>
+          <text x="320" y="176" text-anchor="middle" fill="#b91c1c" font-size="11.5" font-weight="700">模型臆测禁止入库</text>
+          <text x="320" y="193" text-anchor="middle" fill="#991b1b" font-size="10.5">无出处一律拦在门外</text>
+
+          <line x1="534" y1="118" x2="534" y2="152" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#gArr)"/>
+          <rect x="444" y="156" width="180" height="46" rx="8" fill="var(--svg-sub-bg)" stroke="#7c3aed" stroke-width="1.2"/>
+          <text x="534" y="176" text-anchor="middle" fill="#6d28d9" font-size="11.5" font-weight="700">重复则原条目命中 +1</text>
+          <text x="534" y="193" text-anchor="middle" fill="var(--svg-muted)" font-size="10.5">冲突则并排展示请你二选一</text>
+
+          <line x1="967" y1="118" x2="967" y2="152" stroke="#059669" stroke-width="2" marker-end="url(#gOk)"/>
+          <rect x="860" y="156" width="204" height="46" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="1.6"/>
+          <text x="962" y="176" text-anchor="middle" fill="#065f46" font-size="12" font-weight="800">只有你点头后才变 active</text>
+          <text x="962" y="193" text-anchor="middle" fill="#047857" font-size="10.5">立刻按作用域生效并可随时撤销</text>
+        </svg>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>合法信息来源</th>
+              <th>触发条件（可判定）</th>
+              <th>要不要人工确认？</th>
+              <th>最终去向</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. 用户显式立规</strong></td>
+              <td>你点界面“新增规矩”，或在对话里明确说「记住这条规矩：…」</td>
+              <td><span class="pill green">直接生效</span>（弹出小卡允许微调作用域）</td>
+              <td><code>Conventions</code>（硬规矩或软偏好）</td>
+            </tr>
+            <tr>
+              <td><strong>2. 对话纠偏提炼</strong></td>
+              <td>你打断/批评 PM 或工位做法（如“报告别占 worktree”）</td>
+              <td><span class="pill amber">必须确认</span>（本轮结束后进候选箱）</td>
+              <td>点头后进 <code>Conventions</code> 或提仓库变更</td>
+            </tr>
+            <tr>
+              <td><strong>3. 重复踩坑闭环</strong></td>
+              <td>同一类报错/门禁失败发生 ≥ 2 次且修好验证通过</td>
+              <td><span class="pill amber">必须确认</span>（附报错与提交号进候选箱）</td>
+              <td>点头后进 <code>Lessons</code>（强制带 14 天复核期）</td>
+            </tr>
+            <tr>
+              <td><strong>4. 客观代码与 Git 事实</strong></td>
+              <td>分支合并成功、目录或 <code>package.json</code> 变更</td>
+              <td><span class="pill blue">自动刷新</span>（只刷自动区，不碰人工区）</td>
+              <td><code>Facts</code>（更新 <code>project.md</code> 快照）</td>
+            </tr>
+            <tr>
+              <td><strong>5. 仓库正式规范</strong></td>
+              <td>白名单/手动挂载的 <code>AGENTS.md</code>、<code>openspec/</code> 等</td>
+              <td><span class="pill blue">只读同步</span>（不抄第二份，提取红线索引）</td>
+              <td>第 2 顺位权威规则源（直接喂给 PM 与工位）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: ENFORCEMENT + RETRIEVAL/INJECTION + STORAGE CONTRACT -->
+  <section id="enforcement">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num blue">4</span>
+        <h2>让规矩“长出牙齿” &amp; 精准送到干活的人手里</h2>
+      </div>
+      <p class="sec-desc">核心原则：写不进执行手段的，就老实标成“软偏好”，绝不假装它是“硬规矩”</p>
+    </div>
+
+    <!-- 5-Level Enforcement Ladder -->
+    <div class="card" style="margin-bottom: 16px;">
+      <h3 style="margin-bottom: 12px;">执行手段 5 级阶梯：越往上越牢靠，AI 想忘都忘不了</h3>
+      <div class="ladder">
+        <div class="ladder-row">
+          <div class="ladder-rank"><span class="ladder-badge" style="background:var(--green);">L1</span>程序硬校验</div>
+          <div style="font-size:13.3px; color:var(--ink-2);">
+            <strong>直接由引擎代码执行或拦截。</strong>例：纯报告任务自动标记 <code>independent_artifact</code> 不建 worktree；派发后自动封轮禁止轮询；选定模型严格真切。
+          </div>
+          <div>
+            <div style="font-size:11.5px; font-weight:700; color:var(--green-dark); margin-bottom:4px;">约束力 100%（不靠记忆）</div>
+            <div class="strength-bar"><div class="strength-fill" style="width:100%; background:var(--green);"></div></div>
+          </div>
+        </div>
+        <div class="ladder-row">
+          <div class="ladder-rank"><span class="ladder-badge" style="background:var(--blue);">L2</span>门禁 / 测试 / Hook</div>
+          <div style="font-size:13.3px; color:var(--ink-2);">
+            <strong>写完代码自动过安检，不过不让提。</strong>例：禁 Emoji、禁 <code>innerHTML</code>、零死代码、OpenSpec 校验、<code>pnpm verify</code>。
+          </div>
+          <div>
+            <div style="font-size:11.5px; font-weight:700; color:var(--blue-dark); margin-bottom:4px;">约束力 95%（机器兜底）</div>
+            <div class="strength-bar"><div class="strength-fill" style="width:95%; background:var(--blue);"></div></div>
+          </div>
+        </div>
+        <div class="ladder-row">
+          <div class="ladder-rank"><span class="ladder-badge" style="background:var(--violet);">L3</span>派发模板与参数</div>
+          <div style="font-size:13.3px; color:var(--ink-2);">
+            <strong>派活时系统自动把规矩塞进工位任务包。</strong>例：大文件/HTML 任务自动附带“先建骨架再分批落盘”指令；改特定目录自动带相关踩坑。
+          </div>
+          <div>
+            <div style="font-size:11.5px; font-weight:700; color:var(--violet-dark); margin-bottom:4px;">约束力 80%（强制送达）</div>
+            <div class="strength-bar"><div class="strength-fill" style="width:80%; background:var(--violet);"></div></div>
+          </div>
+        </div>
+        <div class="ladder-row">
+          <div class="ladder-rank"><span class="ladder-badge" style="background:var(--amber);">L4</span>验收清单打钩</div>
+          <div style="font-size:13.3px; color:var(--ink-2);">
+            <strong>工位交差前、PM 回传验收时逐条核对。</strong>例：“HTML 需无头浏览器自检 0 报错”“确认不改产品源码”“确认未占 worktree”。
+          </div>
+          <div>
+            <div style="font-size:11.5px; font-weight:700; color:var(--amber-dark); margin-bottom:4px;">约束力 65%（闭环核验）</div>
+            <div class="strength-bar"><div class="strength-fill" style="width:65%; background:var(--amber);"></div></div>
+          </div>
+        </div>
+        <div class="ladder-row">
+          <div class="ladder-rank"><span class="ladder-badge" style="background:var(--ink-muted);">L5</span>软偏好提示</div>
+          <div style="font-size:13.3px; color:var(--ink-2);">
+            <strong>仅限表达风格、语气、篇幅等无法用程序判断的习惯。</strong>明明白白标为“偏好”；若同一条被违犯 ≥ 2 次，系统主动提醒你升级到 L1–L4！
+          </div>
+          <div>
+            <div style="font-size:11.5px; font-weight:700; color:var(--ink-muted); margin-bottom:4px;">约束力 40%（透明降级）</div>
+            <div class="strength-bar"><div class="strength-fill" style="width:40%; background:var(--ink-muted);"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Retrieval & Injection Architecture SVG -->
+    <div class="card" style="margin-bottom: 16px;">
+      <h3 style="margin-bottom: 10px;">精准检索与透明注入：不再“900 字硬切”，不再“PM 记得、工位不知道”</h3>
+      <div class="diagram-wrap">
+        <svg viewBox="0 0 1080 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="按场景检索与精准注入流程图">
+          <defs>
+            <marker id="iBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+            <marker id="iGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+            <marker id="iViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/></marker>
+          </defs>
+
+          <!-- Left: Structured Sources -->
+          <rect x="16" y="24" width="230" height="256" rx="12" fill="var(--svg-sub-bg)" stroke="var(--svg-line)" stroke-width="1.4"/>
+          <text x="131" y="48" text-anchor="middle" fill="var(--svg-text)" font-size="13" font-weight="800">结构化受管源（按项目隔离）</text>
+          <rect x="30" y="64" width="202" height="40" rx="8" fill="var(--svg-node)" stroke="#2563eb" stroke-width="1.4"/>
+          <text x="131" y="88" text-anchor="middle" fill="#1d4ed8" font-size="12" font-weight="700">project.md（自动真事实快照）</text>
+          <rect x="30" y="114" width="202" height="40" rx="8" fill="var(--svg-node)" stroke="#059669" stroke-width="1.4"/>
+          <text x="131" y="138" text-anchor="middle" fill="#047857" font-size="12" font-weight="700">仓库规范核心条款（白名单真读）</text>
+          <rect x="30" y="164" width="202" height="40" rx="8" fill="var(--svg-node)" stroke="#7c3aed" stroke-width="1.4"/>
+          <text x="131" y="188" text-anchor="middle" fill="#6d28d9" font-size="12" font-weight="700">conventions.json（仅 active）</text>
+          <rect x="30" y="214" width="202" height="40" rx="8" fill="var(--svg-node)" stroke="#d97706" stroke-width="1.4"/>
+          <text x="131" y="238" text-anchor="middle" fill="#b45309" font-size="12" font-weight="700">lessons.json（未过期踩坑）</text>
+
+          <!-- Middle: Smart Picker -->
+          <rect x="298" y="62" width="256" height="180" rx="12" fill="var(--svg-node)" stroke="#2563eb" stroke-width="2"/>
+          <text x="426" y="88" text-anchor="middle" fill="#2563eb" font-size="13.5" font-weight="800">按需拼包器（Context Picker）</text>
+          <text x="316" y="116" fill="var(--svg-text)" font-size="12">1. 严格锁定当前 <code>archiveId</code>（绝不串项目）</text>
+          <text x="316" y="140" fill="var(--svg-text)" font-size="12">2. 按任务类型 + 涉及目录精准筛选</text>
+          <text x="316" y="164" fill="var(--svg-text)" font-size="12">3. 严格限额：PM ≤1200字 / 工位 ≤600字</text>
+          <text x="316" y="188" fill="var(--svg-text)" font-size="12">4. 优先装硬规矩，按最近命中排序</text>
+          <text x="316" y="214" fill="#059669" font-size="11.5" font-weight="700">每轮动态现拼：压缩、换段、重启全不丢！</text>
+
+          <!-- Right: 3 Consumers -->
+          <rect x="614" y="22" width="448" height="76" rx="11" fill="var(--svg-node)" stroke="#2563eb" stroke-width="1.8"/>
+          <text x="632" y="46" fill="#2563eb" font-size="13" font-weight="800">送达 1 · PM 会话（调度大脑）</text>
+          <text x="632" y="67" fill="var(--svg-muted)" font-size="11.8">收到：项目真事实 + 仓库红线索引 + 调度类规矩 + 候选箱待审提醒</text>
+          <text x="632" y="85" fill="var(--svg-muted)" font-size="11.2">防污染：换段 handoffBrief 24h 或 3 轮后自动失效，不赖着不走</text>
+
+          <rect x="614" y="114" width="448" height="84" rx="11" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+          <text x="632" y="138" fill="#047857" font-size="13" font-weight="800">送达 2 · 开发工位 &amp; 续派（真正干活的人！）</text>
+          <text x="632" y="159" fill="#065f46" font-size="11.8">派活/续派自动附带【本任务生效约束】胶囊（精选 3–8 条相关规矩+避坑）</text>
+          <text x="632" y="179" fill="#047857" font-size="11.5" font-weight="700">派发卡片同步亮牌：「已带 4 条规矩」，你点一下可当场关闭某条</text>
+
+          <rect x="614" y="214" width="448" height="68" rx="11" fill="var(--svg-node)" stroke="#7c3aed" stroke-width="1.6"/>
+          <text x="632" y="238" fill="#6d28d9" font-size="13" font-weight="800">送达 3 · 桌旁简单问答（Quick QA）</text>
+          <text x="632" y="259" fill="var(--svg-muted)" font-size="11.8">收到：项目真事实 + 仓库规范索引 + 回答风格偏好（不再塞编码硬规矩）</text>
+
+          <!-- Connecting Arrows -->
+          <line x1="246" y1="152" x2="294" y2="152" stroke="#2563eb" stroke-width="2.2" marker-end="url(#iBlue)"/>
+          <path d="M 554 120 C 584 120, 584 60, 610 60" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#iBlue)"/>
+          <line x1="554" y1="156" x2="610" y2="156" stroke="#059669" stroke-width="2.4" marker-end="url(#iGreen)"/>
+          <path d="M 554 192 C 584 192, 584 248, 610 248" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#iViolet)"/>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Sample Card + project.md Before/After -->
+    <div class="grid-2" style="margin-bottom: 14px;">
+      <div class="card">
+        <h3 style="margin-bottom: 8px;">一条合格的“约定卡片”长啥样？（禁止裸文本整篇覆写）</h3>
+        <div style="border:1px solid var(--border-strong); border-radius:11px; padding:14px; background:var(--bg-subtle); margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <strong style="font-size:14px;">纯分析 / HTML 报告任务不占 Worktree</strong>
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              <span class="pill green">生效中</span>
+              <span class="pill blue">L1 程序硬校验</span>
+            </div>
+          </div>
+          <div style="font-size:13px; color:var(--ink-2); margin-bottom:8px;">
+            仅输出报告、文档、调研结论且不改产品源码的任务，派发时自动走主仓共享路径，不新开 Git Worktree 分支。
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:6px; font-size:12px; color:var(--ink-muted);">
+            <div><strong>编号：</strong><code>conv-report-no-wt</code></div>
+            <div><strong>管多宽：</strong>全部项目 · 报告/只读类</div>
+            <div><strong>触发点：</strong>派发工位前</div>
+            <div><strong>出处：</strong>2026-12-30 用户拍板 + 提交 <code>a952bf46</code></div>
+            <div><strong>健康度：</strong>命中 14 次 · 违犯 0 次</div>
+            <div><strong>上次验证：</strong>2026-12-30（有效）</div>
+          </div>
+        </div>
+        <div style="font-size:12.6px; color:var(--ink-muted);">
+          <strong>彻底告别误删：</strong>下线 PM 整篇覆写 <code>write_file</code>，改为按 ID 提案/停用（<code>propose_memory_item</code> / <code>flag_outdated</code>）；单项目硬上限：约定 ≤ 30 条、经验 ≤ 25 条、候选 ≤ 10 条。
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom: 8px;"><code>project.md</code> 改造前后对比（从“摆设占位”变“自动体检单”）</h3>
+        <div class="grid-2" style="gap:10px;">
+          <div>
+            <div class="pill red" style="margin-bottom:6px;">改造前（当前真实内容）</div>
+            <pre>## 当前主线
+- 等待分配首个研发目标
+
+## 核心模块地图
+- `AGENTS.md` ... `package.json`
+(缺 src/ 与 prompts/!)
+
+## 近期交付
+- 已合并 pm/worktree-ejpzod
+  （会话 session-）
+- 暂无</pre>
+          </div>
+          <div>
+            <div class="pill green" style="margin-bottom:6px;">改造后（自动刷新 + 人工置顶）</div>
+            <pre>&lt;!-- AUTO-REFRESHED --&gt;
+## 项目概况与验证命令
+DSH 像素项目管理插件 · pnpm verify
+## 核心模块（真目录）
+- src/host/（引擎） src/client/（面板）
+- prompts/（提示词） openspec/（规范）
+## 最近 5 次真交付（读 Git 提交）
+- d4637a9 修复旧会话归档横幅重复弹出
+- 5b05c82 历史衔接提示条支持关闭
+&lt;!-- USER-PINNED（机器不覆盖） --&gt;
+## 当前主线目标
+- 重构记忆与约定系统（待拍板）</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <details class="tech-box">
+      <summary>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        展开技术契约草案（统一放进 <code>src/contracts/office-panel.schema.ts</code> 的 TypeBox 结构与预算约束）
+      </summary>
+      <pre>// 设计稿草案（未实施）：所有记忆与约定条目统一受 TypeBox 校验，严禁散落手写类型
+MemoryItemSchema = Type.Object({
+  id: Type.String({ pattern: '^(conv|lesson|cand)-[a-z0-9-]+$' }),
+  kind: Type.Union([Type.Literal('fact'), Type.Literal('rule'), Type.Literal('preference'), Type.Literal('lesson')]),
+  scope: Type.Object({
+    level: Type.Union([Type.Literal('global'), Type.Literal('workspace'), Type.Literal('task_kind'), Type.Literal('path_glob')]),
+    taskKinds: Type.Optional(Type.Array(Type.Union([Type.Literal('repo_mutation'), Type.Literal('independent_artifact'), Type.Literal('readonly')]))),
+    pathGlobs: Type.Optional(Type.Array(Type.String()))
+  }),
+  trigger: Type.Union([Type.Literal('pm_chat'), Type.Literal('before_dispatch'), Type.Literal('worker_code'), Type.Literal('worker_report'), Type.Literal('before_merge')]),
+  statement: Type.String({ minLength: 6, maxLength: 120 }),
+  enforcement: Type.Union([Type.Literal('hard_guard'), Type.Literal('ci_hook'), Type.Literal('template'), Type.Literal('checklist'), Type.Literal('soft_hint')]),
+  evidence: Type.Object({ source: Type.String(), sessionId: Type.Optional(Type.String()), commitRef: Type.Optional(Type.String()), quote: Type.String({ maxLength: 160 }), capturedAt: Type.String() }),
+  confidence: Type.Union([Type.Literal('user_confirmed'), Type.Literal('repo_verified'), Type.Literal('auto_candidate')]),
+  status: Type.Union([Type.Literal('proposed'), Type.Literal('active'), Type.Literal('needs_review'), Type.Literal('deprecated')]),
+  stats: Type.Object({ hitCount: Type.Integer({ minimum: 0 }), violationCount: Type.Integer({ minimum: 0 }), lastHitAt: Type.Optional(Type.String()), lastVerifiedAt: Type.String(), expiresAt: Type.Optional(Type.String()) })
+});
+// 容量硬上限：active conventions <= 30 | active lessons <= 25 | proposed candidates <= 10
+// 注入硬预算：PM <= 1200 chars | Worker <= 600 chars (Top 3~8 matched items)</pre>
+    </details>
+  </section>
+
+  <!-- SECTION 5: MAINTENANCE LOOP & 5 SCENARIO WALKTHROUGHS -->
+  <section id="lifecycle-loop">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num amber">5</span>
+        <h2>维护、防“毒记忆”闭环 &amp; 5 个真实场景前后对比走查</h2>
+      </div>
+      <p class="sec-desc">记忆不是写完就完事：要能自我纠错、定时清理过时坑，且每条都说得出“为什么记得”</p>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <h3 style="margin-bottom: 10px;">越用越顺手的自维护闭环（彻底消灭过时毒记忆与僵尸条）</h3>
+      <div class="diagram-wrap" style="margin-bottom: 14px;">
+        <svg viewBox="0 0 1080 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="记忆维护与反馈学习闭环图">
+          <defs>
+            <marker id="mBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+            <marker id="mGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+            <marker id="mAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
+          </defs>
+
+          <rect x="16" y="28" width="194" height="94" rx="11" fill="var(--svg-node)" stroke="#2563eb" stroke-width="1.8"/>
+          <text x="113" y="54" text-anchor="middle" fill="#2563eb" font-size="12.5" font-weight="800">1. 派活亮牌带上</text>
+          <text x="113" y="76" text-anchor="middle" fill="var(--svg-text)" font-size="11.8">记录本次带了哪几条</text>
+          <text x="113" y="96" text-anchor="middle" fill="var(--svg-muted)" font-size="11">界面折叠显示可随时核对</text>
+
+          <rect x="234" y="28" width="194" height="94" rx="11" fill="var(--svg-node)" stroke="#059669" stroke-width="1.8"/>
+          <text x="331" y="54" text-anchor="middle" fill="#059669" font-size="12.5" font-weight="800">2. 结单自动记账</text>
+          <text x="331" y="76" text-anchor="middle" fill="var(--svg-text)" font-size="11.8">顺利合入 → 命中 +1</text>
+          <text x="331" y="96" text-anchor="middle" fill="var(--svg-muted)" font-size="11">用户打断纠偏 → 违犯 +1</text>
+
+          <rect x="452" y="28" width="194" height="94" rx="11" fill="var(--svg-node)" stroke="#7c3aed" stroke-width="1.8"/>
+          <text x="549" y="54" text-anchor="middle" fill="#7c3aed" font-size="12.5" font-weight="800">3. 软偏好升级提醒</text>
+          <text x="549" y="76" text-anchor="middle" fill="var(--svg-text)" font-size="11.8">同一条连错 ≥ 2 次</text>
+          <text x="549" y="96" text-anchor="middle" fill="var(--svg-muted)" font-size="11">提示升级为硬校验/模板</text>
+
+          <rect x="670" y="28" width="194" height="94" rx="11" fill="var(--svg-node)" stroke="#d97706" stroke-width="1.8"/>
+          <text x="767" y="54" text-anchor="middle" fill="#d97706" font-size="12.5" font-weight="800">4. 到期自动体检</text>
+          <text x="767" y="76" text-anchor="middle" fill="var(--svg-text)" font-size="11.8">临时绕过 14 天标黄复核</text>
+          <text x="767" y="96" text-anchor="middle" fill="var(--svg-muted)" font-size="11">30 天零命中自动降权退场</text>
+
+          <rect x="888" y="28" width="176" height="94" rx="11" fill="var(--svg-node)" stroke="#059669" stroke-width="1.8"/>
+          <text x="976" y="54" text-anchor="middle" fill="#047857" font-size="12.5" font-weight="800">5. 随时可查可清</text>
+          <text x="976" y="76" text-anchor="middle" fill="var(--svg-text)" font-size="11.8">点开看“为何记得这条”</text>
+          <text x="976" y="96" text-anchor="middle" fill="var(--svg-muted)" font-size="11">一键停用 / 导出 / 重置</text>
+
+          <line x1="210" y1="75" x2="231" y2="75" stroke="#2563eb" stroke-width="2" marker-end="url(#mBlue)"/>
+          <line x1="428" y1="75" x2="449" y2="75" stroke="#059669" stroke-width="2" marker-end="url(#mGreen)"/>
+          <line x1="646" y1="75" x2="667" y2="75" stroke="#d97706" stroke-width="2" marker-end="url(#mAmber)"/>
+          <line x1="864" y1="75" x2="885" y2="75" stroke="#059669" stroke-width="2" marker-end="url(#mGreen)"/>
+
+          <!-- Return feedback arc -->
+          <path d="M 976 122 L 976 168 L 113 168 L 113 126" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="5 4" fill="none" marker-end="url(#mBlue)"/>
+          <rect x="385" y="154" width="310" height="28" rx="14" fill="var(--bg-soft-blue)" stroke="#2563eb" stroke-width="1.2"/>
+          <text x="540" y="172" text-anchor="middle" fill="#1d4ed8" font-size="11.5" font-weight="700">反馈回流：高频有效条排前面，过时错条自动清场</text>
+        </svg>
+      </div>
+
+      <div class="grid-2">
+        <div style="background:var(--bg-subtle); padding:13px 15px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.8px; margin-bottom:6px;">现有 13 个项目的乱数据怎么安全迁移？</div>
+          <div style="font-size:12.8px; color:var(--ink-2);">
+            1. <strong>先备份绝不丢：</strong>迁移前自动保留旧 <code>memory.md.bak</code> 与 <code>project.md.bak</code>。<br>
+            2. <strong>重刷事实快照：</strong>自动清掉 13 个项目里过期的“等待分配首个研发目标”、残缺地图和损坏标题 <code>会话 session-</code>。<br>
+            3. <strong>逐条体检迁入：</strong>把 <code>DSHPixelManagerPanel</code> 的 2 条和 <code>DSHProductManager</code> 的条目解析成卡片给你勾选——比如那条已过时的“小问答无法回传”，你一眼就能点“废止”。
+          </div>
+        </div>
+        <div style="background:var(--bg-subtle); padding:13px 15px; border-radius:10px;">
+          <div style="font-weight:800; font-size:13.8px; margin-bottom:6px;">四道安全防线（防膨胀、防泄密、防串台、防越权）</div>
+          <div style="font-size:12.8px; color:var(--ink-2);">
+            1. <strong>防膨胀：</strong>强制条数封顶（30/25/10）+ 单条 ≤120 字 + 30 天零命中退场。<br>
+            2. <strong>防隐私泄露：</strong>入库前正则过滤 API Key、Token、密码和本机敏感私密路径，拦下不存。<br>
+            3. <strong>防跨项目污染：</strong>每条强绑 <code>archiveId</code>，除非你亲手选“全局”，绝不跨项目串台。<br>
+            4. <strong>防模型误当新指令：</strong>注入时包裹在明确只读标签块内，声明仅作约束背景、不能覆盖用户当前明确指令。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5 Real-World Scenario Walkthroughs -->
+    <div class="card">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+        <h3 style="margin:0;">5 个真实痛点场景走查（点击切换，看同一条规矩改造前后的完整命运）</h3>
+        <span class="pill violet">全部取自本仓库真实踩坑记录</span>
+      </div>
+      <div class="tab-bar" id="scenarioTabs" role="tablist"></div>
+      <div class="ba-grid" id="scenarioBody"></div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: ROADMAP, METRICS & DECISION PICKER -->
+  <section id="roadmap">
+    <div class="sec-head">
+      <div class="sec-title-wrap">
+        <span class="sec-num green">6</span>
+        <h2>怎么分步落地？怎么验收？以及需要你拍板的 4 个问题</h2>
+      </div>
+      <p class="sec-desc">先止血打通最小闭环，再上结构化和自动复盘，绝不一口吃成胖子</p>
+    </div>
+
+    <!-- P0 / P1 / P2 Roadmap -->
+    <div class="grid-3" style="margin-bottom: 16px;">
+      <article class="card" style="border-top: 4px solid var(--red);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">P0 · 止血与最小闭环</h3>
+          <span class="pill red">1–2 天 · 低风险</span>
+        </div>
+        <div style="font-size:13px; color:var(--ink-2);">
+          <strong>先消灭最假、最伤人的 4 个断点：</strong>
+          <ul style="margin:8px 0; padding-left:18px;">
+            <li>彻底下线废弃的自动正则直写逻辑</li>
+            <li>修好 <code>project.md</code> 自动刷新（真实目录 + 真实提交 + 清掉占位符）</li>
+            <li>打通 <code>repoSources</code> 摘要与开发工位派发注入（并在派发卡亮牌）</li>
+            <li>下线整篇覆写 <code>write_file</code>，上线“先待确认、你点头才生效”闸门</li>
+          </ul>
+          <div style="font-size:12px; color:var(--ink-muted);"><strong>涉及范围：</strong><code>pm-store.ts</code>、<code>pm-engine.ts</code>、<code>host/index.ts</code>、<code>PmWorkbench.ts</code></div>
+        </div>
+      </article>
+
+      <article class="card" style="border-top: 4px solid var(--blue);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">P1 · 结构化与长出牙齿</h3>
+          <span class="pill blue">3–5 天 · 中风险</span>
+        </div>
+        <div style="font-size:13px; color:var(--ink-2);">
+          <strong>把裸文本升级为可控契约并绑定执行：</strong>
+          <ul style="margin:8px 0; padding-left:18px;">
+            <li>在 <code>office-panel.schema.ts</code> 新增 TypeBox 记忆与约定契约</li>
+            <li>落地 <code>conventions.json</code> / <code>lessons.json</code> / <code>candidates.json</code> 与按需拼包器</li>
+            <li>绑定 L1–L5 执行手段（硬校验 / 门禁 / 模板 / 清单 / 软偏好）</li>
+            <li>旧 <code>memory.md</code> 安全迁移向导 + <code>handoffBrief</code> 自动过期 + 清理闲置 <code>reportStyle</code></li>
+          </ul>
+          <div style="font-size:12px; color:var(--ink-muted);"><strong>涉及范围：</strong>契约、存储层、提示词加载、派发编排、UI 卡片编辑</div>
+        </div>
+      </article>
+
+      <article class="card" style="border-top: 4px solid var(--green);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <h3 style="margin:0;">P2 · 自动复盘与健康指标</h3>
+          <span class="pill green">3–5 天 · 中风险</span>
+        </div>
+        <div style="font-size:13px; color:var(--ink-2);">
+          <strong>让系统越用越聪明、自己会清理过时坑：</strong>
+          <ul style="margin:8px 0; padding-left:18px;">
+            <li>用户打断纠偏 &amp; 同类报错 ≥2 次后自动提炼候选（绝不直写）</li>
+            <li>自动统计命中率与违犯率；软偏好连错 2 次推送“升级硬牙齿”建议</li>
+            <li>临时绕过 14 天到期标黄复核、30 天零命中自动降权退场</li>
+            <li>“PM 为什么记得这条”溯源弹窗 + 一键导出 / 回滚 / 隐私脱敏</li>
+          </ul>
+          <div style="font-size:12px; color:var(--ink-muted);"><strong>涉及范围：</strong>回传复盘钩子、定时体检、健康度面板与导入导出</div>
+        </div>
+      </article>
+    </div>
+
+    <!-- Priority Matrix + Quantifiable Metrics -->
+    <div class="grid-2" style="margin-bottom: 16px;">
+      <div class="card">
+        <h3 style="margin-bottom: 8px;">优先级矩阵（先做高收益、低改造成本的）</h3>
+        <div class="diagram-wrap">
+          <svg viewBox="0 0 520 270" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="收益与复杂度优先级四象限图" style="min-width:340px;">
+            <!-- Quadrant backgrounds -->
+            <rect x="46" y="16" width="222" height="108" fill="var(--bg-soft-green)" rx="6"/>
+            <rect x="272" y="16" width="222" height="108" fill="var(--bg-soft-blue)" rx="6"/>
+            <rect x="46" y="128" width="222" height="104" fill="var(--bg-subtle)" rx="6"/>
+            <rect x="272" y="128" width="222" height="104" fill="var(--bg-soft-amber)" rx="6"/>
+            <!-- Axes -->
+            <line x1="46" y1="234" x2="496" y2="234" stroke="var(--svg-line)" stroke-width="1.5"/>
+            <line x1="46" y1="16" x2="46" y2="234" stroke="var(--svg-line)" stroke-width="1.5"/>
+            <text x="272" y="256" text-anchor="middle" fill="var(--svg-muted)" font-size="11.5" font-weight="700">实现复杂度（左低 → 右高）</text>
+            <text x="16" y="125" text-anchor="middle" fill="var(--svg-muted)" font-size="11.5" font-weight="700" transform="rotate(-90 16 125)">立竿见影收益</text>
+            <!-- Quadrant labels -->
+            <text x="58" y="34" fill="#047857" font-size="11" font-weight="800">P0 必先做（高收益·低成本）</text>
+            <text x="284" y="34" fill="#1d4ed8" font-size="11" font-weight="800">P1 重点做（高收益·中成本）</text>
+            <text x="58" y="146" fill="var(--svg-muted)" font-size="11" font-weight="800">顺手清理（低收益·低成本）</text>
+            <text x="284" y="146" fill="#b45309" font-size="11" font-weight="800">P2 演进做（长期复利）</text>
+            <!-- Dots -->
+            <circle cx="105" cy="60" r="6" fill="#dc2626"/><text x="116" y="64" fill="var(--svg-text)" font-size="11.5" font-weight="700">工位注入 + 派发亮牌</text>
+            <circle cx="105" cy="84" r="6" fill="#dc2626"/><text x="116" y="88" fill="var(--svg-text)" font-size="11.5" font-weight="700">重刷真 project.md</text>
+            <circle cx="105" cy="108" r="6" fill="#dc2626"/><text x="116" y="112" fill="var(--svg-text)" font-size="11.5" font-weight="700">停旧正则 + 确认门</text>
+            <circle cx="315" cy="64" r="6" fill="#2563eb"/><text x="326" y="68" fill="var(--svg-text)" font-size="11.5" font-weight="700">四本账 TypeBox 结构</text>
+            <circle cx="315" cy="96" r="6" fill="#2563eb"/><text x="326" y="100" fill="var(--svg-text)" font-size="11.5" font-weight="700">L1-L5 执行牙齿绑定</text>
+            <circle cx="105" cy="176" r="5" fill="#64748b"/><text x="116" y="180" fill="var(--svg-muted)" font-size="11">handoffBrief 过期 &amp; reportStyle</text>
+            <circle cx="105" cy="202" r="5" fill="#64748b"/><text x="116" y="206" fill="var(--svg-muted)" font-size="11">白名单读入核心条款</text>
+            <circle cx="315" cy="176" r="5" fill="#d97706"/><text x="326" y="180" fill="var(--svg-text)" font-size="11">纠偏自动提候选 + 升级提醒</text>
+            <circle cx="315" cy="204" r="5" fill="#d97706"/><text x="326" y="208" fill="var(--svg-text)" font-size="11">14天过期复核 &amp; 命中面板</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom: 10px;">6 项硬验收指标（不是嘴上说变好了，全部能测出来）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>验收指标</th>
+                <th>现状实测</th>
+                <th>改造后验收线</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>派发工位时相关约定注入率</td>
+                <td><strong style="color:var(--red);">0%</strong></td>
+                <td><strong style="color:var(--green);">≥ 95%</strong>（且派发卡透明展示）</td>
+              </tr>
+              <tr>
+                <td>未确认猜测被当成规矩执行</td>
+                <td>旧正则无确认门</td>
+                <td><strong style="color:var(--green);">严格 = 0%</strong></td>
+              </tr>
+              <tr>
+                <td>活跃项目 <code>project.md</code> 占位符残留</td>
+                <td><strong style="color:var(--red);">100%（13/13）</strong></td>
+                <td><strong style="color:var(--green);">0%</strong>（自动刷新真目录/真提交）</td>
+              </tr>
+              <tr>
+                <td>用户纠偏后同类规矩再犯率</td>
+                <td>靠人记，反复踩</td>
+                <td><strong style="color:var(--green);">下降 ≥ 70%</strong>（硬校验类趋近 0%）</td>
+              </tr>
+              <tr>
+                <td>每轮注入字数预算与误删率</td>
+                <td>硬切 900 字易误删</td>
+                <td>PM ≤1200 字 / 工位 ≤600 字，<strong>0 误删</strong></td>
+              </tr>
+              <tr>
+                <td>僵尸/过时条目清理与可溯源率</td>
+                <td>0 清理（已现毒记忆）</td>
+                <td>30 天僵尸清理 <strong>100%</strong>，溯源 <strong>100%</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4 Decisions for User -->
+    <div class="card">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0;">开工前需要你拍板的 4 道选择题（直接点选，下面自动生成你的拍板结论）</h3>
+          <div style="font-size:12.6px; color:var(--ink-muted);">每题第一项为推荐方案，你可按自己顺手程度任意组合</div>
+        </div>
+        <span class="pill blue">交互式拍板表</span>
+      </div>
+
+      <div class="grid-2" id="decisionGrid"></div>
+
+      <div class="summary-bar">
+        <div style="font-size:13.2px;">
+          <strong style="color:var(--blue);">你当前的拍板组合：</strong>
+          <span id="decisionSummaryText"></span>
+        </div>
+        <button type="button" class="btn-primary" id="copyDecisionBtn">复制拍板结论</button>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    DSHPixelManagerPanel · 记忆与约定系统深度体检与重构方案（设计稿 · 未实施） · 基于 2026-12-30 最新 main 源码与 13 个真实运行档案编制
+  </footer>
+</main>
+
+<script>
+(function () {
+  // 1. Theme Toggle
+  const root = document.documentElement;
+  const themeToggle = document.getElementById('themeToggle');
+  const themeLabel = document.getElementById('themeLabel');
+  if (themeToggle && themeLabel) {
+    themeToggle.addEventListener('click', function () {
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      themeLabel.textContent = next === 'dark' ? '浅色模式' : '深色模式';
+    });
+  }
+
+  // 2. 8-Stage Lifecycle Breakpoint Explorer
+  const STAGES = [
+    {
+      name: '采集',
+      status: 'red',
+      badge: '彻底空转',
+      now: '代码里的自动正则（EXPLICIT_RULE_RE）只挂在旧接口 /pm/message 上，前端换成原生对话框后根本不调用，触发次数为 0；主路径全靠 PM 模型自己想起去记。',
+      evidence: 'src/host/pm-engine.ts:174-175, 828-834；src/client/api.ts 中 0 处调用 /pm/message；13 个项目中 11 个 memory.md 仍是出厂空模板。',
+      fix: '下线自动正则直写；改为「用户显式立规 + 纠偏事后提炼 + 同类错≥2次提炼 + 代码/Git自动刷事实 + 仓库规范真读入」。'
+    },
+    {
+      name: '判断准入',
+      status: 'red',
+      badge: '口号无执行',
+      now: '提示词里只有半句话让 PM “明确约定写 memory，不确定调 add_pending_note”。没有判断标准、没有去重、没有冲突检测，也没人审核。',
+      evidence: 'prompts/system/pm-leader.md:12；13 个真实档案、128+ 派发任务里 pendingNotes 全为 0 条；ADR-0004 六条防坑规则一行未实现。',
+      fix: '落地 5 道硬门禁（判性质 → 查出处 → 去重查冲突 → 定账本与执行牙齿 → 人类盖章），未确认候选绝不生效。'
+    },
+    {
+      name: '存储',
+      status: 'amber',
+      badge: '裸文本易误删',
+      now: '用无结构纯 Markdown 文本存储，只给了 PM 整篇覆盖的 write_file 工具；没有条目 ID、没有作用域、没有时间戳、没有有效期。',
+      evidence: 'src/host/index.ts:2526-2532（仅 write_file 整篇覆写）；project.md 插入交付后连默认的「- 暂无」都不会删。',
+      fix: '拆清四本账（Facts / Conventions / Lessons / Candidates），用统一 TypeBox 契约按条目 ID 增删改，容量硬封顶（30/25/10）。'
+    },
+    {
+      name: '维护',
+      status: 'red',
+      badge: '零清理已发霉',
+      now: '写入后永久不检查过期或失效；project.md 的「当前主线」和「核心模块地图」建档后再也不自动刷新；handoffBrief 换段后赖在提示词里不退场。',
+      evidence: '13/13 档案主线停在「等待分配」；DSHProductManager 仍残留 12/29 已过时的「小问答无法回传」毒记忆持续误导 PM。',
+      fix: 'project.md 自动区从 Git/package.json 定时刷新；临时经验 14 天到期标黄复核；30 天零命中自动降权退场；handoffBrief 自动过期。'
+    },
+    {
+      name: '检索',
+      status: 'red',
+      badge: '无筛选硬截断',
+      now: '没有任何按任务类型、目录范围或相关性的筛选；只是一刀切把 project.md 前 1200 字、memory.md 前 900 字硬塞进去，超长直接剪断丢弃。',
+      evidence: 'src/host/index.ts:328-329：.slice(0, 1200) 与 .slice(0, 900)；仓库白名单 repoSources 根本不参与任何检索。',
+      fix: '新增按需拼包器（Context Picker）：锁定当前 archiveId，按任务类型和目录精准挑出最相关的 3–8 条，严格控制字数预算不截断单条。'
+    },
+    {
+      name: '注入',
+      status: 'red',
+      badge: '干活的看不见',
+      now: '只把 memory.md 喂给 PM 和只读小问答；真正动手改代码的开发工位（dispatchCodingSession / followupCodingSession）默认一条记忆都收不到！',
+      evidence: 'src/host/index.ts:152-166（工位仅注入 worker-batch-output.md）；repoSources 仅用于前端展示，PM 和工位均 0 注入。',
+      fix: '派活/续派自动注入【本任务生效约束】胶囊（≤600字），并在派发卡上亮牌「本次已带 N 条规矩」，用户可随时点掉单条。'
+    },
+    {
+      name: '执行',
+      status: 'red',
+      badge: '纯文字没牙齿',
+      now: '所有记忆都只是软绵绵的一句话文本，模型听不听全看运气。仓库里真管用的规矩（不占 worktree、防轮询、分批落盘）全是靠后来硬改代码。',
+      evidence: '134 次提交实证：多次靠口头强调的规矩反复翻车，直到写成代码路由/guard/模板/门禁才稳定遵守；reportStyle 偏好在 host 侧 0 消费。',
+      fix: '每条规矩必绑定 L1–L5 执行手段（硬校验 / 门禁 / 模板 / 清单 / 软偏好）；绑不上硬手段的就老实标为软偏好，不给虚假安全感。'
+    },
+    {
+      name: '反馈学习',
+      status: 'red',
+      badge: '盲飞无统计',
+      now: '不知道某条规矩被命中了几次、被违犯了几次，也不知道 PM 为什么记得它；用户纠正后系统不会提炼候选，也不会提醒把屡犯规矩升级成硬门禁。',
+      evidence: 'PmMeta 中无任何命中率/违犯率/溯源字段；UI 上看不到每条记忆的来源会话与生效记录。',
+      fix: '结单自动记命中/违犯账；软偏好连错 2 次推送“升级硬牙齿”提醒；每条可点开看“PM 为什么记得这条”并一键停用/导出。'
+    }
+  ];
+
+  const stageStrip = document.getElementById('stageStrip');
+  const stageDetail = document.getElementById('stageDetail');
+  const stageStatusPill = document.getElementById('stageStatusPill');
+
+  function renderStage(idx) {
+    const s = STAGES[idx];
+    if (!s) return;
+    stageStatusPill.textContent = s.badge;
+    stageStatusPill.className = 'pill ' + s.status;
+
+    while (stageStrip.firstChild) stageStrip.removeChild(stageStrip.firstChild);
+    STAGES.forEach(function (item, i) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'stage-btn' + (i === idx ? ' active' : '');
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+
+      const num = document.createElement('span');
+      num.className = 'stage-idx';
+      num.textContent = '0' + (i + 1);
+
+      const dot = document.createElement('span');
+      dot.className = 'stage-dot ' + item.status;
+
+      const nm = document.createElement('span');
+      nm.className = 'stage-name';
+      nm.textContent = item.name;
+
+      btn.appendChild(num);
+      btn.appendChild(dot);
+      btn.appendChild(nm);
+      btn.addEventListener('click', function () { renderStage(i); });
+      stageStrip.appendChild(btn);
+    });
+
+    while (stageDetail.firstChild) stageDetail.removeChild(stageDetail.firstChild);
+
+    const left = document.createElement('div');
+    const hNow = document.createElement('div');
+    hNow.style.cssText = 'font-weight:800; font-size:14px; color:var(--red-dark); margin-bottom:6px;';
+    hNow.textContent = '第 ' + (idx + 1) + ' 环【' + s.name + '】现在怎么断的？';
+    const pNow = document.createElement('div');
+    pNow.style.cssText = 'font-size:13.3px; color:var(--ink-2); margin-bottom:8px;';
+    pNow.textContent = s.now;
+    const pEv = document.createElement('div');
+    pEv.style.cssText = 'font-size:12px; color:var(--ink-muted); background:var(--bg-card); padding:8px 10px; border-radius:8px; border:1px solid var(--border);';
+    pEv.textContent = '实盘证据：' + s.evidence;
+    left.appendChild(hNow);
+    left.appendChild(pNow);
+    left.appendChild(pEv);
+
+    const right = document.createElement('div');
+    right.style.cssText = 'background:var(--bg-soft-green); border:1px solid color-mix(in srgb, var(--green) 28%, transparent); border-radius:10px; padding:12px 14px;';
+    const hFix = document.createElement('div');
+    hFix.style.cssText = 'font-weight:800; font-size:14px; color:var(--green-dark); margin-bottom:6px;';
+    hFix.textContent = '新方案怎么接通这一环？';
+    const pFix = document.createElement('div');
+    pFix.style.cssText = 'font-size:13.3px; color:var(--ink-2);';
+    pFix.textContent = s.fix;
+    right.appendChild(hFix);
+    right.appendChild(pFix);
+
+    stageDetail.appendChild(left);
+    stageDetail.appendChild(right);
+  }
+  renderStage(0);
+
+  // 3. Interactive Convention Fate Simulator (Old vs New + Interactive Confirm Actions)
+  const SIM_PRESETS = [
+    {
+      id: 'report-no-wt',
+      label: '报告别占 Worktree',
+      quote: '以后只要是纯写分析报告或可视化 HTML、不改产品源码的任务，都不要占 Worktree。',
+      old: {
+        outcome: '旧系统结局：大概率彻底遗忘',
+        pill: 'pill red',
+        steps: [
+          { k: '1. 采集', t: '正则根本没触发', b: '虽然含“以后/不要”，但旧正则挂在废弃接口 /pm/message 上，原生对话框不走这里。', cls: 'bad' },
+          { k: '2. 写入', t: '赌 PM 自己记不记', b: 'PM 忙着派活往往直接跳过 write_file；就算写了也是整篇覆盖，有抹掉老规矩风险。', cls: 'bad' },
+          { k: '3. 传递', t: '没挂钩调度逻辑', b: '就算写进 memory.md，派发器代码不读文字记忆，下次换个说法还是误开 Worktree。', cls: 'bad' },
+          { k: '4. 结果', t: '靠人反复骂才改代码', b: '用户踩坑多次后，只能专门开开发任务把规则硬写进源码才算真正消停。', cls: 'bad' }
+        ],
+        actionMsg: '旧系统下没有候选确认卡，也没有执行方式绑定，你甚至不知道 PM 到底记没记下来。'
+      },
+      new: {
+        outcome: '新系统结局：进候选箱 → 点头变 L1 硬校验',
+        pill: 'pill green',
+        book: '明确约定账（Conventions）',
+        scope: '全局 · 报告/只读类任务',
+        tooth: 'L1 程序硬校验（mutationClass=independent_artifact）',
+        steps: [
+          { k: '1. 识别与门禁', t: '过 5 关，判为长期硬规矩', b: '识别到长期调度约束 + 附当前会话原话出处 + 未与旧规冲突，归类为 Conventions。', cls: 'good' },
+          { k: '2. 暂存候选箱', t: '先隔离，等你一键盖章', b: '进入候选箱（status=proposed），未点采纳前绝不乱生效；卡片直接建议绑定 L1 路由。', cls: 'warn' },
+          { k: '3. 生效与传递', t: '绑定调度硬校验 + 派发亮牌', b: '你点采纳后生效：以后派报告自动走主仓，派发卡显示「已命中：报告不占 Worktree」。', cls: 'good' },
+          { k: '4. 闭环记账', t: '自动统计命中次数', b: '每次报告任务零 Worktree 交付，命中次数 +1；永远不会因对话压缩或换段遗忘。', cls: 'good' }
+        ],
+        canConfirm: true
+      }
+    },
+    {
+      id: 'temp-button',
+      label: '临时一次性指令（噪音测试）',
+      quote: '必须马上把这个保存按钮的背景色改成蓝色，默认宽度调大 20 像素。',
+      old: {
+        outcome: '旧系统结局：若旧正则生效会误造垃圾！',
+        pill: 'pill red',
+        steps: [
+          { k: '1. 采集', t: '关键词“必须/默认”误触发', b: '旧正则不懂上下文，看到“必须”“默认”就以为你在立长期项目规矩。', cls: 'bad' },
+          { k: '2. 写入', t: '直接污染 memory.md', b: '把一句临时改按钮的话硬塞进长期记忆，永久占掉 900 字宝贵配额。', cls: 'bad' },
+          { k: '3. 传递', t: '后续每轮都在念叨', b: '以后做别的模块时，PM 提示词里还躺着“按钮改蓝”，干扰正常判断。', cls: 'bad' },
+          { k: '4. 结果', t: '只能靠人手动清空洗白', b: '没有淘汰机制，积攒十来条这种废话后，整份记忆彻底变垃圾桶。', cls: 'bad' }
+        ],
+        actionMsg: '这就是“自动正则抓约定”最荒谬的地方：分不清一次性改需求还是长期立规矩。'
+      },
+      new: {
+        outcome: '新系统结局：第 1 关直接拦截，0 污染',
+        pill: 'pill blue',
+        steps: [
+          { k: '1. 第 1 关判性质', t: '判定为一次性 UI 改动', b: '虽然含“必须”“默认”，但指向具体某次按钮改动，不具备跨任务复用价值。', cls: 'good' },
+          { k: '2. 门禁拦截', t: '直接丢弃，不进候选箱', b: '不弹窗打扰你，不写入 Conventions，也不占用候选箱名额。', cls: 'good' },
+          { k: '3. 正常干活', t: '只作为本次工位任务派发', b: '正常派发给对应开发工位去改按钮样式。', cls: 'good' },
+          { k: '4. 记忆零污染', t: '4 本账保持干净精炼', b: '任务合并后只在 Facts「近期交付」记一行客观提交，绝不污染长期规矩。', cls: 'good' }
+        ],
+        canConfirm: false,
+        actionMsg: '第 1 关自动过滤掉一次性任务指令：零打扰、零垃圾、零记忆膨胀。'
+      }
+    },
+    {
+      id: 'batch-html',
+      label: '大 HTML 先建骨架分批落盘',
+      quote: '以后让工位写长报告或大 HTML 文件，一定要先建骨架再分批落盘，回复只给摘要。',
+      old: {
+        outcome: '旧系统结局：PM 记得，工位照样写爆截断',
+        pill: 'pill red',
+        steps: [
+          { k: '1. 写入', t: '就算写进 memory.md 也没用', b: 'memory.md 只喂给 PM，不喂给真正写 HTML 的开发工位。', cls: 'bad' },
+          { k: '2. 派发', t: 'PM 少抄一句工位就忘', b: 'PM 派活时一旦忘了在长指令里重复嘱咐，工位就会一口气吐全文然后截断。', cls: 'bad' },
+          { k: '3. 风险', t: '超过 900 字直接截断丢失', b: '以后 memory.md 写满 900 字，这条规矩排在后面连 PM 自己都看不见。', cls: 'bad' },
+          { k: '4. 现状', t: '最后靠硬编码补丁才解决', b: '实际是在后来专门新增 worker-batch-output.md 强制注入全工位才真正管住。', cls: 'warn' }
+        ],
+        actionMsg: '旧系统把记忆锁在 PM 一个人脑子里，干活的工位完全收不到，导致“说了白说”。'
+      },
+      new: {
+        outcome: '新系统结局：进约定账 → L3 模板自动塞给工位',
+        pill: 'pill green',
+        book: '明确约定账（Conventions）',
+        scope: '全局 · 报告/大文件任务',
+        tooth: 'L3 派发模板自动附加 + L4 验收清单核对',
+        steps: [
+          { k: '1. 归类与牙齿', t: '归为硬规矩，绑 L3 模板', b: '系统识别这是面向“开发工位”的交付约束，推荐绑定到派发模板与验收清单。', cls: 'good' },
+          { k: '2. 人类盖章', t: '候选箱一键采纳生效', b: '确认作用域为「报告/大文件任务」，写入 conventions.json，不受 900 字截断限制。', cls: 'warn' },
+          { k: '3. 自动送车间', t: '派活自动附带约束胶囊', b: '以后派任何报告/大文件工位，引擎自动把这条放进工位首轮指令，并在派发卡亮牌。', cls: 'good' },
+          { k: '4. 反馈升级', t: '未截断命中 +1', b: '若某次仍触发截断，自动记违犯并提醒检查模板措辞或自动续写上限。', cls: 'good' }
+        ],
+        canConfirm: true
+      }
+    },
+    {
+      id: 'archive-sidebar',
+      label: '归档是侧栏动作，别当设计改',
+      quote: '归档旧会话是侧边栏一键收起的动作，以后别再把“清理旧会话”当成去改产品设计方案！',
+      old: {
+        outcome: '旧系统结局：下次换个说法又误派开发工位',
+        pill: 'pill red',
+        steps: [
+          { k: '1. 采集', t: '无纠偏提炼机制', b: '用户生气纠正完就结束了，系统不会在回合结束自动提炼这条避坑规矩。', cls: 'bad' },
+          { k: '2. 换段遗忘', t: 'PM 下班换段后彻底失忆', b: '聊满 5 小时 PM 后台换新段，旧对话里的批评没落账，新 PM 再次把归档误判成改设计。', cls: 'bad' },
+          { k: '3. 白名单断联', t: '相关 ADR 规范没喂给 PM', b: '仓库里明明写了会话归档规范，但白名单扫出来只给界面展示，PM 看不到。', cls: 'bad' },
+          { k: '4. 结果', t: '同一个坑反复踩', b: '项目越做久，用户越觉得“每次都要重新教一遍”。', cls: 'bad' }
+        ],
+        actionMsg: '旧系统缺乏“纠偏→候选→调度注入”闭环，PM 换班后记忆就断了。'
+      },
+      new: {
+        outcome: '新系统结局：纠偏自动出候选 → 永久锁入 PM 调度约束',
+        pill: 'pill green',
+        book: '明确约定账（Conventions）',
+        scope: '本项目 · PM 对话与派发前',
+        tooth: 'L3 PM 调度提示注入 + L4 派发前路由自检',
+        steps: [
+          { k: '1. 纠偏捕捉', t: '识别用户纠正 PM 误判', b: '本轮结束后自动提炼 1 条候选规矩，附带你的原话作为出处证据。', cls: 'good' },
+          { k: '2. 确认入账', t: '你点采纳，绑“派发前触发”', b: '明确作用域为「DSHPixelManagerPanel · 派发前」，不污染其他项目。', cls: 'warn' },
+          { k: '3. 跨换段不丢', t: '每轮动态注入 PM 调度层', b: '哪怕 PM 压缩 5 次、过夜换班 10 次，只要涉及“归档旧会话”都会精准命中这条规矩。', cls: 'good' },
+          { k: '4. 持续验证', t: '再犯≥2次提醒写进代码', b: '若模型仍误路由，自动提示将“归档动词”升级为 L1 硬路由规则。', cls: 'good' }
+        ],
+        canConfirm: true
+      }
+    },
+    {
+      id: 'stale-qa-limit',
+      label: '已修复的旧限制（毒记忆测试）',
+      quote: '实测限制：start_quick_qa 完成后 PM 看不到回复内容，派发时不要承诺同步结果。',
+      old: {
+        outcome: '旧系统结局：真实发生的“永久毒记忆”！',
+        pill: 'pill red',
+        steps: [
+          { k: '1. 当时写入', t: '12/29 记进 memory.md', b: 'DSHProductManager 档案里真的写进了这条当天的实测限制（688 字中占了近一半）。', cls: 'warn' },
+          { k: '2. 引擎升级', t: '当天稍晚已修好自动回传', b: '代码早已上线 [系统自动回传·只读调研已完成]，但 memory.md 无人通知、无人复核。', cls: 'bad' },
+          { k: '3. 持续下毒', t: '每轮对话都在教 PM 说假话', b: '直到今天每发一句话，系统还在喂给 PM“你看不到小问答内容，别承诺同步结果”！', cls: 'bad' },
+          { k: '4. 零察觉', t: '用户完全不知道被坑了', b: '没有有效期、没有来源日期提醒，除非你亲自点开隐藏的 memory.md 才发现。', cls: 'bad' }
+        ],
+        actionMsg: '这是本机真实档案 DSHProductManager--e6a96009/memory.md 里正在发生的真实事故！'
+      },
+      new: {
+        outcome: '新系统结局：归入经验账 + 14天/代码改动自动标黄废止',
+        pill: 'pill green',
+        book: '过程经验账（Lessons · 临时限制）',
+        scope: '本项目 · 带失效条件',
+        tooth: 'L5 参考经验（强制带 14 天过期与关联文件监听）',
+        steps: [
+          { k: '1. 正确归账', t: '划入“临时经验”而非铁律', b: '第 4 关识别这是“系统临时限制”，强制归入 Lessons 并贴上 14 天有效期与关联模块标签。', cls: 'good' },
+          { k: '2. 自动体检', t: '检测到 Quick QA 改造合并', b: '当涉及 quick-qa 回传的提交合并后，自动把该条状态翻黄为 needs_review（疑似过时）。', cls: 'warn' },
+          { k: '3. 停止下毒', t: '标黄条目自动暂停注入', b: '在用户复核前立刻停止喂给 PM，同时弹出 1 行提示：“小问答已支持回传，是否废止旧限制？”', cls: 'good' },
+          { k: '4. 一键退役', t: '标记 deprecated 留档退场', b: '点击废止后彻底退出提示词，保留历史审计记录，绝不再误导 PM。', cls: 'good' }
+        ],
+        canConfirm: false,
+        actionMsg: '所有“临时绕过/能力限制”强制带过期与复核触发器，代码修好立刻自动退役，绝不留毒记忆。'
+      }
+    },
+    {
+      id: 'soft-style',
+      label: '回答风格软偏好',
+      quote: '以后给我汇报进展，一律先说结论再说原因，不要长篇大论。',
+      old: {
+        outcome: '旧系统结局：与硬红线混在一起，极易被挤掉',
+        pill: 'pill amber',
+        steps: [
+          { k: '1. 混写无分级', t: '和工程红线堆同一张纸', b: '和“禁止删库”“不占 Worktree”混写在同一个 Markdown 列表里，没有轻重之分。', cls: 'warn' },
+          { k: '2. 截断风险', t: '写多了被 900 字硬切', b: '排在后面直接被切掉；排在前面反而挤占了更重要的工程红线名额。', cls: 'bad' },
+          { k: '3. 假安全感', t: '以为写进去了就必遵守', b: '实际上模型一长思考就忘，也没有统计到底遵守了多少次。', cls: 'warn' },
+          { k: '4. 闲置开关', t: '设置里的 reportStyle 没接线', b: '面板里明明有“汇报密度”偏好开关，但后端 host 代码 0 处读取它！', cls: 'bad' }
+        ],
+        actionMsg: '把无法程序校验的语气偏好和硬规矩混在一起，结果两头都管不好。'
+      },
+      new: {
+        outcome: '新系统结局：明确定级为 L5 软偏好（接入结构化汇报配置）',
+        pill: 'pill green',
+        book: '明确约定账（Conventions · 软偏好）',
+        scope: '全局 · PM 回答与汇报时',
+        tooth: 'L5 软偏好提示（并真接线到 reportStyle 偏好）',
+        steps: [
+          { k: '1. 诚实定级', t: '无法程序强判 → 标为 L5 软偏好', b: '系统明确告诉你“表达风格属于软偏好”，不假装它是 100% 不可违犯的硬校验。', cls: 'good' },
+          { k: '2. 精准作用域', t: '只在 PM 汇报与小问答时注入', b: '绝不浪费干活编码工位的上下文预算；并真正接通设置页里的汇报密度开关。', cls: 'good' },
+          { k: '3. 预算让位', t: '排在工程硬规矩之后', b: '发生字数竞争时优先保住 L1–L4 硬规矩，不会挤掉关键红线。', cls: 'good' },
+          { k: '4. 随时调教', t: '可一键调成更短或暂停', b: '面板点开即可看来源、一键修改或停用，不需手翻 Markdown 文件。', cls: 'good' }
+        ],
+        canConfirm: true
+      }
+    }
+  ];
+
+  let simMode = 'new';
+  let currentPreset = SIM_PRESETS[0];
+  let customScenario = null;
+  let confirmState = null; // null | 'accepted' | 'edited' | 'rejected' | 'muted'
+
+  const modeOldBtn = document.getElementById('modeOldBtn');
+  const modeNewBtn = document.getElementById('modeNewBtn');
+  const simPresetsEl = document.getElementById('simPresets');
+  const simQuoteText = document.getElementById('simQuoteText');
+  const simOutcomeBadge = document.getElementById('simOutcomeBadge');
+  const simFlow = document.getElementById('simFlow');
+  const simActionMsg = document.getElementById('simActionMsg');
+  const simActionBtns = document.getElementById('simActionBtns');
+  const simCustomInput = document.getElementById('simCustomInput');
+  const simCustomRun = document.getElementById('simCustomRun');
+
+  function analyzeCustomText(raw) {
+    const text = raw.trim();
+    const looksTemporary = /(这个按钮|改蓝|宽|高|帮我看|查一下|是多少|为什么|修一下这个|马上改)/.test(text) && !/(以后|每次|一律|永远|所有|禁止|记住)/.test(text);
+    const looksRule = /(以后|一律|禁止|必须|不许|不要|记住|规矩|红线|约定|每次)/.test(text);
+    const looksHard = /(worktree|分支|合并|emoji|测试|门禁|verify|目录|文件|落盘|模型|归档|源码|html|报告)/i.test(text);
+    const looksLimit = /(限制|bug|暂时|临时|不支持|看不到|绕过)/i.test(text);
+
+    if (looksTemporary || (!looksRule && !looksLimit)) {
+      return {
+        id: 'custom',
+        label: '自定义输入',
+        quote: text,
+        old: {
+          outcome: '旧系统结局：正则可能误抓或完全忽略',
+          pill: 'pill red',
+          steps: [
+            { k: '1. 采集', t: '关键词瞎猜（且接口已废弃）', b: '含“必须/默认”就差点当规矩，不含就直接丢；且原生对话框根本不触发旧正则。', cls: 'bad' },
+            { k: '2. 写入', t: '无确认直接落盘或零留痕', b: '缺乏区分一次性任务和长期约定的能力。', cls: 'bad' },
+            { k: '3. 传递', t: '工位收不到', b: '就算写进 memory.md 也只喂给 PM。', cls: 'bad' },
+            { k: '4. 结果', t: '不可控', b: '既可能污染记忆，也可能真要记的没记住。', cls: 'bad' }
+          ],
+          actionMsg: '旧系统无法判断一句话该不该进记忆。'
+        },
+        new: {
+          outcome: '新系统结局：第 1 关判为一次性普通对话，不污染记忆',
+          pill: 'pill blue',
+          steps: [
+            { k: '1. 第 1 关判性质', t: '非长期复用规则', b: '未检测到长期约束意图，判定为本次具体任务或提问。', cls: 'good' },
+            { k: '2. 门禁拦截', t: '不进入候选箱', b: '保持 4 本账干净，不弹窗打扰用户。', cls: 'good' },
+            { k: '3. 正常执行', t: '按正常对话/派活处理', b: '直接由 PM 回答或派给对应工位处理。', cls: 'good' },
+            { k: '4. 人工兜底', t: '若你确实想记，可点“收藏为规矩”', b: '任何对话消息旁都留有手动「记为规矩」按钮，主动权在你手里。', cls: 'good' }
+          ],
+          canConfirm: false,
+          actionMsg: '新系统默认宁缺毋滥：不确定的普通话绝不乱塞进记忆。'
+        }
+      };
+    }
+
+    if (looksLimit) {
+      return {
+        id: 'custom',
+        label: '自定义输入',
+        quote: text,
+        old: {
+          outcome: '旧系统结局：永久留存，修好后变成过时毒记忆',
+          pill: 'pill red',
+          steps: [
+            { k: '1. 写入', t: '当成普通文本塞进 memory.md', b: '没有时间戳和有效期标记。', cls: 'warn' },
+            { k: '2. 腐烂', t: '系统升级后无人更新', b: '变成像 DSHProductManager 那样的过期误导条目。', cls: 'bad' },
+            { k: '3. 传递', t: '每轮都在错误引导 PM', b: '持续占字数配额并输出过时结论。', cls: 'bad' },
+            { k: '4. 清理', t: '只能靠人工肉眼翻文件删', b: '没有自动标黄与到期提醒。', cls: 'bad' }
+          ],
+          actionMsg: '临时限制如果不带有效期，迟早变成毒记忆。'
+        },
+        new: {
+          outcome: '新系统结局：归入经验账（Lessons）+ 14 天到期自动复核',
+          pill: 'pill green',
+          book: '过程经验账（Lessons）',
+          scope: '本项目 · 带 14 天有效期',
+          tooth: 'L5 避坑参考（到期标黄提醒复核）',
+          steps: [
+            { k: '1. 识别', t: '识别为临时限制/踩坑', b: '自动归入 Lessons 而非永久硬规矩，附当前会话证据。', cls: 'good' },
+            { k: '2. 候选隔离', t: '先进候选箱等你确认', b: '你点头后以 active 状态生效，并设置 14 天复核闹钟。', cls: 'warn' },
+            { k: '3. 精准注入', t: '仅相关任务触发时携带', b: '不污染无关任务上下文。', cls: 'good' },
+            { k: '4. 自动防腐', t: '到期/代码改动自动标黄', b: '修好后一键标记 deprecated 退役，永不下毒。', cls: 'good' }
+          ],
+          canConfirm: true
+        }
+      };
+    }
+
+    return {
+      id: 'custom',
+      label: '自定义输入',
+      quote: text,
+      old: {
+        outcome: '旧系统结局：正则已停摆，全靠模型随缘记',
+        pill: 'pill red',
+        steps: [
+          { k: '1. 采集', t: '旧正则未触发', b: '前端不走 /pm/message，自动抓取实际为 0。', cls: 'bad' },
+          { k: '2. 写入', t: '整篇覆写风险高', b: 'PM 即使调 write_file，超 900 字时可能把旧规矩整块抹掉。', cls: 'bad' },
+          { k: '3. 传递', t: '开发工位看不到', b: '真正干活的小哥默认不读 memory.md。', cls: 'bad' },
+          { k: '4. 执行', t: '纯文字没牙齿', b: '没绑定校验或模板，模型很容易忘。', cls: 'bad' }
+        ],
+        actionMsg: '旧系统既不保证能记下来，也不保证能传到干活的工位。'
+      },
+      new: {
+        outcome: looksHard ? '新系统结局：进候选箱 → 推荐绑定 L2/L3 硬牙齿' : '新系统结局：进候选箱 → 诚实定级为 L5 软偏好',
+        pill: 'pill green',
+        book: '明确约定账（Conventions）',
+        scope: looksHard ? '本项目 · 相关开发/报告任务' : '全局 · PM 对话汇报',
+        tooth: looksHard ? 'L2 门禁 / L3 派发模板自动注入' : 'L5 软偏好提示（连错 2 次提醒升级）',
+        steps: [
+          { k: '1. 过前 3 关', t: '判为长期约定 + 附原话证据', b: '自动查重与查冲突，避免和仓库规范打架。', cls: 'good' },
+          { k: '2. 定牙齿', t: looksHard ? '建议绑 L2/L3 自动执行' : '无法程序强判，标为 L5 软偏好', b: looksHard ? '系统建议在派活模板或门禁中强制带出。' : '明明白白标成软偏好，不给虚假安全感。', cls: 'good' },
+          { k: '3. 候选盖章', t: '进候选箱，等你点头生效', b: '未点采纳前绝不注入、绝不执行。', cls: 'warn' },
+          { k: '4. 送达闭环', t: '精准注入 + 亮牌 + 统计命中', b: '相关任务自动带上并在卡片显示，跨换段永不丢。', cls: 'good' }
+        ],
+        canConfirm: true
+      }
+    };
+  }
+
+  function renderSim() {
+    modeOldBtn.classList.toggle('active', simMode === 'old');
+    modeNewBtn.classList.toggle('active', simMode === 'new');
+
+    while (simPresetsEl.firstChild) simPresetsEl.removeChild(simPresetsEl.firstChild);
+    SIM_PRESETS.forEach(function (p) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'preset-btn' + (!customScenario && currentPreset.id === p.id ? ' active' : '');
+      btn.textContent = p.label;
+      btn.addEventListener('click', function () {
+        customScenario = null;
+        currentPreset = p;
+        confirmState = null;
+        renderSim();
+      });
+      simPresetsEl.appendChild(btn);
+    });
+
+    const active = customScenario || currentPreset;
+    const branch = simMode === 'old' ? active.old : active.new;
+
+    simQuoteText.textContent = '「' + active.quote + '」';
+    simOutcomeBadge.textContent = branch.outcome;
+    simOutcomeBadge.className = branch.pill;
+
+    while (simFlow.firstChild) simFlow.removeChild(simFlow.firstChild);
+    branch.steps.forEach(function (st) {
+      const box = document.createElement('div');
+      box.className = 'sim-step ' + st.cls;
+      const k = document.createElement('div');
+      k.className = 'sim-step-kicker';
+      k.textContent = st.k;
+      const t = document.createElement('div');
+      t.className = 'sim-step-title';
+      t.textContent = st.t;
+      const b = document.createElement('div');
+      b.className = 'sim-step-body';
+      b.textContent = st.b;
+      box.appendChild(k);
+      box.appendChild(t);
+      box.appendChild(b);
+      simFlow.appendChild(box);
+    });
+
+    while (simActionBtns.firstChild) simActionBtns.removeChild(simActionBtns.firstChild);
+    if (simMode === 'new' && branch.canConfirm) {
+      if (!confirmState) {
+        simActionMsg.textContent = '候选箱待你盖章：归入【' + branch.book + '】· 作用域【' + branch.scope + '】· 执行牙齿【' + branch.tooth + '】';
+      } else if (confirmState === 'accepted') {
+        simActionMsg.textContent = '已采纳生效（status=active）！下次相关任务派发时将自动带上并在卡片亮牌。';
+      } else if (confirmState === 'edited') {
+        simActionMsg.textContent = '已按你改写后的作用域与措辞采纳生效（原话保留在 evidence 供溯源）。';
+      } else if (confirmState === 'rejected') {
+        simActionMsg.textContent = '已拒绝本次候选：已从候选箱移除，绝不会写入记忆或影响任何任务。';
+      } else if (confirmState === 'muted') {
+        simActionMsg.textContent = '已拒绝并加入“同类不再提示”名单：以后遇到相似说法不再弹窗打扰你。';
+      }
+
+      const actions = [
+        { key: 'accepted', label: '采纳生效', cls: 'btn-primary' },
+        { key: 'edited', label: '改一下再采纳', cls: 'btn-ghost' },
+        { key: 'rejected', label: '这次不用', cls: 'btn-ghost' },
+        { key: 'muted', label: '同类以后别再问', cls: 'btn-ghost' }
+      ];
+      actions.forEach(function (a) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = a.cls;
+        b.textContent = a.label;
+        if (confirmState === a.key) {
+          b.style.outline = '2px solid var(--green)';
+        }
+        b.addEventListener('click', function () {
+          confirmState = a.key;
+          renderSim();
+        });
+        simActionBtns.appendChild(b);
+      });
+    } else {
+      simActionMsg.textContent = branch.actionMsg || '';
+    }
+  }
+
+  modeOldBtn.addEventListener('click', function () { simMode = 'old'; confirmState = null; renderSim(); });
+  modeNewBtn.addEventListener('click', function () { simMode = 'new'; confirmState = null; renderSim(); });
+  simCustomRun.addEventListener('click', function () {
+    const val = simCustomInput.value.trim();
+    if (!val) return;
+    customScenario = analyzeCustomText(val);
+    confirmState = null;
+    renderSim();
+  });
+  simCustomInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      simCustomRun.click();
+    }
+  });
+  renderSim();
+
+  // 4. 5 Real-World Scenario Walkthrough Tabs
+  const SCENARIOS = [
+    {
+      title: '1. 报告不占 Worktree',
+      before: [
+        '你多次说“写纯分析报告不要新开 Worktree 分支”，但没走记忆系统，也没进工位。',
+        'PM 换段或换种问法后再次默认开 Worktree，导致报告落到孤立分支目录、主仓找不到。',
+        '最终不得不专门开代码任务硬写进 resolveTaskMutationClass 才解决。'
+      ],
+      after: [
+        '首次纠偏后进入候选箱，你点采纳并绑定为 L1 程序硬校验（作用域：全部项目·报告类）。',
+        '以后每次派报告，派发器自动选 shared 主仓路径，并在派发卡亮牌「已生效：报告不占 Worktree」。',
+        '命中次数自动 +1；哪怕跨项目或 PM 过夜换班 10 次也绝不再犯。'
+      ]
+    },
+    {
+      title: '2. 大报告先建骨架分批落盘',
+      before: [
+        '规则写在 PM 脑子里或 memory.md 里，干活的开发工位默认 0 注入。',
+        '工位直接一口气写 6 万字 HTML，撞到输出上限被截断，半成品残缺还差点误报完成。',
+        'PM 甚至不知道工位有没有收到这条规矩。'
+      ],
+      after: [
+        '该规矩归入约定账，绑定 L3 派发模板 + L4 验收清单（作用域：大文件/HTML 任务）。',
+        '派活时拼包器自动把“先建骨架、分批 edit/write、只回摘要”塞进工位首轮上下文。',
+        '派发卡清晰展示已生效；如果仍发生截断，自动记录违犯并触发复盘提醒。'
+      ]
+    },
+    {
+      title: '3. PM 只调度、不越界乱插队',
+      before: [
+        '真实事故：T12 把独立新任务硬塞进正在跑的 fd15506e 工位，被骂后才在 T14 手改 memory.md 补了 2 条。',
+        '没有作用域和校验，T22 又把独立 bug 塞进老工位，T26 派发后还继续调 snapshot 轮询。',
+        '直到写死 PmDispatchWaitGuard 代码才算管住。'
+      ],
+      after: [
+        '纠偏后立刻提炼候选，明确“同链路续原工位、独立新任务开新工位”，绑定到 PM 派发前自检清单。',
+        '“禁止轮询”直接归入 L1 硬校验；若某条调度习惯被违犯 2 次，系统主动建议升级为程序硬拦截。',
+        '新项目或 PM 换段后每轮动态注入，调度章法始终一致。'
+      ]
+    },
+    {
+      title: '4. 归档旧会话是侧栏动作',
+      before: [
+        '用户截图反馈“旧会话建议归档横幅反复弹”，想让归档归回侧栏收起动作。',
+        '仓库里的会话归档规范虽被白名单扫出来，但只给前端展示、PM 一个字看不见。',
+        'PM 容易混淆“改归档规则设计”与“执行侧栏归档操作”。'
+      ],
+      after: [
+        '白名单 repoSources 真正读出仓库核心条款索引，PM 与调研小问答第一时间知道项目既有规范。',
+        '用户拍板的语义边界记入本项目 Conventions（触发点：PM 调度前），附原话与截图出处。',
+        '点开卡片随时能看“PM 为什么记得这条”，不再把操作指令误当成重构设计。'
+      ]
+    },
+    {
+      title: '5. 过时旧限制不再毒害 PM',
+      before: [
+        '真实事故：12/29 在 DSHProductManager/memory.md 写下“小问答无回传，别承诺同步结果”。',
+        '几小时后引擎就升级了小问答自动回传，但 memory.md 没有效期、没复核。',
+        '直到今天，那 3 行过时结论还在每轮喂给 PM，持续让 PM 给用户报错信息！'
+      ],
+      after: [
+        '此类“系统临时限制”强制归入过程经验账（Lessons），自带 14 天过期与关联模块标签。',
+        '引擎合入小问答自动回传代码后，自动把该条翻黄为 needs_review 并立刻暂停注入。',
+        '界面弹出 1 行提醒，你点“已修复·废止”立刻清场，彻底消灭毒记忆。'
+      ]
+    }
+  ];
+
+  const scenarioTabs = document.getElementById('scenarioTabs');
+  const scenarioBody = document.getElementById('scenarioBody');
+
+  function renderScenario(idx) {
+    const sc = SCENARIOS[idx];
+    if (!sc) return;
+    while (scenarioTabs.firstChild) scenarioTabs.removeChild(scenarioTabs.firstChild);
+    SCENARIOS.forEach(function (item, i) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tab-btn' + (i === idx ? ' active' : '');
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+      btn.textContent = item.title;
+      btn.addEventListener('click', function () { renderScenario(i); });
+      scenarioTabs.appendChild(btn);
+    });
+
+    while (scenarioBody.firstChild) scenarioBody.removeChild(scenarioBody.firstChild);
+
+    function makePanel(cls, heading, items) {
+      const div = document.createElement('div');
+      div.className = 'ba-panel ' + cls;
+      const h = document.createElement('div');
+      h.style.cssText = 'font-weight:800; font-size:14.5px; color:' + (cls === 'before' ? 'var(--red-dark)' : 'var(--green-dark)') + ';';
+      h.textContent = heading;
+      const ul = document.createElement('ul');
+      ul.className = 'ba-list';
+      items.forEach(function (txt) {
+        const li = document.createElement('li');
+        li.textContent = txt;
+        ul.appendChild(li);
+      });
+      div.appendChild(h);
+      div.appendChild(ul);
+      return div;
+    }
+
+    scenarioBody.appendChild(makePanel('before', '改造前（现状真实踩坑）', sc.before));
+    scenarioBody.appendChild(makePanel('after', '改造后（自动闭环生效）', sc.after));
+  }
+  renderScenario(0);
+
+  // 5. 4-Question Interactive Decision Picker
+  const DECISIONS = [
+    {
+      id: 'Q1',
+      title: 'Q1 · 新约定要多频繁请你确认？',
+      options: [
+        { code: 'A', text: '（推荐）自动提炼的候选一律先让你点“采纳”；你亲手新增或明确说“记住这条”的免二次确认直接生效' },
+        { code: 'B', text: '硬规矩必须确认，软偏好允许先试用 7 天再决定留不留' },
+        { code: 'C', text: '全手动：系统完全不自动提候选，只记你自己点按钮添加的条目' }
+      ]
+    },
+    {
+      id: 'Q2',
+      title: 'Q2 · 规矩存仓库里，还是存 DSH 个人档案？',
+      options: [
+        { code: 'A', text: '（推荐）团队工程红线走变更任务进仓库（AGENTS.md/OpenSpec），个人协作习惯与项目记忆全留 DSH 档案零污染' },
+        { code: 'B', text: '全部只存 DSH 档案，绝不往仓库发起任何规范变更' },
+        { code: 'C', text: '允许在项目根目录生成隐藏配置文件（需配 .gitignore）随仓库同步' }
+      ]
+    },
+    {
+      id: 'Q3',
+      title: 'Q3 · 一条软偏好连续被 AI 违犯 2 次怎么处理？',
+      options: [
+        { code: 'A', text: '（推荐）自动弹一条建议：“光靠文字提醒管不住，点一下升级为派发模板/硬校验或停用”' },
+        { code: 'B', text: '不弹窗，只自动把文字加粗提高排序权重继续提醒' },
+        { code: 'C', text: '连续违犯 3 次后自动暂停该条，避免白占上下文预算' }
+      ]
+    },
+    {
+      id: 'Q4',
+      title: 'Q4 · 现有 13 个项目的旧 memory.md / project.md 怎么处置？',
+      options: [
+        { code: 'A', text: '（推荐）自动备份原文件 → 重刷 13 个项目真实 project.md 快照 → 把现有人工 memory 条目变成勾选卡片迁移' },
+        { code: 'B', text: '全部清空重置，用全新结构从零开始积累' },
+        { code: 'C', text: '不动旧项目，仅对今后新建的工作区启用新记忆系统' }
+      ]
+    }
+  ];
+
+  const chosen = { Q1: 'A', Q2: 'A', Q3: 'A', Q4: 'A' };
+  const decisionGrid = document.getElementById('decisionGrid');
+  const decisionSummaryText = document.getElementById('decisionSummaryText');
+  const copyDecisionBtn = document.getElementById('copyDecisionBtn');
+
+  function updateSummary() {
+    const parts = DECISIONS.map(function (q) {
+      const opt = q.options.find(function (o) { return o.code === chosen[q.id]; });
+      const shortTxt = opt ? opt.text.replace(/^（推荐）/, '').slice(0, 22) : '';
+      return q.id + ': ' + chosen[q.id] + '（' + shortTxt + '…）';
+    });
+    decisionSummaryText.textContent = parts.join(' | ');
+  }
+
+  function renderDecisions() {
+    while (decisionGrid.firstChild) decisionGrid.removeChild(decisionGrid.firstChild);
+    DECISIONS.forEach(function (q) {
+      const card = document.createElement('div');
+      card.className = 'q-card';
+      const title = document.createElement('div');
+      title.style.cssText = 'font-weight:800; font-size:14.2px;';
+      title.textContent = q.title;
+      const optsWrap = document.createElement('div');
+      optsWrap.className = 'q-opts';
+
+      q.options.forEach(function (o) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'q-opt' + (chosen[q.id] === o.code ? ' selected' : '');
+        const strong = document.createElement('strong');
+        strong.textContent = o.code + '. ';
+        const span = document.createElement('span');
+        span.textContent = o.text;
+        btn.appendChild(strong);
+        btn.appendChild(span);
+        btn.addEventListener('click', function () {
+          chosen[q.id] = o.code;
+          renderDecisions();
+        });
+        optsWrap.appendChild(btn);
+      });
+
+      card.appendChild(title);
+      card.appendChild(optsWrap);
+      decisionGrid.appendChild(card);
+    });
+    updateSummary();
+  }
+
+  if (copyDecisionBtn) {
+    copyDecisionBtn.addEventListener('click', function () {
+      const txt = '记忆与约定系统拍板结论：' + decisionSummaryText.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(function () {
+          copyDecisionBtn.textContent = '已复制结论';
+          setTimeout(function () { copyDecisionBtn.textContent = '复制拍板结论'; }, 1800);
+        }).catch(function () {
+          copyDecisionBtn.textContent = '请手动选中上方结论复制';
+        });
+      } else {
+        copyDecisionBtn.textContent = '已生成，请直接查看左侧结论';
+      }
+    });
+  }
+  renderDecisions();
+})();
+</script>
+
+</body>
+</html>

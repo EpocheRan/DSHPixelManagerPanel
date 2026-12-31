@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   MarkTaskReadResponseSchema,
   type PendingNoteTarget,
+  type PmAutoFeedbackEventKind,
   type PmPreferenceOverrides,
   type PmPreferences,
   type TaskMutationClass
@@ -17,13 +18,11 @@ import {
 import { loadManagedPrompt, verifyAllManagedPrompts } from '../prompts/loader.js';
 import { arePrefValuesEqual, PmStore } from '../storage/pm-store.js';
 import { ContextGovernor } from './context-governor.js';
-import { openDeliverableWithOsApp } from './deliverable-engine.js';
+import { openDeliverableWithOsApp, readDeliverablePreview } from './deliverable-engine.js';
 import type {
-  HostAgentDefaultModelService,
   HostAgentsService,
   HostContext,
   HostDesktopFilesService,
-  HostLlmService,
   HostSessionControllerService,
   HostSessionQueryService,
   HostSessionsService,
@@ -33,8 +32,9 @@ import type {
 } from './dsh-types.js';
 import { LegacySessionMigrator } from './legacy-migration.js';
 import {
-  isExternalAgentBridgeProvider,
-  isExternalAgentBridgeProviderInContext
+  ensureLiveAgentModelSelection,
+  isExternalAgentBridgeProviderInContext,
+  resolvePmOrQaAgentOptions
 } from './model-catalog.js';
 import {
   PM_BRIDGE_CONTEXT_SOURCE_KIND,
@@ -571,8 +571,17 @@ export function apply(ctx: HostContext): void {
   const ensureQaSessionLiveForPromotion = async (sessionId: string, archiveId: string): Promise<boolean> => {
     const agents = ctx.get<HostAgentsService>('agents');
     if (!agents) return false;
-    if (agents.get(sessionId)) {
+    const existingLive = agents.get(sessionId);
+    if (existingLive) {
       attachQuickQaGuardForSession(sessionId, archiveId);
+      const cur = existingLive.model?.current?.();
+      if (!cur?.provider || !cur?.model) {
+        const { resolvedModel } = await resolvePmOrQaAgentOptions(ctx, {
+          kind: 'qa',
+          meta: store.getMetaByArchiveId(archiveId)
+        });
+        ensureLiveAgentModelSelection(existingLive, resolvedModel);
+      }
       return true;
     }
     const sessions = ctx.get<HostSessionsService>('sessions');
@@ -580,19 +589,26 @@ export function apply(ctx: HostContext): void {
       return false;
     }
     if (typeof agents.resume !== 'function') return false;
+    const { agentOptions, resolvedModel } = await resolvePmOrQaAgentOptions(ctx, {
+      kind: 'qa',
+      meta: store.getMetaByArchiveId(archiveId)
+    });
     try {
       const resumed = await agents.resume({
         resumeSessionId: sessionId,
+        ...(agentOptions ? { agentOptions } : {}),
         setup: (agentCtx, agent) => {
           attachPmPromptToAgent(agentCtx, agent.id, archiveId, 'qa');
         }
       });
+      ensureLiveAgentModelSelection(resumed.agent, resolvedModel);
       pmAgentHandles.set(resumed.agent.id, resumed);
       return true;
     } catch {
       const raced = agents.get(sessionId);
       if (!raced?.ctx) return false;
       attachQuickQaGuardForSession(sessionId, archiveId);
+      ensureLiveAgentModelSelection(raced, resolvedModel);
       return true;
     }
   };
@@ -641,111 +657,41 @@ export function apply(ctx: HostContext): void {
         throw new Error('agents 服务不可用，无法创建原生 PM 会话');
       }
 
-      // Fast path: already live and attached to our controlled PM prompt + resolved tool policy.
+      // Fast path: already live, attached to our controlled PM prompt + resolved tool policy, and has a valid model.
       if (existingId && !forceRecreate) {
         const fastAgent = agents.get(existingId);
-        if (fastAgent && agentPromptBindings.get(existingId)?.ctx === fastAgent.ctx) {
+        const fastCur = fastAgent?.model?.current?.();
+        if (
+          fastAgent &&
+          agentPromptBindings.get(existingId)?.ctx === fastAgent.ctx &&
+          (!fastAgent.model || (fastCur?.provider && fastCur?.model))
+        ) {
           return { sessionId: existingId, created: false };
         }
       }
 
-      const resolveFastPmModel = async (): Promise<{
-        readonly provider?: string;
-        readonly model?: string;
-        readonly reasoningEffort?: string;
-      }> => {
-        const defaults = ctx.get<HostAgentDefaultModelService>('agentDefaultModel')?.currentSelection();
-        // External agent bridges (e.g. antigravity/agy, claude-code, codex-cli, cursor-agent, *-acp)
-        // spawn a full external agent loop that is slow for quick PM turns and often drops system prompts.
-        // For initial PM session defaults, prefer a fast direct LLM or pure API proxy when available,
-        // keeping its native default reasoning effort untouched.
-        if (
-          kind === 'pm' &&
-          (!defaults?.provider ||
-            !defaults?.model ||
-            isExternalAgentBridgeProviderInContext(ctx, defaults.provider))
-        ) {
-          const llm = ctx.get<HostLlmService>('llm');
-          if (llm && typeof llm.listProviders === 'function' && typeof llm.listModels === 'function') {
-            try {
-              const providers = llm.listProviders().filter((p) => !isExternalAgentBridgeProvider(p));
-              providers.sort((a, b) => {
-                const rank = (id: string) => (id === 'deepseek-official' ? 0 : id.includes('deepseek') ? 1 : 2);
-                return rank(a.id) - rank(b.id);
-              });
-              for (const p of providers) {
-                const models = await llm.listModels(p.id).catch(() => []);
-                if (!models || models.length === 0) continue;
-                const preferred =
-                  models.find((m) => /flash|chat/i.test(m.id)) ??
-                  models.find((m) => !/reasoner|r1/i.test(m.id)) ??
-                  models[0];
-                if (preferred) {
-                  return { provider: p.id, model: preferred.id };
-                }
-              }
-            } catch {
-              // fall back to default selection below
-            }
-          }
-        }
-        return {
-          provider: defaults?.provider,
-          model: defaults?.model,
-          reasoningEffort: defaults?.reasoningEffort
-        };
+      const { agentOptions, resolvedModel, modelLabel } = await resolvePmOrQaAgentOptions(ctx, {
+        kind,
+        meta,
+        inheritFromMeta: kind === 'pm' && !forceRecreate
+      });
+      const formatAgentModelLabel = (
+        agent?: { readonly model?: { current?(): { readonly provider?: string; readonly model?: string } | undefined } } | null
+      ): string | null => {
+        const cur = agent?.model?.current?.();
+        return cur?.provider && cur?.model ? `${cur.provider} / ${cur.model}` : null;
       };
-
-      const resolvedModel = await resolveFastPmModel();
-      const defaultsSvc = ctx.get<HostAgentDefaultModelService>('agentDefaultModel');
-      const agentOptions =
-        resolvedModel.provider && resolvedModel.model
-          ? {
-              provider: resolvedModel.provider,
-              model: resolvedModel.model,
-              ...(resolvedModel.reasoningEffort ? { reasoningEffort: resolvedModel.reasoningEffort } : {})
-            }
-          : defaultsSvc
-            ? {
-                get provider() {
-                  return defaultsSvc.currentSelection()?.provider;
-                },
-                get model() {
-                  return defaultsSvc.currentSelection()?.model;
-                },
-                get reasoningEffort() {
-                  return defaultsSvc.currentSelection()?.reasoningEffort;
-                }
-              }
-            : undefined;
-      const modelLabel =
-        resolvedModel.provider && resolvedModel.model ? `${resolvedModel.provider} / ${resolvedModel.model}` : null;
 
       const adoptLiveAgent = (liveAgent: NonNullable<ReturnType<HostAgentsService['get']>>) => {
         if (liveAgent.ctx) {
           attachPmPromptToAgent(liveAgent.ctx, liveAgent.id, archiveId, kind);
         }
-        if (
-          kind === 'pm' &&
-          resolvedModel.provider &&
-          resolvedModel.model &&
-          !isExternalAgentBridgeProviderInContext(ctx, resolvedModel.provider) &&
-          typeof liveAgent.model?.select === 'function'
-        ) {
-          const curProvider = liveAgent.model.current?.()?.provider;
-          if (!curProvider || isExternalAgentBridgeProviderInContext(ctx, curProvider)) {
-            try {
-              liveAgent.model.select({
-                provider: resolvedModel.provider,
-                model: resolvedModel.model
-              });
-            } catch {
-              // ignore if model selection is temporarily unavailable
-            }
-          }
-        }
-        if (kind === 'pm' && modelLabel && meta?.pmModelLabel !== modelLabel) {
-          store.setPmSessionId(archiveId, liveAgent.id, modelLabel);
+        ensureLiveAgentModelSelection(liveAgent, resolvedModel);
+        // Respect the existing PM session's live model (governed by DSH's native bottom composer);
+        // never forcibly override it back to an initial default on adopt/reload.
+        const liveLabel = formatAgentModelLabel(liveAgent);
+        if (kind === 'pm' && liveLabel && meta?.pmModelLabel !== liveLabel) {
+          store.setPmSessionId(archiveId, liveAgent.id, liveLabel);
           runtimeHub.notifyChanged();
         }
       };
@@ -760,7 +706,7 @@ export function apply(ctx: HostContext): void {
         }
 
         // If the persisted PM/QA session exists on disk and has no live agent (e.g. after DSH restart or plugin reload),
-        // resume it OURSELVES with controlled PM setup so history is preserved 100%.
+        // resume it OURSELVES with controlled PM setup so history and the user's chosen model are preserved 100%.
         if (await isKnownDshSession(existingId)) {
           if (typeof agents.resume === 'function') {
             try {
@@ -771,9 +717,11 @@ export function apply(ctx: HostContext): void {
                   attachPmPromptToAgent(agentCtx, agent.id, archiveId, kind);
                 }
               });
+              ensureLiveAgentModelSelection(resumed.agent, resolvedModel);
               pmAgentHandles.set(resumed.agent.id, resumed);
               if (kind === 'pm') {
-                store.setPmSessionId(archiveId, resumed.agent.id, modelLabel);
+                const resumedLabel = formatAgentModelLabel(resumed.agent);
+                store.setPmSessionId(archiveId, resumed.agent.id, resumedLabel ?? undefined);
               } else if (!cleanRequestedId) {
                 store.setQuickQaSessionId(archiveId, resumed.agent.id);
               }
@@ -808,7 +756,7 @@ export function apply(ctx: HostContext): void {
       pmAgentHandles.set(sessionId, handle);
 
       if (kind === 'pm') {
-        store.setPmSessionId(archiveId, sessionId, modelLabel);
+        store.setPmSessionId(archiveId, sessionId, formatAgentModelLabel(handle.agent) ?? modelLabel);
       } else {
         store.upsertQuickQa(archiveId, sessionId, {
           sessionId,
@@ -839,7 +787,14 @@ export function apply(ctx: HostContext): void {
     if (!agents) {
       throw new Error('agents 服务不可用，无法创建新 PM 分段');
     }
+    const meta = store.getMetaByArchiveId(params.archiveId);
+    const { agentOptions, resolvedModel, modelLabel: fallbackLabel } = await resolvePmOrQaAgentOptions(ctx, {
+      kind: 'pm',
+      meta,
+      inheritFromMeta: true
+    });
     const handle = await agents.create({
+      ...(agentOptions ? { agentOptions } : {}),
       meta: {
         cwd: params.ws.path,
         origin: 'side'
@@ -848,10 +803,21 @@ export function apply(ctx: HostContext): void {
         attachPmPromptToAgent(agentCtx, agent.id, params.archiveId, 'pm');
       }
     });
+    if (resolvedModel && typeof handle.agent.model?.select === 'function') {
+      try {
+        handle.agent.model.select({
+          provider: resolvedModel.provider,
+          model: resolvedModel.model,
+          ...(resolvedModel.reasoningEffort ? { reasoningEffort: resolvedModel.reasoningEffort } : {})
+        });
+      } catch {
+        // agentOptions still covers this live agent if recording model/selection fails
+      }
+    }
     pmAgentHandles.set(handle.agent.id, handle);
     const curModel = handle.agent.model?.current?.();
     const modelLabel =
-      curModel?.provider && curModel?.model ? `${curModel.provider} / ${curModel.model}` : undefined;
+      curModel?.provider && curModel?.model ? `${curModel.provider} / ${curModel.model}` : fallbackLabel;
     return {
       sessionId: handle.agent.id,
       ...(modelLabel ? { modelLabel } : {}),
@@ -876,18 +842,52 @@ export function apply(ctx: HostContext): void {
 
   // Attach controlled PM/QuickQA prompt & resolved tool policy on any DSH auto-resumed PM/QA agent, and clean up on disposal
   ctx.effect(() => {
-    const bindLiveAgentPrompt = (agent: { readonly id?: string; readonly ctx?: HostContext; readonly session?: { readonly header?: { readonly origin?: string; readonly parentSession?: string } } }): void => {
+    type LiveAgentBindingCandidate = {
+      readonly id?: string;
+      readonly ctx?: HostContext;
+      readonly session?: { readonly header?: { readonly origin?: string; readonly parentSession?: string } };
+      readonly model?: {
+        current?(): { readonly provider?: string; readonly model?: string } | undefined;
+        select?(selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }): void;
+      };
+    };
+
+    const healAgentModelIfMissing = (
+      agent: LiveAgentBindingCandidate,
+      archiveId: string,
+      kind: 'pm' | 'qa'
+    ): void => {
+      if (!agent.id || !agent.model || typeof agent.model.select !== 'function') return;
+      const cur = agent.model.current?.();
+      if (cur?.provider && cur?.model) return;
+      const targetId = agent.id;
+      void resolvePmOrQaAgentOptions(ctx, {
+        kind,
+        meta: store.getMetaByArchiveId(archiveId),
+        inheritFromMeta: kind === 'pm'
+      })
+        .then(({ resolvedModel }) => {
+          const currentAgent = ctx.get<HostAgentsService>('agents')?.get(targetId);
+          if (!currentAgent) return;
+          ensureLiveAgentModelSelection(currentAgent, resolvedModel);
+        })
+        .catch(() => undefined);
+    };
+
+    const bindLiveAgentPrompt = (agent: LiveAgentBindingCandidate): void => {
       if (!agent.id || !agent.ctx) return;
       // Shield 1 (防重启复活): never attach or resurrect an archived PM session.
       if (store.isArchivedPmSession(agent.id)) return;
       const pmMeta = store.findMetaByPmSessionId(agent.id);
       if (pmMeta) {
         attachPmPromptToAgent(agent.ctx, agent.id, pmMeta.archiveId, 'pm');
+        healAgentModelIfMissing(agent, pmMeta.archiveId, 'pm');
         return;
       }
       const qaMeta = store.findMetaByQuickQaSessionId(agent.id);
       if (qaMeta) {
         attachPmPromptToAgent(agent.ctx, agent.id, qaMeta.archiveId, 'qa');
+        healAgentModelIfMissing(agent, qaMeta.archiveId, 'qa');
         return;
       }
       // Top-level workspace coding desks receive cross-provider batch-output & anti-truncation guidance
@@ -902,11 +902,7 @@ export function apply(ctx: HostContext): void {
 
     const offCreated = ctx.on('agent/created', (payload) => {
       const p = payload as {
-        agent?: {
-          id?: string;
-          ctx?: HostContext;
-          session?: { readonly header?: { readonly origin?: string; readonly parentSession?: string } };
-        };
+        agent?: LiveAgentBindingCandidate;
       } | undefined;
       if (p?.agent) bindLiveAgentPrompt(p.agent);
     });
@@ -935,7 +931,29 @@ export function apply(ctx: HostContext): void {
       readonly workspaceId: string;
       readonly summary: string;
       readonly messageText: string;
+      readonly eventKind?: PmAutoFeedbackEventKind;
+      readonly sourceSessionId?: string;
+      readonly sourceTitle?: string;
+      readonly worktreeBranch?: string;
+      readonly deliverableCount?: number;
     }): Promise<void> => {
+      // 1. Always publish to the structured UI event channel first so the user sees clean
+      //    worker/merge updates independent of the chat message stream.
+      const cleanSummary = params.summary.trim().slice(0, 140) || '后台任务状态更新';
+      const cleanTitle = (params.sourceTitle?.trim() || cleanSummary).slice(0, 60);
+      runtimeHub.recordPmFeedbackEvent(params.archiveId, {
+        id: randomUUID(),
+        kind: params.eventKind ?? 'desk_done',
+        ...(params.sourceSessionId ? { sessionId: params.sourceSessionId } : {}),
+        title: cleanTitle,
+        summary: cleanSummary,
+        ...(params.worktreeBranch ? { worktreeBranch: params.worktreeBranch } : {}),
+        ...(params.deliverableCount && params.deliverableCount > 0
+          ? { deliverableCount: params.deliverableCount }
+          : {}),
+        createdAt: new Date().toISOString()
+      });
+
       const controller = ctx.get<HostSessionControllerService>('sessionController');
       const agents = ctx.get<HostAgentsService>('agents');
       const sessions = ctx.get<HostSessionsService>('sessions');
@@ -946,8 +964,9 @@ export function apply(ctx: HostContext): void {
         const ensured = await pmSessionGovernor.withArchiveRotationLock(params.archiveId, () =>
           ensureHiddenNativeSession(pmId, 'pm', false)
         );
-        // Prefer DSH native Agent.followup with a non-'user' source so the PM Agent receives full
-        // completion facts without creating a human user bubble, faking user activity, or polluting turnOutline.
+        // Strictly use DSH native Agent.followup with a structured non-'user' notice source so the PM Agent
+        // receives completion facts without creating a human user bubble, polluting turnOutline, or falling
+        // back to raw `controller.prompt({ mode: 'queue' })` human queue pollution.
         let liveAgent = agents?.get(ensured.sessionId);
         if (!liveAgent && controller && typeof controller.resolveAgent === 'function') {
           const resolved = await controller.resolveAgent(ensured.sessionId).catch(() => undefined);
@@ -955,7 +974,37 @@ export function apply(ctx: HostContext): void {
             liveAgent = resolved.agent;
           }
         }
+        if (!liveAgent && agents && typeof agents.resume === 'function') {
+          const { agentOptions, resolvedModel } = await resolvePmOrQaAgentOptions(ctx, {
+            kind: 'pm',
+            meta: store.getMetaByArchiveId(params.archiveId),
+            inheritFromMeta: true
+          });
+          const resumed = await agents
+            .resume({
+              resumeSessionId: ensured.sessionId,
+              ...(agentOptions ? { agentOptions } : {}),
+              setup: (agentCtx, agent) => {
+                attachPmPromptToAgent(agentCtx, agent.id, params.archiveId, 'pm');
+              }
+            })
+            .catch(() => undefined);
+          if (resumed?.agent) {
+            ensureLiveAgentModelSelection(resumed.agent, resolvedModel);
+            pmAgentHandles.set(resumed.agent.id, resumed);
+            liveAgent = resumed.agent;
+          }
+        }
         if (liveAgent && typeof liveAgent.followup === 'function') {
+          const curModel = liveAgent.model?.current?.();
+          if (!curModel?.provider || !curModel?.model) {
+            const { resolvedModel } = await resolvePmOrQaAgentOptions(ctx, {
+              kind: 'pm',
+              meta: store.getMetaByArchiveId(params.archiveId),
+              inheritFromMeta: true
+            });
+            ensureLiveAgentModelSelection(liveAgent, resolvedModel);
+          }
           const noticeMessage = Object.freeze({
             id: randomUUID(),
             role: 'user' as const,
@@ -972,18 +1021,9 @@ export function apply(ctx: HostContext): void {
           }
           return;
         }
-        if (controller) {
-          const ac = new AbortController();
-          await controller.prompt(
-            {
-              requestId: randomUUID(),
-              sessionId: ensured.sessionId,
-              content: [{ type: 'text', text: params.messageText }],
-              mode: 'queue'
-            },
-            ac.signal
-          );
-        }
+        // Intentionally do NOT fall back to `controller.prompt({ mode: 'queue' })`:
+        // raw queued human prompts leak internal directives in full-screen sessions and pollute user history.
+        // The structured `recentFeedbackEvents` channel above already surfaced the settlement cleanly.
       } catch {
         // Best-effort PM auto-feedback; never crash host event loop
       }
@@ -1174,7 +1214,10 @@ export function apply(ctx: HostContext): void {
               archiveId: ev.archiveId,
               workspaceId: ev.ws.workspaceId,
               summary: notice.summary,
-              messageText: notice.messageText
+              messageText: notice.messageText,
+              eventKind: 'auto_merge',
+              sourceTitle: ev.title,
+              worktreeBranch: ev.branch
             });
           }
           runtimeHub.scheduleReconcileCommittedWorktrees(true);
@@ -1240,7 +1283,10 @@ export function apply(ctx: HostContext): void {
               archiveId: ev.archiveId,
               workspaceId: ev.ws.workspaceId,
               summary: notice.summary,
-              messageText: notice.messageText
+              messageText: notice.messageText,
+              eventKind: 'auto_merge',
+              sourceTitle: ev.title,
+              worktreeBranch: ev.branch
             });
           }
           runtimeHub.notifyChanged();
@@ -1304,11 +1350,25 @@ export function apply(ctx: HostContext): void {
         ...(report.deliverables ? { deliverables: report.deliverables } : {}),
         ...(report.childActivitySummary ? { childActivitySummary: report.childActivitySummary } : {})
       });
+      const eventKind: PmAutoFeedbackEventKind = report.truncation?.truncated
+        ? 'truncated'
+        : report.errorMsg
+          ? 'error'
+          : report.kind === 'qa'
+            ? 'qa_done'
+            : 'desk_done';
       await deliverPmAutoFeedbackNotice({
         archiveId: report.archiveId,
         workspaceId: report.workspaceId,
         summary: feedback.summary,
-        messageText: feedback.messageText
+        messageText: feedback.messageText,
+        eventKind,
+        sourceSessionId: report.sessionId,
+        sourceTitle: report.title,
+        ...(report.worktreeBranch ? { worktreeBranch: report.worktreeBranch } : {}),
+        ...(report.deliverables && report.deliverables.length > 0
+          ? { deliverableCount: report.deliverables.length }
+          : {})
       });
     });
 
@@ -1771,6 +1831,30 @@ export function apply(ctx: HostContext): void {
             return;
           }
 
+          if (method === 'POST' && subPath === '/deliverable/preview') {
+            const body = await readJsonBody(req);
+            const pmId = String(body['pmId'] ?? '');
+            const deliverableId = String(body['deliverableId'] ?? '').trim();
+            const { ws, archiveId } = findWorkspaceAndLeader(pmId);
+            const meta = store.getMetaByArchiveId(archiveId);
+            const item = deliverableId ? store.getDeliverableById(archiveId, deliverableId) : undefined;
+            const extraAllowedRoots = (meta?.readyWorktrees ?? []).map((w) => w.worktreePath);
+            const result = readDeliverablePreview({
+              item,
+              workspacePath: ws.path,
+              extraAllowedRoots
+            });
+            const status = result.ok
+              ? 200
+              : result.code === 'OUTSIDE_WORKSPACE'
+                ? 403
+                : result.code === 'NOT_FOUND' || result.code === 'FILE_MISSING'
+                  ? 404
+                  : 500;
+            sendJson(res, status, result);
+            return;
+          }
+
           if (method === 'POST' && subPath === '/deliverable/dismiss') {
             const body = await readJsonBody(req);
             const pmId = String(body['pmId'] ?? '');
@@ -1780,6 +1864,14 @@ export function apply(ctx: HostContext): void {
               store.dismissDeliverable(archiveId, deliverableId);
             }
             sendJson(res, 200, { ok: true, snapshot: runtimeHub.notifyChanged() });
+            return;
+          }
+
+          if (method === 'POST' && subPath === '/feedback-events/clear') {
+            const body = await readJsonBody(req);
+            const { archiveId } = findWorkspaceAndLeader(String(body['pmId'] ?? ''));
+            runtimeHub.clearPmFeedbackEvents(archiveId);
+            sendJson(res, 200, { ok: true, snapshot: runtimeHub.getSnapshot() });
             return;
           }
 

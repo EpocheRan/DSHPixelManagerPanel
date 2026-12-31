@@ -1,0 +1,1578 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>怎么让 AI 管家真正长记性？大白话改造方案（草稿 · 未开工）</title>
+<style>
+  :root {
+    --bg: #f7f9fc;
+    --surface: #ffffff;
+    --surface-2: #f1f5f9;
+    --surface-3: #e6edf5;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-muted: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --blue: #2563eb;
+    --blue-dark: #1d4ed8;
+    --blue-soft: #eff6ff;
+    --green: #059669;
+    --green-dark: #047857;
+    --green-soft: #ecfdf5;
+    --amber: #d97706;
+    --amber-dark: #b45309;
+    --amber-soft: #fffbeb;
+    --red: #dc2626;
+    --red-dark: #b91c1c;
+    --red-soft: #fef2f2;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+    --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.07);
+    --radius: 16px;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --surface: #111a2e;
+    --surface-2: #17233b;
+    --surface-3: #1e2d4a;
+    --ink: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --border: #24334d;
+    --border-strong: #354b70;
+    --blue: #60a5fa;
+    --blue-dark: #93c5fd;
+    --blue-soft: rgba(59, 130, 246, 0.15);
+    --green: #34d399;
+    --green-dark: #6ee7b7;
+    --green-soft: rgba(16, 185, 129, 0.15);
+    --amber: #fbbf24;
+    --amber-dark: #fcd34d;
+    --amber-soft: rgba(245, 158, 11, 0.15);
+    --red: #f87171;
+    --red-dark: #fca5a5;
+    --red-soft: rgba(239, 68, 68, 0.15);
+    --violet: #a78bfa;
+    --violet-soft: rgba(139, 92, 246, 0.16);
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.72;
+    font-size: 15.5px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Topbar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 800;
+    font-size: 14.5px;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+  .nav-links a {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    text-decoration: none;
+    padding: 5px 8px;
+    border-radius: 8px;
+  }
+  .nav-links a:hover { background: var(--surface-2); color: var(--ink); }
+  .top-actions { display: flex; gap: 8px; }
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 11px;
+    cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--surface-3); }
+
+  .container {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 28px 20px 80px;
+  }
+
+  /* Badges */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .tag.blue { background: var(--blue-soft); color: var(--blue-dark); }
+  .tag.green { background: var(--green-soft); color: var(--green-dark); }
+  .tag.amber { background: var(--amber-soft); color: var(--amber-dark); }
+  .tag.red { background: var(--red-soft); color: var(--red-dark); }
+  .tag.violet { background: var(--violet-soft); color: var(--violet); }
+  .tag.gray { background: var(--surface-2); color: var(--ink-2); }
+
+  /* Hero */
+  .hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 32px;
+    box-shadow: var(--shadow-md);
+  }
+  .hero-tags { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .hero h1 {
+    margin: 0 0 12px;
+    font-size: clamp(24px, 3.2vw, 34px);
+    line-height: 1.28;
+    letter-spacing: -0.02em;
+  }
+  .hero-lead {
+    margin: 0 0 24px;
+    font-size: 16.5px;
+    color: var(--ink-2);
+    max-width: 880px;
+  }
+  .hero-lead strong { color: var(--ink); }
+
+  /* Compare 2 big boxes */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+
+  .box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 16px;
+  }
+  .box-soft {
+    border-radius: 14px;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+  }
+  .box-soft.red { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 25%, transparent); }
+  .box-soft.green { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 25%, transparent); }
+  .box-soft.amber { background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 30%, transparent); }
+  .box-soft.blue { background: var(--blue-soft); border-color: color-mix(in srgb, var(--blue) 25%, transparent); }
+
+  .box-soft h3 {
+    margin: 0 0 10px;
+    font-size: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .clean-list {
+    margin: 0;
+    padding-left: 20px;
+    color: var(--ink-2);
+    font-size: 14.5px;
+  }
+  .clean-list li { margin-bottom: 7px; }
+  .clean-list strong { color: var(--ink); }
+
+  /* KPIs */
+  .kpi {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 14px 16px;
+    margin-top: 18px;
+  }
+  .kpi-num { font-size: 25px; font-weight: 800; line-height: 1.2; margin-bottom: 4px; }
+  .kpi-num.red { color: var(--red); }
+  .kpi-num.amber { color: var(--amber-dark); }
+  .kpi-num.blue { color: var(--blue); }
+  .kpi-num.green { color: var(--green); }
+  .kpi-title { font-size: 13.5px; font-weight: 800; }
+  .kpi-desc { font-size: 12.5px; color: var(--ink-muted); margin-top: 3px; }
+
+  /* Sections */
+  section { margin-top: 38px; scroll-margin-top: 72px; }
+  .sec-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .sec-num {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 16px;
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .sec-num.violet { background: var(--violet); }
+  .sec-num.red { background: var(--red); }
+  .sec-num.blue { background: var(--blue); }
+  .sec-num.green { background: var(--green); }
+  .sec-num.amber { background: var(--amber); }
+  .sec-title { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.015em; }
+  .sec-sub { margin: 2px 0 0; font-size: 14px; color: var(--ink-muted); }
+
+  /* Filter Tabs */
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .tab {
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .tab:hover { background: var(--surface-2); }
+  .tab.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 17px 19px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card[hidden] { display: none; }
+  .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .card-title { font-weight: 800; font-size: 15px; color: var(--ink); }
+  .card-body { font-size: 14px; color: var(--ink-2); }
+  .card-foot {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    font-size: 13.5px;
+    color: var(--ink);
+  }
+
+  /* Diagram box */
+  .diagram {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px;
+    overflow-x: auto;
+    margin-bottom: 16px;
+  }
+  .diagram svg { display: block; width: 100%; height: auto; min-width: 640px; }
+  .diagram-note { font-size: 13px; color: var(--ink-muted); margin-top: 10px; }
+
+  /* Tables */
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: var(--surface);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 580px; }
+  th, td { padding: 11px 13px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--surface-2); font-weight: 800; font-size: 13px; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+
+  /* Interactive Simulator */
+  .mode-bar {
+    display: inline-flex;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+  .mode-btn {
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    padding: 7px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .mode-btn.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+  .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 14px 0; }
+  .preset {
+    text-align: left;
+    font-family: inherit;
+    font-size: 13.5px;
+    color: var(--ink-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 11px 13px;
+    cursor: pointer;
+  }
+  .preset:hover { border-color: var(--blue); }
+  .preset.active { background: var(--blue-soft); border-color: var(--blue); color: var(--ink); font-weight: 600; }
+
+  .input-row { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+  .input-row input {
+    flex: 1;
+    min-width: 220px;
+    font-family: inherit;
+    font-size: 14px;
+    padding: 10px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .btn-main {
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    background: var(--blue);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 16px;
+    cursor: pointer;
+  }
+  .btn-main:hover { background: var(--blue-dark); }
+  .btn-sub {
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    background: var(--surface-2);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 7px 12px;
+    cursor: pointer;
+  }
+  .btn-sub:hover { background: var(--surface-3); }
+
+  .sim-out {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 16px 18px;
+  }
+  .step-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+  .step-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 12px;
+    font-size: 13px;
+  }
+  .step-card.good { border-left: 3.5px solid var(--green); }
+  .step-card.warn { border-left: 3.5px solid var(--amber); }
+  .step-card.bad { border-left: 3.5px solid var(--red); }
+  .step-card.blue { border-left: 3.5px solid var(--blue); }
+  .step-k { font-weight: 800; margin-bottom: 4px; color: var(--ink); }
+
+  /* Decisions */
+  .q-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 16px 18px;
+    margin-bottom: 12px;
+  }
+  .q-opts { display: grid; gap: 8px; margin-top: 10px; }
+  .q-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .q-opt.selected { background: var(--blue-soft); border-color: var(--blue); }
+  .q-opt input { margin-top: 4px; }
+
+  .summary-bar {
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 13px;
+    padding: 15px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  /* Collapsible tech appendix */
+  details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin-top: 14px;
+  }
+  summary { cursor: pointer; font-weight: 700; font-size: 14px; color: var(--ink); }
+  pre {
+    margin: 10px 0 0;
+    padding: 12px 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+
+  .footer {
+    margin-top: 44px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--ink-muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 920px) {
+    .grid-4, .grid-3, .step-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 700px) {
+    .nav-links { display: none; }
+    .container { padding: 18px 14px 60px; }
+    .hero { padding: 20px 16px; }
+    .grid-2, .grid-3, .grid-4, .preset-grid, .step-cards { grid-template-columns: 1fr; }
+  }
+  @media print {
+    .topbar, .top-actions, .input-row, .btn-main, .btn-sub { display: none !important; }
+    body { background: #fff; color: #000; }
+    .hero, .box, .diagram { box-shadow: none; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#top">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>让 AI 管家真正长记性</span>
+      <span class="tag amber">草稿 · 还没改代码</span>
+    </a>
+    <nav class="nav-links" aria-label="快速跳转">
+      <a href="#ds">DeepSeek 说得对吗</a>
+      <a href="#why">现在为啥不好用</a>
+      <a href="#plan">以后怎么改</a>
+      <a href="#try">动手试一试</a>
+      <a href="#steps">分几周干完</a>
+      <a href="#pick">你拍板</a>
+    </nav>
+    <div class="top-actions">
+      <button class="icon-btn" id="themeToggle" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        <span id="themeLabel">深色</span>
+      </button>
+      <button class="icon-btn" id="printBtn" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+        <span>打印</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container" id="top">
+
+  <!-- HERO -->
+  <section class="hero" style="margin-top:0;">
+    <div class="hero-tags">
+      <span class="tag amber">方案草稿 · 还没动手改代码</span>
+      <span class="tag green">全程说人话 · 不堆技术黑话</span>
+      <span class="tag blue">已吸收 DeepSeek 意见并查过真实记录</span>
+    </div>
+    <h1>别再把 AI 的记事本越写越厚了：<br>能写死成规矩的就写死，小习惯只留一张 20 条的小便签</h1>
+    <p class="hero-lead">
+      <strong>一分钟看懂全篇：</strong>上一轮 DeepSeek 挑的刺<strong>大部分非常准</strong>。咱们头疼的根本不是“AI 笔记记得不够多”，而是<strong>同样的规矩教三遍、一换窗口又犯</strong>。解决思路其实特别简单：<strong>如果一条规矩反复出错，干脆让写代码的 AI 把它写成“程序死规矩”，以后谁都绕不过；实在写不进程序的小偏好，才留在最多 20 条的小便签上，而且干活的 AI 窗口人人发一份。</strong>
+    </p>
+
+    <div class="grid-2">
+      <div class="box-soft red">
+        <h3>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+          <span>现在为啥像摆设？（查出来的真实毛病）</span>
+        </h3>
+        <ul class="clean-list">
+          <li><strong>想记却被自己人拦了：</strong>管家刚派完活，想顺手拿笔记下你的新要求，门口“防催单保安”以为他在瞎折腾，一把把笔给抢了（真的发生过！）。</li>
+          <li><strong>干活的人压根没拿到纸条：</strong>项目里写好的正式规章，只挂在页面上好看，<strong>没发给真正干活的 AI</strong>；小便签也只发给管家，没发给干活的工位。</li>
+          <li><strong>写了也没人管过期：</strong>过时的旧毛病一直挂在小便签上，天天误导管家说错话。</li>
+        </ul>
+      </div>
+
+      <div class="box-soft green">
+        <h3>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>改完后会变成啥样？（越用越顺手）</span>
+        </h3>
+        <ul class="clean-list">
+          <li><strong>你说“记住这条”，立刻生效不烦你：</strong>不再弹窗逼你再点一次，旁边放个「撤销」按钮，记错了点一下就退回；派完活顺手记也不会再被保安拦。</li>
+          <li><strong>干活的 AI 窗口人人发一份：</strong>不管管家派出去的，还是你自己点开的新窗口，都能自动看到核心规章和最多 20 条的小便签。</li>
+          <li><strong>老犯的错，升级成“死规矩”：</strong>同一条你点“又犯了”满 2 次，系统帮你派个任务直接改程序卡死它；改完后小便签还能删掉这条，越用越轻快！</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="grid-4">
+      <div class="kpi">
+        <div class="kpi-num blue">10 个</div>
+        <div class="kpi-title">真正在用的项目</div>
+        <div class="kpi-desc">电脑里共 13 个目录，其中 3 个早就停用或合并了，不算数</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-num red">1 试 0 成</div>
+        <div class="kpi-title">管家顺手记事当场被拦</div>
+        <div class="kpi-desc">唯一一次认真记待确认规矩，刚派完活就被自家保安挡回去了</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-num amber">7 / 10 空白</div>
+        <div class="kpi-title">七成项目从没记过规矩</div>
+        <div class="kpi-desc">只有 3 个项目被管家零星写过；10 个项目当前目标全写着“等待分配”</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-num green">最多 20 条</div>
+        <div class="kpi-title">新方案小便签封顶</div>
+        <div class="kpi-desc">不让记事本越攒越厚，高频痛点直接写进程序卡死，省出脑容量</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: DEEPSEEK JUDGE -->
+  <section id="ds">
+    <div class="sec-head">
+      <span class="sec-num violet">1</span>
+      <div>
+        <h2 class="sec-title">先说公道话：上面 DeepSeek 挑的刺，到底有没有道理？</h2>
+        <p class="sec-sub">我们逐条去翻了程序和历史记录，不护短也不盲听——用人话给你汇报哪些说对了、哪条说偏了、哪两处我们顺手补齐了</p>
+      </div>
+    </div>
+
+    <div class="box-soft blue" style="margin-bottom:16px;">
+      <strong>一句话裁判：DeepSeek 说得非常在理！</strong>它抓出了咱们之前漏掉的最大冤案（管家刚派完活想记事，被自家保安拦死），也拦住了咱们把记事本越建越复杂的弯路。只有一处它漏看了现有程序（其实大部分新窗口早就留好了发纸条的通道），另外还有两处日常场景它没顾上，这次新方案全给你补全了。
+    </div>
+
+    <div class="tabs" id="dsTabs" role="tablist">
+      <button class="tab active" type="button" data-cat="all">全部 8 件事</button>
+      <button class="tab" type="button" data-cat="yes">说得太对了，全改（5）</button>
+      <button class="tab" type="button" data-cat="fix">查代码发现它说偏了（1）</button>
+      <button class="tab" type="button" data-cat="add">顺手替它补齐的盲区（2）</button>
+    </div>
+
+    <div class="grid-2" id="dsGrid">
+      <article class="card" data-cat="yes">
+        <div class="card-top">
+          <div class="card-title">1. 管家派活后想记规矩，被自家保安一巴掌拍飞了</div>
+          <span class="tag red">说得太对 · 第一件事就修</span>
+        </div>
+        <div class="card-body">
+          你跟管家说“去查这个资料，顺便记住以后只管这个子项目”。管家先派完活，想顺手记下来，结果程序里的“防催单保安”以为管家在瞎折腾，直接拒了！我们去翻代码确认，真的写死了这条误伤规则。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>第一步就给“顺手记规矩”开绿灯，派完活也能安稳记下来。</div>
+      </article>
+
+      <article class="card" data-cat="yes">
+        <div class="card-top">
+          <div class="card-title">2. 别把“现在怎么错的”当成“以后就该这么干”</div>
+          <span class="tag green">说得太对 · 全改</span>
+        </div>
+        <div class="card-body">
+          上一版排了个先后顺序，错把“现在代码怎么写”排在了“你定的新规矩”前面。DeepSeek 骂得对：如果旧代码本来就做错了，怎么能拿错代码压死你的新规矩呢？
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>彻底分开！“现在是啥样”只用来汇报现状，“以后怎么干”听你的规矩；两者对不上时，提醒你“旧代码该修了”。</div>
+      </article>
+
+      <article class="card" data-cat="yes">
+        <div class="card-top">
+          <div class="card-title">3. 别再新造三四本账本了，越复杂越容易乱套</div>
+          <span class="tag green">说得太对 · 全改</span>
+        </div>
+        <div class="card-body">
+          上一版设计了四本大账本、三份新文件，还会跟项目里原本就有的正式规章打架，以后谁改了哪本都对不上号。而且上一版吹的“5 道铁门禁”，其实前 3 道还是让 AI 凭感觉猜。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>大瘦身！项目正式规章照旧放项目里不动，不抄第二份；新东西只留一张最多 20 条的小便签。AI 猜的就老实叫“AI 建议”，绝不装成铁规矩。</div>
+      </article>
+
+      <article class="card" data-cat="yes">
+        <div class="card-top">
+          <div class="card-title">4. 别每次都弹窗烦人，也别偷偷删掉没看过的建议</div>
+          <span class="tag green">说得太对 · 全改</span>
+        </div>
+        <div class="card-body">
+          你亲口说了“记住这条”，还要再弹窗让你点一次“确定”，换谁都嫌烦；放角落里没人看，过 7 天又自动删掉，更是容易把有用的提醒弄丢。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>你亲口说“记住这条”→ <strong>直接生效，旁边留个「撤销」键</strong>；只有 AI 自己猜出来的习惯，才放进待看盒子里，干完活汇总问一次，<strong>你没看过绝不偷偷删</strong>。</div>
+      </article>
+
+      <article class="card" data-cat="yes">
+        <div class="card-top">
+          <div class="card-title">5. 别贴“假标签”，也别误删平时用不到但能保命的底线</div>
+          <span class="tag green">说得太对 · 全改</span>
+        </div>
+        <div class="card-body">
+          嘴上标着“程序强制把关”，代码里压根没写，比不标还坑人；另外像“禁止强行覆盖代码”这种底线，可能半年用不到一次，如果按“30 天没用就删”直接就给误杀了！还有上一版写的“提升 95%”也是拍脑袋。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>查得到真实把关程序才标“程序把关”，查不到一律老实标“口头提醒”；保命底线贴“永久置顶”绝不自动删；先老实记两周真账再谈目标。</div>
+      </article>
+
+      <article class="card" data-cat="fix" style="border-left: 4px solid var(--blue);">
+        <div class="card-top">
+          <div class="card-title">6. 查代码纠偏：其实大部分新窗口早就打通了发纸条的路！</div>
+          <span class="tag blue">它说偏了一半</span>
+        </div>
+        <div class="card-body">
+          DeepSeek 以为只有管家派出去的窗口才能拿到小便签，你自己从左边栏新开的窗口、或者聊太长自动清理记忆后就收不到了。<strong>我们查了程序源码，发现不是这样！</strong>软件早就装了一个“自动发纸条”的挂钩，你自己开的新窗口、清理记忆后都能自动收到，只是现在还没把小便签接上去。真正收不到的，只有 AI 临时拉来的“小帮手”和你在外面黑框跑的命令。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>直接借用这个现成挂钩，一次把绝大部分窗口全打通；同时老实说清楚：管住“小帮手”和外面黑框，还得靠项目里的正式规章和提交检查。</div>
+      </article>
+
+      <article class="card" data-cat="add" style="border-left: 4px solid var(--green);">
+        <div class="card-top">
+          <div class="card-title">7. 补齐盲区：不写代码的日常项目（比如写日报、做方案）怎么办？</div>
+          <span class="tag green">新方案补全</span>
+        </div>
+        <div class="card-body">
+          你这 10 个常用项目里，像“每天交日报”“做产品原型”“写保险方案”根本不是代码项目，没有程序员用的自动代码检查。如果光说“把规矩全写成代码检查”，这些日常项目就没法用了。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>两条腿走路——写代码的项目优先把规矩写进程序和自动检查；不写代码的项目，就把规矩做成“开工自动发的小便签 + 交差前必查清单”。</div>
+      </article>
+
+      <article class="card" data-cat="add" style="border-left: 4px solid var(--green);">
+        <div class="card-top">
+          <div class="card-title">8. 补齐盲区：把口头规矩改成程序死规矩，总不能让你自己敲代码吧？</div>
+          <span class="tag green">新方案补全</span>
+        </div>
+        <div class="card-body">
+          DeepSeek 说“要把老犯的规矩变成程序死规矩”，想法极好，但没说具体谁去干。如果每次都要你自己去改软件代码，那肯定懒得弄。
+        </div>
+        <div class="card-foot"><strong>怎么改：</strong>设计好“一键升级”——哪条小便签你点“又犯了”满 2 次，系统就问你“要不要让干活的 AI 直接把它写死进程序？”，你点一下“好”，AI 自己去改代码加测试，改完后把小便签腾空！</div>
+      </article>
+    </div>
+  </section>
+
+  <!-- SECTION 2: WHY CURRENT SYSTEM FEELS USELESS -->
+  <section id="why">
+    <div class="sec-head">
+      <span class="sec-num red">2</span>
+      <div>
+        <h2 class="sec-title">用个生活例子看懂：现在的记忆系统到底烂在哪？</h2>
+        <p class="sec-sub">你之前质疑的 4 件事（自动抓词、扫描规章、两个笔记文件、AI 自判规则），查完真实记录后的大实话</p>
+      </div>
+    </div>
+
+    <div class="box-soft amber" style="margin-bottom:16px;">
+      <strong>想象一家小工作室：</strong>你是老板，AI 管家是前台经理，干活的窗口是车间工人。<br>
+      1）你一边让经理安排活，一边叮嘱“以后只做 A 客户”。结果经理刚发完任务，门口<strong>保安</strong>就把经理的笔抢走了，不让他记；<br>
+      2）墙上贴着《工作室正式规章》，但<strong>只给来参观的人看</strong>，从来没复印发给车间工人；<br>
+      3）真正干活的工人开工时<strong>两手空空</strong>，全靠经理嘴上转述，一忙就忘；<br>
+      4）经理本子上还留着上个月修好了的旧毛病，天天照着旧黄历给你报错。
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">你问的①：自动按关键词抓规矩，还有用吗？</div>
+          <span class="tag red">早废了 · 干脆删掉</span>
+        </div>
+        <div class="card-body">
+          代码里确实还留着“看见‘以后/必须/一律’就截前 160 字”的死板规则，但早就跟现在的聊天框断了线，平时聊天根本触发不了。留着纯属占地儿，直接删掉。
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">你问的②：扫描出来的项目规章，起作用了吗？</div>
+          <span class="tag red">0 作用 · 纯展示</span>
+        </div>
+        <div class="card-body">
+          软件辛辛苦苦把每个项目里的规章文件扫出来列在侧边栏，但<strong>一个字都没发给管家，也没发给干活的 AI</strong>。10 个常用项目里没人手动改过这个列表。
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">你问的③：项目介绍和记忆文件，全都是摆设吗？</div>
+          <span class="tag amber">半残 · 没传给干活的人</span>
+        </div>
+        <div class="card-body">
+          说实话，不是 100% 摆设：管家和“快问快答”每次聊天确实会读开头几百字；10 个常用项目里有 3 个被管家零星写过几条。但毛病太大：<strong>7 个项目至今空白</strong>、10 个项目当前目标全写着“等待分配”、目录只列前 10 个漏了核心代码夹、干活的工位压根收不到、写东西只能整篇覆盖一不小心就抹掉旧内容。
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">你问的④：让 AI 自己判断要不要记进去，靠谱吗？</div>
+          <span class="tag red">不靠谱 · 靠自觉</span>
+        </div>
+        <div class="card-body">
+          系统说明书里只顺嘴写了半句“明确的记下来，不确定的放待审”，完全看 AI 当天心情。更冤的是，AI 好不容易认真放了一次待审，还被自家保安给拦死了！所以 10 个项目的待审箱至今全是 <strong>0 条</strong>。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: THE NEW PLAIN-LANGUAGE PLAN -->
+  <section id="plan">
+    <div class="sec-head">
+      <span class="sec-num blue">3</span>
+      <div>
+        <h2 class="sec-title">以后怎么改？记住 4 条最朴素的道理就够了</h2>
+        <p class="sec-sub">不造花里胡哨的新概念，就用“管一家工作室”的常识把记忆和规矩理顺</p>
+      </div>
+    </div>
+
+    <!-- Plain-Language Architecture SVG -->
+    <div class="diagram">
+      <svg viewBox="0 0 1040 375" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="以后怎么管记忆与规矩的简单示意图">
+        <defs>
+          <marker id="arB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+          </marker>
+          <marker id="arG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+          </marker>
+          <marker id="arA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+          </marker>
+        </defs>
+
+        <!-- Left: What it is now -->
+        <rect x="14" y="16" width="306" height="340" rx="16" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/>
+        <text x="34" y="46" fill="#1e3a8a" font-size="15" font-weight="800">左边：现在项目长啥样？</text>
+        <text x="34" y="67" fill="#1d4ed8" font-size="12">看真实文件说话，不用人手抄</text>
+
+        <rect x="32" y="86" width="270" height="84" rx="12" fill="#ffffff" stroke="#60a5fa" stroke-width="1.4"/>
+        <text x="48" y="112" fill="#0f172a" font-size="14" font-weight="800">项目文件夹里的真实情况</text>
+        <text x="48" y="133" fill="#475569" font-size="12">有哪些核心目录、最近真完成了啥</text>
+        <text x="48" y="153" fill="#2563eb" font-size="12" font-weight="700">一切以真实文件夹为准</text>
+
+        <line x1="167" y1="170" x2="167" y2="196" stroke="#2563eb" stroke-width="2" marker-end="url(#arB)"/>
+
+        <rect x="32" y="200" width="270" height="136" rx="12" fill="#ffffff" stroke="#93c5fd" stroke-width="1.4"/>
+        <text x="48" y="226" fill="#0f172a" font-size="14" font-weight="800">自动生成的「项目简介页」</text>
+        <text x="48" y="248" fill="#475569" font-size="12">• 自动刷新目录和最近完成的事</text>
+        <text x="48" y="268" fill="#475569" font-size="12">• 先修好乱码标题，不留假占位字</text>
+        <text x="48" y="288" fill="#475569" font-size="12">• 最上面留 3 行给你手写当前重点</text>
+        <text x="48" y="314" fill="#059669" font-size="12" font-weight="700">刷新绝不覆盖你手写的 3 行！</text>
+
+        <!-- Middle Bridge -->
+        <rect x="346" y="116" width="144" height="146" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.8"/>
+        <text x="418" y="146" text-anchor="middle" fill="#92400e" font-size="13.5" font-weight="800">现状和规矩</text>
+        <text x="418" y="166" text-anchor="middle" fill="#b45309" font-size="13" font-weight="800">对不上怎么办？</text>
+        <text x="418" y="191" text-anchor="middle" fill="#78350f" font-size="11.5">绝不拿“旧代码错的”</text>
+        <text x="418" y="208" text-anchor="middle" fill="#78350f" font-size="11.5">来否定你的新规矩</text>
+        <rect x="362" y="220" width="112" height="30" rx="8" fill="#f59e0b"/>
+        <text x="418" y="240" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="800">提醒你开任务修</text>
+
+        <line x1="320" y1="189" x2="344" y2="189" stroke="#d97706" stroke-width="2" marker-end="url(#arA)"/>
+        <line x1="514" y1="189" x2="492" y2="189" stroke="#d97706" stroke-width="2" marker-end="url(#arA)"/>
+
+        <!-- Right: Rules & Notes -->
+        <rect x="516" y="16" width="510" height="340" rx="16" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.6"/>
+        <text x="536" y="46" fill="#065f46" font-size="15" font-weight="800">右边：以后必须怎么干？（三层管法，越往上越牢）</text>
+        <text x="536" y="67" fill="#047857" font-size="12">老犯的错就往上升级写死进程序，小便签永远保持轻薄</text>
+
+        <!-- Layer 1 -->
+        <rect x="534" y="84" width="474" height="78" rx="12" fill="#ffffff" stroke="#059669" stroke-width="1.8"/>
+        <text x="550" y="109" fill="#0f172a" font-size="14" font-weight="800">第 1 层 · 写死进程序 &amp; 项目正式厂规（最管用，绕不过）</text>
+        <text x="550" y="130" fill="#475569" font-size="12">程序自动拦截、提交前自动检查、短厂规原文直接发给每个窗口</text>
+        <text x="550" y="150" fill="#047857" font-size="12" font-weight="700">写死进这层后，下面小便签里那条就能删了，省地方！</text>
+
+        <!-- Layer 2 -->
+        <rect x="534" y="176" width="228" height="92" rx="12" fill="#ffffff" stroke="#10b981" stroke-width="1.4"/>
+        <text x="548" y="200" fill="#0f172a" font-size="13.5" font-weight="800">第 2 层 · 设置开关</text>
+        <text x="548" y="220" fill="#475569" font-size="12">要不要隔离、用哪个模型、</text>
+        <text x="548" y="238" fill="#475569" font-size="12">汇报详简（把断线的接上）</text>
+        <text x="548" y="257" fill="#059669" font-size="11.5" font-weight="700">勾选即生效，程序直接照办</text>
+
+        <!-- Layer 3 -->
+        <rect x="776" y="176" width="232" height="92" rx="12" fill="#ffffff" stroke="#10b981" stroke-width="1.4"/>
+        <text x="790" y="200" fill="#0f172a" font-size="13.5" font-weight="800">第 3 层 · 20 条小便签</text>
+        <text x="790" y="220" fill="#475569" font-size="12">记你明说的偏好和踩过的坑</text>
+        <text x="790" y="238" fill="#2563eb" font-size="12">你说“记住”立刻生效可撤销</text>
+        <text x="790" y="257" fill="#047857" font-size="11.5" font-weight="700">连犯 2 次 -&gt; 点一下升第 1 层</text>
+
+        <line x1="892" y1="176" x2="892" y2="164" stroke="#059669" stroke-width="2" marker-end="url(#arG)"/>
+
+        <!-- Bottom Waiting Box -->
+        <rect x="534" y="282" width="474" height="58" rx="11" fill="#f0fdf4" stroke="#34d399" stroke-width="1.3" stroke-dasharray="5 3"/>
+        <text x="550" y="306" fill="#065f46" font-size="13" font-weight="800">待看盒子（只放 AI 自己猜出来的建议，绝不偷偷生效）</text>
+        <text x="550" y="326" fill="#047857" font-size="12">干完活汇总问你一次，你不点头绝不发给 AI；你没看过也绝不偷偷删</text>
+      </svg>
+      <div class="diagram-note">一句话记住这张图：左管“现在啥样”，右管“以后咋干”。小便签不是拿来攒几百条的，而是“中转站”——老犯的错升级写死到第 1 层，写死就从小便签挪走！</div>
+    </div>
+
+    <!-- 4 Simple Rules -->
+    <div class="grid-2">
+      <div class="box" style="margin-bottom:0;">
+        <h3 style="margin:0 0 8px;font-size:16.5px;">道理 ①：你亲口下令，立刻算数；AI 自己猜的，先放待看盒</h3>
+        <ul class="clean-list">
+          <li><strong>你说“记住这条：以后日报先核对草稿”</strong> → 不弹窗打断，当场记进小便签生效，旁边留个<strong>「撤销」</strong>键，记偏了点一下就退回。</li>
+          <li><strong>刚派完活顺手记规矩</strong> → 第一时间修掉保安误拦，派活和记事一次全搞定。</li>
+          <li><strong>AI 自己总结出一条习惯</strong> → 绝不私自生效！安静放进待看盒，等任务验收时顺带问你一次“要不要记”，你没看过绝不自动删。</li>
+        </ul>
+      </div>
+
+      <div class="box" style="margin-bottom:0;">
+        <h3 style="margin:0 0 8px;font-size:16.5px;">道理 ②：别贴假标签！口头提醒就诚实说口头提醒</h3>
+        <ul class="clean-list">
+          <li><strong>以前容易犯的错：</strong>在笔记本里写着“绝对禁止”，其实程序压根没拦，给人虚假安全感。</li>
+          <li><strong>以后怎么做：</strong>软件启动时自己查一遍——真查得到对应的拦截代码或检查脚本，才显示绿标<strong>「程序已把关」</strong>；查不到的一律老实显示灰标<strong>「口头提醒」</strong>。</li>
+          <li><strong>老犯怎么治根？</strong>每条口头提醒旁边有个<strong>「又犯了」</strong>按钮。点满 2 次，系统问你：要不要派个干活的 AI 直接把它写成程序规矩（不写代码的项目就写成“交差前必查清单”）？改完绿灯就从小便签卸载！</li>
+        </ul>
+      </div>
+
+      <div class="box" style="margin-bottom:0;">
+        <h3 style="margin:0 0 8px;font-size:16.5px;">道理 ③：大实话——哪些窗口能收到纸条，哪些管不住？</h3>
+        <ul class="clean-list">
+          <li><strong>能自动收到（占平时 90% 用法）：</strong>管家窗口、快问快答、管家派出去的干活窗口、<strong>你自己从左边栏新开的窗口、以及聊太长清理记忆后的窗口</strong>，全都能自动拿到核心厂规原文 + 20 条小便签！</li>
+          <li><strong>短厂规整篇发，不乱缩写：</strong>像本仓库只有 13 行的正式规章，直接全文发给干活的 AI，绝不让 AI 乱浓缩漏掉关键一句。</li>
+          <li><strong>管不住的地方老实说：</strong>AI 临时拉来的“小帮手”和你在外面黑框敲的命令，小便签递不到——所以<strong>真正要命的底线必须写进项目正式规章和自动提交检查</strong>，谁都逃不掉。</li>
+        </ul>
+      </div>
+
+      <div class="box" style="margin-bottom:0;">
+        <h3 style="margin:0 0 8px;font-size:16.5px;">道理 ④：保命底线永远不删，临时嘱咐到期自动停</h3>
+        <ul class="clean-list">
+          <li><strong>保命底线贴“永久置顶”：</strong>比如“严禁强行覆盖代码”“绝不泄露密码”，哪怕一年没触发一次也<strong>绝不自动删掉</strong>。</li>
+          <li><strong>临时嘱咐自动设过期日：</strong>比如“这周五演示前先别改按钮”，过了周五自动变黄、停止发给 AI，再也不会变成坑人的旧黄历！</li>
+          <li><strong>绝不乱吹提升 95%：</strong>先老实记两周真账——程序真拦住几次、你点了“又犯了”几次、把几条老毛病升级写死了——拿真实数字说话。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: INTERACTIVE PLAYGROUND -->
+  <section id="try">
+    <div class="sec-head">
+      <span class="sec-num green">4</span>
+      <div>
+        <h2 class="sec-title">别光听我说，亲手点两下试试看！</h2>
+        <p class="sec-sub">随便选下面一句话（或自己打一句），切一下「现在旧系统」和「改完后的新方案」，一眼看懂差别</p>
+      </div>
+    </div>
+
+    <div class="box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+        <strong style="font-size:15.5px;">选个版本对比看看：</strong>
+        <div class="mode-bar" id="simModeBar" role="tablist">
+          <button class="mode-btn" type="button" data-mode="old">现在（旧系统）</button>
+          <button class="mode-btn active" type="button" data-mode="new">以后（新方案）</button>
+        </div>
+      </div>
+
+      <div class="preset-grid" id="presetGrid"></div>
+
+      <div class="input-row">
+        <input id="customInput" type="text" placeholder="也可以自己打一句，比如：记住这条，以后导出表格文件名必须带今天日期">
+        <button class="btn-main" id="runCustomBtn" type="button">试试这句话</button>
+      </div>
+
+      <div class="sim-out" id="simOut"></div>
+    </div>
+  </section>
+
+  <!-- SECTION 5: STEP-BY-STEP PLAN & SAFE MIGRATION -->
+  <section id="steps">
+    <div class="sec-head">
+      <span class="sec-num amber">5</span>
+      <div>
+        <h2 class="sec-title">分几步落地？旧笔记怎么安稳搬家？</h2>
+        <p class="sec-sub">说实在的工期：走正规修改和测试流程，分三阶段按周推进，先把最堵心的修好，不画大饼</p>
+      </div>
+    </div>
+
+    <div class="grid-3">
+      <div class="box" style="border-top:4px solid var(--red);margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:15.5px;">第一步 · 先通管道止血</strong>
+          <span class="tag red">第 1 周</span>
+        </div>
+        <ul class="clean-list">
+          <li><strong>修掉保安误拦：</strong>派完活顺手记规矩不再被挡回去，并加上专门的防复发测试。</li>
+          <li><strong>给干活的窗口发纸条：</strong>借用现成挂钩，让所有常用窗口都能自动看到核心厂规和记忆。</li>
+          <li><strong>大扫除：</strong>删掉早就失效的死板抓词代码；修好项目简介页里漏目录、出乱码标题的毛病；接通还没生效的“汇报详简”开关。</li>
+        </ul>
+      </div>
+
+      <div class="box" style="border-top:4px solid var(--blue);margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:15.5px;">第二步 · 换成 20 条小便签</strong>
+          <span class="tag blue">第 2–3 周</span>
+        </div>
+        <ul class="clean-list">
+          <li><strong>改掉整篇乱覆盖：</strong>以后按条增删改，最多 20 条，再也不怕一写长就把旧规矩抹没了。</li>
+          <li><strong>上线分级记法：</strong>你明说“记住”立刻生效带撤销；AI 自己猜的安静进待看盒，绝不偷偷删。</li>
+          <li><strong>消灭假标签：</strong>开机自动核对每条规矩有没有真实程序把关，没有就诚实标“口头提醒”；保命底线永久置顶，临时嘱咐到期自动停。</li>
+        </ul>
+      </div>
+
+      <div class="box" style="border-top:4px solid var(--green);margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:15.5px;">第三步 · 一键升级死规矩</strong>
+          <span class="tag green">第 4 周起</span>
+        </div>
+        <ul class="clean-list">
+          <li><strong>上线「又犯了」按钮：</strong>哪条点满 2 次，一键派给干活的 AI 写成程序把关或交差必查清单，改完从小便签腾空。</li>
+          <li><strong>老老实实记两周账：</strong>统计真拦住几次、点了几次“又犯了”、升级了几条，用真数据说话。</li>
+          <li><strong>安全搬家 + 一键追源：</strong>10 个常用旧项目先备份、给你看前后对比、你点头再搬（跳过 3 个已停用旧档）；每条都能点开看“AI 为什么记得这条”。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="box" style="margin-top:16px;">
+      <h3 style="margin:0 0 10px;font-size:16px;">10 个常用项目现在长啥样？（搬家前先盘清家底）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>项目名称</th>
+              <th>平时派活次数</th>
+              <th>现在笔记里有什么</th>
+              <th>以后怎么搬家</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>主面板项目</strong>（DSHPixelManagerPanel）</td>
+              <td>47 次</td>
+              <td>只有 2 条调度习惯；项目简介里漏了核心代码夹，还夹着 5 条乱码交付标题</td>
+              <td>先备份 → 保留 2 条习惯 → 修好标题重刷项目简介</td>
+            </tr>
+            <tr>
+              <td><strong>产品经理项目</strong>（DSHProductManager）</td>
+              <td>7 次</td>
+              <td>写着 18 行，但夹着一条<strong>早就过时的旧毛病</strong>（“快问快答没回传”）；派活顺手记子项目还被保安拦过</td>
+              <td>先备份 → 过时那条标黄停用，给你确认后再删</td>
+            </tr>
+            <tr>
+              <td><strong>日常日报项目</strong>（AgentDailyWork）</td>
+              <td>3 次</td>
+              <td>刚记了 2 条“提交前先查草稿”和“提交后回写记录”（不写代码的日常项目）</td>
+              <td>标为永久核心规矩，发给所有干活窗口 + 做成交差必查清单</td>
+            </tr>
+            <tr>
+              <td><strong>其余 7 个常用项目</strong><br><span style="font-size:12.5px;color:var(--ink-muted);">含派过 45 次活的 CortexCV、OneMoreStep、宝马保险等</span></td>
+              <td>合计 65 次</td>
+              <td><strong>全部还是出厂默认的一句空话</strong>，啥规矩都没记下来</td>
+              <td>直接刷新真实目录简介，启用干净的新 20 条小便签</td>
+            </tr>
+            <tr style="opacity:0.7;">
+              <td>3 个早就停用或合并的旧目录</td>
+              <td>7 次（历史）</td>
+              <td>不再关联任何常用工作区</td>
+              <td><strong>不动、不搬、不混进统计</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 6: DECISIONS & TECH APPENDIX -->
+  <section id="pick">
+    <div class="sec-head">
+      <span class="sec-num violet">6</span>
+      <div>
+        <h2 class="sec-title">正式开工前，请你拍板 4 个小决定</h2>
+        <p class="sec-sub">点选你更顺手的做法，下面会自动拼出一句话，你直接复制发给我就能照着开工</p>
+      </div>
+    </div>
+
+    <div class="box">
+      <div id="qList"></div>
+      <div class="summary-bar">
+        <div style="flex:1;min-width:220px;">
+          <div style="font-size:12.5px;font-weight:800;color:var(--ink-muted);margin-bottom:4px;">你的拍板结果：</div>
+          <div id="qSummary" style="font-size:14.5px;font-weight:800;color:var(--ink);"></div>
+        </div>
+        <button class="btn-main" id="copyBtn" type="button">复制拍板结果</button>
+      </div>
+    </div>
+
+    <details>
+      <summary>给程序员看的源码对账单（不想看技术细节，不用点开）</summary>
+      <pre>以下为本次大白话方案背后对应的真实源码位置与工程约束，仅供实施开工核对：
+
+1. 保安误拦派活同轮记账：
+   src/host/pm-dispatch-wait-guard.ts:468-536
+   -> turn.sealedByDispatch 为 true 后，add_pending_note / write_file 被 PM_TURN_DISPATCH_SEALED 拒绝。
+   -> 实盘案例：DSHProductManager 会话 ed9d2031-0208-4d22-9f87-79e6bc850711。
+
+2. 现成“自动给大部分窗口发纸条”的通道（纠偏 DeepSeek 处）：
+   src/host/index.ts:152-158 &amp; 762-801
+   -> ctx.on('agent/created') + agents.list() 通过 systemPrompt.section({ complete: false })
+      已覆盖非 PM/QA、非 side/subagent/parentSession 的所有顶层会话（含侧栏直开、resume、压缩后）；
+      目前只挂了 worker-batch-output.md，Phase 0 直接复用该通道挂入短 AGENTS.md 与极薄记忆。
+
+3. 废弃旧正则与纯展示白名单：
+   src/host/pm-engine.ts:174-175（EXPLICIT_RULE_RE / UNCERTAIN_SPEC_RE 仅挂在已旁路的 /pm/message）
+   src/storage/pm-store.ts:141-146（WHITELIST_REPO_SOURCES 仅给 UI 预览，0 注入）
+
+4. 项目简介漏目录与乱码交付标题：
+   src/storage/pm-store.ts:591-616（readdirSync .slice(0,10) 漏掉 src/ 与 prompts/）
+   src/host/worktree-orchestrator.ts:2906-2911（updated.titles 残缺时写出「会话 session-」）
+
+5. 工程落盘与合规要求（遵循仓库 AGENTS.md）：
+   - 先立 OpenSpec 变更再动代码，跨模块结构统一定义于 src/contracts/office-panel.schema.ts（TypeBox）；
+   - 每工作区单文件 ~/.dsh/plugins/pixel-pm/projects/&lt;archiveId&gt;/workspace-memory.json（上限 20 条，PmStore 单写者串行原子写）；
+   - 凡标记“程序已把关”的条目须绑定真实 carrierId，启动与 pnpm verify 校验不存在则自动降级为口头提醒；
+   - 严守 prompts/system/*.md 字数预算，提交前 pnpm verify 全绿。</pre>
+    </details>
+  </section>
+
+  <footer class="footer">
+    <span>怎么让 AI 管家真正长记性 · 大白话改造方案（草稿 · 未开工）</span>
+    <span>单文件离线版 · 无外部链接 · 零 Emoji</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  function esc(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /* 1. 浅色 / 深色 & 打印 */
+  var themeToggle = document.getElementById('themeToggle');
+  var themeLabel = document.getElementById('themeLabel');
+  var printBtn = document.getElementById('printBtn');
+  if (themeToggle) {
+    themeToggle.addEventListener('click', function () {
+      var cur = document.documentElement.getAttribute('data-theme') || 'light';
+      var next = cur === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', next);
+      if (themeLabel) themeLabel.textContent = next === 'dark' ? '浅色' : '深色';
+    });
+  }
+  if (printBtn) {
+    printBtn.addEventListener('click', function () { window.print(); });
+  }
+
+  /* 2. DeepSeek 评审筛选 */
+  var dsTabs = document.getElementById('dsTabs');
+  var dsCards = document.querySelectorAll('#dsGrid .card');
+  if (dsTabs) {
+    dsTabs.addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-cat]');
+      if (!btn) return;
+      var cat = btn.getAttribute('data-cat');
+      dsTabs.querySelectorAll('button').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      dsCards.forEach(function (card) {
+        var c = card.getAttribute('data-cat');
+        card.hidden = !(cat === 'all' || c === cat);
+      });
+    });
+  }
+
+  /* 3. 互动体验：现在 vs 以后 */
+  var PRESETS = [
+    {
+      label: '真实发生过：派完活顺手定规矩',
+      text: '派人查一下这个客户资料，记住以后这个项目默认只管 A 客户。',
+      old: {
+        badge: 'tag red',
+        result: '现在结局：活派出去，但记规矩被自家保安当场拦死！',
+        steps: [
+          { k: '1. 管家先派活', v: '刚把干活任务发出去，门口“防催单保安”就把本轮锁住了。', cls: 'warn' },
+          { k: '2. 顺手拿笔记', v: '管家紧跟着想记下你的新要求，保安以为他在瞎折腾，一把拒绝！', cls: 'bad' },
+          { k: '3. 记事本现状', v: '一个字都没写进去，你的嘱咐当场作废。', cls: 'bad' },
+          { k: '4. 下次后果', v: '明天再来聊天，管家照样去扯 B 客户，你还得重新教。', cls: 'bad' }
+        ],
+        tip: '这是产品经理项目里真真切切发生过的冤案。'
+      },
+      new: {
+        badge: 'tag green',
+        result: '以后结局：保安放行 + 立刻写进小便签生效（带一键撤销）',
+        canUndo: true,
+        canUpgrade: true,
+        tagText: '口头提醒（已自动发给所有常用窗口）',
+        steps: [
+          { k: '1. 保安开绿灯', v: '第一步就修好保安误拦，派完活顺手记规矩丝滑通过。', cls: 'good' },
+          { k: '2. 立刻算数不烦你', v: '因为你亲口说了“记住”，不弹窗打扰，直接生效并附带「撤销」键。', cls: 'good' },
+          { k: '3. 干活的人全看到', v: '刚派出去的窗口、以后你自己新开的窗口，统统自动收到这条。', cls: 'good' },
+          { k: '4. 老实不吹牛', v: '诚实标成“口头提醒”；如果以后它又忘满 2 次，可以一键升级卡死。', cls: 'blue' }
+        ],
+        tip: '下面你可以点「撤销」或连点两次「又犯了」看看会发生什么！'
+      }
+    },
+    {
+      label: '不写代码的项目：每天交日报前先查草稿',
+      text: '记住这条：每次提交日报前，必须先核对当天的草稿文件，缺了先补齐再交。',
+      old: {
+        badge: 'tag amber',
+        result: '现在结局：只有管家看到，真正交日报的窗口压根没收到',
+        steps: [
+          { k: '1. 整篇乱覆盖', v: '管家只能整篇重写笔记文件，内容一多就容易把老规矩抹丢。', cls: 'warn' },
+          { k: '2. 干活的人瞎忙', v: '去跑提交任务的窗口根本拿不到这张纸条。', cls: 'bad' },
+          { k: '3. 全靠嘴上叮嘱', v: '哪天管家忘了复制粘贴提醒，工人就直接提交上去了。', cls: 'bad' },
+          { k: '4. 没检查清单', v: '日常项目没有程序员用的代码检查，出了错也没人兜底。', cls: 'bad' }
+        ],
+        tip: '这就是日常日报项目现在的真实处境。'
+      },
+      new: {
+        badge: 'tag green',
+        result: '以后结局：立刻生效 + 永久置顶 + 可做成“交差前必查清单”',
+        canUndo: true,
+        canUpgrade: true,
+        tagText: '交差前必查清单（适合不写代码的日常项目）',
+        steps: [
+          { k: '1. 按条记稳稳的', v: '单条写进 20 条小便签，绝不会误抹你以前记下的老规矩。', cls: 'good' },
+          { k: '2. 所有窗口全收到', v: '不管管家派的还是你自己新开的窗口，干活前全都会看到。', cls: 'good' },
+          { k: '3. 永久置顶不误删', v: '核心流程贴“永久置顶”，哪怕放假一个月不交日报也绝不自动删。', cls: 'good' },
+          { k: '4. 日常项目也能升级', v: '不写代码照样能升级：做成项目规章 + 交差前必须逐项打勾的清单。', cls: 'blue' }
+        ],
+        tip: '专门补齐了不写代码的工作区怎么把规矩落地的办法。'
+      }
+    },
+    {
+      label: '老规矩撞上旧代码：写报告别再另开隔离文件夹',
+      text: '以后写调研报告或网页，别再给我另建隔离文件夹了，直接放在当前文件夹里。',
+      old: {
+        badge: 'tag red',
+        result: '现在结局：光记在记事本里没用，旧程序照样给你建隔离文件夹',
+        steps: [
+          { k: '1. 程序不听笔记的', v: '记事本写了十遍，底层的旧程序还是按老办法照建不误。', cls: 'bad' },
+          { k: '2. 反复踩同样的坑', v: '你每次都得提醒，忘了提醒就又给你建一堆孤立目录。', cls: 'bad' },
+          { k: '3. 贴假标签更坑', v: '如果在笔记里贴个“绝对禁止”却没改程序，纯属自己骗自己。', cls: 'bad' },
+          { k: '4. 只有改程序才治根', v: '后来真是把规则写进了程序逻辑，才彻底听话。', cls: 'warn' }
+        ],
+        tip: '这是最经典的例子：光靠记事本没用，必须升级成程序死规矩。'
+      },
+      new: {
+        badge: 'tag green',
+        result: '以后结局：发现旧程序违背新规矩 → 提醒派 AI 改程序 → 改完删便签',
+        canUndo: true,
+        canUpgrade: true,
+        tagText: '程序已把关（升级后彻底写死，不占便签名额）',
+        steps: [
+          { k: '1. 绝不拿错代码压你', v: '系统看出“旧程序做法”和“你的新规矩”冲突，马上站你这边！', cls: 'good' },
+          { k: '2. 当天先记小便签', v: '先标成“口头提醒”马上提醒管家，今天干活就先避坑。', cls: 'good' },
+          { k: '3. 一键派 AI 改程序', v: '你点一下升级，干活的 AI 自己去改代码、加检查，改完自动核验。', cls: 'good' },
+          { k: '4. 写死后腾空便签', v: '程序真卡死以后，小便签里这条自动删掉，省地方还不忘！', cls: 'blue' }
+        ],
+        tip: '这才是越用越顺手的秘密：烦人毛病一个个被写死治根，小便签反而越用越干净。'
+      }
+    },
+    {
+      label: '保命底线：永远禁止强行覆盖别人代码',
+      text: '永远记住红线：禁止强行覆盖线上代码，也绝不能在报告里贴密码钥匙。',
+      old: {
+        badge: 'tag red',
+        result: '现在结局：笔记一写长就被截断看不见，干活的窗口压根不知道',
+        steps: [
+          { k: '1. 超过 900 字就切掉', v: '现在的管家只读记事本前 900 字，写在后面的保命红线直接消失。', cls: 'bad' },
+          { k: '2. 干活的窗口收不到', v: '真正敲危险命令的干活窗口，根本没拿到这份记忆。', cls: 'bad' },
+          { k: '3. 容易被误删', v: '如果按“30 天没用到就自动清理”，这种底线会惨遭误杀！', cls: 'bad' },
+          { k: '4. 风险极高', v: '平时用不着，一旦出事就挽回不了。', cls: 'bad' }
+        ],
+        tip: '越是低频但要命的底线，越不能被截断或自动淘汰。'
+      },
+      new: {
+        badge: 'tag green',
+        result: '以后结局：永久置顶绝不删 + 写进项目正式厂规和提交检查，谁都绕不过',
+        canUndo: true,
+        canUpgrade: true,
+        tagText: '永久置顶 + 项目正式厂规（全窗口 + 外部黑框都卡住）',
+        steps: [
+          { k: '1. 贴上“永久置顶”', v: '哪怕一年没触发一次，系统也绝不会自动删掉这条底线。', cls: 'good' },
+          { k: '2. 全文直发不乱缩写', v: '短小的项目正式规章整篇直接发给每个干活窗口，绝不漏字。', cls: 'good' },
+          { k: '3. 连小帮手都卡住', v: '建议同步写进项目厂规和自动提交检查，连外面黑框也绕不过。', cls: 'good' },
+          { k: '4. 只看真拦截次数', v: '不瞎编“遵守率”，实打实记程序真拦住过几次。', cls: 'blue' }
+        ],
+        tip: '保命的事不靠 AI 自觉，靠永久置顶 + 正式检查双保险。'
+      }
+    },
+    {
+      label: '临时嘱咐：这周五演示前先别改按钮',
+      text: '这周五演示前先别动首页按钮样式，下周再统一调整。',
+      old: {
+        badge: 'tag red',
+        result: '现在结局：演示过去一个月，管家还在天天拦着不让你改按钮',
+        steps: [
+          { k: '1. 没有过期日子', v: '纯文字写进去，软件根本不知道“周五之后就作废了”。', cls: 'bad' },
+          { k: '2. 变成过时坑人笔记', v: '就像产品经理项目里至今挂着已经修好的旧毛病，天天误导人。', cls: 'bad' },
+          { k: '3. 得靠你自己发现', v: '直到哪天你觉得奇怪，才翻文件手动删掉。', cls: 'warn' },
+          { k: '4. 越攒越乱', v: '临时话和长期规矩混成一锅粥。', cls: 'bad' }
+        ],
+        tip: '不带保质期的临时嘱咐，是记事本越用越傻的最大元凶。'
+      },
+      new: {
+        badge: 'tag green',
+        result: '以后结局：自动贴“本周五过期”，过完周五自动停用不再发给 AI',
+        canUndo: true,
+        canUpgrade: false,
+        tagText: '临时提醒（到本周五自动停用，绝不污染下周）',
+        steps: [
+          { k: '1. 看出是临时话', v: '识别出“这周五前”，自动标成临时提醒并填好到期日子。', cls: 'good' },
+          { k: '2. 到期自动停发', v: '过完周五自动变黄暂停，再也不会发给 AI 误导下周干活！', cls: 'good' },
+          { k: '3. 不偷偷删记录', v: '到期后收起来问你一句：“演示结束了，这条直接归档行吗？”', cls: 'good' },
+          { k: '4. 不瞎折腾升级', v: '知道它是临时的，绝不会傻乎乎问你要不要写进永久程序。', cls: 'blue' }
+        ],
+        tip: '临时话带保质期，过期自动静音，彻底治好旧黄历毛病。'
+      }
+    },
+    {
+      label: 'AI 自己猜的：干完活发现你好像有个习惯',
+      text: '（干完活后 AI 自己琢磨：老板连续两次都先把报错截图发给快问快答看原因）',
+      old: {
+        badge: 'tag amber',
+        result: '现在结局：要么压根没记，要么 AI 擅自写进笔记你都不知道',
+        steps: [
+          { k: '1. 全看 AI 心情', v: '平时根本不会帮你总结，想起来了又可能不打招呼直接改笔记。', cls: 'warn' },
+          { k: '2. 出了怪事查不到', v: '哪天 AI 行为怪怪的，你都不知道它啥时候自己记了条歪规矩。', cls: 'bad' },
+          { k: '3. 容易乱添乱', v: '把你随口一试的习惯当成铁律，越帮越忙。', cls: 'bad' },
+          { k: '4. 没地方管', v: '待审箱一直空着没人用。', cls: 'bad' }
+        ],
+        tip: '你亲口下的命令，和 AI 自己猜出来的东西，必须彻底分开对待。'
+      },
+      new: {
+        badge: 'tag green',
+        result: '以后结局：安静放进待看盒，你不点头绝不生效，也绝不偷偷删',
+        isCandidate: true,
+        tagText: '待看建议（你点头前，一个字都不会发给 AI）',
+        steps: [
+          { k: '1. 分清谁说的', v: '标清“这是 AI 自己猜的”，绝不擅自写进小便签。', cls: 'good' },
+          { k: '2. 死锁隔离', v: '只要你没点采纳，程序写死绝不把这条发给任何干活窗口。', cls: 'good' },
+          { k: '3. 干完活顺口问一次', v: '不中途弹窗打断你，等任务收尾汇总问一句“要不要留”。', cls: 'good' },
+          { k: '4. 没看过绝不偷删', v: '你忙忘了没看，它就安静待在盒子里，绝不 7 天一到偷偷清空。', cls: 'blue' }
+        ],
+        tip: '下面你可以试着点一下「采纳」或「不要」，看看它怎么变状态！'
+      }
+    }
+  ];
+
+  var curMode = 'new';
+  var curIdx = 0;
+  var customObj = null;
+  var strikes = 0;
+  var undone = false;
+  var candState = 'waiting';
+
+  var simModeBar = document.getElementById('simModeBar');
+  var presetGrid = document.getElementById('presetGrid');
+  var simOut = document.getElementById('simOut');
+  var customInput = document.getElementById('customInput');
+  var runCustomBtn = document.getElementById('runCustomBtn');
+
+  function makeCustom(raw) {
+    var t = raw.trim();
+    var isDirect = /(记住|以后|一律|必须|永远|禁止|红线|不要再|每次)/.test(t);
+    var isTemp = /(本周|今天|这周|临时|暂时|演示前|先别|周五前)/.test(t);
+    var isRedline = /(禁止|永远|红线|密码|钥匙|覆盖|严禁)/.test(t);
+    return {
+      label: '你刚输入的话',
+      text: t,
+      old: {
+        badge: 'tag red',
+        result: isDirect ? '现在结局：大概率记不稳，或者干活的窗口压根看不到' : '现在结局：当成普通聊天沉底，过两天就忘',
+        steps: [
+          { k: '1. 记事容易撞墙', v: '刚派完活想顺手记会被保安拦；旧自动抓词早断线了。', cls: 'bad' },
+          { k: '2. 覆盖风险', v: '就算写进去了也是整篇覆盖，容易把老规矩抹丢。', cls: 'bad' },
+          { k: '3. 干活窗口盲区', v: '干活的工位默认收不到这条提醒。', cls: 'bad' },
+          { k: '4. 没人管过期', v: isTemp ? '没有过期日，以后变成坑人旧黄历。' : '写长了超 900 字就被切掉。', cls: 'bad' }
+        ],
+        tip: '老系统的管道从头到尾都没接顺。'
+      },
+      new: {
+        badge: 'tag green',
+        result: isDirect
+          ? (isTemp ? '以后结局：立刻生效 + 自动贴过期日，过期自动停用' : (isRedline ? '以后结局：立刻生效 + 永久置顶 + 建议写进正式厂规卡死' : '以后结局：你亲口下令，立刻生效带「撤销」，所有常用窗口全收到'))
+          : '以后结局：没听到你明说“记住”，不会乱加；若真有规律就放待看盒等你点头',
+        canUndo: isDirect,
+        canUpgrade: isDirect && !isTemp,
+        isCandidate: !isDirect,
+        tagText: isRedline ? '永久置顶红线（建议同步写进正式厂规）' : (isTemp ? '临时提醒（到期自动停用）' : (isDirect ? '口头提醒（连犯 2 次可一键升级写死）' : '待看建议（点头前绝不生效）')),
+        steps: [
+          { k: '1. 分流清楚', v: isDirect ? '听出你明确下令：免弹窗立刻记进小便签，保安也放行。' : '听着像随口聊：绝不擅自改规矩，有价值才进待看盒。', cls: 'good' },
+          { k: '2. 保质期靠谱', v: isRedline ? '贴“永久置顶”绝不自动淘汰，连外部检查也建议加上。' : (isTemp ? '自动设到期日子，到期自动停发，不坑以后干活。' : '诚实标清当前有没有程序把关，绝不贴假标签。'), cls: 'good' },
+          { k: '3. 全窗口送达', v: isDirect ? '管家、干活工位、自己新开的窗口、清理记忆后全都能看到。' : '你没点头前，一个字都不会发给干活的 AI。', cls: 'good' },
+          { k: '4. 越用越省心', v: isDirect && !isTemp ? '不满意点「撤销」；老犯错点满 2 次「又犯了」直接升级写死！' : '小便签永远封顶 20 条，清清爽爽。', cls: 'blue' }
+        ],
+        tip: '试试点下面的互动按钮感受一下！'
+      }
+    };
+  }
+
+  function renderPresets() {
+    if (!presetGrid) return;
+    presetGrid.innerHTML = PRESETS.map(function (p, i) {
+      var act = !customObj && i === curIdx;
+      return '<button type="button" class="preset' + (act ? ' active' : '') + '" data-i="' + i + '">' +
+        '<div style="font-size:12px;font-weight:800;color:var(--blue);margin-bottom:2px;">' + esc(p.label) + '</div>' +
+        '<div>「' + esc(p.text) + '」</div>' +
+        '</button>';
+    }).join('');
+  }
+
+  function renderSim() {
+    if (!simOut) return;
+    var item = customObj || PRESETS[curIdx];
+    var v = item[curMode];
+    var bar = '';
+
+    if (curMode === 'new') {
+      if (v.isCandidate) {
+        var st = candState === 'yes'
+          ? '<span class="tag green">已采纳：写进 20 条小便签，所有窗口都能看到了</span>'
+          : (candState === 'no'
+              ? '<span class="tag gray">已拒绝：不会生效，以后也不再拿这事烦你</span>'
+              : '<span class="tag amber">待看盒隔离中：你没点头前，绝不发给 AI</span>');
+        bar = '<div style="margin-top:12px;padding-top:11px;border-top:1px dashed var(--border-strong);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+          '<div>' + st + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn-sub" data-act="yes">采纳记下来</button>' +
+            '<button type="button" class="btn-sub" data-act="no">不要</button>' +
+            '<button type="button" class="btn-sub" data-act="reset">重来</button>' +
+          '</div></div>';
+      } else {
+        var info = undone
+          ? '<span class="tag gray">已撤销：刚记下的这条已经退回去了</span>'
+          : (strikes >= 2
+              ? '<span class="tag green">已点「又犯了」' + strikes + ' 次 → 弹出提醒：要不要让干活的 AI 直接把它写死进程序？写完就从小便签删掉！</span>'
+              : '<span class="tag blue">当前状态：' + esc(v.tagText) + ' ｜ 点“又犯了”次数：' + strikes + '</span>');
+        bar = '<div style="margin-top:12px;padding-top:11px;border-top:1px dashed var(--border-strong);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+          '<div>' + info + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            (v.canUpgrade ? '<button type="button" class="btn-main" style="padding:7px 12px;font-size:13px;" data-act="strike">点一下「又犯了」(+1)</button>' : '') +
+            (v.canUndo ? '<button type="button" class="btn-sub" data-act="undo">' + (undone ? '恢复记下来' : '一键撤销') + '</button>' : '') +
+          '</div></div>';
+      }
+    }
+
+    simOut.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">' +
+        '<div style="font-weight:800;font-size:15px;">你说：「' + esc(item.text) + '」</div>' +
+        '<span class="' + esc(v.badge) + '">' + esc(v.result) + '</span>' +
+      '</div>' +
+      '<div class="step-cards">' +
+        v.steps.map(function (s) {
+          return '<div class="step-card ' + esc(s.cls) + '"><div class="step-k">' + esc(s.k) + '</div><div style="color:var(--ink-2);">' + esc(s.v) + '</div></div>';
+        }).join('') +
+      '</div>' +
+      '<div style="font-size:13px;color:var(--ink-muted);"><strong>大白话小结：</strong>' + esc(v.tip) + '</div>' +
+      bar;
+  }
+
+  if (simModeBar) {
+    simModeBar.addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-mode]');
+      if (!btn) return;
+      curMode = btn.getAttribute('data-mode');
+      simModeBar.querySelectorAll('button').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      renderSim();
+    });
+  }
+  if (presetGrid) {
+    presetGrid.addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-i]');
+      if (!btn) return;
+      customObj = null;
+      curIdx = Number(btn.getAttribute('data-i'));
+      strikes = 0;
+      undone = false;
+      candState = 'waiting';
+      renderPresets();
+      renderSim();
+    });
+  }
+  if (runCustomBtn && customInput) {
+    runCustomBtn.addEventListener('click', function () {
+      var val = customInput.value.trim();
+      if (!val) return;
+      customObj = makeCustom(val);
+      strikes = 0;
+      undone = false;
+      candState = 'waiting';
+      renderPresets();
+      renderSim();
+    });
+  }
+  if (simOut) {
+    simOut.addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-act');
+      if (act === 'strike') { undone = false; strikes += 1; }
+      else if (act === 'undo') { undone = !undone; }
+      else if (act === 'yes') { candState = 'yes'; }
+      else if (act === 'no') { candState = 'no'; }
+      else if (act === 'reset') { candState = 'waiting'; }
+      renderSim();
+    });
+  }
+  renderPresets();
+  renderSim();
+
+  /* 4. 四道拍板选择题 */
+  var QS = [
+    {
+      id: '第1题',
+      title: '1. 你亲口说“记住这条 / 以后一律…”时，希望怎么记？',
+      opts: [
+        { code: 'A', text: '（推荐）直接生效不弹窗，旁边留个「撤销」键；只有 AI 自己猜出来的习惯才放待看盒等你点头' },
+        { code: 'B', text: '不管谁说的，一律先进待看盒，必须我再手动点一次确认才算数' }
+      ]
+    },
+    {
+      id: '第2题',
+      title: '2. 同一条小毛病，你点满 2 次「又犯了」，要不要帮你升级写死？',
+      opts: [
+        { code: 'A', text: '（推荐）系统弹出按钮，我一点就派干活的 AI 把它写成程序把关或交差必查清单，改完从小便签删掉' },
+        { code: 'B', text: '只提醒我就行，我自己决定要不要改程序，别帮我自动建任务' }
+      ]
+    },
+    {
+      id: '第3题',
+      title: '3. 不写代码的日常项目（写日报、做方案），规矩放哪更顺手？',
+      opts: [
+        { code: 'A', text: '（推荐）正式规矩放项目文件夹的规章文档里（自动全文发给每个窗口），个人小习惯放 20 条小便签' },
+        { code: 'B', text: '不想在项目文件夹里多放文件，所有规矩都放在软件自己的 20 条小便签里' }
+      ]
+    },
+    {
+      id: '第4题',
+      title: '4. 现在 10 个常用项目的旧笔记怎么搬家？',
+      opts: [
+        { code: 'A', text: '（推荐）跳过 3 个停用旧档 → 先全备份 → 给我看前后对比点确认后再搬 → 顺手把项目简介页修干净' },
+        { code: 'B', text: '旧笔记先放着不动，只从新规矩开始用新小便签' }
+      ]
+    }
+  ];
+
+  var picks = { '第1题': 'A', '第2题': 'A', '第3题': 'A', '第4题': 'A' };
+  var qList = document.getElementById('qList');
+  var qSummary = document.getElementById('qSummary');
+  var copyBtn = document.getElementById('copyBtn');
+
+  function updateQSummary() {
+    if (!qSummary) return;
+    qSummary.textContent = '我选好了：' + QS.map(function (q) {
+      var code = picks[q.id];
+      var o = q.opts.find(function (x) { return x.code === code; });
+      var brief = o ? o.text.replace(/^（推荐）/, '').slice(0, 18) : '';
+      return q.id + '选' + code + '（' + brief + '…）';
+    }).join(' ｜ ');
+  }
+
+  function renderQs() {
+    if (!qList) return;
+    qList.innerHTML = QS.map(function (q) {
+      return '<div class="q-card">' +
+        '<div style="font-weight:800;font-size:15px;">' + esc(q.title) + '</div>' +
+        '<div class="q-opts">' +
+          q.opts.map(function (o) {
+            var sel = picks[q.id] === o.code;
+            return '<label class="q-opt' + (sel ? ' selected' : '') + '">' +
+              '<input type="radio" name="' + esc(q.id) + '" value="' + esc(o.code) + '"' + (sel ? ' checked' : '') + '>' +
+              '<span><strong>' + esc(o.code) + '.</strong> ' + esc(o.text) + '</span>' +
+              '</label>';
+          }).join('') +
+        '</div></div>';
+    }).join('');
+    updateQSummary();
+  }
+
+  if (qList) {
+    qList.addEventListener('change', function (e) {
+      var inp = e.target;
+      if (inp && inp.name && inp.value) {
+        picks[inp.name] = inp.value;
+        renderQs();
+      }
+    });
+    renderQs();
+  }
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var txt = qSummary ? qSummary.textContent : '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(function () {
+          copyBtn.textContent = '复制好了！';
+          setTimeout(function () { copyBtn.textContent = '复制拍板结果'; }, 1800);
+        }).catch(function () {
+          copyBtn.textContent = '请直接复制左边文字';
+        });
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>

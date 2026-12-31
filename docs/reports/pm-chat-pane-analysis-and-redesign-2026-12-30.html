@@ -1,0 +1,2019 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PM 聊天栏深度调研与系统改进设计报告（设计分析稿 · 未实施）</title>
+  <style>
+    :root {
+      --bg: #f6f8fc;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #eef2f9;
+      --bg-code: #f1f5fb;
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --border: #dbe3ef;
+      --border-strong: #c3d0e4;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.10);
+      --primary-border: rgba(37, 99, 235, 0.28);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.11);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.11);
+      --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08);
+      --radius-sm: 8px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+      --svg-bg: #f8fafd;
+      --svg-card: #ffffff;
+      --svg-stroke: #cbd5e1;
+      --svg-text: #0f172a;
+      --svg-muted: #64748b;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-elevated: #11192c;
+      --bg-subtle: #18233b;
+      --bg-code: #0f1729;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #24324d;
+      --border-strong: #334668;
+      --primary: #60a5fa;
+      --primary-soft: rgba(96, 165, 250, 0.14);
+      --primary-border: rgba(96, 165, 250, 0.36);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.14);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.26);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+      --svg-bg: #0e1628;
+      --svg-card: #162138;
+      --svg-stroke: #2e4063;
+      --svg-text: #f1f5f9;
+      --svg-muted: #94a3b8;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      overflow-x: hidden;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* Sticky Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .draft-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--amber-soft);
+      color: var(--amber);
+      border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      transition: background 0.16s, color 0.16s;
+      white-space: nowrap;
+    }
+
+    .nav-links a:hover,
+    .nav-links a:focus-visible {
+      background: var(--bg-subtle);
+      color: var(--primary);
+      outline: none;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.16s, background 0.16s;
+      white-space: nowrap;
+    }
+
+    .icon-btn:hover {
+      border-color: var(--primary-border);
+      background: var(--bg-subtle);
+    }
+
+    /* Main Container */
+    .page {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 72px;
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px 32px 28px;
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+      margin-bottom: 32px;
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 5px;
+      background: linear-gradient(90deg, var(--primary), var(--teal), var(--purple));
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .meta-tags {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .tag.primary {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary-border);
+    }
+
+    .tag.warn {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: color-mix(in srgb, var(--amber) 38%, transparent);
+    }
+
+    .tag.danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+    }
+
+    .tag.ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+    }
+
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: clamp(24px, 3.2vw, 34px);
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-lead {
+      margin: 0 0 22px;
+      font-size: 16px;
+      color: var(--text-secondary);
+      max-width: 900px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .kpi-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      min-width: 0;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      margin-bottom: 4px;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .kpi-value.c-primary { color: var(--primary); }
+    .kpi-value.c-danger { color: var(--danger); }
+    .kpi-value.c-amber { color: var(--amber); }
+    .kpi-value.c-teal { color: var(--teal); }
+
+    /* Sections */
+    .section {
+      margin-bottom: 40px;
+      scroll-margin-top: 76px;
+    }
+
+    .sec-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .sec-num {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .sec-head h2 {
+      margin: 0 0 4px;
+      font-size: clamp(20px, 2.3vw, 25px);
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+    }
+
+    .sec-head p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 14.5px;
+    }
+
+    /* Callouts & Cards */
+    .card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      min-width: 0;
+    }
+
+    .card + .card {
+      margin-top: 16px;
+    }
+
+    .analogy-box {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+      margin-bottom: 18px;
+    }
+
+    .analogy-box.warn {
+      background: var(--amber-soft);
+      border-color: color-mix(in srgb, var(--amber) 35%, transparent);
+    }
+
+    .analogy-box.ok {
+      background: var(--ok-soft);
+      border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+    }
+
+    .analogy-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--bg-elevated);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+    }
+
+    .analogy-box.warn .analogy-icon { color: var(--amber); }
+    .analogy-box.ok .analogy-icon { color: var(--ok); }
+
+    .analogy-title {
+      font-weight: 700;
+      font-size: 14.5px;
+      margin-bottom: 4px;
+    }
+
+    .analogy-text {
+      font-size: 14px;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+
+    /* Grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-5 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 14px;
+    }
+
+    /* Diagram Container */
+    .diagram-box {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+      margin: 16px 0;
+      overflow: hidden;
+    }
+
+    .diagram-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .diagram-title {
+      font-weight: 700;
+      font-size: 14.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .diagram-caption {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+
+    .diagram-box svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-width: 100%;
+    }
+
+    /* Code Evidence Pills */
+    .evidence-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+    }
+
+    .code-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--bg-code);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      max-width: 100%;
+      word-break: break-all;
+    }
+
+    .code-pill strong {
+      color: var(--primary);
+      font-weight: 700;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      word-break: break-word;
+    }
+
+    /* Pain Point Card */
+    .pain-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--danger);
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+
+    .pain-card.amber {
+      border-left-color: var(--amber);
+    }
+
+    .pain-card.purple {
+      border-left-color: var(--purple);
+    }
+
+    .pain-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .pain-title {
+      font-size: 17px;
+      font-weight: 750;
+      margin: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sev-badge {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .sev-high {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+    }
+
+    .sev-med {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+    }
+
+    .bullet-list {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+    }
+
+    .bullet-list li {
+      margin-bottom: 6px;
+    }
+
+    .bullet-list li strong {
+      color: var(--text);
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      box-shadow: var(--shadow-sm);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      min-width: 680px;
+    }
+
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--bg-subtle);
+      font-weight: 700;
+      color: var(--text);
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .col-highlight {
+      background: color-mix(in srgb, var(--primary-soft) 55%, transparent);
+    }
+
+    /* Plan Cards */
+    .option-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .option-card.recommended {
+      border: 2px solid var(--primary);
+      box-shadow: 0 12px 30px color-mix(in srgb, var(--primary) 14%, transparent);
+      position: relative;
+    }
+
+    .option-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      width: fit-content;
+    }
+
+    .option-card h3 {
+      margin: 0;
+      font-size: 16.5px;
+      line-height: 1.35;
+    }
+
+    .option-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Interactive Switcher */
+    .seg-switch {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.16s, color 0.16s;
+    }
+
+    .seg-btn.active {
+      background: var(--primary);
+      color: #ffffff;
+    }
+
+    /* Roadmap */
+    .roadmap-step {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      position: relative;
+    }
+
+    .phase-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 800;
+      padding: 3px 10px;
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+
+    .phase-p0 { background: var(--danger-soft); color: var(--danger); }
+    .phase-p1 { background: var(--primary-soft); color: var(--primary); }
+    .phase-p2 { background: var(--teal-soft); color: var(--teal); }
+
+    /* Footer */
+    .footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* Details Evidence */
+    details.code-details {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      padding: 10px 14px;
+    }
+
+    details.code-details summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--primary);
+      user-select: none;
+    }
+
+    details.code-details pre {
+      margin: 10px 0 0;
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .grid-3 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .page {
+        padding: 18px 14px 48px;
+      }
+      .hero {
+        padding: 22px 18px 20px;
+      }
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+      .nav-links {
+        display: none;
+      }
+    }
+
+    /* Print */
+    @media print {
+      .topbar, .icon-btn, .seg-switch {
+        display: none !important;
+      }
+      body {
+        background: #ffffff;
+        color: #000000;
+        font-size: 12pt;
+      }
+      .page {
+        max-width: none;
+        padding: 0;
+      }
+      .hero, .card, .pain-card, .diagram-box, .option-card, .roadmap-step {
+        box-shadow: none !important;
+        break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+            <line x1="14" y1="4" x2="14" y2="20"></line>
+            <line x1="17" y1="9" x2="19" y2="9"></line>
+            <line x1="17" y1="13" x2="19" y2="13"></line>
+          </svg>
+        </span>
+        <span class="brand-title">PM 聊天栏深度调研与改造蓝图</span>
+        <span class="draft-pill" role="status">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+          设计分析稿 · 未实施
+        </span>
+      </div>
+      <nav class="nav-links" aria-label="章节导航">
+        <a href="#sec-overview">1. 套娃现状</a>
+        <a href="#sec-strengths">2. 聪明设计</a>
+        <a href="#sec-pains">3. 痛点体检</a>
+        <a href="#sec-options">4. 方案对比</a>
+        <a href="#sec-blueprint">5. 推荐落地</a>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="切换亮暗主题">
+          <svg id="themeIconSun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          <svg id="themeIconMoon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <span id="themeToggleLabel">深色模式</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- Hero -->
+    <section class="hero" aria-label="报告概览">
+      <div class="hero-top">
+        <div class="meta-tags">
+          <span class="tag warn">设计分析稿 · 未实施（纯调研产物，未改动任何业务代码）</span>
+          <span class="tag primary">基于最新 main 分支源码取证</span>
+          <span class="tag">调研日期：2026-12-30</span>
+        </div>
+      </div>
+      <h1>右侧 PM 聊天栏深度体检：它怎么用“五层套娃”跑起来的，又该怎么减负升级？</h1>
+      <p class="hero-lead">
+        一句话结论：当前右侧 PM 聊天栏非常聪明地<strong>借壳复用了 DSH 原生聊天框</strong>，省去了重造 Markdown 渲染、流式打字和输入框的巨大工程；但随着业务功能不断往上加，外壳变成了<strong>“顶部叠罗汉 + 后端写脏消息、前端双观察者满屏擦屁股 + 预览强行跳出工作室”</strong>的高摩擦形态。本文用大白话和真实源码证据，把现状、优缺点与 P0/P1/P2 改造蓝图一次讲透。
+      </p>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+            嵌入外壳代码体量
+          </div>
+          <div class="kpi-value c-primary">5,800+ 行</div>
+          <div class="kpi-sub">跨 6 个核心前端文件（不含样式表与 Host），其中 DOM 净化 + 自绘小地图占约 1,740 行</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="3" y1="15" x2="21" y2="15"></line></svg>
+            极端顶部挤压占比
+          </div>
+          <div class="kpi-value c-danger">高达 72%</div>
+          <div class="kpi-sub">800px 桌面视口下，顶栏 + 6 类横幅可吃掉约 578px，聊天气泡区一度仅剩约 110px</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            并发 DOM 监听与补丁
+          </div>
+          <div class="kpi-value c-amber">2 套 Observer</div>
+          <div class="kpi-sub">净化器监听 characterData + 小地图监听 DOM + 猴补丁拦截 sidebarRight 5 个原生方法</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+            改造后目标净空
+          </div>
+          <div class="kpi-value c-teal">&gt;= 72% 对话区</div>
+          <div class="kpi-sub">顶部外壳锁死在 &lt;= 112px，系统回传改走结构化协议，彻底甩掉脆弱文本正则</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 1 -->
+    <section class="section" id="sec-overview">
+      <div class="sec-head">
+        <div class="sec-num">1</div>
+        <div>
+          <h2>一图看懂现状：PM 聊天栏是怎么用“套娃”把原生聊天框嵌进来的？</h2>
+          <p>高中生也能一眼看懂的 5 层嵌套原理：虚拟工作室并没有从零写聊天框，而是把 DSH 自带的高级聊天组件“装进相框”再贴上各种贴纸。</p>
+        </div>
+      </div>
+
+      <div class="analogy-box">
+        <div class="analogy-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+        </div>
+        <div>
+          <div class="analogy-title">生活大白话：什么叫“五层俄罗斯套娃”？</div>
+          <p class="analogy-text">
+            想象你要开一间「游戏开发指挥室」（虚拟工作室）。你没有自己从头造一台聊天手机，而是直接向物业（DSH 宿主）要了一台<strong>不登记在花名册上的内部对讲机</strong>（<code>origin: 'side'</code> 隐藏会话），然后给它套上指挥室的金属外壳（<code>PmWorkbench</code>），外面再装一个“防断电稳压器”（<code>NativeSessionPane</code>），最后在屏幕表面贴了一层“智能滤镜膜”（<code>MutationObserver</code> 净化层），把不想让老板看到的内部系统报信统统遮住，又在右边缘贴了一条自己做的迷你目录条（<code>PmTimelineMinimap</code>）。
+          </p>
+        </div>
+      </div>
+
+      <div class="diagram-box">
+        <div class="diagram-head">
+          <div class="diagram-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"></rect><rect x="7" y="7" width="10" height="10" rx="2"></rect></svg>
+            图 1-1：PM 聊天栏真实 5 层“套娃”分层架构（对应最新 main 源码）
+          </div>
+          <span class="tag primary">从外到内逐层包裹</span>
+        </div>
+        <svg viewBox="0 0 1040 520" role="img" aria-label="PM 聊天栏五层套娃分层架构图">
+          <defs>
+            <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6"></path>
+            </marker>
+            <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"></path>
+            </marker>
+          </defs>
+
+          <!-- Background Frame -->
+          <rect x="8" y="8" width="1024" height="504" rx="16" fill="var(--svg-bg)" stroke="var(--svg-stroke)" stroke-width="1.5"></rect>
+
+          <!-- Left Column: Host Backend Layer -->
+          <rect x="28" y="30" width="290" height="460" rx="14" fill="var(--svg-card)" stroke="#3b82f6" stroke-width="2"></rect>
+          <rect x="28" y="30" width="290" height="40" rx="14" fill="rgba(59,130,246,0.14)"></rect>
+          <text x="46" y="55" font-size="14" font-weight="800" fill="var(--svg-text)">第 1 层：Host 隐藏会话引擎</text>
+          <text x="46" y="86" font-size="11.5" font-weight="700" fill="#3b82f6">src/host/index.ts (2,580 行)</text>
+
+          <!-- Host Sub-cards -->
+          <rect x="44" y="102" width="258" height="74" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="56" y="123" font-size="12.5" font-weight="700" fill="var(--svg-text)">1. 隐身创建与断点续命</text>
+          <text x="56" y="142" font-size="11" fill="var(--svg-muted)">origin: 'side'（不进左侧普通会话栏）</text>
+          <text x="56" y="159" font-size="11" fill="var(--svg-muted)">POST /pm/ensure-session · agents.resume</text>
+
+          <rect x="44" y="190" width="258" height="84" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="56" y="211" font-size="12.5" font-weight="700" fill="var(--svg-text)">2. 注入 PM 专属“大脑”</text>
+          <text x="56" y="230" font-size="11" fill="var(--svg-muted)">systemPrompt: pixel-pm-leader</text>
+          <text x="56" y="247" font-size="11" fill="var(--svg-muted)">complete: true（替换默认编码提示词）</text>
+          <text x="56" y="264" font-size="11" fill="var(--svg-muted)">拼入活跃工位 + project.md + memory.md</text>
+
+          <rect x="44" y="288" width="258" height="94" rx="9" fill="rgba(245,158,11,0.09)" stroke="#f59e0b" stroke-dasharray="5 3"></rect>
+          <text x="56" y="309" font-size="12.5" font-weight="700" fill="#d97706">3. 工人完工后“系统自动回传”</text>
+          <text x="56" y="328" font-size="11" fill="var(--svg-text)">拼出 [系统自动回传·...] 1200~2600 字</text>
+          <text x="56" y="345" font-size="11" fill="var(--svg-muted)">主路：liveAgent.followup(role:'user')</text>
+          <text x="56" y="362" font-size="11" fill="var(--svg-muted)">兜底：controller.prompt(mode:'queue')</text>
+          <text x="56" y="376" font-size="10.5" fill="#d97706">L1072-L1123（根源：直接写进了对话流）</text>
+
+          <rect x="44" y="396" width="258" height="78" rx="9" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+          <text x="56" y="417" font-size="12.5" font-weight="700" fill="var(--svg-text)">4. 热重载防失忆 + 熔断保险丝</text>
+          <text x="56" y="436" font-size="11" fill="var(--svg-muted)">监听 agent/created 自动重绑提示词</text>
+          <text x="56" y="453" font-size="11" fill="var(--svg-muted)">agent/pre-step 防派发后死循环轮询</text>
+          <text x="56" y="468" font-size="10.5" fill="var(--svg-muted)">L297-L336 · L787-L837</text>
+
+          <!-- Arrows from Host to Client -->
+          <path d="M 318 140 L 352 140" stroke="#3b82f6" stroke-width="2.2" marker-end="url(#arrBlue)"></path>
+          <text x="320" y="131" font-size="10" font-weight="700" fill="#3b82f6">SSE+API</text>
+          <path d="M 318 335 L 352 335" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="4 3" marker-end="url(#arrAmber)"></path>
+          <text x="320" y="326" font-size="10" font-weight="700" fill="#d97706">回传文本</text>
+
+          <!-- Right Area: Nested Matryoshka Doll (Layers 2 to 5) -->
+          <!-- Layer 2 -->
+          <rect x="356" y="30" width="656" height="460" rx="14" fill="var(--svg-card)" stroke="#0d9488" stroke-width="2"></rect>
+          <text x="374" y="55" font-size="13.5" font-weight="800" fill="#0d9488">第 2 层：插件主槽位 &amp; 全局桥接 · src/client/index.ts + sidebar-right-bridge.ts</text>
+          <text x="374" y="74" font-size="11" fill="var(--svg-muted)">注册 main 面板 + 子槽位 pixel.studio.conversation + 猴补丁拦截 sidebarRight 的 5 个预览方法</text>
+
+          <!-- Layer 3 -->
+          <rect x="376" y="88" width="616" height="384" rx="12" fill="var(--svg-bg)" stroke="#7c3aed" stroke-width="1.8"></rect>
+          <text x="394" y="112" font-size="13.5" font-weight="800" fill="#7c3aed">第 3 层：右侧工作台外壳 · PmWorkbench.ts (2,424 行) + StudioMainPanel.ts</text>
+          <rect x="394" y="122" width="580" height="46" rx="8" fill="rgba(124,58,237,0.10)" stroke="rgba(124,58,237,0.35)"></rect>
+          <text x="406" y="141" font-size="11.5" font-weight="700" fill="var(--svg-text)">顶部外壳叠层（flex-shrink: 0 固定霸占上方高度）</text>
+          <text x="406" y="159" font-size="10.8" fill="var(--svg-muted)">顶栏 40px + Tab 34px + 合并卡 + SSE报错条 + 归档建议卡 + 截断续写条 + 产物托盘 + 历史分段条</text>
+
+          <!-- Layer 4 -->
+          <rect x="396" y="180" width="576" height="276" rx="11" fill="var(--svg-card)" stroke="#2563eb" stroke-width="1.8"></rect>
+          <text x="414" y="203" font-size="13" font-weight="800" fill="#2563eb">第 4 层：会话稳压保活壳 · NativeSessionPane (NativeConversationHost.ts L751-1233)</text>
+          <text x="414" y="221" font-size="11" fill="var(--svg-muted)">LRU 连接池(最多 5 个 / 5 分钟 TTL) · 8秒慢提示 / 20秒超时重试 · 渲染 &lt;SessionProvider&gt;</text>
+
+          <!-- Layer 5 -->
+          <rect x="416" y="236" width="536" height="204" rx="10" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.8"></rect>
+          <text x="432" y="258" font-size="13" font-weight="800" fill="#dc2626">第 5 层：原生聊天内核 + DOM 手术滤镜 · EmbeddedNativeConversation (L17-749)</text>
+
+          <!-- Inside Layer 5: Native core on left, Patches on right -->
+          <rect x="432" y="272" width="278" height="152" rx="8" fill="var(--svg-card)" stroke="#16a34a" stroke-width="1.6"></rect>
+          <text x="446" y="294" font-size="12" font-weight="800" fill="#16a34a">DSH 原生聊天槽位 (真正干活的内核)</text>
+          <text x="446" y="313" font-size="11" fill="var(--svg-muted)">conversation.content (variant:'embedded')</text>
+          <text x="446" y="330" font-size="11" fill="var(--svg-muted)">  └─ conversation.session (view:'chat')</text>
+          <text x="446" y="352" font-size="11" fill="var(--svg-text)">• 聊天气泡 / Markdown / 代码高亮</text>
+          <text x="446" y="370" font-size="11" fill="var(--svg-text)">• 工具调用折叠 / 流式打字动画</text>
+          <text x="446" y="388" font-size="11" fill="var(--svg-text)">• 底部输入框 / 附件 / 快捷键</text>
+          <text x="446" y="408" font-size="10.5" fill="#16a34a">零自研成本，随 DSH 升级自动享新特性</text>
+
+          <rect x="722" y="272" width="214" height="72" rx="8" fill="rgba(220,38,38,0.08)" stroke="#dc2626" stroke-dasharray="4 3"></rect>
+          <text x="734" y="292" font-size="11.5" font-weight="800" fill="#dc2626">补丁 A：DOM 净化器 (670行)</text>
+          <text x="734" y="309" font-size="10.5" fill="var(--svg-muted)">MutationObserver 藏回传文本</text>
+          <text x="734" y="324" font-size="10.5" fill="var(--svg-muted)">藏原生时间轴 · 禁用旧重试按钮</text>
+          <text x="734" y="337" font-size="10" fill="#dc2626">监听 characterData 每字触发</text>
+
+          <rect x="722" y="354" width="214" height="70" rx="8" fill="rgba(245,158,11,0.10)" stroke="#d97706" stroke-dasharray="4 3"></rect>
+          <text x="734" y="374" font-size="11.5" font-weight="800" fill="#d97706">补丁 B：自绘小地图 (1,071行)</text>
+          <text x="734" y="391" font-size="10.5" fill="var(--svg-muted)">PmTimelineMinimap.ts</text>
+          <text x="734" y="406" font-size="10.5" fill="var(--svg-muted)">第 2 套 Observer 从 DOM 抠摘要</text>
+          <text x="734" y="419" font-size="10" fill="#d97706">替代被藏掉的原生 TurnNavigator</text>
+        </svg>
+        <div class="diagram-caption">
+          注：整条链路涉及 <code>src/host/index.ts</code>、<code>src/client/index.ts</code>、<code>StudioMainPanel.ts</code>、<code>PmWorkbench.ts</code>、<code>NativeConversationHost.ts</code>、<code>PmTimelineMinimap.ts</code> 与 <code>sidebar-right-bridge.ts</code>。绿色内核负责所有对话渲染，红/橙虚线框则是为弥补“嵌入式差异”不断叠加的补丁层。
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:15.5px;">路径 A：你给 PM 发一句话，经历了什么？</h3>
+          <ol class="bullet-list" style="padding-left:20px;">
+            <li><strong>确保隐藏会话就绪</strong>：<code>StudioMainPanel</code> 调 <code>POST /pm/ensure-session</code>，Host 检查磁盘旧会话并用 <code>agents.resume</code> 无损复活（或用 <code>origin:'side'</code> 新建）。</li>
+            <li><strong>挂载原生输入框</strong>：<code>NativeSessionPane</code> 通过 <code>sessions.retain()</code> 拉历史、放进 <code>&lt;SessionProvider&gt;</code>，原生聊天框直接收发消息。</li>
+            <li><strong>专属 PM 角色生效</strong>：Host 早已挂好 <code>pixel-pm-leader</code>（<code>complete: true</code>），PM 知道自己是项目经理，会把复杂任务派发给工位或只读调研。</li>
+          </ol>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:15.5px;">路径 B：工位干完活，PM 怎么知道要向你汇报？</h3>
+          <ol class="bullet-list" style="padding-left:20px;">
+            <li><strong>后端拼报信长文</strong>：工位结束后，Host（<code>L1072-L1083</code>）把结果/截断/报错/产物清单拼成 <code>[系统自动回传·...]</code> 开头的文本。</li>
+            <li><strong>借道注入 PM 对话</strong>：优先用 <code>liveAgent.followup()</code> 以 <code>role:'user'</code> + <code>source.kind='pixel-pm-worker-settled'</code> 塞给 PM（兜底直接走 <code>controller.prompt</code> 排队）。</li>
+            <li><strong>前端紧急遮丑</strong>：PM 被唤醒回复你，而那条“假装成用户发的话”被 <code>NativeConversationHost</code> 用正则和 CSS 强制隐身。</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 2 -->
+    <section class="section" id="sec-strengths">
+      <div class="sec-head">
+        <div class="sec-num">2</div>
+        <div>
+          <h2>哪些设计非常聪明？（改造时必须保留的 5 项好基因）</h2>
+          <p>批评现状前先看清基石：这套架构之所以能快速跑出高完成度，全靠下面 5 个极有远见的工程取舍。</p>
+        </div>
+      </div>
+
+      <div class="grid-5">
+        <div class="card">
+          <span class="tag ok" style="margin-bottom:10px;">基因 1 · 零污染隔离</span>
+          <h3 style="margin:0 0 8px;font-size:15px;">origin: 'side' 隐藏会话</h3>
+          <p style="margin:0;font-size:13.5px;color:var(--text-secondary);">
+            就像给项目经理配了独立办公室，PM 与只读调研会话全标为 <code>origin: 'side'</code>，既享受 DSH 完整持久化与恢复能力，又绝不会把用户左侧原生会话栏弄得一团糟。
+          </p>
+          <div class="evidence-row">
+            <span class="code-pill"><strong>host/index.ts</strong> L708-711, L752-755</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <span class="tag ok" style="margin-bottom:10px;">基因 2 · 零成本继承</span>
+          <h3 style="margin:0 0 8px;font-size:15px;">复用原生 conversation.session</h3>
+          <p style="margin:0;font-size:13.5px;color:var(--text-secondary);">
+            Markdown 排版、代码块复制、工具调用折叠、思考过程、停止生成、拖拽图片和快捷键全部白嫖 DSH 原生能力；宿主每次更新聊天体验，PM 聊天栏都能同步受益。
+          </p>
+          <div class="evidence-row">
+            <span class="code-pill"><strong>NativeConversationHost</strong> L422-424, L728-739</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <span class="tag ok" style="margin-bottom:10px;">基因 3 · 切换秒开</span>
+          <h3 style="margin:0 0 8px;font-size:15px;">LRU 连接保活池 (5 个 / 5 分钟)</h3>
+          <p style="margin:0;font-size:13.5px;color:var(--text-secondary);">
+            在 PM、工位和小兄弟之间来回点时，<code>retainedSessionPool</code> 会把刚用过的会话连接留在池子里，避免每次切换都重新从磁盘冷加载几 MB 的超长历史。
+          </p>
+          <div class="evidence-row">
+            <span class="code-pill"><strong>NativeConversationHost</strong> L773-845</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <span class="tag ok" style="margin-bottom:10px;">基因 4 · 重启不失忆</span>
+          <h3 style="margin:0 0 8px;font-size:15px;">受控提示词 + 热重载自愈</h3>
+          <p style="margin:0;font-size:13.5px;color:var(--text-secondary);">
+            通过 <code>complete: true</code> 彻底接管 PM 提示词，并监听 <code>agent/created</code> 自动重绑；客户端卸载时用 <code>sessionStorage</code> 记 15 秒标记防热重载跳丢页面。
+          </p>
+          <div class="evidence-row">
+            <span class="code-pill"><strong>host/index.ts</strong> L342-346, L787-826</span>
+            <span class="code-pill"><strong>client/index.ts</strong> L116-142</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <span class="tag ok" style="margin-bottom:10px;">基因 5 · 外围非侵入</span>
+          <h3 style="margin:0 0 8px;font-size:15px;">工作台业务卡与消息存储解耦</h3>
+          <p style="margin:0;font-size:13.5px;color:var(--text-secondary);">
+            分支合并卡、产物托盘、归档建议都由插件状态驱动，没有去篡改 DSH 原生消息记录文件，这让数据迁移、重绑旧档案和升级回滚都非常安全。
+          </p>
+          <div class="evidence-row">
+            <span class="code-pill"><strong>PmWorkbench.ts</strong> L750-1260</span>
+            <span class="code-pill"><strong>PmDeliverableTray.ts</strong> L1-398</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CHAPTER 3 -->
+    <section class="section" id="sec-pains">
+      <div class="sec-head">
+        <div class="sec-num">3</div>
+        <div>
+          <h2>真实痛点体检：5 大核心病灶（配真实源码坐标与机制示意图）</h2>
+          <p>每一条问题都来自 <code>main</code> 分支真实代码取证，按“高中生听得懂的现象 -> 底层机制图解 -> 源码位置”逐一拆开。</p>
+        </div>
+      </div>
+
+      <!-- Pain 3.1 -->
+      <article class="pain-card">
+        <div class="pain-header">
+          <h3 class="pain-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+            病灶 3.1：DOM 魔改层过重——两套并发 MutationObserver + 文本正则走钢丝
+          </h3>
+          <span class="sev-badge sev-high">高风险 · 脆弱且耗性能</span>
+        </div>
+        <p style="margin:0 0 10px;color:var(--text-secondary);">
+          <strong>大白话解释：</strong>因为原生聊天框没给插件留“隐藏某条消息、关闭原生目录、禁用旧重试按钮”的正式开关，插件只好雇了<strong>两个 24 小时盯屏保安（两套 <code>MutationObserver</code>）</strong>死死盯着聊天区的 HTML 树。AI 流式回复每蹦出一个字，保安就得立刻拿放大镜（正则表达式和复杂 CSS <code>:has()</code> 选择器）去检查一遍 DOM，把不该露面的节点打上隐藏标签。
+        </p>
+
+        <div class="diagram-box" style="margin:12px 0;">
+          <div class="diagram-head">
+            <div class="diagram-title">图 3-1：AI 每吐出一个字，两套 DOM 监听如何联动空转？</div>
+            <span class="tag danger">合计 ~1,740 行前端 DOM 巡检代码</span>
+          </div>
+          <svg viewBox="0 0 980 260" role="img" aria-label="双 MutationObserver 联动扫描示意图">
+            <rect x="6" y="6" width="968" height="248" rx="12" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+
+            <!-- Source Event -->
+            <rect x="24" y="84" width="186" height="92" rx="10" fill="var(--svg-card)" stroke="#3b82f6" stroke-width="2"></rect>
+            <text x="40" y="112" font-size="13" font-weight="800" fill="#3b82f6">原生聊天区 DOM 变化</text>
+            <text x="40" y="133" font-size="11" fill="var(--svg-muted)">• AI 流式每吐一个 token</text>
+            <text x="40" y="150" font-size="11" fill="var(--svg-muted)">• 虚拟列表滚出/滚入节点</text>
+            <text x="40" y="167" font-size="11" fill="var(--svg-muted)">• 悬浮 Tooltip / 队列刷新</text>
+
+            <!-- Branch 1 -->
+            <path d="M 210 112 L 266 72" stroke="#dc2626" stroke-width="2" fill="none"></path>
+            <rect x="268" y="24" width="338" height="100" rx="10" fill="var(--svg-card)" stroke="#dc2626" stroke-width="1.8"></rect>
+            <text x="284" y="47" font-size="12.5" font-weight="800" fill="#dc2626">保安 1：NativeConversationHost.ts (L670)</text>
+            <text x="284" y="66" font-size="11" fill="var(--svg-text)">监听：childList + subtree + characterData: true</text>
+            <text x="284" y="84" font-size="11" fill="var(--svg-muted)">1. 用 AUTO_FEEDBACK_TEXT_RE 藏回传行/预览/队列</text>
+            <text x="284" y="100" font-size="11" fill="var(--svg-muted)">2. 启发式识别原生 TurnNavigator 空 &lt;nav&gt; 并隐藏</text>
+            <text x="284" y="116" font-size="11" fill="var(--svg-muted)">3. 扫描所有 turn-error 按钮 + 捕获阶段劫持 click</text>
+
+            <!-- Branch 2 -->
+            <path d="M 210 148 L 266 188" stroke="#d97706" stroke-width="2" fill="none"></path>
+            <rect x="268" y="138" width="338" height="100" rx="10" fill="var(--svg-card)" stroke="#d97706" stroke-width="1.8"></rect>
+            <text x="284" y="161" font-size="12.5" font-weight="800" fill="#d97706">保安 2：PmTimelineMinimap.ts (1,071 行)</text>
+            <text x="284" y="180" font-size="11" fill="var(--svg-text)">监听：独立 MutationObserver + 2 个 ResizeObserver</text>
+            <text x="284" y="198" font-size="11" fill="var(--svg-muted)">1. 再复制一遍 AUTO_FEEDBACK_TEXT_RE + 6 条正则</text>
+            <text x="284" y="214" font-size="11" fill="var(--svg-muted)">2. 递归遍历 childNodes 从渲染好的 HTML 里抠摘要</text>
+            <text x="284" y="230" font-size="11" fill="var(--svg-muted)">3. 滚动时每帧调用 getBoundingClientRect() 算高亮</text>
+
+            <!-- Consequence -->
+            <path d="M 606 74 L 646 112" stroke="#dc2626" stroke-width="1.8" fill="none"></path>
+            <path d="M 606 188 L 646 148" stroke="#d97706" stroke-width="1.8" fill="none"></path>
+            <rect x="648" y="42" width="308" height="176" rx="10" fill="rgba(220,38,38,0.08)" stroke="#dc2626" stroke-dasharray="5 3"></rect>
+            <text x="664" y="68" font-size="13" font-weight="800" fill="#dc2626">3 个现实隐患</text>
+            <text x="664" y="94" font-size="11.5" font-weight="700" fill="var(--svg-text)">① 强耦合 DSH 内部 DOM 细节</text>
+            <text x="664" y="112" font-size="11" fill="var(--svg-muted)">改一个 data-chat-flow-kind 或按钮文案即失灵</text>
+            <text x="664" y="138" font-size="11.5" font-weight="700" fill="var(--svg-text)">② 长对话 + 流式输出 CPU 抖动</text>
+            <text x="664" y="156" font-size="11" fill="var(--svg-muted)">超过 48 个变更节点触发全树 fullSweep 扫描</text>
+            <text x="664" y="182" font-size="11.5" font-weight="700" fill="var(--svg-text)">③ 双份正则维护容易不同步</text>
+            <text x="664" y="200" font-size="11" fill="var(--svg-muted)">两文件各自写过滤逻辑，漏一处就露馅</text>
+          </svg>
+        </div>
+
+        <ul class="bullet-list">
+          <li><strong>超脆的文本正则契约：</strong>隐藏回传靠 <code>/^\s*\[系统自动回传(?:·[^\]]{1,24})?\]/</code>，识别旧重试按钮靠 <code>/^(?:重试|重新生成|...|retry|regenerate)$/i</code>。这等于把“界面结构逻辑”押宝在中文标点和按钮文案永远不变上。</li>
+          <li><strong>超重 CSS <code>:has()</code> 强拆原生组件：</strong>为了干掉 DSH 自带的右侧 <code>TurnNavigator</code>，<code>styles.ts</code>（<code>L1744-L1756</code>）写了 4 条多层嵌套 <code>:has()</code> + <code>!important</code> 强行把整块 DOM 压成 <code>0x0</code>。</li>
+        </ul>
+        <div class="evidence-row">
+          <span class="code-pill"><strong>NativeConversationHost.ts</strong> L18-38 (正则与阈值 48)</span>
+          <span class="code-pill"><strong>NativeConversationHost.ts</strong> L84-144 (隐藏原生 TurnNav)</span>
+          <span class="code-pill"><strong>NativeConversationHost.ts</strong> L162-355, L463-505 (旧重试拦截)</span>
+          <span class="code-pill"><strong>NativeConversationHost.ts</strong> L567-670 (characterData 监听)</span>
+          <span class="code-pill"><strong>PmTimelineMinimap.ts</strong> L30-46, L81-115 (重复正则与抠文本)</span>
+          <span class="code-pill"><strong>styles.ts</strong> L1722-1767 (:has() 强制隐身)</span>
+        </div>
+      </article>
+
+      <!-- Pain 3.2 -->
+      <article class="pain-card">
+        <div class="pain-header">
+          <h3 class="pain-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+            病灶 3.2：「系统自动回传」借道人类聊天流——后端写脏，前端五处擦屁股
+          </h3>
+          <span class="sev-badge sev-high">高风险 · 架构级根因</span>
+        </div>
+        <p style="margin:0 0 10px;color:var(--text-secondary);">
+          <strong>大白话解释：</strong>工位干完活要通知 PM 经理向老板汇报。现在的做法就像把<strong>后厨传菜对讲机的录音直接混进顾客点餐单里</strong>：Host 拼了一大段 1200–2600 字的 <code>[系统自动回传·...]</code> + 内部指令（甚至写着 <code>严禁向用户报完成！</code>），以 <code>role: 'user'</code> 塞进 PM 的对话记录里；兜底分支甚至走 <code>controller.prompt({ mode: 'queue' })</code> 变成真·用户发言。结果为了不让老板看到这些“穿帮台词”，前端被迫在 5 个地方四处补锅。
+        </p>
+
+        <div class="diagram-box" style="margin:12px 0;">
+          <div class="diagram-head">
+            <div class="diagram-title">图 3-2：“一处借道，五处补锅”的连锁污染图</div>
+            <span class="tag warn">根源在 src/host/index.ts L1072-L1123</span>
+          </div>
+          <svg viewBox="0 0 980 280" role="img" aria-label="系统自动回传一处借道五处补锅图">
+            <rect x="6" y="6" width="968" height="268" rx="12" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+
+            <!-- Left Root Cause -->
+            <rect x="24" y="42" width="276" height="196" rx="12" fill="rgba(245,158,11,0.10)" stroke="#d97706" stroke-width="2"></rect>
+            <text x="42" y="70" font-size="13.5" font-weight="800" fill="#d97706">后端写入源头 (host/index.ts)</text>
+            <text x="42" y="94" font-size="11.5" font-weight="700" fill="var(--svg-text)">4 种回传长文 (1200~2600 字)</text>
+            <text x="42" y="114" font-size="11" fill="var(--svg-muted)">• [系统自动回传·输出被截断未完成]</text>
+            <text x="42" y="131" font-size="11" fill="var(--svg-muted)">• [系统自动回传·执行异常]</text>
+            <text x="42" y="148" font-size="11" fill="var(--svg-muted)">• [系统自动回传·只读调研已完成]</text>
+            <text x="42" y="165" font-size="11" fill="var(--svg-muted)">• [系统自动回传·工位任务已完成]</text>
+            <rect x="40" y="180" width="244" height="44" rx="7" fill="var(--svg-card)" stroke="#d97706"></rect>
+            <text x="50" y="198" font-size="10.5" font-weight="700" fill="var(--svg-text)">liveAgent.followup(role:'user', notice)</text>
+            <text x="50" y="215" font-size="10.5" fill="#dc2626">兜底：controller.prompt(mode:'queue')</text>
+
+            <!-- 5 Patches on Right -->
+            <path d="M 300 84 L 352 46" stroke="#dc2626" stroke-width="1.8" fill="none"></path>
+            <path d="M 300 112 L 352 96" stroke="#dc2626" stroke-width="1.8" fill="none"></path>
+            <path d="M 300 140 L 352 146" stroke="#dc2626" stroke-width="1.8" fill="none"></path>
+            <path d="M 300 168 L 352 196" stroke="#dc2626" stroke-width="1.8" fill="none"></path>
+            <path d="M 300 198 L 352 240" stroke="#dc2626" stroke-width="1.8" fill="none"></path>
+
+            <rect x="354" y="24" width="600" height="40" rx="8" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+            <text x="370" y="49" font-size="12" font-weight="700" fill="#dc2626">补锅 1 · 聊天主消息流：</text>
+            <text x="518" y="49" font-size="11.5" fill="var(--svg-text)">正则匹配 turn-trigger / context / user / steering 行并 CSS 压缩成 0px</text>
+
+            <rect x="354" y="74" width="600" height="40" rx="8" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+            <text x="370" y="99" font-size="12" font-weight="700" fill="#dc2626">补锅 2 · 悬浮预览框：</text>
+            <text x="518" y="99" font-size="11.5" fill="var(--svg-text)">监听 [role="tooltip"] 首节点，否则鼠标悬停会弹出 [系统自动回传]</text>
+
+            <rect x="354" y="124" width="600" height="40" rx="8" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+            <text x="370" y="149" font-size="12" font-weight="700" fill="#dc2626">补锅 3 · 输入框排队列表：</text>
+            <text x="518" y="149" font-size="11.5" fill="var(--svg-text)">拦截所有非聊天流 &lt;li&gt;，藏掉 mode:'queue' 排队的自动回传</text>
+
+            <rect x="354" y="174" width="600" height="40" rx="8" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+            <text x="370" y="199" font-size="12" font-weight="700" fill="#dc2626">补锅 4 · 右侧自绘小地图：</text>
+            <text x="518" y="199" font-size="11.5" fill="var(--svg-text)">PmTimelineMinimap 必须重新过滤 INTERNAL_NOISE_RE，避免假节点占位</text>
+
+            <rect x="354" y="224" width="600" height="40" rx="8" fill="rgba(220,38,38,0.10)" stroke="#dc2626"></rect>
+            <text x="370" y="249" font-size="11.5" font-weight="700" fill="#dc2626">漏网之鱼 5 · 全屏露馅：</text>
+            <text x="506" y="249" font-size="11.2" fill="var(--svg-text)">切到原生全屏后滤镜失效，所有隐藏指令原文曝光且狂吃 Token</text>
+          </svg>
+        </div>
+
+        <details class="code-details">
+          <summary>展开查看真实代码取证（host/index.ts L1072-1123 &amp; NativeConversationHost.ts L50-82）</summary>
+          <pre>// src/host/index.ts L1072-1123（简化摘录）
+messageText = `[系统自动回传·工位任务已完成] 工位「${report.title}」... 请直接用简洁中文向用户汇报交付结果（勿重复派发）。`;
+liveAgent.followup({
+  id: randomUUID(),
+  role: 'user',
+  content: [{ type: 'text', text: messageText }],
+  source: { kind: 'pixel-pm-worker-settled', form: 'notice', summary }
+});
+// 若 liveAgent 暂不可用，直接退化为普通用户排队消息：
+await controller.prompt({ sessionId, content: [{ type: 'text', text: messageText }], mode: 'queue' });
+
+// src/client/components/NativeConversationHost.ts L50-82
+// 分别写 sanitizeChatFlowRow / sanitizeTooltip / sanitizeQueueListItem 三个函数逐个隐身</pre>
+        </details>
+      </article>
+
+      <!-- Pain 3.3 -->
+      <article class="pain-card">
+        <div class="pain-header">
+          <h3 class="pain-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="8" x2="21" y2="8"></line><line x1="3" y1="13" x2="21" y2="13"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+            病灶 3.3：顶部「叠罗汉」——极端情况下 6~7 层横幅直接把聊天压成“门缝”
+          </h3>
+          <span class="sev-badge sev-high">高影响 · 用户日常最痛</span>
+        </div>
+        <p style="margin:0 0 10px;color:var(--text-secondary);">
+          <strong>大白话解释：</strong>打开手机看微信，如果屏幕最上面同时挂着“顶栏、Tab、快递签收卡、断网红条、清理空间建议卡、输出被截断黄条、2 个刚收到的文件卡、历史消息分段条”，而且每条都死活不肯滚走（<code>flex-shrink: 0</code>），那你还怎么看朋友发的消息？<code>PmWorkbench.ts</code>（<code>L750-L1260</code>）目前正是把 6 种状态横幅按顺序直接垂直硬堆在聊天框头上。
+        </p>
+
+        <div class="diagram-box" style="margin:12px 0;">
+          <div class="diagram-head">
+            <div class="diagram-title">图 3-3：800px 桌面视口高度剖面对比——日常态 vs 多事件并发“叠罗汉”</div>
+            <span class="tag danger">极端态阅读区被压至 ~13.8%</span>
+          </div>
+          <svg viewBox="0 0 980 410" role="img" aria-label="800px 视口下顶部叠罗汉高度占比对比图">
+            <rect x="6" y="6" width="968" height="398" rx="12" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+
+            <!-- Left Column: Normal Case -->
+            <text x="48" y="34" font-size="13.5" font-weight="800" fill="var(--svg-text)">场景 A：理想空载态（800px 高）</text>
+            <rect x="48" y="48" width="380" height="334" rx="10" fill="var(--svg-card)" stroke="var(--svg-stroke)" stroke-width="1.6"></rect>
+            <rect x="56" y="56" width="364" height="34" rx="6" fill="rgba(59,130,246,0.16)" stroke="#3b82f6"></rect>
+            <text x="68" y="77" font-size="11.5" font-weight="700" fill="#2563eb">顶栏 40px + 双 Tab 34px = 74px (9.3%)</text>
+            <rect x="56" y="96" width="364" height="226" rx="6" fill="rgba(22,163,74,0.10)" stroke="#16a34a" stroke-dasharray="5 3"></rect>
+            <text x="238" y="198" text-anchor="middle" font-size="15" font-weight="800" fill="#16a34a">聊天气泡阅读区：约 614px</text>
+            <text x="238" y="220" text-anchor="middle" font-size="12" fill="var(--svg-muted)">占比约 76.7% · 宽敞舒适，可看 5~6 轮对话</text>
+            <rect x="56" y="328" width="364" height="46" rx="6" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+            <text x="238" y="355" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--svg-muted)">原生底部输入框 · 约 112px (14.0%)</text>
+
+            <!-- Center Arrow -->
+            <text x="490" y="192" text-anchor="middle" font-size="12" font-weight="800" fill="#dc2626">多任务</text>
+            <text x="490" y="210" text-anchor="middle" font-size="12" font-weight="800" fill="#dc2626">并发触发</text>
+            <path d="M 446 226 L 534 226" stroke="#dc2626" stroke-width="2.5"></path>
+            <polygon points="534,220 546,226 534,232" fill="#dc2626"></polygon>
+
+            <!-- Right Column: Extreme Stacking Case -->
+            <text x="562" y="34" font-size="13.5" font-weight="800" fill="#dc2626">场景 B：多事件并发“叠罗汉”态（800px 高）</text>
+            <rect x="562" y="48" width="380" height="334" rx="10" fill="var(--svg-card)" stroke="#dc2626" stroke-width="2"></rect>
+
+            <rect x="570" y="55" width="364" height="28" rx="5" fill="rgba(59,130,246,0.16)" stroke="#3b82f6"></rect>
+            <text x="580" y="73" font-size="10.8" font-weight="700" fill="#2563eb">1. 顶栏 + 双 Tab (.pm-studio-wb-head) · 74px</text>
+
+            <rect x="570" y="86" width="364" height="40" rx="5" fill="rgba(124,58,237,0.14)" stroke="#7c3aed"></rect>
+            <text x="580" y="104" font-size="10.8" font-weight="700" fill="#7c3aed">2. 待合并分支卡 (.pm-studio-merge-banner) · ~118px</text>
+            <text x="580" y="119" font-size="9.8" fill="var(--svg-muted)">（若有 2 个以上待合并分支，还会继续成倍增高）</text>
+
+            <rect x="570" y="129" width="364" height="21" rx="5" fill="rgba(220,38,38,0.16)" stroke="#dc2626"></rect>
+            <text x="580" y="143" font-size="10.5" font-weight="700" fill="#dc2626">3. SSE 断连 / 操作报错条 (renderStatusBanner) · ~40px</text>
+
+            <rect x="570" y="153" width="364" height="42" rx="5" fill="rgba(217,119,6,0.15)" stroke="#d97706"></rect>
+            <text x="580" y="171" font-size="10.8" font-weight="700" fill="#d97706">4. 归档收纳回执 / 建议卡 (.pm-studio-digest-card) · ~128px</text>
+            <text x="580" y="186" font-size="9.8" fill="var(--svg-muted)">含标题 + 列表 + 欠账提示 + 全部归档/关闭按钮</text>
+
+            <rect x="570" y="198" width="364" height="21" rx="5" fill="rgba(245,158,11,0.20)" stroke="#d97706"></rect>
+            <text x="580" y="212" font-size="10.5" font-weight="700" fill="#b45309">5. Token 截断 / 自动续写条 (.pm-studio-truncation-banner) · ~42px</text>
+
+            <rect x="570" y="222" width="364" height="42" rx="5" fill="rgba(13,148,136,0.16)" stroke="#0d9488"></rect>
+            <text x="580" y="240" font-size="10.8" font-weight="700" fill="#0d9488">6. 产物托盘 (PmDeliverableTray 默认 2 行) · ~130px</text>
+            <text x="580" y="255" font-size="9.8" fill="var(--svg-muted)">展开更多产物时甚至超过 200px</text>
+
+            <rect x="570" y="267" width="364" height="22" rx="5" fill="rgba(100,116,139,0.18)" stroke="#64748b"></rect>
+            <text x="580" y="282" font-size="10.5" font-weight="700" fill="var(--svg-text)">7. 历史分段衔接提示条 (.pm-studio-seg-divider) · ~46px</text>
+
+            <rect x="570" y="293" width="364" height="38" rx="5" fill="rgba(220,38,38,0.12)" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 2"></rect>
+            <text x="752" y="311" text-anchor="middle" font-size="11.5" font-weight="800" fill="#dc2626">聊天气泡区仅剩 ~110px (13.8%)</text>
+            <text x="752" y="325" text-anchor="middle" font-size="9.8" fill="var(--svg-muted)">连两条完整消息都装不下，只能趴在“门缝”里滚动</text>
+
+            <rect x="570" y="335" width="364" height="40" rx="5" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+            <text x="752" y="359" text-anchor="middle" font-size="11" font-weight="700" fill="var(--svg-muted)">原生底部输入框 · 约 112px (14.0%)</text>
+          </svg>
+          <div class="diagram-caption">
+            真实高度估算依据：<code>styles.ts</code>（<code>.pm-studio-wb-top</code> 40px + <code>.pm-studio-wb-tabs</code> 34px）以及 <code>PmWorkbench.ts</code>（<code>L754-L1247</code>）按序渲染的 6 个 <code>flex-shrink: 0</code> 区块。即使只同时触发其中 3~4 个（如 1 张合并卡 + 归档建议 + 产物托盘 + 分段条），顶部高度也轻松突破 400px。
+          </div>
+        </div>
+      </article>
+
+      <!-- Pain 3.4 -->
+      <article class="pain-card amber">
+        <div class="pain-header">
+          <h3 class="pain-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+            病灶 3.4：嵌入式视图的「二等公民」缝隙——预览跳离、已读双轨、冷启断层
+          </h3>
+          <span class="sev-badge sev-med">中高影响 · 破坏沉浸感</span>
+        </div>
+        <p style="margin:0 0 12px;color:var(--text-secondary);">
+          <strong>大白话解释：</strong>因为虚拟工作室是一个自定义 <code>main</code> 面板，而不是 DSH 官方认定的“原生会话主页面”，导致 DSH 的一些原生服务不认它。插件不得不在外围打各种“桥接补丁”，结果出现三处明显的体验缝隙：
+        </p>
+
+        <div class="grid-3">
+          <div class="card" style="padding:15px;">
+            <span class="tag danger" style="margin-bottom:8px;">缝隙 A · 点预览直接跳走</span>
+            <h4 style="margin:0 0 6px;font-size:14.5px;">sidebarRight 猴补丁强行切屏</h4>
+            <p style="margin:0;font-size:13px;color:var(--text-secondary);">
+              在工作室里点文件链接或产物「内置预览」时，DSH 原生 <code>sidebarRight.mounted</code> 为空，直接调用会报错 <code>no session surface is mounted</code>。插件写了 <strong>717 行</strong> <code>sidebar-right-bridge.ts</code> 覆写 5 个原生方法，先调 <code>layout.selectPanel(null)</code> 把整个虚拟工作室切走、每 24ms 轮询等右侧栏挂载（超时 2.5s）。用户体感就是：<strong>“我只是想看眼文档，工作室怎么没了？”</strong>
+            </p>
+            <div class="evidence-row">
+              <span class="code-pill"><strong>sidebar-right-bridge.ts</strong> L470-687</span>
+            </div>
+          </div>
+
+          <div class="card" style="padding:15px;">
+            <span class="tag warn" style="margin-bottom:8px;">缝隙 B · 已读双轨对账</span>
+            <h4 style="margin:0 0 6px;font-size:14.5px;">两份真相源靠乐观锁硬凑</h4>
+            <p style="margin:0;font-size:13px;color:var(--text-secondary);">
+              一个工位是否“已读”，DSH 原生 <code>sessionStatus.mark</code> 记一份，插件 Host 的 <code>readCompletedSessionIds</code> 又记一份。<code>StudioMainPanel.ts</code> 被迫维护 <code>locallyReadIds</code> + <code>readClickRevisionRef</code> 版本号对账，否则一旦网络抖动或切回界面，刚点掉的绿勾就会重新冒出来。
+            </p>
+            <div class="evidence-row">
+              <span class="code-pill"><strong>read-state.ts</strong> L21-45</span>
+              <span class="code-pill"><strong>StudioMainPanel.ts</strong> L405-440</span>
+            </div>
+          </div>
+
+          <div class="card" style="padding:15px;">
+            <span class="tag primary" style="margin-bottom:8px;">缝隙 C · 冷启动接力棒</span>
+            <h4 style="margin:0 0 6px;font-size:14.5px;">多步异步握手易见“载入较慢”</h4>
+            <p style="margin:0;font-size:13px;color:var(--text-secondary);">
+              切进未缓存会话时，要依次走完：① HTTP <code>ensure-session</code> -> ② <code>sessions.refresh()</code>（最多 2 次 + 180ms 间隔）-> ③ <code>sessions.retain()</code> 等 <code>ready</code>。超过 8 秒出“较慢”卡片，超过 20 秒出“超时”并引导点「全屏打开」，体感不如原生主对话干脆。
+            </p>
+            <div class="evidence-row">
+              <span class="code-pill"><strong>NativeConversationHost.ts</strong> L958-1195</span>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Pain 3.5 -->
+      <article class="pain-card purple">
+        <div class="pain-header">
+          <h3 class="pain-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2.2"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" y1="9" x2="6" y2="21"></line></svg>
+            病灶 3.5：多目标切换割裂 &amp; 历史分段「看得到、跳不到」
+          </h3>
+          <span class="sev-badge sev-med">体验粗糙 · 心智负担重</span>
+        </div>
+
+        <div class="grid-2" style="margin-top:10px;">
+          <div class="card" style="padding:16px;background:var(--bg-subtle);">
+            <h4 style="margin:0 0 8px;font-size:14.5px;">1. PM / 工位 / 小兄弟三套顶栏风格与行为不统一</h4>
+            <ul class="bullet-list" style="margin-top:4px;font-size:13.5px;">
+              <li><strong>小兄弟（Quick Q&amp;A）多会话顶栏失控：</strong>有多个站立问答时，会在顶栏里额外平铺一排换行按钮（<code>PmWorkbench.ts L446-479</code>），文字硬截断前 14 字（<code>title.slice(0, 14)</code>），又占掉一层高度。</li>
+              <li><strong>工位视图缺少横向快切：</strong>看完工位 A 想看工位 B，必须先点「返回」或去左侧像素画布点，顶栏没有同项目工位下拉面包屑；也没有时间轴微缩导航（<code>PmTimelineMinimap</code> 仅在 <code>role === 'pm'</code> 时渲染）。</li>
+              <li><strong>切换误伤全局状态：</strong><code>StudioMainPanel.ts L599-601</code> 在目标变化时直接 <code>setStatusMessage(null)</code>，把 SSE 断连等全局状态提示也顺手清掉了。</li>
+            </ul>
+          </div>
+
+          <div class="card" style="padding:16px;background:var(--bg-subtle);">
+            <h4 style="margin:0 0 8px;font-size:14.5px;">2. 历史切段在小地图里是“假锚点”</h4>
+            <ul class="bullet-list" style="margin-top:4px;font-size:13.5px;">
+              <li>当 PM 对话过长自动切分新段后，<code>PmTimelineMinimap.ts L294-312</code> 会把以前的旧段（<code>timeline.slice(0, -1)</code>）也画在右侧小地图最上方，标为「切段」。</li>
+              <li><strong>但真实代码里，所有旧切段节点的 <code>domEl</code> 都指向当前段的第 1 条消息 <code>topAnchor</code>！</strong>点任何旧段节点，只是把滚动条拉到当前段最顶端，根本看不到旧段聊天原文，必须退出「对话」Tab 跑到「项目状态 → 历史 PM 分段」里去翻。</li>
+            </ul>
+            <div class="evidence-row">
+              <span class="code-pill"><strong>PmTimelineMinimap.ts</strong> L294-312 (domEl: topAnchor)</span>
+              <span class="code-pill"><strong>PmWorkbench.ts</strong> L1182-1247 (仅展示最近 3 段摘要)</span>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+    <!-- CHAPTER 4 -->
+    <section class="section" id="sec-options">
+      <div class="sec-head">
+        <div class="sec-num">4</div>
+        <div>
+          <h2>改进方案横向对比：3 套工程路线怎么选？</h2>
+          <p>不是所有病都要开大刀。把“微创瘦身”“通道解耦”“彻底自研”三种路线摆上桌，用成本、风险和长期收益算清总账。</p>
+        </div>
+      </div>
+
+      <div class="grid-3" style="margin-bottom:18px;">
+        <!-- Option A -->
+        <div class="option-card">
+          <span class="option-badge tag warn">方案 A · 微创止血（短期见效）</span>
+          <h3>保原生槽位 + 顶栏收口 + 净化层瘦身</h3>
+          <p>
+            <strong>核心做法：</strong>不动后端自动回传通道，优先把顶部 6 层横幅收口成一个紧凑的「通知胶囊栏」，合并 <code>NativeConversationHost</code> 和 <code>PmTimelineMinimap</code> 的双 <code>MutationObserver</code>，去掉 <code>characterData</code> 每字监听。
+          </p>
+          <ul class="bullet-list" style="font-size:13px;">
+            <li><strong>优点：</strong>改动全在插件前端，1 周内即可上线，马上解决“聊天区只剩门缝”和流式掉帧问题。</li>
+            <li><strong>短板：</strong>治标不治本——后端依然往聊天流写 <code>[系统自动回传]</code>，全屏打开仍会露馅，DSH 升级改 DOM 仍需补锅。</li>
+          </ul>
+          <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);font-size:12.5px;color:var(--text-muted);">
+            工作量：<strong>小（约 3~5 人天）</strong> · 风险：<strong>低</strong>
+          </div>
+        </div>
+
+        <!-- Option B -->
+        <div class="option-card recommended">
+          <span class="option-badge tag primary">方案 B · 推荐路线（标本兼治）</span>
+          <h3>保原生渲染流 + 独立结构化回传通道 + 统一收口外壳</h3>
+          <p>
+            <strong>核心做法：</strong>继续白嫖 DSH 原生聊天内核，但在协议层把<strong>“系统自动回传”与“人类对话”彻底分家</strong>（采用结构化 <code>notice</code> 元数据或独立事件轨，零文本正则嗅探）；前端统一收口顶栏、增加工作室内置轻预览抽屉，并让小地图历史切段真正可打开查看。
+          </p>
+          <ul class="bullet-list" style="font-size:13px;">
+            <li><strong>优点：</strong>既保住原生聊天 100% 能力，又从根源干掉 ~70% 的 DOM 补丁债；全屏打开不露馅；顶部永远锁死 &lt;= 112px。</li>
+            <li><strong>短板：</strong>需要 Host + Client 协同改造，部分能力（如原生隐藏 notice 渲染或内置右侧栏复用）需与 DSH 宿主契约对齐。</li>
+          </ul>
+          <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);font-size:12.5px;color:var(--primary);font-weight:700;">
+            工作量：<strong>中（可拆 P0/P1/P2 渐进交付）</strong> · 综合性价比最高
+          </div>
+        </div>
+
+        <!-- Option C -->
+        <div class="option-card">
+          <span class="option-badge tag danger">方案 C · 不推荐（高维护陷阱）</span>
+          <h3>彻底放弃原生槽位，全自研聊天气泡与输入系统</h3>
+          <p>
+            <strong>核心做法：</strong>不再嵌入 <code>conversation.session</code>，插件自己订阅消息流，从零手写消息列表、虚拟滚动、Markdown/代码高亮、工具卡片、附件拖拽、停止生成和输入框。
+          </p>
+          <ul class="bullet-list" style="font-size:13px;">
+            <li><strong>优点：</strong>界面 100% 听自己话，彻底告别 <code>MutationObserver</code>、<code>:has()</code> 和 <code>sidebarRight</code> 猴补丁。</li>
+            <li><strong>致命短板：</strong>等于把 DSH 最核心的一半产品重造一遍！每当 DSH 新增思考折叠、MCP 工具审批、多模态附件、审批按钮时，自研聊天框全部掉队，长期维护成本爆炸。</li>
+          </ul>
+          <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border);font-size:12.5px;color:var(--danger);">
+            工作量：<strong>极大（4~8 周 + 终身追赶债务）</strong> · 风险：<strong>极高</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- Comparison Table -->
+      <div class="table-wrap" style="margin-bottom:18px;">
+        <table>
+          <thead>
+            <tr>
+              <th>对比维度</th>
+              <th>方案 A（微创收口）</th>
+              <th class="col-highlight">方案 B（推荐：原生流 + 结构化通道）</th>
+              <th>方案 C（全自研聊天框）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>继承 DSH 原生新特性</strong></td>
+              <td>完全继承</td>
+              <td class="col-highlight"><strong>完全继承</strong>（零重复造轮子）</td>
+              <td>完全脱节，每次需人工搬运</td>
+            </tr>
+            <tr>
+              <td><strong>解决顶部“叠罗汉”</strong></td>
+              <td>彻底解决（&lt;= 112px）</td>
+              <td class="col-highlight"><strong>彻底解决（&lt;= 112px）</strong></td>
+              <td>彻底解决</td>
+            </tr>
+            <tr>
+              <td><strong>消除 DOM 正则与双 Observer</strong></td>
+              <td>仅减半（仍需藏回传文本）</td>
+              <td class="col-highlight"><strong>消除 75%+（改用结构化元数据/协议）</strong></td>
+              <td>100% 消除（但换来 5,000+ 行自研渲染代码）</td>
+            </tr>
+            <tr>
+              <td><strong>全屏打开是否暴露内部指令</strong></td>
+              <td>仍会暴露 <code>[系统自动回传]</code></td>
+              <td class="col-highlight"><strong>彻底消除（独立回传轨/隐藏通知语义）</strong></td>
+              <td>需单独处理，否则原生仍会看到</td>
+            </tr>
+            <tr>
+              <td><strong>预览文件是否切走工作室</strong></td>
+              <td>仍依赖 717 行猴补丁切屏</td>
+              <td class="col-highlight"><strong>工作室内置轻预览抽屉，90% 场景不跳离</strong></td>
+              <td>可内置预览</td>
+            </tr>
+            <tr>
+              <td><strong>适合落地节奏</strong></td>
+              <td>作为方案 B 的 <strong>P0 第一步</strong> 先上线</td>
+              <td class="col-highlight"><strong>分 P0 -> P1 -> P2 三步平滑演进</strong></td>
+              <td>仅当 DSH 废弃嵌入式槽位时才考虑</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Quadrant SVG -->
+      <div class="diagram-box">
+        <div class="diagram-head">
+          <div class="diagram-title">图 4-1：三条路线“工程性价比”四象限评估</div>
+          <span class="tag ok">最佳实践：用方案 A 打响 P0，稳步演进至方案 B</span>
+        </div>
+        <svg viewBox="0 0 920 280" role="img" aria-label="三种方案投入成本与长期收益四象限图">
+          <rect x="6" y="6" width="908" height="268" rx="12" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+
+          <!-- Axes -->
+          <line x1="90" y1="230" x2="860" y2="230" stroke="var(--svg-muted)" stroke-width="1.6"></line>
+          <line x1="90" y1="230" x2="90" y2="30" stroke="var(--svg-muted)" stroke-width="1.6"></line>
+          <polygon points="860,225 872,230 860,235" fill="var(--svg-muted)"></polygon>
+          <polygon points="85,30 90,18 95,30" fill="var(--svg-muted)"></polygon>
+
+          <!-- Quadrant Dashed Lines -->
+          <line x1="475" y1="36" x2="475" y2="230" stroke="var(--svg-stroke)" stroke-dasharray="5 4"></line>
+          <line x1="90" y1="130" x2="860" y2="130" stroke="var(--svg-stroke)" stroke-dasharray="5 4"></line>
+
+          <!-- Sweet spot highlight -->
+          <rect x="94" y="34" width="376" height="92" rx="8" fill="rgba(22,163,74,0.08)"></rect>
+          <text x="108" y="54" font-size="11.5" font-weight="800" fill="#16a34a">黄金区：低~中成本 · 高长期收益</text>
+          <text x="730" y="218" font-size="11" fill="var(--svg-muted)">高开发 + 终身维护负担</text>
+
+          <!-- Axis Labels -->
+          <text x="868" y="252" text-anchor="end" font-size="12" font-weight="700" fill="var(--svg-text)">工程改造成本 &amp; 长期维护债务 →</text>
+          <text x="24" y="135" font-size="12" font-weight="700" fill="var(--svg-text)" transform="rotate(-90 24 135)" text-anchor="middle">体验改善 &amp; 架构健康度 →</text>
+
+          <!-- Evolution Path A -> B -->
+          <path d="M 220 146 Q 290 95 365 76" stroke="#2563eb" stroke-width="2.4" stroke-dasharray="5 4" fill="none"></path>
+          <polygon points="362,70 374,74 365,82" fill="#2563eb"></polygon>
+          <text x="242" y="102" font-size="11" font-weight="700" fill="#2563eb">平滑演进路径 (P0→P2)</text>
+
+          <!-- Dot A -->
+          <circle cx="210" cy="150" r="14" fill="rgba(217,119,6,0.20)" stroke="#d97706" stroke-width="2.5"></circle>
+          <text x="210" y="155" text-anchor="middle" font-size="12" font-weight="800" fill="#d97706">A</text>
+          <text x="210" y="182" text-anchor="middle" font-size="12" font-weight="700" fill="var(--svg-text)">方案 A：微创收口</text>
+          <text x="210" y="198" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">见效最快，但不除根</text>
+
+          <!-- Dot B -->
+          <circle cx="386" cy="74" r="18" fill="rgba(37,99,235,0.22)" stroke="#2563eb" stroke-width="3"></circle>
+          <text x="386" y="79" text-anchor="middle" font-size="13" font-weight="800" fill="#2563eb">B</text>
+          <text x="414" y="68" font-size="13" font-weight="800" fill="#2563eb">方案 B（强烈推荐）</text>
+          <text x="414" y="86" font-size="11" fill="var(--svg-muted)">保原生渲染 + 结构化通道 + 顶部收口</text>
+
+          <!-- Dot C -->
+          <circle cx="746" cy="116" r="15" fill="rgba(220,38,38,0.18)" stroke="#dc2626" stroke-width="2.5"></circle>
+          <text x="746" y="121" text-anchor="middle" font-size="12" font-weight="800" fill="#dc2626">C</text>
+          <text x="746" y="148" text-anchor="middle" font-size="12" font-weight="700" fill="#dc2626">方案 C：全自研聊天框</text>
+          <text x="746" y="164" text-anchor="middle" font-size="10.5" fill="var(--svg-muted)">重造半个 DSH，长期追赶拖垮迭代</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- CHAPTER 5 -->
+    <section class="section" id="sec-blueprint">
+      <div class="sec-head">
+        <div class="sec-num">5</div>
+        <div>
+          <h2>推荐落地方案：Before / After 线框对比与 P0 / P1 / P2 实施路线图</h2>
+          <p>核心思想：把“空间还给对话”，把“职责还给结构化协议”，把“预览留在工作室内”。</p>
+        </div>
+      </div>
+
+      <!-- Interactive Before / After Wireframe Comparison -->
+      <div class="diagram-box" data-ba-group>
+        <div class="diagram-head">
+          <div class="diagram-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+            图 5-1：右侧 PM 聊天栏 Before vs After 线框交互对比
+          </div>
+          <div class="seg-switch" role="group" aria-label="切换前后对比视图">
+            <button type="button" class="seg-btn active" data-ba-mode="both" aria-pressed="true">并排对比</button>
+            <button type="button" class="seg-btn" data-ba-mode="before" aria-pressed="false">只看现状 (Before)</button>
+            <button type="button" class="seg-btn" data-ba-mode="after" aria-pressed="false">只看改造后 (After)</button>
+          </div>
+        </div>
+
+        <div class="grid-2" data-ba-grid style="margin-top:8px;">
+          <!-- BEFORE PANEL -->
+          <div data-ba-panel="before" style="min-width:0;">
+            <svg viewBox="0 0 460 560" role="img" aria-label="改造前现状线框图">
+              <rect x="4" y="4" width="452" height="552" rx="14" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.8"></rect>
+              <rect x="4" y="4" width="452" height="34" rx="14" fill="rgba(220,38,38,0.12)"></rect>
+              <text x="20" y="26" font-size="12.5" font-weight="800" fill="#dc2626">BEFORE 现状：叠罗汉 + 隐身补丁 + 假锚点</text>
+
+              <!-- Header + Tabs -->
+              <rect x="16" y="48" width="428" height="28" rx="6" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+              <text x="28" y="66" font-size="11" font-weight="700" fill="var(--svg-text)">● DSHPixelManagerPanel</text>
+              <rect x="300" y="54" width="134" height="16" rx="4" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="367" y="65" text-anchor="middle" font-size="9.5" fill="var(--svg-muted)">provider / model</text>
+
+              <rect x="16" y="80" width="428" height="24" rx="5" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+              <text x="32" y="96" font-size="11" font-weight="800" fill="#2563eb">对话</text>
+              <line x1="26" y1="102" x2="62" y2="102" stroke="#2563eb" stroke-width="2"></line>
+              <text x="84" y="96" font-size="11" fill="var(--svg-muted)">项目状态</text>
+
+              <!-- Stacked banners -->
+              <rect x="16" y="110" width="428" height="50" rx="6" fill="rgba(124,58,237,0.10)" stroke="#7c3aed"></rect>
+              <text x="26" y="128" font-size="10.5" font-weight="700" fill="#7c3aed">待合并分支 feat/xxx → main (12 文件 · 零冲突)</text>
+              <rect x="26" y="135" width="76" height="18" rx="4" fill="#7c3aed"></rect>
+              <text x="64" y="147" text-anchor="middle" font-size="9.5" fill="#ffffff">合并到 main</text>
+              <rect x="110" y="135" width="60" height="18" rx="4" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+              <text x="140" y="147" text-anchor="middle" font-size="9.5" fill="var(--svg-text)">暂不合并</text>
+
+              <rect x="16" y="165" width="428" height="24" rx="6" fill="rgba(220,38,38,0.12)" stroke="#dc2626"></rect>
+              <text x="26" y="181" font-size="10" font-weight="700" fill="#dc2626">SSE 实时连接断开，正在重连... [立即重连] [x]</text>
+
+              <rect x="16" y="194" width="428" height="54" rx="6" fill="rgba(217,119,6,0.12)" stroke="#d97706"></rect>
+              <text x="26" y="212" font-size="10.5" font-weight="700" fill="#d97706">已自动收纳 3 个旧会话 · 另有 2 个建议归档</text>
+              <text x="26" y="228" font-size="9.5" fill="var(--svg-muted)">• 调研报告任务 [恢复] · 修复按钮 [归档] ... [全部归档] [关闭]</text>
+              <text x="26" y="242" font-size="9.5" fill="#b45309">另有 1 个欠账待你处理...</text>
+
+              <rect x="16" y="253" width="428" height="24" rx="6" fill="rgba(245,158,11,0.18)" stroke="#d97706"></rect>
+              <text x="26" y="269" font-size="10" font-weight="700" fill="#b45309">PM 输出达到 token 上限被截断... [继续输出]</text>
+
+              <rect x="16" y="282" width="428" height="56" rx="6" fill="rgba(13,148,136,0.12)" stroke="#0d9488"></rect>
+              <text x="26" y="299" font-size="10.5" font-weight="700" fill="#0d9488">最新产出卡片 (2) · 左键直接打开</text>
+              <text x="26" y="315" font-size="9.8" fill="var(--svg-text)">• report-v2.html (HTML · 84 KB) [定位][复制][x]</text>
+              <text x="26" y="330" font-size="9.8" fill="var(--svg-text)">• architecture.png (图片 · 420 KB) [定位][复制][x]</text>
+
+              <rect x="16" y="343" width="428" height="26" rx="6" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+              <text x="26" y="360" font-size="10" fill="var(--svg-muted)">上一段对话摘要 · 12-29 需求拆解（共 3 段）[展开摘要] [x]</text>
+
+              <!-- Squeezed chat slit -->
+              <rect x="16" y="376" width="398" height="96" rx="8" fill="var(--svg-card)" stroke="#dc2626" stroke-dasharray="4 3"></rect>
+              <rect x="26" y="384" width="378" height="16" rx="3" fill="rgba(220,38,38,0.08)" stroke="#dc2626" stroke-dasharray="3 2"></rect>
+              <text x="34" y="395" font-size="9" fill="#dc2626">[被 CSS 强行藏起来的 0px 系统自动回传行 · Observer 巡检中]</text>
+              <rect x="150" y="406" width="250" height="24" rx="8" fill="rgba(59,130,246,0.14)"></rect>
+              <text x="162" y="422" font-size="10.5" fill="var(--svg-text)">老板：这个改动先出个评估报告</text>
+              <rect x="26" y="436" width="286" height="28" rx="8" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="36" y="454" font-size="10.5" fill="var(--svg-text)">PM：好的，已派发只读调研工位...</text>
+
+              <!-- Minimap fake anchor -->
+              <rect x="420" y="376" width="24" height="96" rx="6" fill="var(--svg-card)" stroke="#d97706"></rect>
+              <line x1="426" y1="392" x2="438" y2="392" stroke="#d97706" stroke-width="2.5"></line>
+              <line x1="426" y1="406" x2="438" y2="406" stroke="var(--svg-muted)" stroke-width="2"></line>
+              <line x1="426" y1="420" x2="438" y2="420" stroke="#2563eb" stroke-width="2.5"></line>
+              <text x="432" y="464" text-anchor="middle" font-size="8" fill="#d97706">假锚</text>
+
+              <!-- Composer -->
+              <rect x="16" y="482" width="428" height="62" rx="10" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+              <text x="30" y="506" font-size="11" fill="var(--svg-muted)">给项目经理发消息...（阅读区严重局促）</text>
+              <rect x="378" y="516" width="54" height="20" rx="5" fill="#2563eb"></rect>
+              <text x="405" y="529" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">发送</text>
+            </svg>
+          </div>
+
+          <!-- AFTER PANEL -->
+          <div data-ba-panel="after" style="min-width:0;">
+            <svg viewBox="0 0 460 560" role="img" aria-label="改造后推荐设计线框图">
+              <rect x="4" y="4" width="452" height="552" rx="14" fill="var(--svg-bg)" stroke="#16a34a" stroke-width="2"></rect>
+              <rect x="4" y="4" width="452" height="34" rx="14" fill="rgba(22,163,74,0.12)"></rect>
+              <text x="20" y="26" font-size="12.5" font-weight="800" fill="#16a34a">AFTER 改造后：顶部锁死 &lt;= 112px · 72%+ 纯净对话区</text>
+
+              <!-- Unified Single-Row Top Bar (44px) -->
+              <rect x="16" y="48" width="428" height="36" rx="8" fill="var(--svg-card)" stroke="#2563eb" stroke-width="1.4"></rect>
+              <text x="26" y="70" font-size="11.5" font-weight="800" fill="var(--svg-text)">● DSHPixel · PM ▾</text>
+              <!-- Segmented Tab Pill inside top bar -->
+              <rect x="172" y="55" width="112" height="22" rx="6" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <rect x="174" y="57" width="48" height="18" rx="5" fill="#2563eb"></rect>
+              <text x="198" y="69" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">对话</text>
+              <text x="252" y="69" text-anchor="middle" font-size="10" font-weight="600" fill="var(--svg-muted)">项目状态</text>
+              <!-- Compact Model + History Icon -->
+              <rect x="294" y="55" width="84" height="22" rx="6" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="336" y="69" text-anchor="middle" font-size="9.5" fill="var(--svg-muted)">Flash · 3段</text>
+              <rect x="384" y="55" width="52" height="22" rx="6" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="410" y="69" text-anchor="middle" font-size="9.5" fill="#2563eb">切换 ▾</text>
+
+              <!-- Unified Compact Action/Notice Capsule Strip (34px) -->
+              <rect x="16" y="90" width="428" height="32" rx="8" fill="rgba(37,99,235,0.08)" stroke="var(--primary-border)"></rect>
+              <rect x="24" y="96" width="88" height="20" rx="10" fill="rgba(124,58,237,0.16)" stroke="#7c3aed"></rect>
+              <text x="68" y="109" text-anchor="middle" font-size="9.5" font-weight="700" fill="#7c3aed">待合并 (1) ▾</text>
+              <rect x="118" y="96" width="78" height="20" rx="10" fill="rgba(13,148,136,0.16)" stroke="#0d9488"></rect>
+              <text x="157" y="109" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0d9488">产物 (2) ▾</text>
+              <rect x="202" y="96" width="86" height="20" rx="10" fill="rgba(217,119,6,0.18)" stroke="#d97706"></rect>
+              <text x="245" y="109" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b45309">续写/归档 ▾</text>
+              <rect x="294" y="96" width="74" height="20" rx="10" fill="rgba(220,38,38,0.14)" stroke="#dc2626"></rect>
+              <text x="331" y="109" text-anchor="middle" font-size="9.5" font-weight="700" fill="#dc2626">SSE 重连</text>
+              <text x="434" y="110" text-anchor="end" font-size="9.2" font-weight="700" fill="var(--svg-muted)">点按浮层展开</text>
+
+              <!-- Huge Pure Chat Viewport -->
+              <rect x="16" y="130" width="396" height="342" rx="10" fill="var(--svg-card)" stroke="#16a34a" stroke-width="1.5"></rect>
+
+              <!-- Subtle top clickable segment link (inside scroll flow, not fixed!) -->
+              <rect x="96" y="140" width="236" height="22" rx="11" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="214" y="154" text-anchor="middle" font-size="9.5" fill="#2563eb">↑ 查看上一段历史对话 (12-29 · 抽屉只读展开)</text>
+
+              <!-- Clean Human-PM bubbles -->
+              <rect x="154" y="174" width="246" height="34" rx="10" fill="rgba(59,130,246,0.14)"></rect>
+              <text x="166" y="195" font-size="11" fill="var(--svg-text)">老板：调研 PM 聊天栏并输出改进报告</text>
+
+              <!-- Structured Quiet Event Chip (not fake user bubble!) -->
+              <rect x="28" y="218" width="302" height="22" rx="6" fill="rgba(13,148,136,0.10)" stroke="rgba(13,148,136,0.35)"></rect>
+              <text x="38" y="232" font-size="9.8" font-weight="700" fill="#0d9488">• 后台事件轨：只读调研「聊天栏体检」已完成 · 已附 1 份报告</text>
+
+              <rect x="28" y="250" width="340" height="72" rx="10" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="40" y="270" font-size="11" font-weight="700" fill="var(--svg-text)">PM 经理汇报：</text>
+              <text x="40" y="288" font-size="10.5" fill="var(--svg-secondary)">已完成源码取证与可视化报告，发现 5 个核心痛点...</text>
+              <rect x="40" y="296" width="184" height="20" rx="5" fill="var(--svg-card)" stroke="#0d9488"></rect>
+              <text x="50" y="309" font-size="9.5" font-weight="700" fill="#0d9488">report.html · 点击工作室内轻预览</text>
+
+              <rect x="174" y="334" width="226" height="34" rx="10" fill="rgba(59,130,246,0.14)"></rect>
+              <text x="186" y="355" font-size="11" fill="var(--svg-text)">老板：好，先按 P0 收口顶部胶囊栏</text>
+
+              <rect x="28" y="378" width="332" height="58" rx="10" fill="var(--svg-bg)" stroke="var(--svg-stroke)"></rect>
+              <text x="40" y="398" font-size="11" font-weight="700" fill="var(--svg-text)">PM 经理：</text>
+              <text x="40" y="416" font-size="10.5" fill="var(--svg-secondary)">明白！已创建工位实施 P0，完成后自动推胶囊提醒。</text>
+
+              <text x="214" y="460" text-anchor="middle" font-size="10.5" font-weight="700" fill="#16a34a">阅读区占比 &gt;= 72% · 全屏打开零内部脏文本</text>
+
+              <!-- Upgraded Minimap with real clickable segment drawer -->
+              <rect x="420" y="130" width="24" height="342" rx="6" fill="var(--svg-card)" stroke="#16a34a"></rect>
+              <line x1="425" y1="150" x2="439" y2="150" stroke="#7c3aed" stroke-width="3"></line>
+              <line x1="426" y1="190" x2="438" y2="190" stroke="var(--svg-muted)" stroke-width="2"></line>
+              <line x1="426" y1="265" x2="438" y2="265" stroke="var(--svg-muted)" stroke-width="2"></line>
+              <line x1="425" y1="350" x2="439" y2="350" stroke="#2563eb" stroke-width="3"></line>
+              <text x="432" y="462" text-anchor="middle" font-size="8" fill="#16a34a">真跳</text>
+
+              <!-- Composer -->
+              <rect x="16" y="482" width="428" height="62" rx="10" fill="var(--svg-card)" stroke="var(--svg-stroke)"></rect>
+              <text x="30" y="506" font-size="11" fill="var(--svg-muted)">给项目经理发消息...（草稿与滚动位置跨切换保留）</text>
+              <rect x="378" y="516" width="54" height="20" rx="5" fill="#2563eb"></rect>
+              <text x="405" y="529" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">发送</text>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 Core Architectural Improvements -->
+      <div class="grid-2" style="margin-bottom:20px;">
+        <div class="card">
+          <span class="tag primary" style="margin-bottom:8px;">设计支柱 1 · 顶部空间硬预算</span>
+          <h3 style="margin:0 0 8px;font-size:15.5px;">单行融合顶栏 + 通知胶囊槽（上限锁死 112px）</h3>
+          <ul class="bullet-list" style="font-size:13.5px;">
+            <li><strong>顶栏融合：</strong>把 40px 标题行与 34px Tab 栏合为 <strong>44px 单行顶栏</strong>（项目/目标下拉面包屑 + 分段式「对话 | 项目状态」开关 + 模型/分段胶囊），PM/工位/小兄弟三态视觉彻底统一。</li>
+            <li><strong>通知胶囊栏（Notice Strip，34px）：</strong>把「待合并」「最新产物」「归档/截断」「SSE 断连」全部收进同一条横向胶囊栏，按紧急度排序；点击任意胶囊以<strong>绝对定位浮层抽屉</strong>展开操作，绝不再挤占聊天气泡高度。</li>
+            <li><strong>历史分段降噪：</strong>从固定顶栏移入对话流顶部轻链接，并在点击时滑出只读历史抽屉。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <span class="tag primary" style="margin-bottom:8px;">设计支柱 2 · 信息三层清晰解耦</span>
+          <h3 style="margin:0 0 8px;font-size:15.5px;">人类对话 / 工作台行动 / 系统回传彻底分家</h3>
+          <ul class="bullet-list" style="font-size:13.5px;">
+            <li><strong>人类对话层：</strong>只保留用户与 PM 的真实问答。不再向用户消息流硬塞 2600 字 <code>[系统自动回传·...]</code>。</li>
+            <li><strong>系统回传结构化：</strong>与 DSH 对齐隐藏通知协议（例如 <code>source.kind === 'pixel-pm-worker-settled'</code> 由原生视图直接识别为“不渲染人类气泡 / 仅折叠为细事件条”），彻底废除兜底的 <code>controller.prompt(mode:'queue')</code> 污染路径。</li>
+            <li><strong>行动层：</strong>分支合并、产物卡片、续写按钮全部由结构化 SSE 状态驱动，放在胶囊浮层中统一管理。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <span class="tag primary" style="margin-bottom:8px;">设计支柱 3 · 净化层与小地图大幅瘦身</span>
+          <h3 style="margin:0 0 8px;font-size:15.5px;">拆除双 Observer 与脆弱文本正则</h3>
+          <ul class="bullet-list" style="font-size:13.5px;">
+            <li><strong>先瘦身（P0）：</strong>立刻关闭 <code>characterData: true</code> 监听，合并 <code>NativeConversationHost</code> 与 <code>PmTimelineMinimap</code> 为单一共享轻量 DOM 索引器，只监听聊天流容器直接子节点增删。</li>
+            <li><strong>再换源（P1）：</strong>小地图优先读取 DSH <code>session</code> 结构化 turn 数据（而非递归 <code>childNodes</code> 抠文本），顺带给工位（Desk）与小兄弟（QA）也解锁轻量目录跳转；点击旧「切段」节点直接打开旧段只读抽屉。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <span class="tag primary" style="margin-bottom:8px;">设计支柱 4 · 消除“二等公民”体验断层</span>
+          <h3 style="margin:0 0 8px;font-size:15.5px;">工作室内置轻预览 + 单源已读 + 切目标保状态</h3>
+          <ul class="bullet-list" style="font-size:13.5px;">
+            <li><strong>不跳离工作室的轻预览：</strong>针对 HTML 报告、Markdown、图片和普通代码文件，直接在虚拟工作室右侧滑出内置只读预览抽屉，只有用户主动点「在原生侧栏打开」时才触发 <code>sidebarRight</code> 切换，摆脱 717 行猴补丁强行切屏的惊吓感。</li>
+            <li><strong>已读与全局提示收口：</strong>切目标不再无差别清空全局 SSE 断连提示；为 PM / 工位保留各自的滚动位置和未提交状态。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Phased Roadmap -->
+      <div class="grid-3" style="margin-bottom:20px;">
+        <div class="roadmap-step">
+          <span class="phase-tag phase-p0">P0 · 立刻止血（3~5 天 · 纯前端）</span>
+          <h4 style="margin:0 0 8px;font-size:15px;">把高度还给对话，把 CPU 降下来</h4>
+          <ul class="bullet-list" style="font-size:13px;">
+            <li>上线单行融合顶栏（44px）+ 统一通知胶囊栏（34px）+ 浮层抽屉，消除 6~7 层叠罗汉。</li>
+            <li>关闭 <code>characterData: true</code>，合并净化器与小地图的双 <code>MutationObserver</code>。</li>
+            <li>修复切目标误清全局 SSE 提示；把多 QA 换行按钮改为紧凑下拉切换。</li>
+            <li>小地图点击旧「切段」节点改为直接弹出旧段只读抽屉，不再空跳到第 1 条消息。</li>
+          </ul>
+        </div>
+
+        <div class="roadmap-step">
+          <span class="phase-tag phase-p1">P1 · 架构治本（1~2 周 · Host + Client）</span>
+          <h4 style="margin:0 0 8px;font-size:15px;">系统回传结构化，砍掉文本正则</h4>
+          <ul class="bullet-list" style="font-size:13px;">
+            <li>在 Host 彻底淘汰 <code>controller.prompt(mode:'queue')</code> 兜底写脏路径；结构化回传载体与 DSH 原生隐藏通知协议对齐。</li>
+            <li>压缩回传上下文体量（摘要化 + 引用工位输出），减缓 PM 上下文膨胀与提前分段。</li>
+            <li>小地图改为优先消费 DSH 会话结构化消息数据，仅保留极薄的 DOM 滚动定位桥。</li>
+            <li>在虚拟工作室内新增 HTML/MD/图片轻预览抽屉，降低对 <code>sidebar-right-bridge.ts</code> 切屏的依赖。</li>
+          </ul>
+        </div>
+
+        <div class="roadmap-step">
+          <span class="phase-tag phase-p2">P2 · 原生一等公民（中期 · 与 DSH 宿主协同）</span>
+          <h4 style="margin:0 0 8px;font-size:15px;">彻底卸掉补丁债，丝滑如主视图</h4>
+          <ul class="bullet-list" style="font-size:13px;">
+            <li>向 DSH 嵌入式槽位申请显式配置项（如 <code>hideTurnNavigator</code>、<code>hideNoticeKinds</code>、<code>disableStaleRetry</code>），把 <code>NativeConversationHost</code> 净化层清零至 &lt;100 行。</li>
+            <li>让 DSH <code>sidebarRight</code> 原生支持自定义主面板挂载，正式退役 717 行猴补丁。</li>
+            <li>统一 DSH 原生与插件 Host 的单源已读机制，去掉客户端乐观锁对账补丁。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Quantifiable Acceptance Metrics Table -->
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>验收指标</th>
+              <th>当前现状（基线）</th>
+              <th class="col-highlight">改造目标（验收红线）</th>
+              <th>达成阶段</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>极端多事件下顶部外壳最大高度</strong></td>
+              <td>最高可达 ~578px（800px 视口占比 72%）</td>
+              <td class="col-highlight"><strong>&lt;= 112px</strong>（对话阅读区始终 &gt;= 72%）</td>
+              <td>P0</td>
+            </tr>
+            <tr>
+              <td><strong>并发 DOM Observer 数量与粒度</strong></td>
+              <td>2 套独立 Observer，开启 <code>characterData: true</code></td>
+              <td class="col-highlight"><strong>P0 合并为 1 套且关 characterData；P2 清零</strong></td>
+              <td>P0 → P2</td>
+            </tr>
+            <tr>
+              <td><strong>DOM 净化与小地图补丁代码量</strong></td>
+              <td>~1,740 行（净化 670 + 小地图 1,071）</td>
+              <td class="col-highlight"><strong>P1 缩减 &gt;= 50%；P2 净化代码 &lt; 100 行</strong></td>
+              <td>P1 → P2</td>
+            </tr>
+            <tr>
+              <td><strong>全屏打开 PM 会话内部指令泄露率</strong></td>
+              <td>100% 暴露 <code>[系统自动回传·...]</code> 原文</td>
+              <td class="col-highlight"><strong>0 条暴露（人类视角彻底洁净）</strong></td>
+              <td>P1</td>
+            </tr>
+            <tr>
+              <td><strong>点击产物/文档预览导致跳离工作室</strong></td>
+              <td>100% 触发 <code>selectPanel(null)</code> 强制切走</td>
+              <td class="col-highlight"><strong>常见产物 100% 工作室内原位轻预览</strong></td>
+              <td>P1</td>
+            </tr>
+            <tr>
+              <td><strong>历史分段点击直达率</strong></td>
+              <td>0%（点击旧切段仅跳到当前段顶部）</td>
+              <td class="col-highlight"><strong>100%（点击即展开对应旧段完整只读对话）</strong></td>
+              <td>P0</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div>
+        <strong>DSHPixelManagerPanel</strong> · PM 聊天栏深度调研与系统改进方案 · <strong>设计分析稿 · 未实施</strong>
+      </div>
+      <div>
+        证据基线：<code>src/host/index.ts</code> · <code>src/client/index.ts</code> · <code>NativeConversationHost.ts</code> · <code>PmWorkbench.ts</code> · <code>PmDeliverableTray.ts</code> · <code>PmTimelineMinimap.ts</code> · <code>StudioMainPanel.ts</code> · <code>sidebar-right-bridge.ts</code>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const btn = document.getElementById('themeToggleBtn');
+      const label = document.getElementById('themeToggleLabel');
+      const sun = document.getElementById('themeIconSun');
+      const moon = document.getElementById('themeIconMoon');
+
+      function applyTheme(theme) {
+        root.setAttribute('data-theme', theme);
+        const isDark = theme === 'dark';
+        if (label) label.textContent = isDark ? '亮色模式' : '深色模式';
+        if (sun) sun.style.display = isDark ? 'inline' : 'none';
+        if (moon) moon.style.display = isDark ? 'none' : 'inline';
+      }
+
+      const saved = (function () {
+        try { return localStorage.getItem('pm-chat-report-theme'); } catch (e) { return null; }
+      })();
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      applyTheme(saved || (prefersDark ? 'dark' : 'light'));
+
+      if (btn) {
+        btn.addEventListener('click', function () {
+          const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+          applyTheme(next);
+          try { localStorage.setItem('pm-chat-report-theme', next); } catch (e) {}
+        });
+      }
+
+      // Interactive Before / After toggle wiring (bound when chapter 5 mounts)
+      document.addEventListener('click', function (ev) {
+        const target = ev.target && ev.target.closest ? ev.target.closest('[data-ba-mode]') : null;
+        if (!target) return;
+        const mode = target.getAttribute('data-ba-mode');
+        const group = target.closest('[data-ba-group]');
+        if (!group || !mode) return;
+        const buttons = group.querySelectorAll('[data-ba-mode]');
+        buttons.forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-ba-mode') === mode);
+          b.setAttribute('aria-pressed', b.getAttribute('data-ba-mode') === mode ? 'true' : 'false');
+        });
+        const panels = group.querySelectorAll('[data-ba-panel]');
+        panels.forEach(function (p) {
+          const pm = p.getAttribute('data-ba-panel');
+          p.style.display = (mode === 'both' || pm === mode) ? '' : 'none';
+        });
+        const grid = group.querySelector('[data-ba-grid]');
+        if (grid) {
+          grid.style.gridTemplateColumns = mode === 'both' ? '' : '1fr';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

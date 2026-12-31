@@ -190,11 +190,19 @@ export interface MainPanelSlotProps extends SlotStandardProps {
 
 export type EmbeddedConversationRole = 'pm' | 'qa' | 'desk';
 
+interface EmbeddedNativeCapabilities {
+  readonly hideTurnNavigator?: boolean;
+  readonly hideAutoFeedbackNotices?: boolean;
+  readonly suppressStaleRetry?: boolean;
+}
+
 export interface EmbeddedConversationSlotProps {
   readonly sessionId: string;
   readonly headline?: string;
   readonly role?: EmbeddedConversationRole;
   readonly timeline?: readonly PmHistorySegment[];
+  readonly onSelectHistorySegment?: (segmentId: string) => void;
+  readonly nativeCapabilities?: EmbeddedNativeCapabilities;
   readonly useSession: <T>(
     selector: (snap: {
       readonly blank: boolean;

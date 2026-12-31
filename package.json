@@ -83,6 +83,7 @@
     "test:status-record-tables": "node scripts/build-bundle.mjs && node scripts/test-status-record-tables.mjs",
     "test:sse-self-healing": "node scripts/build-bundle.mjs && node scripts/test-sse-self-healing-and-status-banner.mjs",
     "test:bridge-guard": "node scripts/build-bundle.mjs && node scripts/test-bridge-pm-guard-and-autogreen.mjs",
+    "test:chat-pane-option-b": "node scripts/build-bundle.mjs && node scripts/test-pm-chat-pane-option-b.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

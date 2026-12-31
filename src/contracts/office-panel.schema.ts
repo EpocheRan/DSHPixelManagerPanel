@@ -593,6 +593,54 @@ const PmDeliverableItemSchema = Type.Object({
 
 export type PmDeliverableItem = Static<typeof PmDeliverableItemSchema>;
 
+export const PmAutoFeedbackEventKindSchema = Type.Union([
+  Type.Literal('desk_done'),
+  Type.Literal('qa_done'),
+  Type.Literal('truncated'),
+  Type.Literal('error'),
+  Type.Literal('auto_merge')
+]);
+
+export type PmAutoFeedbackEventKind = Static<typeof PmAutoFeedbackEventKindSchema>;
+
+export const PmAutoFeedbackEventSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  kind: PmAutoFeedbackEventKindSchema,
+  sessionId: Type.Optional(Type.String({ minLength: 1 })),
+  title: Type.String({ minLength: 1 }),
+  summary: Type.String({ minLength: 1 }),
+  worktreeBranch: Type.Optional(Type.String({ minLength: 1 })),
+  deliverableCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  createdAt: Type.String({ minLength: 1 })
+});
+
+export type PmAutoFeedbackEvent = Static<typeof PmAutoFeedbackEventSchema>;
+
+export const DeliverablePreviewContentKindSchema = Type.Union([
+  Type.Literal('html'),
+  Type.Literal('image'),
+  Type.Literal('text'),
+  Type.Literal('unsupported')
+]);
+
+export type DeliverablePreviewContentKind = Static<typeof DeliverablePreviewContentKindSchema>;
+
+export const DeliverablePreviewResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  code: Type.Optional(Type.String({ minLength: 1 })),
+  error: Type.Optional(Type.String({ minLength: 1 })),
+  fileName: Type.Optional(Type.String({ minLength: 1 })),
+  displayPath: Type.Optional(Type.String({ minLength: 1 })),
+  category: Type.Optional(PmDeliverableCategorySchema),
+  mimeType: Type.Optional(Type.String({ minLength: 1 })),
+  sizeBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+  contentKind: Type.Optional(DeliverablePreviewContentKindSchema),
+  content: Type.Optional(Type.String()),
+  truncated: Type.Optional(Type.Boolean())
+});
+
+export type DeliverablePreviewResponse = Static<typeof DeliverablePreviewResponseSchema>;
+
 export const WorktreeAcceptanceCardSchema = Type.Object({
   branch: Type.String({ minLength: 1 }),
   worktreePath: Type.String({ minLength: 1 }),
@@ -766,6 +814,8 @@ export const PmLeaderSchema = Type.Object({
   readyWorktrees: Type.Optional(Type.Array(WorktreeAcceptanceCardSchema)),
   /** Verified file-level deliverables delivered to PM chat for direct default-app opening. */
   deliverables: Type.Optional(Type.Array(PmDeliverableItemSchema)),
+  /** Rolling structured worker/merge auto-feedback events surfaced separately from human chat bubbles. */
+  recentFeedbackEvents: Type.Optional(Type.Array(PmAutoFeedbackEventSchema)),
   /** Session IDs whose completed result has been explicitly acknowledged as read. */
   readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),

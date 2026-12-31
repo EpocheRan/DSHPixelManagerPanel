@@ -596,8 +596,9 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
 
     // Merge/ensure errors belong to the target where they happened; don't let
     // them stick to another PM or task after the user switches away.
+    // Global SSE reconnect notices MUST survive target switches until SSE recovers.
     React.useEffect(() => {
-      setStatusMessage(null);
+      setStatusNotice((current) => (current?.kind === 'sse' ? current : null));
     }, [activeLeader?.id, activeTarget?.type, activeTaskId]);
 
     // Always verify/resume hidden native DSH session for the active PM leader whenever missing or unverified
@@ -1225,6 +1226,11 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 },
                 onOpenDeliverable: (pmId, deliverableId, action) =>
                   api.openDeliverable(pmId, deliverableId, action),
+                onPreviewDeliverableContent: (pmId, deliverableId) =>
+                  api.previewDeliverable(pmId, deliverableId),
+                onClearFeedbackEvents: (pmId) => {
+                  void runAction(() => api.clearPmFeedbackEvents(pmId));
+                },
                 onDismissDeliverable: (pmId, deliverableId) => {
                   void runAction(() => api.dismissDeliverable(pmId, deliverableId));
                 },

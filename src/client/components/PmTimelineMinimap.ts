@@ -6,11 +6,15 @@ export interface PmTimelineMinimapProps {
   readonly containerRef: { current: HTMLDivElement | null };
   readonly sessionId: string;
   readonly timeline?: readonly PmHistorySegment[];
+  readonly onSelectHistorySegment?: (segmentId: string) => void;
+  /** Optional shared DOM mutation bus from NativeConversationHost so only 1 MutationObserver is mounted. */
+  readonly subscribeDomMutations?: (listener: () => void) => () => void;
 }
 
 interface MinimapNode {
   readonly id: string;
   readonly kind: 'turn' | 'segment' | 'reply';
+  readonly segmentId?: string;
   readonly indexLabel: string;
   readonly dateLabel: string;
   readonly title: string;
@@ -306,6 +310,7 @@ function collectMinimapNodes(root: HTMLElement, timeline: readonly PmHistorySegm
       nodes.push({
         id: `seg-${seg.id}`,
         kind: 'segment',
+        segmentId: seg.id,
         indexLabel: '切段',
         dateLabel: seg.dateLabel,
         title: segTitle,
@@ -635,8 +640,19 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
       })
       .join('|');
 
+    const onSelectHistorySegmentRef = React.useRef(props.onSelectHistorySegment);
+    onSelectHistorySegmentRef.current = props.onSelectHistorySegment;
+    const subscribeDomMutationsRef = React.useRef(props.subscribeDomMutations);
+    subscribeDomMutationsRef.current = props.subscribeDomMutations;
+
     const jumpToNode = React.useCallback(
       (node: MinimapNode) => {
+        if (node.kind === 'segment' && node.segmentId && onSelectHistorySegmentRef.current) {
+          setActiveId(node.id);
+          setExpanded(false);
+          onSelectHistorySegmentRef.current(node.segmentId);
+          return;
+        }
         const root = props.containerRef.current;
         setActiveId(node.id);
         if (!root) return;
@@ -691,6 +707,7 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
       let currentScrollEl: HTMLElement | null = null;
       let observedFlowEl: HTMLElement | null = null;
       let mutationObserver: MutationObserver | null = null;
+      let unsubscribeSharedMutations: (() => void) | null = null;
       let resizeObserver: ResizeObserver | null = null;
       let contentResizeObserver: ResizeObserver | null = null;
 
@@ -757,13 +774,20 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
       };
 
       const attachObservers = (root: HTMLDivElement) => {
-        if (observedRootRef.current === root && mutationObserver) return;
+        if (observedRootRef.current === root && (mutationObserver || unsubscribeSharedMutations)) return;
         observedRootRef.current = root;
         mutationObserver?.disconnect();
+        mutationObserver = null;
+        unsubscribeSharedMutations?.();
+        unsubscribeSharedMutations = null;
         resizeObserver?.disconnect();
         contentResizeObserver?.disconnect();
         observedFlowEl = null;
-        if (typeof MutationObserver !== 'undefined') {
+        if (subscribeDomMutationsRef.current) {
+          unsubscribeSharedMutations = subscribeDomMutationsRef.current(() => {
+            scheduleSync();
+          });
+        } else if (typeof MutationObserver !== 'undefined') {
           mutationObserver = new MutationObserver((records) => {
             let requiresSync = false;
             for (let i = 0; i < records.length; i += 1) {
@@ -893,6 +917,8 @@ export function createPmTimelineMinimap(React: ReactRuntime) {
           rafScrollRef.current = null;
         }
         mutationObserver?.disconnect();
+        unsubscribeSharedMutations?.();
+        unsubscribeSharedMutations = null;
         resizeObserver?.disconnect();
         contentResizeObserver?.disconnect();
         window.removeEventListener('resize', onWinResize);

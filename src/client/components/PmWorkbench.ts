@@ -1,7 +1,9 @@
 import type {
   AvailableModelOption,
+  DeliverablePreviewResponse,
   OfficeTask,
   PendingNoteTarget,
+  PmAutoFeedbackEvent,
   PmDeliverableItem,
   PmLeader,
   PmPreferences,
@@ -9,7 +11,7 @@ import type {
   UnboundArchiveSummary
 } from '../../contracts/office-panel.schema.js';
 import { SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
-import { renderIcon } from '../icons.js';
+import { renderIcon, type IconName } from '../icons.js';
 import {
   loadStudioUiState,
   setPmHistorySegmentBannerDismissed,
@@ -34,6 +36,7 @@ import type {
 } from '../types.js';
 import { createNativeSessionPane } from './NativeConversationHost.js';
 import { createPmDeliverableTray } from './PmDeliverableTray.js';
+import { createPmLightPreviewDrawer } from './PmLightPreviewDrawer.js';
 import { createTaskModelPicker } from './TaskModelPicker.js';
 
 export interface PmWorkbenchProps {
@@ -112,14 +115,48 @@ export interface PmWorkbenchProps {
     deliverableId: string,
     action?: 'open' | 'reveal'
   ) => Promise<DeliverableOpenApiResponse>;
+  readonly onPreviewDeliverableContent?: (
+    pmId: string,
+    deliverableId: string
+  ) => Promise<DeliverablePreviewResponse>;
+  readonly onClearFeedbackEvents?: (pmId: string) => void;
   readonly onDismissDeliverable?: (pmId: string, deliverableId: string) => void;
   readonly onPreviewDeliverable?: (item: PmDeliverableItem) => void;
+}
+
+type NoticePopoverKind = 'merge' | 'deliverables' | 'digest' | 'truncation' | 'history' | 'feedback';
+
+function feedbackKindMeta(kind: PmAutoFeedbackEvent['kind']): {
+  readonly icon: IconName;
+  readonly color: string;
+  readonly label: string;
+} {
+  switch (kind) {
+    case 'truncated':
+      return { icon: 'alert', color: '#f59e0b', label: '输出截断' };
+    case 'error':
+      return { icon: 'alert', color: '#f87171', label: '执行异常' };
+    case 'auto_merge':
+      return { icon: 'gitMerge', color: '#a78bfa', label: '自动合并' };
+    case 'qa_done':
+      return { icon: 'message', color: '#38bdf8', label: '调研完成' };
+    default:
+      return { icon: 'checkCircle', color: '#34d399', label: '工位完成' };
+  }
+}
+
+function formatEventTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
   const NativeSessionPane = createNativeSessionPane(React, ctx);
   const PmDeliverableTray = createPmDeliverableTray(React);
+  const PmLightPreviewDrawer = createPmLightPreviewDrawer(React);
   const TaskModelPicker = createTaskModelPicker(React);
 
   return function PmWorkbench(props: PmWorkbenchProps): ReactElementLike {
@@ -208,6 +245,21 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [historyPage, setHistoryPage] = React.useState<number>(1);
     const [archivePage, setArchivePage] = React.useState<number>(1);
     const [archiveQuery, setArchiveQuery] = React.useState<string>('');
+    const [activeNoticePopover, setActiveNoticePopover] = React.useState<NoticePopoverKind | null>(null);
+    const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
+    const [lightPreviewItem, setLightPreviewItem] = React.useState<PmDeliverableItem | null>(null);
+
+    React.useEffect(() => {
+      if (typeof window === 'undefined' || (!activeNoticePopover && !historyDrawerSegmentId)) return;
+      const onKey = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          if (historyDrawerSegmentId) setHistoryDrawerSegmentId(null);
+          else if (activeNoticePopover) setActiveNoticePopover(null);
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [activeNoticePopover, historyDrawerSegmentId]);
 
     const leader = props.leader;
     const target = props.activeTarget;
@@ -230,6 +282,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setSelectedRepoId(null);
       setShowRecovery(false);
       setSegDividerOpen(false);
+      setActiveNoticePopover(null);
+      setHistoryDrawerSegmentId(null);
+      setLightPreviewItem(null);
       setHistoryRestoringSessionId(null);
       setHistoryPage(1);
       setArchivePage(1);
@@ -447,13 +502,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             ? h(
                 'div',
                 {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    flexWrap: 'wrap',
-                    marginTop: '6px'
-                  }
+                  className: 'pm-studio-target-switcher',
+                  'data-pm-qa-switcher': 'true'
                 },
                 ...standingQas.map((item, idx) => {
                   const isCurrent = item.sessionId
@@ -464,7 +514,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                     {
                       key: item.sessionId ?? `qa-${idx}`,
                       type: 'button',
-                      className: `pm-studio-btn sm${isCurrent ? ' primary' : ''}`,
+                      title: item.title,
+                      className: `pm-studio-switcher-pill${isCurrent ? ' active' : ''}`,
                       onClick: () =>
                         props.onSelectTarget({
                           type: 'qa',
@@ -472,7 +523,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                           ...(item.sessionId ? { sessionId: item.sessionId } : {})
                         })
                     },
-                    item.title.slice(0, 14)
+                    h('span', { className: 'pm-studio-switcher-dot', style: { background: '#38bdf8' } }),
+                    h('span', { className: 'pm-studio-switcher-label' }, item.title)
                   );
                 })
               )
@@ -649,6 +701,43 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           )
         ),
         renderStatusBanner(),
+        (() => {
+          const siblingTasks = props.tasks.filter((t) => t.pmId === leader.id);
+          if (siblingTasks.length <= 1) return null;
+          return h(
+            'div',
+            {
+              className: 'pm-studio-target-switcher',
+              'data-pm-desk-switcher': 'true',
+              role: 'navigation',
+              'aria-label': '同项目工位快速切换'
+            },
+            ...siblingTasks.map((item) => {
+              const isCurrent = item.id === task.id;
+              const dotColor =
+                item.status === 'error'
+                  ? '#f87171'
+                  : item.status === 'confirm'
+                    ? '#facc15'
+                    : item.status === 'done'
+                      ? '#34d399'
+                      : '#4e8ef7';
+              return h(
+                'button',
+                {
+                  key: item.id,
+                  type: 'button',
+                  title: item.title,
+                  className: `pm-studio-switcher-pill${isCurrent ? ' active' : ''}`,
+                  'aria-current': isCurrent ? 'page' : undefined,
+                  onClick: () => props.onSelectTarget({ type: 'task', taskId: item.id, pmId: leader.id })
+                },
+                h('span', { className: 'pm-studio-switcher-dot', style: { background: dotColor } }),
+                h('span', { className: 'pm-studio-switcher-label' }, item.title)
+              );
+            })
+          );
+        })(),
         task.truncation?.truncated
           ? h(
               'div',
@@ -747,10 +836,8 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];
 
-    const renderChatTab = () =>
-      h(
-        'div',
-        { className: 'pm-studio-stream-wrap' },
+    const renderChatTab = () => {
+      const mergeBannerEl =
         pendingMerges.length > 0
           ? h(
               'div',
@@ -888,9 +975,10 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 );
               })
             )
-          : null,
-        renderStatusBanner(),
-        (() => {
+          : null;
+
+      let digestTotalCount = 0;
+      const digestCardEl = (() => {
           const digest = leader.archiveDigest;
           if (!digest || digest.dismissedAt) return null;
           const isAutoArchiveNoticeHidden =
@@ -899,6 +987,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           const archivedItems = isAutoArchiveNoticeHidden ? [] : (digest.archivedItems ?? []);
           const suggestedItems = digest.suggestedItems ?? [];
           const debtItems = digest.debtItems ?? [];
+          digestTotalCount = archivedItems.length + suggestedItems.length + debtItems.length;
           if (archivedItems.length === 0 && suggestedItems.length === 0 && debtItems.length === 0) {
             return null;
           }
@@ -1126,8 +1215,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               )
             )
           );
-        })(),
-        leader.pmTruncation?.truncated
+        })();
+
+      const truncationBannerEl = leader.pmTruncation?.truncated
           ? h(
               'div',
               {
@@ -1169,18 +1259,33 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   )
                 : null
             )
-          : null,
-        leader.deliverables && leader.deliverables.length > 0 && props.onOpenDeliverable
+          : null;
+
+      const visibleDeliverables = (leader.deliverables ?? []).filter((item) => !item.dismissedAt);
+      const deliverableTrayEl =
+        visibleDeliverables.length > 0 && props.onOpenDeliverable
           ? h(PmDeliverableTray, {
               leaderId: leader.id,
-              deliverables: leader.deliverables,
+              deliverables: leader.deliverables ?? [],
               onOpenDeliverable: props.onOpenDeliverable,
               onDismissDeliverable: (pmId, deliverableId) => props.onDismissDeliverable?.(pmId, deliverableId),
-              onPreviewDeliverable: props.onPreviewDeliverable
+              onPreviewDeliverable: props.onPreviewDeliverableContent
+                ? (item) => {
+                    setActiveNoticePopover(null);
+                    setLightPreviewItem(item);
+                  }
+                : props.onPreviewDeliverable,
+              onLightPreviewDeliverable: props.onPreviewDeliverableContent
+                ? (item) => {
+                    setActiveNoticePopover(null);
+                    setLightPreviewItem(item);
+                  }
+                : undefined
             })
-          : null,
-        (() => {
-          const priorSegments = (leader.timeline ?? []).slice(0, -1);
+          : null;
+
+      const priorSegments = (leader.timeline ?? []).slice(0, -1);
+      const historyDividerEl = (() => {
           if (priorSegments.length === 0 || isHistoryBannerDismissed) return null;
           const latestPrior = priorSegments[priorSegments.length - 1]!;
           const segmentTitle = `上一段对话摘要 · ${latestPrior.dateLabel} ${latestPrior.title}`;
@@ -1235,29 +1340,469 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                   ...priorSegments.slice(-3).map((seg) =>
                     h(
                       'div',
-                      { key: seg.id },
-                      h('strong', null, `${seg.dateLabel} · ${seg.title}`),
-                      seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null,
+                      { key: seg.id, className: 'pm-studio-seg-drawer-row' },
+                      h(
+                        'div',
+                        { className: 'pm-studio-seg-drawer-row-head' },
+                        h(
+                          'span',
+                          null,
+                          h('strong', null, `${seg.dateLabel} · ${seg.title}`),
+                          seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'pm-studio-btn sm',
+                            'data-pm-segment-open-drawer': seg.id,
+                            onClick: () => {
+                              setActiveNoticePopover(null);
+                              setHistoryDrawerSegmentId(seg.id);
+                            }
+                          },
+                          '查看全文'
+                        )
+                      ),
                       h('div', { style: { marginTop: '2px' } }, seg.summary || '前文已自动衔接并只读留存。')
                     )
                   )
                 )
               : null
           );
-        })(),
+        })();
+
+      const feedbackEvents = leader.recentFeedbackEvents ?? [];
+      const feedbackListEl =
+        feedbackEvents.length > 0
+          ? h(
+              'div',
+              { className: 'pm-studio-feedback-panel', 'data-pm-feedback-panel': 'true' },
+              h(
+                'div',
+                { className: 'pm-studio-feedback-head' },
+                h(
+                  'span',
+                  { className: 'pm-studio-feedback-title' },
+                  renderIcon(React, 'bell', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
+                  `后台结构化回传动态（${feedbackEvents.length}）`
+                ),
+                props.onClearFeedbackEvents
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pm-studio-btn sm',
+                        'data-pm-feedback-clear': 'true',
+                        disabled: props.busy,
+                        onClick: () => {
+                          props.onClearFeedbackEvents?.(leader.id);
+                          setActiveNoticePopover((cur) => (cur === 'feedback' ? null : cur));
+                        }
+                      },
+                      '清空动态'
+                    )
+                  : null
+              ),
+              h(
+                'div',
+                { className: 'pm-studio-feedback-list' },
+                ...feedbackEvents.map((ev) => {
+                  const meta = feedbackKindMeta(ev.kind);
+                  return h(
+                    'div',
+                    { key: ev.id, className: 'pm-studio-feedback-row', 'data-pm-feedback-kind': ev.kind },
+                    h('span', { className: 'pm-studio-feedback-icon' }, renderIcon(React, meta.icon, 13, meta.color)),
+                    h(
+                      'div',
+                      { className: 'pm-studio-feedback-body' },
+                      h(
+                        'div',
+                        { className: 'pm-studio-feedback-row-top' },
+                        h('span', { className: 'pm-studio-feedback-tag' }, meta.label),
+                        h('span', { className: 'pm-studio-feedback-summary' }, ev.summary),
+                        h('span', { className: 'pm-studio-feedback-time' }, formatEventTime(ev.createdAt))
+                      ),
+                      ev.worktreeBranch || (ev.deliverableCount && ev.deliverableCount > 0)
+                        ? h(
+                            'div',
+                            { className: 'pm-studio-feedback-sub' },
+                            [
+                              ev.worktreeBranch ? `分支 ${ev.worktreeBranch}` : '',
+                              ev.deliverableCount ? `附 ${ev.deliverableCount} 项产物` : ''
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          )
+                        : null
+                    )
+                  );
+                })
+              )
+            )
+          : null;
+
+      const heavyNoticeCount = [
+        Boolean(mergeBannerEl),
+        Boolean(digestCardEl),
+        Boolean(truncationBannerEl),
+        Boolean(deliverableTrayEl),
+        Boolean(historyDividerEl)
+      ].filter(Boolean).length;
+
+      const useCompactCapsuleStrip = heavyNoticeCount >= 2;
+      const togglePopover = (kind: NoticePopoverKind) => {
+        setActiveNoticePopover((cur) => (cur === kind ? null : kind));
+      };
+
+      const renderPopoverContent = (): ReactElementLike | null => {
+        if (!activeNoticePopover) return null;
+        if (activeNoticePopover === 'merge') return mergeBannerEl;
+        if (activeNoticePopover === 'digest') return digestCardEl;
+        if (activeNoticePopover === 'truncation') return truncationBannerEl;
+        if (activeNoticePopover === 'deliverables') return deliverableTrayEl;
+        if (activeNoticePopover === 'feedback') return feedbackListEl;
+        if (activeNoticePopover === 'history') {
+          if (priorSegments.length === 0) return null;
+          return h(
+            'div',
+            { className: 'pm-studio-seg-drawer', 'data-pm-segment-drawer': 'true' },
+            ...priorSegments.slice(-4).map((seg) =>
+              h(
+                'div',
+                { key: seg.id, className: 'pm-studio-seg-drawer-row' },
+                h(
+                  'div',
+                  { className: 'pm-studio-seg-drawer-row-head' },
+                  h(
+                    'span',
+                    null,
+                    h('strong', null, `${seg.dateLabel} · ${seg.title}`),
+                    seg.rolloverReason ? h('span', { style: { opacity: 0.72 } }, `（${seg.rolloverReason}）`) : null
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm primary',
+                      'data-pm-segment-open-drawer': seg.id,
+                      onClick: () => {
+                        setActiveNoticePopover(null);
+                        setHistoryDrawerSegmentId(seg.id);
+                      }
+                    },
+                    '查看全文'
+                  )
+                ),
+                h('div', { style: { marginTop: '2px' } }, seg.summary || '前文已自动衔接并只读留存。')
+              )
+            )
+          );
+        }
+        return null;
+      };
+
+      const activePopoverBody = renderPopoverContent();
+      const totalConflicts = pendingMerges.reduce((sum, c) => sum + (c.conflicts > 0 ? c.conflicts : 0), 0);
+
+      const renderHistoryReadonlyDrawer = (): ReactElementLike | null => {
+        if (!historyDrawerSegmentId || priorSegments.length === 0) return null;
+        const selected =
+          priorSegments.find((s) => s.id === historyDrawerSegmentId) ??
+          priorSegments[priorSegments.length - 1]!;
+        const canSwitch = Boolean(
+          selected.pmSessionId &&
+            props.onSwitchPmSession &&
+            selected.pmSessionId !== leader.pmSessionId
+        );
+        return h(
+          'div',
+          {
+            className: 'pm-studio-history-drawer',
+            role: 'dialog',
+            'aria-label': `历史分段只读回看：${selected.title}`,
+            'data-pm-history-drawer': 'true',
+            'data-pm-history-segment-id': selected.id
+          },
+          h(
+            'div',
+            { className: 'pm-studio-history-drawer-head' },
+            h(
+              'div',
+              { className: 'pm-studio-history-drawer-title' },
+              renderIcon(React, 'clock', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
+              h('span', null, `历史分段只读回看 · ${selected.dateLabel} ${selected.title}`)
+            ),
+            h(
+              'div',
+              { className: 'pm-studio-history-drawer-actions' },
+              canSwitch
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-btn sm primary',
+                      disabled: props.busy,
+                      'data-pm-history-switch-session': selected.pmSessionId,
+                      onClick: () => {
+                        if (selected.pmSessionId) {
+                          props.onSwitchPmSession?.(leader.id, selected.pmSessionId);
+                          setHistoryDrawerSegmentId(null);
+                        }
+                      }
+                    },
+                    '切换至该历史会话'
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-studio-dlv-act-btn',
+                  title: '关闭历史分段回看 (Esc)',
+                  'aria-label': '关闭历史分段回看',
+                  'data-pm-history-drawer-close': 'true',
+                  onClick: () => setHistoryDrawerSegmentId(null)
+                },
+                renderIcon(React, 'close', 12, 'currentColor')
+              )
+            )
+          ),
+          priorSegments.length > 1
+            ? h(
+                'div',
+                { className: 'pm-studio-history-drawer-tabs' },
+                ...priorSegments.map((seg) =>
+                  h(
+                    'button',
+                    {
+                      key: seg.id,
+                      type: 'button',
+                      className: `pm-studio-switcher-pill${seg.id === selected.id ? ' active' : ''}`,
+                      onClick: () => setHistoryDrawerSegmentId(seg.id)
+                    },
+                    `${seg.dateLabel} · ${seg.title}`
+                  )
+                )
+              )
+            : null,
+          h(
+            'div',
+            { className: 'pm-studio-history-drawer-summary' },
+            selected.rolloverReason ? h('span', { className: 'pm-studio-sec-badge' }, selected.rolloverReason) : null,
+            h('span', null, selected.summary || '前文已自动衔接并只读留存。')
+          ),
+          h(
+            'div',
+            { className: 'pm-studio-history-drawer-messages' },
+            selected.messages.length > 0
+              ? selected.messages.map((msg, idx) =>
+                  h(
+                    'div',
+                    {
+                      key: msg.id ?? `hmsg-${idx}`,
+                      className: `pm-studio-history-msg role-${msg.role}`
+                    },
+                    h(
+                      'div',
+                      { className: 'pm-studio-history-msg-role' },
+                      msg.role === 'user' ? '用户' : msg.role === 'ai' ? 'PM' : msg.role === 'err' ? '异常' : '系统'
+                    ),
+                    h('div', { className: 'pm-studio-history-msg-text' }, msg.text)
+                  )
+                )
+              : h(
+                  'div',
+                  { className: 'pm-studio-history-empty' },
+                  '该分段未缓存在线消息正文；若需查阅完整原生记录，请点击右上角「切换至该历史会话」。'
+                )
+          )
+        );
+      };
+
+      const renderCompactStrip = () => {
+        if (!useCompactCapsuleStrip && feedbackEvents.length === 0) return null;
+        return h(
+          'div',
+          { className: 'pm-studio-notice-strip-anchor' },
+          h(
+            'div',
+            {
+              className: 'pm-studio-notice-strip',
+              role: 'toolbar',
+              'aria-label': '工作台通知与行动胶囊',
+              'data-pm-notice-strip': 'true',
+              'data-pm-notice-mode': useCompactCapsuleStrip ? 'compact' : 'feedback-only'
+            },
+            useCompactCapsuleStrip && mergeBannerEl
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `pm-studio-notice-capsule tone-merge${activeNoticePopover === 'merge' ? ' active' : ''}`,
+                    'data-pm-capsule': 'merge',
+                    'aria-expanded': activeNoticePopover === 'merge' ? 'true' : 'false',
+                    onClick: () => togglePopover('merge')
+                  },
+                  renderIcon(React, 'branch', 12, totalConflicts > 0 ? '#f59e0b' : '#a78bfa'),
+                  h('span', null, totalConflicts > 0 ? `待合并 ${pendingMerges.length}（冲突）` : `待合并 ${pendingMerges.length}`)
+                )
+              : null,
+            useCompactCapsuleStrip && truncationBannerEl
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `pm-studio-notice-capsule tone-warn${activeNoticePopover === 'truncation' ? ' active' : ''}`,
+                    'data-pm-capsule': 'truncation',
+                    'aria-expanded': activeNoticePopover === 'truncation' ? 'true' : 'false',
+                    onClick: () => togglePopover('truncation')
+                  },
+                  renderIcon(React, leader.pmTruncation?.phase === 'continuing' ? 'refresh' : 'alert', 12, '#f59e0b'),
+                  h('span', null, leader.pmTruncation?.phase === 'continuing' ? '自动续写中' : '输出截断')
+                )
+              : null,
+            useCompactCapsuleStrip && deliverableTrayEl
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `pm-studio-notice-capsule tone-teal${activeNoticePopover === 'deliverables' ? ' active' : ''}`,
+                    'data-pm-capsule': 'deliverables',
+                    'aria-expanded': activeNoticePopover === 'deliverables' ? 'true' : 'false',
+                    onClick: () => togglePopover('deliverables')
+                  },
+                  renderIcon(React, 'fileText', 12, '#34d399'),
+                  h('span', null, `产物 ${visibleDeliverables.length}`)
+                )
+              : null,
+            useCompactCapsuleStrip && digestCardEl
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `pm-studio-notice-capsule tone-warn${activeNoticePopover === 'digest' ? ' active' : ''}`,
+                    'data-pm-capsule': 'digest',
+                    'aria-expanded': activeNoticePopover === 'digest' ? 'true' : 'false',
+                    onClick: () => togglePopover('digest')
+                  },
+                  renderIcon(React, 'layers', 12, '#60a5fa'),
+                  h('span', null, `归档 ${digestTotalCount}`)
+                )
+              : null,
+            feedbackEvents.length > 0
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `pm-studio-notice-capsule tone-info${activeNoticePopover === 'feedback' ? ' active' : ''}`,
+                    'data-pm-capsule': 'feedback',
+                    'aria-expanded': activeNoticePopover === 'feedback' ? 'true' : 'false',
+                    onClick: () => togglePopover('feedback')
+                  },
+                  renderIcon(React, 'bell', 12, '#38bdf8'),
+                  h('span', null, `回传动态 ${feedbackEvents.length}`)
+                )
+              : null,
+            useCompactCapsuleStrip && historyDividerEl
+              ? h(
+                  'div',
+                  { className: 'pm-studio-notice-capsule-group' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `pm-studio-notice-capsule${activeNoticePopover === 'history' ? ' active' : ''}`,
+                      'data-pm-capsule': 'history',
+                      'aria-expanded': activeNoticePopover === 'history' ? 'true' : 'false',
+                      onClick: () => togglePopover('history')
+                    },
+                    renderIcon(React, 'clock', 12, 'currentColor'),
+                    h('span', null, `历史段 ${priorSegments.length}`)
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-notice-capsule-dismiss',
+                      'data-pm-segment-dismiss': 'true',
+                      'aria-label': '关闭历史分段提示条（不再显示）',
+                      title: '关闭历史分段提示（可在设置中重新开启）',
+                      onClick: () => {
+                        setActiveNoticePopover((cur) => (cur === 'history' ? null : cur));
+                        handleSetHistoryBannerDismissed(true);
+                      }
+                    },
+                    renderIcon(React, 'close', 10, 'currentColor')
+                  )
+                )
+              : null
+          ),
+          activePopoverBody
+            ? h(
+                'div',
+                {
+                  className: 'pm-studio-notice-popover',
+                  role: 'region',
+                  'aria-label': '展开的通知详情浮层',
+                  'data-pm-notice-popover': activeNoticePopover
+                },
+                h(
+                  'div',
+                  { className: 'pm-studio-notice-popover-bar' },
+                  h(
+                    'span',
+                    { className: 'pm-studio-notice-popover-hint' },
+                    '浮层展示 · 不挤压下方对话区'
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-studio-dlv-act-btn',
+                      title: '收起浮层 (Esc)',
+                      'aria-label': '收起通知浮层',
+                      'data-pm-notice-popover-close': 'true',
+                      onClick: () => setActiveNoticePopover(null)
+                    },
+                    renderIcon(React, 'close', 12, 'currentColor')
+                  )
+                ),
+                activePopoverBody
+              )
+            : null
+        );
+      };
+
+      return h(
+        'div',
+        { className: 'pm-studio-stream-wrap' },
+        renderStatusBanner(),
+        useCompactCapsuleStrip ? null : mergeBannerEl,
+        useCompactCapsuleStrip ? null : digestCardEl,
+        useCompactCapsuleStrip ? null : truncationBannerEl,
+        useCompactCapsuleStrip ? null : deliverableTrayEl,
+        useCompactCapsuleStrip ? null : historyDividerEl,
+        renderCompactStrip(),
         h(NativeSessionPane, {
           sessionId: props.verifiedPmSessionId !== undefined ? props.verifiedPmSessionId : (leader.pmSessionId ?? null),
           headline: `${leader.name} · 项目经理`,
           role: 'pm',
           timeline: leader.timeline,
+          onSelectHistorySegment: (segId) => {
+            setActiveNoticePopover(null);
+            setHistoryDrawerSegmentId(segId);
+          },
           loadingText: '正在初始化原生 PM 会话...',
           SessionProvider: props.SessionProvider,
           renderSlot: props.renderSlot,
           onOpenNativeSession: props.onOpenNativeSession,
           onRetryResolve: () => props.onRecoverPmSession(leader.id),
           onSessionMissing: () => props.onRecoverPmSession(leader.id)
-        })
+        }),
+        renderHistoryReadonlyDrawer()
       );
+    };
 
     const renderStatusTab = () => {
       const activeRepo = repoSources.find((r) => r.id === selectedRepoId) ?? null;
@@ -2365,7 +2910,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       { className: 'pm-studio-right' },
       h(
         'div',
-        { className: 'pm-studio-wb-head' },
+        { className: 'pm-studio-wb-head', 'data-pm-wb-head-compact': 'true' },
         h(
           'div',
           { className: 'pm-studio-wb-top' },
@@ -2382,18 +2927,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
               }
             }),
             h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, leader.name)
-          ),
-          leader.pmModelLabel
-            ? h(
-                'span',
-                {
-                  className: 'pm-studio-sec-badge',
-                  title: `PM 驱动模型：${leader.pmModelLabel}`,
-                  style: { maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
-                },
-                leader.pmModelLabel
-              )
-            : null
+          )
         ),
         h(
           'div',
@@ -2418,7 +2952,22 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           )
         )
       ),
-      tab === 'chat' ? renderChatTab() : renderStatusTab()
+      tab === 'chat' ? renderChatTab() : renderStatusTab(),
+      lightPreviewItem && props.onPreviewDeliverableContent && props.onOpenDeliverable
+        ? h(PmLightPreviewDrawer, {
+            leaderId: leader.id,
+            item: lightPreviewItem,
+            onLoadPreview: props.onPreviewDeliverableContent,
+            onOpenExternal: props.onOpenDeliverable,
+            onOpenNativeSidebar: props.onPreviewDeliverable
+              ? (item) => {
+                  setLightPreviewItem(null);
+                  props.onPreviewDeliverable?.(item);
+                }
+              : undefined,
+            onClose: () => setLightPreviewItem(null)
+          })
+        : null
     );
   };
 }

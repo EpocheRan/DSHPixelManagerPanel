@@ -1,5 +1,6 @@
 import type {
   AvailableModelOption,
+  DeliverablePreviewResponse,
   MarkTaskReadResponse,
   PendingNoteTarget,
   PmPreferences,
@@ -590,4 +591,39 @@ export function dismissDeliverable(
   deliverableId: string
 ): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
   return postJson('/deliverable/dismiss', { pmId, deliverableId });
+}
+
+export async function previewDeliverable(
+  pmId: string,
+  deliverableId: string
+): Promise<DeliverablePreviewResponse> {
+  try {
+    const res = await fetch(`${API_BASE}/deliverable/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ pmId, deliverableId })
+    });
+    const data = (await res.json()) as DeliverablePreviewResponse;
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: data.code,
+        error: data.error ?? `加载预览失败 (${res.status})`
+      };
+    }
+    return data;
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : '无法连接本地服务以加载预览'
+    };
+  }
+}
+
+export function clearPmFeedbackEvents(
+  pmId: string
+): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
+  return postJson('/feedback-events/clear', { pmId });
 }

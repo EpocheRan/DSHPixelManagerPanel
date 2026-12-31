@@ -1,0 +1,2497 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DSHPixelManagerPanel 代码健康度与 30+ 会话性能深度审计报告（v2 冻结基线校准版）</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --bg-elevated: #ffffff;
+    --bg-subtle: #eef2f8;
+    --bg-soft-blue: #eff6ff;
+    --bg-soft-green: #ecfdf5;
+    --bg-soft-amber: #fffbeb;
+    --bg-soft-red: #fef2f2;
+    --bg-soft-violet: #f5f3ff;
+    --bg-soft-cyan: #ecfeff;
+    --ink: #0f172a;
+    --ink-secondary: #334155;
+    --ink-muted: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --primary: #2563eb;
+    --primary-strong: #1d4ed8;
+    --green: #059669;
+    --amber: #d97706;
+    --red: #dc2626;
+    --violet: #7c3aed;
+    --cyan: #0891b2;
+    --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.06);
+    --radius-sm: 8px;
+    --radius-md: 14px;
+    --radius-lg: 20px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --svg-bg: #ffffff;
+    --svg-panel: #f8fafc;
+    --svg-stroke: #cbd5e1;
+    --svg-text: #0f172a;
+    --svg-sub: #475569;
+    --svg-line: #94a3b8;
+    --code-bg: #f1f5f9;
+    --code-ink: #0f172a;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --bg-elevated: #111a2e;
+    --bg-subtle: #17233b;
+    --bg-soft-blue: rgba(37, 99, 235, 0.16);
+    --bg-soft-green: rgba(5, 150, 105, 0.16);
+    --bg-soft-amber: rgba(217, 119, 6, 0.18);
+    --bg-soft-red: rgba(220, 38, 38, 0.18);
+    --bg-soft-violet: rgba(124, 58, 237, 0.18);
+    --bg-soft-cyan: rgba(8, 145, 178, 0.18);
+    --ink: #f1f5f9;
+    --ink-secondary: #cbd5e1;
+    --ink-muted: #94a3b8;
+    --border: #233252;
+    --border-strong: #33476d;
+    --primary: #60a5fa;
+    --primary-strong: #93c5fd;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --violet: #a78bfa;
+    --cyan: #22d3ee;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.36);
+    --svg-bg: #111a2e;
+    --svg-panel: #16223a;
+    --svg-stroke: #33476d;
+    --svg-text: #f1f5f9;
+    --svg-sub: #cbd5e1;
+    --svg-line: #64748b;
+    --code-bg: #0f172a;
+    --code-ink: #e2e8f0;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; font-size: 15px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.62;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Sticky Top Navigation */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 9px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: nowrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 13.5px;
+    color: var(--ink);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #2563eb, #7c3aed);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .meta-pill {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-wrap: nowrap;
+  }
+  .nav-link {
+    text-decoration: none;
+    color: var(--ink-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 7px;
+    transition: background 0.15s, color 0.15s;
+    white-space: nowrap;
+  }
+  .nav-link:hover {
+    background: var(--bg-subtle);
+    color: var(--primary);
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+    white-space: nowrap;
+  }
+  .icon-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+
+  /* Layout Container */
+  .container {
+    max-width: 1260px;
+    margin: 0 auto;
+    padding: 24px 20px 72px;
+  }
+
+  section {
+    margin-top: 34px;
+    scroll-margin-top: 72px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .section-kicker {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--primary);
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .section-title {
+    margin: 0;
+    font-size: 22px;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+  .section-sub {
+    margin: 4px 0 0;
+    color: var(--ink-muted);
+    font-size: 13.5px;
+    max-width: 820px;
+  }
+
+  /* Hero Executive Banner */
+  .hero {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 26px 28px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+    background: linear-gradient(90deg, #2563eb 0%, #7c3aed 45%, #d97706 75%, #dc2626 100%);
+  }
+  .hero-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 18px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .hero h1 {
+    margin: 0 0 8px;
+    font-size: 25px;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .hero-lead {
+    margin: 0;
+    font-size: 14px;
+    color: var(--ink-secondary);
+    max-width: 780px;
+  }
+  .hero-badges {
+    display: flex;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .chip-blue { background: var(--bg-soft-blue); color: var(--primary); border-color: color-mix(in srgb, var(--primary) 26%, transparent); }
+  .chip-green { background: var(--bg-soft-green); color: var(--green); border-color: color-mix(in srgb, var(--green) 26%, transparent); }
+  .chip-amber { background: var(--bg-soft-amber); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 30%, transparent); }
+  .chip-red { background: var(--bg-soft-red); color: var(--red); border-color: color-mix(in srgb, var(--red) 28%, transparent); }
+  .chip-violet { background: var(--bg-soft-violet); color: var(--violet); border-color: color-mix(in srgb, var(--violet) 26%, transparent); }
+  .chip-cyan { background: var(--bg-soft-cyan); color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 28%, transparent); }
+  .chip-gray { background: var(--bg-subtle); color: var(--ink-secondary); border-color: var(--border); }
+
+  /* Evidence Calibration Tags */
+  .tag-ev {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    vertical-align: middle;
+  }
+  .tag-measured { background: var(--bg-soft-green); color: var(--green); border: 1px solid color-mix(in srgb, var(--green) 35%, transparent); }
+  .tag-model { background: var(--bg-soft-amber); color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); }
+  .tag-budget { background: var(--bg-soft-blue); color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); }
+  .tag-audit { background: var(--bg-soft-violet); color: var(--violet); border: 1px solid color-mix(in srgb, var(--violet) 35%, transparent); }
+
+  /* 4 KPI Cards */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .kpi-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .kpi-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .kpi-val {
+    font-size: 24px;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .kpi-val small { font-size: 12.5px; font-weight: 600; color: var(--ink-muted); }
+  .kpi-desc {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    line-height: 1.5;
+  }
+
+  /* Bench measured strip */
+  .bench-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .bench-box {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--green);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .bench-box.warn { border-top-color: var(--amber); }
+  .bench-box.crit { border-top-color: var(--red); }
+  .bench-title { font-size: 11.5px; font-weight: 700; color: var(--ink-muted); margin-bottom: 4px; }
+  .bench-num { font-family: var(--font-mono); font-size: 18px; font-weight: 800; color: var(--ink); line-height: 1.25; }
+  .bench-sub { font-size: 11.5px; color: var(--ink-secondary); margin-top: 4px; line-height: 1.45; }
+
+  /* One-line Verdict Strip */
+  .verdict-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 16px;
+  }
+  .verdict-box {
+    border-radius: var(--radius-md);
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+  }
+  .verdict-box.red { background: var(--bg-soft-red); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
+  .verdict-box.amber { background: var(--bg-soft-amber); border-color: color-mix(in srgb, var(--amber) 32%, transparent); }
+  .verdict-box h3 { margin: 0 0 4px; font-size: 14px; }
+  .verdict-box p { margin: 0; font-size: 12.8px; color: var(--ink-secondary); }
+
+  /* Collapsible strips (Glossary & v2 Changelog) */
+  .glossary {
+    margin-top: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+  .glossary summary {
+    padding: 11px 16px;
+    cursor: pointer;
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    list-style: none;
+    user-select: none;
+  }
+  .glossary summary::-webkit-details-marker { display: none; }
+  .glossary-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 16px 14px;
+    border-top: 1px solid var(--border);
+  }
+  .term-item {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+    font-size: 12px;
+  }
+  .term-item strong {
+    display: block;
+    color: var(--primary);
+    font-size: 12.2px;
+    margin-bottom: 2px;
+  }
+  .term-item span { color: var(--ink-secondary); }
+
+  .v2-notes {
+    padding: 12px 16px 14px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+  }
+  .v2-note-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .v2-note-card strong { display: block; color: var(--ink); margin-bottom: 4px; font-size: 12.5px; }
+
+  /* Card Surface */
+  .panel {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 20px 22px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* SVG Diagram Containers */
+  .diagram-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--svg-bg);
+    padding: 12px;
+  }
+  .diagram-wrap svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 780px;
+  }
+
+  /* Interactive 30-Session Stress Simulator */
+  .sim-panel {
+    margin-top: 16px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+  }
+  .sim-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .sim-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .seg-btn {
+    padding: 5px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+  .seg-btn.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+  }
+  .sim-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .sim-metric {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .sim-metric-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    margin-bottom: 8px;
+  }
+  .sim-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.8px;
+    margin-bottom: 3px;
+    gap: 4px;
+  }
+  .sim-row strong { font-family: var(--font-mono); font-size: 12px; }
+  .sim-bar-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+  .sim-bar {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .sim-note {
+    margin: 10px 0 0;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  /* Heatmap Table */
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.8px;
+    background: var(--bg-elevated);
+  }
+  th, td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    background: var(--bg-subtle);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: none; }
+  .heat-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    min-width: 66px;
+  }
+  .heat-crit { background: var(--bg-soft-red); color: var(--red); }
+  .heat-high { background: var(--bg-soft-amber); color: var(--amber); }
+  .heat-med { background: var(--bg-soft-blue); color: var(--primary); }
+  .heat-low { background: var(--bg-soft-green); color: var(--green); }
+
+  /* Filter Toolbar */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .filter-pills {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pill-btn {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
+    font-size: 12.2px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+  .pill-btn.active {
+    background: var(--ink);
+    color: var(--bg-elevated);
+    border-color: var(--ink);
+  }
+  .search-input {
+    padding: 6px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--ink);
+    font-size: 12.5px;
+    min-width: 220px;
+    font-family: inherit;
+  }
+  .search-input:focus {
+    outline: 2px solid color-mix(in srgb, var(--primary) 35%, transparent);
+    border-color: var(--primary);
+  }
+
+  /* Audit Cards Grid */
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .issue-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border-left: 4px solid var(--border-strong);
+  }
+  .issue-card[data-cat="safe"] { border-left-color: var(--green); }
+  .issue-card[data-cat="refactor"] { border-left-color: var(--violet); }
+  .issue-card[data-cat="bug"] { border-left-color: var(--red); }
+  .issue-card[data-cat="confirm"] { border-left-color: var(--amber); }
+  .issue-card[data-cat="keep"] { border-left-color: var(--primary); }
+  .issue-card[data-prio="P0"] { border-left-color: var(--red); }
+  .issue-card[data-prio="P1"] { border-left-color: var(--amber); }
+  .issue-card[data-prio="P2"] { border-left-color: var(--primary); }
+  .issue-card.hidden { display: none; }
+
+  .card-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .card-title {
+    margin: 0;
+    font-size: 14.8px;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+  .card-plain {
+    margin: 0;
+    font-size: 12.8px;
+    color: var(--ink-secondary);
+  }
+  .code-ref-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  code, .code-ref {
+    font-family: var(--font-mono);
+    font-size: 11.3px;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    word-break: break-all;
+  }
+
+  /* Before / After Comparison Block */
+  .ba-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .ba-box {
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12.3px;
+    border: 1px solid var(--border);
+  }
+  .ba-box.before { background: var(--bg-soft-red); border-color: color-mix(in srgb, var(--red) 24%, transparent); }
+  .ba-box.after { background: var(--bg-soft-green); border-color: color-mix(in srgb, var(--green) 24%, transparent); }
+  .ba-box strong {
+    display: block;
+    font-size: 11.3px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+  }
+  .ba-box.before strong { color: var(--red); }
+  .ba-box.after strong { color: var(--green); }
+
+  /* Collapsible Evidence */
+  details.evidence {
+    border-top: 1px dashed var(--border);
+    padding-top: 8px;
+    font-size: 12.3px;
+    color: var(--ink-secondary);
+  }
+  details.evidence summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--primary);
+    user-select: none;
+    font-size: 12px;
+  }
+  details.evidence ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+  }
+  details.evidence li { margin-bottom: 4px; }
+
+  /* Priority Matrix + Roadmap */
+  .two-col {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.25fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .roadmap-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .phase-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .phase-num {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--primary);
+  }
+  .phase-card h4 { margin: 0; font-size: 14.2px; }
+  .phase-card ul { margin: 0; padding-left: 17px; font-size: 12.3px; color: var(--ink-secondary); }
+  .phase-card li { margin-bottom: 4px; }
+  .phase-gate {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    font-size: 11.8px;
+    font-weight: 600;
+    color: var(--green);
+  }
+
+  .footer {
+    margin-top: 44px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  /* Responsive */
+  @media (max-width: 1080px) {
+    .topbar-inner { flex-wrap: wrap; }
+    .kpi-grid, .bench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sim-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .glossary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .roadmap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col, .v2-notes { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    .container { padding: 16px 12px 54px; }
+    .hero { padding: 18px 16px; }
+    .hero h1 { font-size: 20px; }
+    .kpi-grid, .bench-grid, .verdict-grid, .cards-grid, .ba-grid, .sim-grid, .glossary-grid, .roadmap-grid {
+      grid-template-columns: 1fr;
+    }
+    .nav-links { display: none; }
+    .brand { flex-wrap: wrap; white-space: normal; }
+    .search-input { width: 100%; min-width: 0; }
+  }
+
+  /* Print Friendly */
+  @media print {
+    body { background: #ffffff; color: #0f172a; font-size: 11.5px; }
+    .topbar, .toolbar, .sim-controls { display: none !important; }
+    .container { max-width: 100%; padding: 0; }
+    .hero, .panel, .issue-card, .phase-card {
+      box-shadow: none !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .issue-card.hidden { display: flex !important; }
+    details.evidence, details.glossary { display: block; }
+    .diagram-wrap { overflow: visible; border: 1px solid #cbd5e1; }
+    .diagram-wrap svg { min-width: 0; width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+        </svg>
+      </span>
+      <span>DSHPixelManagerPanel 深度审计报告</span>
+      <span class="meta-pill">v2 · 27484af</span>
+    </div>
+    <nav class="nav-links" aria-label="报告章节导航">
+      <a class="nav-link" href="#sec-overview">一屏结论</a>
+      <a class="nav-link" href="#sec-map">架构与瓶颈地图</a>
+      <a class="nav-link" href="#sec-heatmap">模块热力图</a>
+      <a class="nav-link" href="#sec-deadcode">失效与治理审计</a>
+      <a class="nav-link" href="#sec-perf">30+ 会话性能剖析</a>
+      <a class="nav-link" href="#sec-matrix">优先级与预算</a>
+      <a class="nav-link" href="#sec-roadmap">落地路线图</a>
+    </nav>
+    <div class="topbar-actions">
+      <button type="button" class="icon-btn" id="btn-theme" aria-label="切换深浅色主题">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <span id="theme-label">深色</span>
+      </button>
+      <button type="button" class="icon-btn" id="btn-print" aria-label="打印或导出 PDF">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 6 2 18 2 18 9"></polyline>
+          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+          <rect x="6" y="14" width="12" height="8"></rect>
+        </svg>
+        <span>打印 / PDF</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- SECTION 1: EXECUTIVE SUMMARY -->
+  <section id="sec-overview">
+    <div class="hero">
+      <div class="hero-top">
+        <div>
+          <h1>代码健康度与 30~50 并发会话性能深度审计（v2 校准版）</h1>
+          <p class="hero-lead">
+            严格冻结在 <code>main @ 27484af</code>（<strong>52 个 TS 源码文件、35,984 行</strong>，<code>39</code> 个脚本，<code>3</code> 份系统提示词共 <code>1,924 / 2,250</code> 字符）。
+            审计口径：<strong>核心主链路源码精读 + 样式/图标/契约/脚本自动化扫描 + 仓库原生 <code>scripts/perf-repro.mjs</code>（Node v24.22.3）本机实测</strong>。
+            全文严格区分 <span class="tag-ev tag-measured">实测</span> <span class="tag-ev tag-model">模型推算</span> <span class="tag-ev tag-budget">目标预算</span> <span class="tag-ev tag-audit">结构审计</span>，不把估算冒充实测。
+          </p>
+        </div>
+        <div class="hero-badges">
+          <span class="chip chip-blue">冻结提交：27484af</span>
+          <span class="chip chip-green">只读审计 · 0 产品改动</span>
+          <span class="chip chip-violet">已吸收同行评审校准</span>
+          <span class="chip chip-amber">目标：30~50 并发会话</span>
+        </div>
+      </div>
+
+      <!-- 4 Evidence-Backed KPI Cards (No arbitrary 72/38 scores) -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <span>代码清理与治理发现</span>
+            <span class="tag-ev tag-audit">结构审计</span>
+          </div>
+          <div class="kpi-val" style="color: var(--primary);">20 <small>项深度发现</small></div>
+          <p class="kpi-desc"><strong>5 项可安全删除</strong>（净删 ~600~800 行）、<strong>4 项可重构收敛</strong>、<strong>4 项具体正确性 Bug</strong>、<strong>2 项需功能确认</strong>、<strong>5 项历史兼容必须保留</strong>。</p>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <span>30~50 并发主瓶颈</span>
+            <span class="tag-ev tag-measured">实测 + 审计</span>
+          </div>
+          <div class="kpi-val" style="color: var(--red);">4 <small>个 P0 级瓶颈</small></div>
+          <p class="kpi-desc">同步写盘 + <code>Atomics.wait</code> + <code>Value.Check</code> 雪崩；Git 5s TTL 无上限 + <code>git-env</code> 扫 PATH；全量快照校验；<strong>5 处</strong>无界 <code>readEvents()</code>。</p>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <span>最隐蔽的工程治理缺口</span>
+            <span class="tag-ev tag-audit">结构审计</span>
+          </div>
+          <div class="kpi-val" style="color: var(--amber);">24 / 39 <small>脚本未入门禁</small></div>
+          <p class="kpi-desc"><code>pnpm verify</code> 与 <code>lefthook</code> 只跑静态/契约门禁，<strong>零行为与性能回归测试</strong>；仅靠 <code>verify</code> 全绿无法证明优化前后行为不变。</p>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-label">
+            <span>30+ 并发正确性硬伤</span>
+            <span class="tag-ev tag-audit">结构审计</span>
+          </div>
+          <div class="kpi-val" style="color: var(--violet);">50 <small>条截断丢在岗</small></div>
+          <p class="kpi-desc"><code>pm-store.ts</code> 3 处 <code>.slice(0, 50)</code> 不保护 <code>awaitingReport: true</code>，30~50 并发时早派发的在岗工位被挤出，自动回传链断裂。</p>
+        </div>
+      </div>
+
+      <!-- Real Measured Baseline Strip from scripts/perf-repro.mjs -->
+      <div class="bench-grid">
+        <div class="bench-box">
+          <div class="bench-title">冷态真实档案快照 <span class="tag-ev tag-measured">实测</span></div>
+          <div class="bench-num">67.7 KiB <small style="font-size:12px;font-weight:600;color:var(--ink-muted);">/ 0.10 ms</small></div>
+          <div class="bench-sub">13 工作区 / 89 任务 / 39 消息（离线近似，不含实时 <code>availableModels</code> 与 <code>repoSources</code>）；stringify 0.100ms、parse 0.125ms（25 次中位）。</div>
+        </div>
+        <div class="bench-box warn">
+          <div class="bench-title">历史膨胀 1,000 消息快照 <span class="tag-ev tag-measured">实测</span></div>
+          <div class="bench-num">7.23 MiB <small style="font-size:12px;font-weight:600;color:var(--ink-muted);">/ 5.26 ms</small></div>
+          <div class="bench-sub">合成 1,000 消息即膨胀至 7.23 MiB（5,000 消息 36.43 MiB / 29.7 ms），其中 <code>chat</code> 与 <code>history</code> 重复占整包 <strong>50%</strong>。</div>
+        </div>
+        <div class="bench-box crit">
+          <div class="bench-title">最大真实会话日志全读 <span class="tag-ev tag-measured">实测</span></div>
+          <div class="bench-num">151.6 ms <small style="font-size:12px;font-weight:600;color:var(--ink-muted);">/ 20.92 MiB</small></div>
+          <div class="bench-sub">5.65 MiB zstd / 10,528 事件：仅解析尾部 500 条 <strong>2.70 ms</strong>，但若仍需整帧 zstd 解压再切尾耗时仍达 <strong>84.62 ms</strong>。</div>
+        </div>
+        <div class="bench-box crit">
+          <div class="bench-title">本机单条 Git 命令中位 <span class="tag-ev tag-measured">实测</span></div>
+          <div class="bench-num">50.7~68.6 ms</div>
+          <div class="bench-sub">Windows <code>git.exe</code> 5 次中位：<code>rev-parse HEAD</code> 50.7ms、<code>diff</code> 56.6ms、<code>status</code> 61.0ms、<code>abbrev-ref</code> 68.6ms（单次预检已需 8 条）。</div>
+        </div>
+      </div>
+
+      <!-- Two One-line Verdicts -->
+      <div class="verdict-grid">
+        <div class="verdict-box red">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--red)" stroke-width="2.2" style="flex-shrink:0;margin-top:2px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+          <div>
+            <h3>头号性能与稳定性风险：同步写盘雪崩 + 后台 Git 风暴 + 双击全量读日志</h3>
+            <p>非 PM 会话活跃一次写 2 次盘（PM 1 次），每次触发 <code>Atomics.wait</code> 卡死主线程 + <code>Value.Check</code> 全量校验 + <code>STORE_CACHE_EPOCH</code> 清空全工作区缓存；最新 <code>27484af</code> 还让每次工位完工连跑 <strong>2 次</strong>无界 <code>readEvents()</code>。</p>
+          </div>
+        </div>
+        <div class="verdict-box amber">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.2" style="flex-shrink:0;margin-top:2px;"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+          <div>
+            <h3>头号治理与隐性 Bug：门禁零行为测试 + 50 条截断断回传 + 3 处多 QA 漏判</h3>
+            <p>24/39 个测试与压测脚本游离在 <code>pnpm verify</code> 之外；提示词预算在 <code>registry.ts</code> 与 <code>prompt-budget-check.mjs</code> 之间已发生锚点漂移；清理或优化前必须先补齐自动化回归基线。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- v2 Peer-Review Calibration Log -->
+      <details class="glossary">
+        <summary>
+          <span>v2 校准说明：相对初版（eae7926）已修正与补全的 8 类关键问题</span>
+          <span class="chip chip-violet">点击展开修订清单</span>
+        </summary>
+        <div class="v2-notes">
+          <div class="v2-note-card">
+            <strong>1. 冻结基线与 100% 校验行号</strong>
+            基线由过期且含未提交改动的 <code>eae7926</code> 冻结为干净的 <code>main @ 27484af</code>（52 文件 / 35,984 行）；所有 <code>code-ref</code> 均经脚本逐条核验，新增涵盖 <code>git-env.ts</code>、<code>session-timer-tracker.ts</code> 与 <code>27484af</code> 交付物读取路径。
+          </div>
+          <div class="v2-note-card">
+            <strong>2. 接入 <code>scripts/perf-repro.mjs</code> 实测，撤回拍脑袋数字</strong>
+            撤回初版未标尺的 <code>72/100</code>、<code>38/100</code>、“实测稳跑 8~12”、“150~400 KB”、“10×”、“1,100+ 行”等口径；全部替换为本机 Node v24.22.3 实测数据 + 显性 <span class="tag-ev tag-model">模型推算</span> 标签。
+          </div>
+          <div class="v2-note-card">
+            <strong>3. 修正 4 处死代码与 Knip 事实偏差</strong>
+            修正 <code>quick-qa-router.md</code> 实际占 <strong>362 字符</strong>（850 为上限）及 6 处联动文件；修正 <code>JSON.parse(JSON.stringify)</code> 为 <strong>10 处</strong>并区分防御深拷贝；澄清 <code>src/index.ts</code> 与 <code>bento-grid.ts</code> 被契约与测试消费<strong>不是死代码</strong>；修正 <code>ask</code> 分支已在 <code>d30a546</code> 删除。
+          </div>
+          <div class="v2-note-card">
+            <strong>4. 补齐 6 项高价值遗漏与诚实风险评级</strong>
+            补入测试门禁脱节（24/39 未入门禁）、提示词双真源漂移、<code>dispatchedSessions(50)</code> 驱逐在岗 Bug、<code>Value.Check</code> 放大、<code>preflightMergeAsync</code> 8 命令 + <code>git-env.ts</code> PATH 扫盘、P0-4 zstd 整帧解压前提，以及 P0-1/P0-3/P1-2/P2-2 真实协议与一致性风险。
+          </div>
+        </div>
+      </details>
+
+      <!-- Plain-language Glossary -->
+      <details class="glossary">
+        <summary>
+          <span>看不懂技术词？点此展开「10 词大白话小词典」（非工程读者 30 秒速通）</span>
+          <span class="chip chip-gray">点击展开 / 收起</span>
+        </summary>
+        <div class="glossary-grid">
+          <div class="term-item"><strong>事件循环（Event Loop）</strong><span>Node.js 唯一的单车道收银台；同步阻塞操作一旦卡住，所有请求全排队。</span></div>
+          <div class="term-item"><strong>Atomics.wait</strong><span>硬生生把收银员“定身”几十毫秒，啥也不干干等文件锁释放。</span></div>
+          <div class="term-item"><strong>SSE 推送</strong><span>后台往前端单向推状态更新的长水管；每次塞整本百科全书就会把管子撑爆。</span></div>
+          <div class="term-item"><strong>TypeBox Value.Check</strong><span>按图纸逐字段检查数据；解释型检查每次现场读图纸，编译型则提前焊成高速电路。</span></div>
+          <div class="term-item"><strong>Worktree</strong><span>Git 给单个工位单独辟出的平行代码文件夹，让多任务互不踩脚。</span></div>
+          <div class="term-item"><strong>TTL 缓存过期</strong><span>给查询结果贴保质期；5 秒过期意味着每 5 秒就得把 30~50 个工位全查一遍。</span></div>
+          <div class="term-item"><strong>zstd 整帧解压</strong><span>压缩日志像整卷真空袋，哪怕只想看最后几行，若底层无索引仍得把整袋拆开。</span></div>
+          <div class="term-item"><strong>React 重渲染</strong><span>一个小角落变了，却把整间屋子重新画一遍，导致界面卡顿掉帧。</span></div>
+          <div class="term-item"><strong>Knip 死代码扫描</strong><span>自动查“写了没人用的代码”的工具；但若把测试入口当生产入口就会漏报。</span></div>
+          <div class="term-item"><strong>测试门禁脱节</strong><span>提交检查只验语法和格式，不跑功能与性能测试，改坏行为也能“全绿通过”。</span></div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- SECTION 2: ARCHITECTURE & 30-SESSION BOTTLENECK MAP -->
+  <section id="sec-map">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+          Architecture &amp; 30~50 Session Bottleneck Map
+        </div>
+        <h2 class="section-title">全链路架构图 &amp; 30~50 会话压力下的“瓶颈地图”</h2>
+        <p class="section-sub">左侧是本地磁盘与 Git，中间是单进程 Node 宿主（Host），右侧是浏览器客户端（Client）。红标为 P0 级主瓶颈，橙标为 P1 级关键卡点，紫标为 30+ 并发下的正确性风险。</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="diagram-wrap">
+        <svg viewBox="0 0 1120 455" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DSHPixelManagerPanel 30~50 会话全链路架构与瓶颈地图">
+          <defs>
+            <marker id="arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--svg-line)"/>
+            </marker>
+            <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+            </marker>
+            <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+            </marker>
+          </defs>
+
+          <!-- 3 Swimlanes -->
+          <rect x="12" y="14" width="320" height="425" rx="14" fill="var(--svg-panel)" stroke="var(--svg-stroke)" stroke-width="1.2"/>
+          <text x="28" y="37" fill="var(--svg-sub)" font-size="12.5" font-weight="700">1. 本地持久化层 / 外部进程</text>
+
+          <rect x="352" y="14" width="424" height="425" rx="14" fill="var(--svg-panel)" stroke="var(--svg-stroke)" stroke-width="1.2"/>
+          <text x="368" y="37" fill="var(--svg-sub)" font-size="12.5" font-weight="700">2. DSH Host 单进程插件核心（事件循环共用）</text>
+
+          <rect x="796" y="14" width="312" height="425" rx="14" fill="var(--svg-panel)" stroke="var(--svg-stroke)" stroke-width="1.2"/>
+          <text x="812" y="37" fill="var(--svg-sub)" font-size="12.5" font-weight="700">3. 浏览器客户端 UI（React + Canvas）</text>
+
+          <!-- Lane 1 Nodes -->
+          <rect x="28" y="58" width="288" height="104" rx="10" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.8"/>
+          <rect x="38" y="68" width="44" height="18" rx="9" fill="#dc2626"/>
+          <text x="60" y="80" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P0-1</text>
+          <text x="90" y="81" fill="var(--svg-text)" font-size="13" font-weight="700">PmStore 同步写盘 + 校验雪崩</text>
+          <text x="38" y="101" fill="var(--svg-sub)" font-size="11">• 非 PM 活跃写 2 次盘 / PM 写 1 次盘 + Atomics.wait</text>
+          <text x="38" y="118" fill="var(--svg-sub)" font-size="11">• saveMeta 跑解释型 Value.Check + 清全局缓存</text>
+          <text x="38" y="135" fill="#7c3aed" font-size="11" font-weight="700">• 3 处 slice(0,50) 不保 awaitingReport 断回传</text>
+          <text x="38" y="151" fill="var(--svg-sub)" font-size="10.5">• writeTimeline 每发 1 条重写全部历史分段</text>
+
+          <rect x="28" y="178" width="288" height="114" rx="10" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.8"/>
+          <rect x="38" y="188" width="44" height="18" rx="9" fill="#dc2626"/>
+          <text x="60" y="200" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P0-2</text>
+          <text x="90" y="201" fill="var(--svg-text)" font-size="13" font-weight="700">Git 子进程群 + git-env 扫 PATH</text>
+          <text x="38" y="221" fill="var(--svg-sub)" font-size="11">• 实测单条 git 50.7~68.6ms，5s TTL 无并发上限</text>
+          <text x="38" y="238" fill="var(--svg-sub)" font-size="11">• preflightMergeAsync 涨至 8 条命令 + Part 2 审计</text>
+          <text x="38" y="255" fill="var(--svg-sub)" font-size="11">• 14 处无参清全员缓存，触发后台风暴</text>
+          <text x="38" y="272" fill="#dc2626" font-size="11" font-weight="600">• git-env:268 每次拉 git 同步扫全 PATH existsSync</text>
+
+          <rect x="28" y="308" width="288" height="112" rx="10" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.8"/>
+          <rect x="38" y="318" width="44" height="18" rx="9" fill="#dc2626"/>
+          <text x="60" y="330" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P0-4</text>
+          <text x="90" y="331" fill="var(--svg-text)" font-size="13" font-weight="700">DSH 会话日志（zstd 全量读）</text>
+          <text x="38" y="351" fill="var(--svg-sub)" font-size="11">• 实测 20.92 MiB 日志全读 151.6ms（解压切尾 84.6ms）</text>
+          <text x="38" y="368" fill="var(--svg-sub)" font-size="11">• 5 处无界 readEvents()（27484af 完工双击全读）</text>
+          <text x="38" y="385" fill="var(--svg-sub)" font-size="11">• 附件透传 / 结算回传 / 交付提取 / 治理巡检重复扫</text>
+          <text x="38" y="402" fill="var(--svg-sub)" font-size="10.5">• 仅解析尾 500 条 2.70ms（需查底层能否跳过解压）</text>
+
+          <!-- Lane 2 Nodes -->
+          <rect x="368" y="58" width="392" height="112" rx="10" fill="var(--svg-bg)" stroke="#dc2626" stroke-width="1.8"/>
+          <rect x="378" y="68" width="44" height="18" rx="9" fill="#dc2626"/>
+          <text x="400" y="80" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P0-3</text>
+          <text x="430" y="81" fill="var(--svg-text)" font-size="13" font-weight="700">RuntimeHub 快照组装 &amp; SSE 广播</text>
+          <text x="378" y="101" fill="var(--svg-sub)" font-size="11">• 120ms~1.5s 推全量快照（冷态实测 67.7KiB；1k消息 7.23MiB）</text>
+          <text x="378" y="118" fill="var(--svg-sub)" font-size="11">• 每次广播跑解释型 Value.Check(StudioSnapshotSchema)</text>
+          <text x="378" y="135" fill="var(--svg-sub)" font-size="11">• PM 提示词热路径调 getSnapshot()；设置页开第 2 条 SSE</text>
+          <text x="378" y="152" fill="var(--svg-sub)" font-size="10.5">• api-session/removed 残留多组 Map/Set（P2-1）</text>
+
+          <rect x="368" y="186" width="392" height="106" rx="10" fill="var(--svg-bg)" stroke="#d97706" stroke-width="1.6"/>
+          <rect x="378" y="196" width="44" height="18" rx="9" fill="#d97706"/>
+          <text x="400" y="208" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P1-2</text>
+          <text x="430" y="209" fill="var(--svg-text)" font-size="13" font-weight="700">PmEngine 并发锁 + 无界标题 LLM</text>
+          <text x="378" y="229" fill="var(--svg-sub)" font-size="11">• withWorkspaceLock 锁死 create + git + prompt 全链路</text>
+          <text x="378" y="246" fill="var(--svg-sub)" font-size="11">• pixel_pm_studio 设 isConcurrencySafe=false（含封轮约束）</text>
+          <text x="378" y="263" fill="var(--svg-sub)" font-size="11">• 30 会话并发冲出 30 路无界标题生成 + 串行扫模型目录</text>
+          <text x="378" y="279" fill="var(--svg-sub)" font-size="10.5">• 含 V1 死路由 / 3 处 otherActiveCodingCount 死传参</text>
+
+          <rect x="368" y="308" width="392" height="112" rx="10" fill="var(--svg-bg)" stroke="#2563eb" stroke-width="1.5"/>
+          <rect x="378" y="318" width="44" height="18" rx="9" fill="#2563eb"/>
+          <text x="400" y="330" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P2-2</text>
+          <text x="430" y="331" fill="var(--svg-text)" font-size="13" font-weight="700">治理器群 + 20s 巡检 + 热重启恢复</text>
+          <text x="378" y="351" fill="var(--svg-sub)" font-size="11">• keepAliveTimer(20s) 把 :ping 与全工作区治理巡检绑死</text>
+          <text x="378" y="368" fill="var(--svg-sub)" font-size="11">• SessionTimerTracker(51800f8) 重启同步 snapshotEvents 逆扫</text>
+          <text x="378" y="385" fill="var(--svg-sub)" font-size="11">• PM 换段闭包重复 2 份，第 2 份漏传 modelLabel</text>
+          <text x="378" y="402" fill="#dc2626" font-size="10.5" font-weight="600">• 3 处多 QA 漏判 Bug + 24/39 测试脚本未入 verify 门禁</text>
+
+          <!-- Lane 3 Nodes -->
+          <rect x="812" y="58" width="280" height="106" rx="10" fill="var(--svg-bg)" stroke="#d97706" stroke-width="1.6"/>
+          <rect x="822" y="68" width="44" height="18" rx="9" fill="#d97706"/>
+          <text x="844" y="80" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P1-1</text>
+          <text x="874" y="81" fill="var(--svg-text)" font-size="13" font-weight="700">StudioMainPanel + TaskDrawer</text>
+          <text x="822" y="101" fill="var(--svg-sub)" font-size="11">• 三大子组件无 React.memo，25+ 内联回调</text>
+          <text x="822" y="118" fill="var(--svg-sub)" font-size="11">• useWorkspaces 无比较器，每帧级联重渲染</text>
+          <text x="822" y="135" fill="var(--svg-sub)" font-size="11">• countWorktreePeers O(N²) + 永远为空退场态</text>
+          <text x="822" y="151" fill="var(--svg-sub)" font-size="10.5">• 含 18 死 CSS 类 + 3 未用图标</text>
+
+          <rect x="812" y="182" width="280" height="108" rx="10" fill="var(--svg-bg)" stroke="#d97706" stroke-width="1.6"/>
+          <rect x="822" y="192" width="44" height="18" rx="9" fill="#d97706"/>
+          <text x="844" y="204" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P1-3</text>
+          <text x="874" y="205" fill="var(--svg-text)" font-size="13" font-weight="700">PixelStudioCanvas 像素画布</text>
+          <text x="822" y="225" fill="var(--svg-sub)" font-size="11">• mousemove 每像素 setState 触发整树重渲染</text>
+          <text x="822" y="242" fill="var(--svg-sub)" font-size="11">• 50 工位无视口裁剪，叠加头顶计时胶囊绘制</text>
+          <text x="822" y="259" fill="var(--svg-sub)" font-size="11">• 好做法：计时器用单次锚点+DOM直改，无秒级SSE</text>
+          <text x="822" y="275" fill="var(--svg-sub)" font-size="10.5">• 建议：HoverRef 直驱位移 + 视口边界裁剪</text>
+
+          <rect x="812" y="308" width="280" height="112" rx="10" fill="var(--svg-bg)" stroke="#d97706" stroke-width="1.6"/>
+          <rect x="822" y="318" width="44" height="18" rx="9" fill="#d97706"/>
+          <text x="844" y="330" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="800">P1-4</text>
+          <text x="874" y="331" fill="var(--svg-text)" font-size="13" font-weight="700">Minimap + 原生会话容器</text>
+          <text x="822" y="351" fill="var(--svg-sub)" font-size="11">• 2 套 MutationObserver 叠加监听对话 DOM</text>
+          <text x="822" y="368" fill="var(--svg-sub)" font-size="11">• 滚动遍历全部节点调 getBoundingClientRect</text>
+          <text x="822" y="385" fill="var(--svg-sub)" font-size="11">• 保留会话池保活上限需配合 30+ 切换压测</text>
+          <text x="822" y="402" fill="var(--svg-sub)" font-size="10.5">• 建议：IntersectionObserver + 单例共享 SSE</text>
+
+          <!-- Clean Corridor Arrows (No text overlap) -->
+          <path d="M 368 110 L 320 110" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#arr-red)"/>
+          <path d="M 368 235 L 320 235" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#arr-red)"/>
+          <path d="M 368 364 L 320 364" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#arr-red)"/>
+          <path d="M 760 110 L 808 110" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#arr-red)"/>
+          <path d="M 760 235 L 808 235" stroke="#d97706" stroke-width="1.8" fill="none" marker-end="url(#arr-amber)"/>
+          <path d="M 760 364 L 808 364" stroke="#d97706" stroke-width="1.8" fill="none" marker-end="url(#arr-amber)"/>
+        </svg>
+      </div>
+
+      <!-- Interactive Stress Simulator (Explicitly tagged as Model Projection anchored on Measured Unit Costs) -->
+      <div class="sim-panel">
+        <div class="sim-head">
+          <div>
+            <strong style="font-size: 14px;">并发会话压力推演器 <span class="tag-ev tag-model">模型推算</span></strong>
+            <div style="font-size: 12px; color: var(--ink-muted);">基于本机 <code>perf-repro.mjs</code> 实测单次成本（单条 git 51~69ms、大日志全读 151.6ms）按并发规模外推，<strong>非实机 50 会话压测值</strong></div>
+          </div>
+          <div class="sim-controls" role="group" aria-label="选择并发会话数">
+            <button type="button" class="seg-btn" data-sessions="5">5 会话</button>
+            <button type="button" class="seg-btn" data-sessions="15">15 会话</button>
+            <button type="button" class="seg-btn active" data-sessions="30">30 会话（目标）</button>
+            <button type="button" class="seg-btn" data-sessions="50">50 会话（峰值）</button>
+          </div>
+        </div>
+
+        <div class="sim-grid">
+          <div class="sim-metric">
+            <div class="sim-metric-title">meta.json 同步写盘频率</div>
+            <div class="sim-row"><span>现状推算</span><strong id="sim-io-before" style="color:var(--red);">30~60 次/秒</strong></div>
+            <div class="sim-bar-track"><div id="sim-io-bar-b" class="sim-bar" style="width:76%;background:var(--red);"></div></div>
+            <div class="sim-row"><span>合并刷盘目标</span><strong id="sim-io-after" style="color:var(--green);">≤ 0.5 次/秒</strong></div>
+            <div class="sim-bar-track"><div id="sim-io-bar-a" class="sim-bar" style="width:5%;background:var(--green);"></div></div>
+          </div>
+
+          <div class="sim-metric">
+            <div class="sim-metric-title">后台 Git 并发峰值</div>
+            <div class="sim-row"><span>现状（无上限）</span><strong id="sim-git-before" style="color:var(--red);">~90~150 进程</strong></div>
+            <div class="sim-bar-track"><div id="sim-git-bar-b" class="sim-bar" style="width:78%;background:var(--red);"></div></div>
+            <div class="sim-row"><span>信号量限流后</span><strong id="sim-git-after" style="color:var(--green);">上限 4~6 并发</strong></div>
+            <div class="sim-bar-track"><div id="sim-git-bar-a" class="sim-bar" style="width:12%;background:var(--green);"></div></div>
+          </div>
+
+          <div class="sim-metric">
+            <div class="sim-metric-title">单次大日志结算读取</div>
+            <div class="sim-row"><span>现状（双击全读）</span><strong id="sim-log-before" style="color:var(--red);">~303 ms/完工</strong></div>
+            <div class="sim-bar-track"><div id="sim-log-bar-b" class="sim-bar" style="width:80%;background:var(--red);"></div></div>
+            <div class="sim-row"><span>热缓存+去重后</span><strong id="sim-log-after" style="color:var(--green);">&lt; 5 ms/完工</strong></div>
+            <div class="sim-bar-track"><div id="sim-log-bar-a" class="sim-bar" style="width:6%;background:var(--green);"></div></div>
+          </div>
+
+          <div class="sim-metric">
+            <div class="sim-metric-title">快照单帧负载风险</div>
+            <div class="sim-row"><span>现状（含冗余）</span><strong id="sim-sse-before" style="color:var(--amber);">68KB→7.2MB</strong></div>
+            <div class="sim-bar-track"><div id="sim-sse-bar-b" class="sim-bar" style="width:72%;background:var(--amber);"></div></div>
+            <div class="sim-row"><span>去重+轻帧目标</span><strong id="sim-sse-after" style="color:var(--green);">≤ 40 KB/帧</strong></div>
+            <div class="sim-bar-track"><div id="sim-sse-bar-a" class="sim-bar" style="width:14%;background:var(--green);"></div></div>
+          </div>
+
+          <div class="sim-metric">
+            <div class="sim-metric-title">同轮派 10 工位排队</div>
+            <div class="sim-row"><span>现状（全串行锁）</span><strong id="sim-disp-before" style="color:var(--amber);">~15~20 秒</strong></div>
+            <div class="sim-bar-track"><div id="sim-disp-bar-b" class="sim-bar" style="width:80%;background:var(--amber);"></div></div>
+            <div class="sim-row"><span>I/O 移出锁后</span><strong id="sim-disp-after" style="color:var(--green);">~3~5 秒</strong></div>
+            <div class="sim-bar-track"><div id="sim-disp-bar-a" class="sim-bar" style="width:22%;background:var(--green);"></div></div>
+          </div>
+        </div>
+        <p class="sim-note" id="sim-caption">30 会话模型说明：按每活跃非 PM 会话每秒触发 0.5~1 次 activity（每次写盘 2 次）估算写盘频率；大日志按本机 20.92 MiB 实测 151.6ms × 27484af 双击全读估算。实际数值须以 Phase 3 实机压测为准。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: MODULE HEALTH HEATMAP -->
+  <section id="sec-heatmap">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
+          Module Health Heatmap
+        </div>
+        <h2 class="section-title">全项目 9 大模块健康度与 30+ 并发风险热力图（main @ 27484af）</h2>
+        <p class="section-sub">覆盖全部 52 个 TS 源码文件（35,984 行）及 39 个脚本 / 提示词治理门禁层，一眼看清问题聚集区。</p>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>模块与核心文件（27484af 行数）</th>
+            <th>代码冗余度</th>
+            <th>正确性风险</th>
+            <th>30+ 并发压力</th>
+            <th>核心诊断一句话</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>存储层</strong><br><code>src/storage/pm-store.ts</code>（2,712 行）</td>
+            <td><span class="heat-cell heat-med">中</span></td>
+            <td><span class="heat-cell heat-crit">高（Bug）</span></td>
+            <td><span class="heat-cell heat-crit">极高 P0</span></td>
+            <td><code>Atomics.wait</code> + <code>Value.Check</code> + <code>STORE_CACHE_EPOCH</code> 清全局缓存；3 处 <code>slice(0,50)</code> 不保护在岗会话导致断回传；<code>writeTimeline</code> 全量重写。</td>
+          </tr>
+          <tr>
+            <td><strong>Worktree 与 Git 编排</strong><br><code>worktree-orchestrator.ts</code>（3,380 行）+ <code>git-env.ts</code>（293 行）</td>
+            <td><span class="heat-cell heat-low">低</span></td>
+            <td><span class="heat-cell heat-med">中</span></td>
+            <td><span class="heat-cell heat-crit">极高 P0</span></td>
+            <td>5s TTL 无并发上限；<code>preflightMergeAsync</code> 涨至 8 条命令 + Part 2 审计；14 处无参全局清缓存；<code>git-env:268</code> 每次拉 git 同步扫全 PATH。</td>
+          </tr>
+          <tr>
+            <td><strong>运行时状态中枢</strong><br><code>runtime-hub.ts</code>（3,071 行）+ <code>session-timer-tracker.ts</code>（339 行）</td>
+            <td><span class="heat-cell heat-med">中</span></td>
+            <td><span class="heat-cell heat-high">高（多QA）</span></td>
+            <td><span class="heat-cell heat-crit">极高 P0</span></td>
+            <td>全量快照 + 解释型校验；<code>27484af</code> 完工双击无界 <code>readEvents()</code>；非 PM activity 双写盘；<code>L2930</code> 多 QA 漏判；<code>removed</code> 残留 Map/Set。</td>
+          </tr>
+          <tr>
+            <td><strong>PM 调度引擎</strong><br><code>pm-engine.ts</code>（1,566 行）+ <code>attachment-forwarder.ts</code>（361 行）</td>
+            <td><span class="heat-cell heat-crit">高</span></td>
+            <td><span class="heat-cell heat-low">低</span></td>
+            <td><span class="heat-cell heat-high">高 P0/P1</span></td>
+            <td>V1 对话链路（~270 行）仓内 0 调用；3 处 <code>otherActiveCodingCount</code> 死传参；<code>withWorkspaceLock</code> 串行长锁；2 处无界 <code>readEvents()</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>Host 入口与工具路由</strong><br><code>src/host/index.ts</code>（2,378 行）</td>
+            <td><span class="heat-cell heat-high">较高</span></td>
+            <td><span class="heat-cell heat-high">中（漏字段）</span></td>
+            <td><span class="heat-cell heat-high">高 P0/P2</span></td>
+            <td>PM 换段闭包重复 2 份且第 2 份漏传 <code>modelLabel</code>；10 处 <code>JSON.parse(JSON.stringify)</code>；提示词热路径调 <code>getSnapshot()</code>；20s 心跳绑治理巡检。</td>
+          </tr>
+          <tr>
+            <td><strong>治理器群</strong><br><code>context / pm-session / archive-governor</code> + <code>legacy-migration</code></td>
+            <td><span class="heat-cell heat-med">中</span></td>
+            <td><span class="heat-cell heat-high">中（多QA）</span></td>
+            <td><span class="heat-cell heat-high">较高 P0</span></td>
+            <td><code>inspectSessionLogMetrics</code> 全量读日志；<code>ContextSignalInput</code> 3 个未读参数；<code>legacy-migration:92</code> 遗漏 <code>quickQas[]</code>。</td>
+          </tr>
+          <tr>
+            <td><strong>客户端主面板与任务抽屉</strong><br><code>StudioMainPanel</code>（1,067）+ <code>TaskDrawer</code>（1,002）+ <code>PmWorkbench</code>（1,655）</td>
+            <td><span class="heat-cell heat-high">较高</span></td>
+            <td><span class="heat-cell heat-high">中（多QA）</span></td>
+            <td><span class="heat-cell heat-high">高 P1</span></td>
+            <td>无 <code>React.memo</code> + 25+ 内联回调；<code>countWorktreePeers</code> O(N²)；<code>dismissingReadTasks</code> 死状态跨 6 文件；<code>L308,575</code> 仍回退单数 QA。</td>
+          </tr>
+          <tr>
+            <td><strong>像素画布、Minimap 与样式</strong><br><code>PixelStudioCanvas</code>（1,812）+ <code>Minimap</code>（786）+ <code>styles.ts</code>（3,280）</td>
+            <td><span class="heat-cell heat-med">中</span></td>
+            <td><span class="heat-cell heat-low">低</span></td>
+            <td><span class="heat-cell heat-high">高 P1</span></td>
+            <td><code>mousemove</code> 触发 React 重渲染；50 工位无视口裁剪；Minimap 双 Observer + 滚动全量 layout；18 死 CSS 类 + 3 未用图标；计时器锚点设计良好。</td>
+          </tr>
+          <tr>
+            <td><strong>契约、提示词与工程门禁</strong><br><code>schema.ts</code> / <code>prompts/</code> / <code>knip.json</code> / <code>verify.mjs</code> / <code>scripts/</code>（39）</td>
+            <td><span class="heat-cell heat-high">较高</span></td>
+            <td><span class="heat-cell heat-crit">高（盲区）</span></td>
+            <td><span class="heat-cell heat-med">中</span></td>
+            <td><strong>24/39 脚本未入门禁</strong>，<code>verify</code> 零行为测试；<code>registry.ts</code> 与 <code>prompt-budget-check.mjs</code> 锚点已漂移；<code>knip.json</code> 混淆生产与测试入口；<code>reportStyle</code> 空壳。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SECTION 4: DEAD / REDUNDANT / BUG / GOVERNANCE AUDIT -->
+  <section id="sec-deadcode">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path></svg>
+          Part 1 · Dead Code, Redundancy, Bugs &amp; Governance Audit
+        </div>
+        <h2 class="section-title">失效逻辑、冗余重构、正确性 Bug 与工程治理清单（20 项）</h2>
+        <p class="section-sub">严格拆分为 5 类：<strong>可安全删除 (5)</strong>、<strong>可重构收敛 (4)</strong>、<strong>具体正确性 Bug (4)</strong>、<strong>需功能确认 (2)</strong>、<strong>历史兼容必须保留 (5)</strong>。不再把 API 下线、重构或测试入口混为一谈。</p>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="filter-pills" id="dead-filters">
+        <button type="button" class="pill-btn active" data-filter="all">全部 (20)</button>
+        <button type="button" class="pill-btn" data-filter="safe">可安全删除 (5)</button>
+        <button type="button" class="pill-btn" data-filter="refactor">可重构收敛 (4)</button>
+        <button type="button" class="pill-btn" data-filter="bug">具体正确性 Bug (4)</button>
+        <button type="button" class="pill-btn" data-filter="confirm">需功能确认 (2)</button>
+        <button type="button" class="pill-btn" data-filter="keep">历史兼容必须保留 (5)</button>
+      </div>
+      <input type="search" class="search-input" id="dead-search" placeholder="搜索文件名、字段名或关键词...">
+    </div>
+
+    <div class="cards-grid" id="dead-cards">
+
+      <!-- SAFE 1 -->
+      <article class="issue-card" data-cat="safe">
+        <div class="card-top">
+          <h3 class="card-title">1. V3“已读 2 秒淡出退场”动画骨架（状态永远为空对象）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-green">可安全删除</span>
+            <span class="chip chip-gray">跨 6 个文件 · ~150 行</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>v4 新规则改成“点已读只消绿勾，工位安静坐 20 分钟再下桌”，所以旧版“2 秒淡出消失”动画早已停用——但状态、定时器与渲染分支仍横跨 6 个文件白白空转。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/components/StudioMainPanel.ts:129-137, 399-427</span>
+          <span class="code-ref">src/client/desk-lifecycle.ts:8-47</span>
+          <span class="code-ref">src/client/components/PixelStudioCanvas.ts:10-11, 520, 618, 1179</span>
+          <span class="code-ref">src/client/components/TaskDrawer.ts:82, 346, 825</span>
+          <span class="code-ref">src/client/components/PmWorkbench.ts:34, 407</span>
+          <span class="code-ref">src/index.ts:155</span>
+        </div>
+        <details class="evidence">
+          <summary>查看调用链证据与清理注意</summary>
+          <ul>
+            <li><strong>证据：</strong>全仓搜索 <code>setDismissingReadTasks</code>，除初始 <code>useState({})</code> 外仅做“从空对象里删 key”，<strong>没有任何代码向它写入条目</strong>。</li>
+            <li><strong>清理注意：</strong>同步更新 <code>scripts/test-read-exit-seat-order.mjs</code> 中对 <code>READ_EXIT_CADENCE</code> 的旧断言，并移除 <code>src/index.ts:155</code> 重导出。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- SAFE 2 -->
+      <article class="issue-card" data-cat="safe">
+        <div class="card-top">
+          <h3 class="card-title">2. 18 个旧界面死 CSS 类 + 3 个未用 SVG 图标</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-green">可安全删除</span>
+            <span class="chip chip-gray">零风险 · ~140 行</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>自定义消息气泡、旧版换段横幅、旧偏好设置分组和输入框都已迁走，但 18 条 CSS 规则和 3 个图标（<code>book</code> / <code>board</code> / <code>send</code>）还留在客户端包里，每次打开页面照常注入 DOM。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/styles.ts:1297-1325, 1463-1470</span>
+          <span class="code-ref">src/client/styles.ts:1672-1728, 2038-2048</span>
+          <span class="code-ref">src/client/styles.ts:2415-2438, 2621-2628</span>
+          <span class="code-ref">src/client/icons.ts:12, 15, 16, 108, 129, 137</span>
+        </div>
+        <details class="evidence">
+          <summary>查看 27484af 自动扫描完整清单</summary>
+          <ul>
+            <li><strong>18 个死 CSS 类：</strong><code>.pm-studio-pm-history*</code>（6 条）、<code>.pm-studio-msg</code>、<code>.pm-studio-rollover*</code>（3 条）、<code>.pm-studio-composer</code>、<code>.pm-studio-textarea</code>、<code>.pm-studio-pref-group*</code>（4 条）、<code>.pm-studio-pref-follow-wrap</code>、<code>.pm-studio-pref-sublabel</code>（已排除 4 个模板字符串动态拼接的 <code>provider-mark</code> BEM 修饰类）。</li>
+            <li><strong>3 个未用图标：</strong><code>src/client/icons.ts</code> 共 34 个图标名，<code>book</code>、<code>board</code>、<code>send</code> 在全仓 <code>src/client/</code> 零引用。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- SAFE 3 -->
+      <article class="issue-card" data-cat="safe">
+        <div class="card-top">
+          <h3 class="card-title">3. V1 Worktree 调度残留：<code>otherActiveCodingCount</code> 死传参 + <code>needsConfirmation</code> 死分支</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-green">可安全删除</span>
+            <span class="chip chip-blue">顺带减快照调用</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>提交 <code>d30a546</code> 已经把旧 <code>isolation='ask'</code> 询问分支删干净了，但 3 个派活入口每次还在费力拉任务表算“其他活跃编码工位数”传进去，函数里根本不读；<code>needsConfirmation</code> 也永不为 <code>true</code>。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/pm-engine.ts:81-154, 178-183</span>
+          <span class="code-ref">src/host/pm-engine.ts:406, 697, 1189</span>
+          <span class="code-ref">src/host/pm-engine.ts:76, 1055-1061</span>
+          <span class="code-ref">src/host/index.ts:1378-1383, 2063-2064, 2163-2164, 2254-2255</span>
+        </div>
+        <details class="evidence">
+          <summary>查看精确证据与 Knip 盲区</summary>
+          <ul>
+            <li><strong>证据：</strong><code>decideWorktreeScheduling</code>（<code>pm-engine.ts:178</code>）声明了 <code>otherActiveCodingCount</code> 但函数体零读取；<code>dispatchCodingSession</code>、<code>followupCodingSession</code>、<code>promoteQuickQaToDesk</code> 三处仍反复调用 <code>resolveActiveTasks</code> 计算它并传入。</li>
+            <li><strong>不可达分支：</strong><code>needsConfirmation</code> 恒为 <code>false</code>，<code>host/index.ts</code> 4 处 <code>needsConfirmation ? ...</code> 分支永远不会命中。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- SAFE 4 -->
+      <article class="issue-card" data-cat="safe">
+        <div class="card-top">
+          <h3 class="card-title">4. <code>ContextSignalInput</code> 3 个未读旧参数 + 契约无读写遗留字段</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-green">可安全删除</span>
+            <span class="chip chip-amber">契约项须先过 OpenSpec</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>上下文治理的入参类型里还留着旧版本 3 个没人读的参数；契约文件里也有两个已废弃字段（<code>choices</code> 与 <code>action: 'compact'</code>），按仓库红线改契约前需先同步 OpenSpec。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/context-governor.ts:37-49</span>
+          <span class="code-ref">src/contracts/office-panel.schema.ts:157, 659</span>
+        </div>
+        <details class="evidence">
+          <summary>查看字段清单与前置流程</summary>
+          <ul>
+            <li><strong>可直接删：</strong><code>ContextSignalInput</code> 中的 <code>noiseRatio</code>、<code>milestoneConverged</code>、<code>recentUserInteraction</code>（<code>context-governor.ts:47-49</code>）全仓零读取。</li>
+            <li><strong>须走 OpenSpec + 契约校验：</strong><code>OfficeTaskSchema.choices</code>（<code>schema.ts:157</code>，仅 schema 声明无读写）与 <code>ContextGovernanceDecisionSchema</code> 的 <code>'compact'</code> 字面量（v4 已明确由 DSH 独占压缩、插件永不发 compact 决策）。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- SAFE 5 -->
+      <article class="issue-card" data-cat="safe">
+        <div class="card-top">
+          <h3 class="card-title">5. V1 旧版 PM 对话链路与 <code>quick-qa-router.md</code>（实占 362 字符）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-green">仓内 0 调用可删</span>
+            <span class="chip chip-amber">需确认无外部 HTTP 调用</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>早期自定义 PM 输入框对应的 <code>/pm/message</code>、<code>/quick-qa/message</code>、<code>handlePmMessage</code> 和 <code>quick-qa-router.md</code>（实际 <strong>362 字符 / 16 行</strong>，850 是其预算上限）在仓内已无任何调用方，属于 API 下线级清理。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/pm-engine.ts:222-269, 305-367, 866-997</span>
+          <span class="code-ref">src/host/index.ts:1312-1339</span>
+          <span class="code-ref">prompts/system/quick-qa-router.md</span>
+          <span class="code-ref">src/prompts/loader.ts:6</span>
+          <span class="code-ref">src/prompts/registry.ts:19-25</span>
+        </div>
+        <details class="evidence">
+          <summary>查看完整联动改动清单（6 处文件，非仅 2 处）</summary>
+          <ul>
+            <li><strong>删前确认：</strong>全仓客户端与测试对 <code>/pm/message</code> 与 <code>/quick-qa/message</code> 均为 0 调用，但因属于对外 HTTP 端点，正式下线前需确认无外部脚本直接 POST 这两条路由。</li>
+            <li><strong>同步联动（6 处）：</strong>删 <code>quick-qa-router.md</code>（净释放 362 字符，总提示词从 1,924 降至 1,562 / 2,250）时，必须同步更新 <code>src/prompts/loader.ts</code>（<code>ManagedPromptId</code> 联合类型）、<code>src/prompts/registry.ts</code>、<code>tools/prompt-budget-check.mjs</code>、<code>promptfooconfig.yaml</code>、<code>promptfoo.live.yaml</code> 及相关治理文档。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- REFACTOR 6 -->
+      <article class="issue-card" data-cat="refactor">
+        <div class="card-top">
+          <h3 class="card-title">6. PM 隐藏会话换段创建闭包重复两份，且第 2 份漏传 <code>modelLabel</code></h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-violet">可重构收敛</span>
+            <span class="chip chip-red">顺带修复漏字段</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>“给 PM 换一个新隐藏会话”的逻辑在同一个文件里复制粘贴了两遍；第 1 份会顺手记下当前模型名，第 2 份（后台 20s 巡检触发）忘了传 <code>modelLabel</code>，自动换段后界面模型标签会丢失。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/index.ts:668-726</span>
+          <span class="code-ref">src/host/index.ts:1048-1060</span>
+        </div>
+        <details class="evidence">
+          <summary>查看对比与收敛方案</summary>
+          <ul>
+            <li><strong>证据：</strong><code>L668</code> 已抽好复用函数 <code>createHiddenPmSessionForRotation</code>，但 <code>L1048</code> 后台巡检里又手写了一个匿名 <code>createHiddenPmSession</code>，遗漏了模型标签回填。</li>
+            <li><strong>改法：</strong>直接复用 <code>createHiddenPmSessionForRotation</code>，立减 ~25 行重复代码并消除行为不一致。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- REFACTOR 7 -->
+      <article class="issue-card" data-cat="refactor">
+        <div class="card-top">
+          <h3 class="card-title">7. <code>host/index.ts</code> 中 10 处 <code>JSON.parse(JSON.stringify(...))</code>（需区分防御克隆与冗余克隆）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-violet">可重构收敛</span>
+            <span class="chip chip-gray">精准 10 处</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>工具返回值里反复把对象先转成 JSON 字符串再解析回来，共 10 处。其中给共享快照对象做深拷贝有防御意义，但其余 9 处对刚拼好的字面量对象也这样来回折腾纯属多余开销。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/index.ts:1948, 1983, 2018, 2052, 2087</span>
+          <span class="code-ref">src/host/index.ts:2153, 2186, 2243, 2277, 2366</span>
+        </div>
+        <details class="evidence">
+          <summary>区分哪些该留、哪些该收口</summary>
+          <ul>
+            <li><strong>有防御意义（1 处）：</strong><code>L2018</code>（原 v1 漏算行漂移）的 <code>JSON.parse(JSON.stringify(full))</code> 用于防工具调用方就地修改内存快照，建议改为更快的 <code>structuredClone(full)</code> 或只读投影。</li>
+            <li><strong>冗余克隆（9 处）：</strong>其余 9 处都是对刚构造的返回对象字面量做来回序列化，仅为了剥离 <code>undefined</code> 键，可抽出轻量 <code>stripUndefined</code> 或直接返回纯对象。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- REFACTOR 8 -->
+      <article class="issue-card" data-cat="refactor">
+        <div class="card-top">
+          <h3 class="card-title">8. <code>knip.json</code> 混放生产入口与测试入口，导致死代码扫描产生盲区</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-violet">配置收敛</span>
+            <span class="chip chip-blue">澄清 src/index.ts 非死代码</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong><code>src/index.ts</code> 和 <code>bento-grid.ts</code> <strong>并不是死代码</strong>（契约校验与 3 个测试脚本都靠它们跑）；真正的问题是 <code>knip.json</code> 把它们和 <code>scripts/*.mjs!</code> 一起标成“生产入口”，导致 <code>knip --production</code> 看不出“只被测试/旧路由保活的僵尸代码”。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">knip.json:3-10</span>
+          <span class="code-ref">src/index.ts:1-165</span>
+          <span class="code-ref">src/layout/bento-grid.ts:1-27</span>
+          <span class="code-ref">scripts/check-contracts.mjs:1-180</span>
+        </div>
+        <details class="evidence">
+          <summary>查看正确改法（切勿盲目删除 src/index.ts）</summary>
+          <ul>
+            <li><strong>实证：</strong><code>scripts/check-contracts.mjs</code> 及 <code>test-multi-qa-scheduling.mjs</code>、<code>test-session-archive-v4.mjs</code>、<code>test-universal-worktree-scheduling.mjs</code> 均 import <code>dist/index.js</code>，且 <code>check-contracts.mjs</code> 直接调 <code>computeBentoPodLayouts</code> 验证 Bento 契约。</li>
+            <li><strong>正确改法：</strong>在 <code>knip.json</code> 中使用 Knip 原生的生产入口（仅 <code>src/host/index.ts!</code>、<code>src/client/index.ts!</code>）与独立非生产入口（<code>src/index.ts</code>、<code>scripts/*.mjs</code>）分层配置，既保留契约测试门面，又能让 <code>knip --production</code> 真正揪出生产死导出。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- REFACTOR 9 -->
+      <article class="issue-card" data-cat="refactor">
+        <div class="card-top">
+          <h3 class="card-title">9. 测试与门禁严重脱节（24/39 脚本未入门禁）+ 提示词预算双真源已漂移</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-violet">工程治理必改</span>
+            <span class="chip chip-red">高优先级前置项</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>提交前跑的 <code>pnpm verify</code> 只验语法、格式、契约和提示词字数，<strong>一条业务测试或性能测试都没跑</strong>；同时提示词锚点清单在两处文件各写了一套，已经对不上了。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">scripts/verify.mjs:9-16</span>
+          <span class="code-ref">lefthook.yml:6-50</span>
+          <span class="code-ref">src/prompts/registry.ts:15</span>
+          <span class="code-ref">tools/prompt-budget-check.mjs:11</span>
+        </div>
+        <details class="evidence">
+          <summary>查看具体漂移与测试缺口证据</summary>
+          <ul>
+            <li><strong>门禁缺口：</strong><code>27484af</code> 全仓共 <strong>39</strong> 个 <code>scripts/*.mjs</code>，其中 <strong>24</strong> 个未出现在 <code>package.json</code> / <code>verify.mjs</code> / <code>lefthook.yml</code>（包含 <code>test-host-nonblocking-snapshot.mjs</code>、<code>test-render-performance.mjs</code>、<code>perf-repro.mjs</code>、<code>test-pm-dispatch-wait-guard.mjs</code> 等核心回归测试）。</li>
+            <li><strong>提示词双真源漂移：</strong><code>src/prompts/registry.ts:15</code> 要求 <code>pm-leader</code> 包含锚点 <code>promote_quick_qa</code>，但 <code>tools/prompt-budget-check.mjs:11</code> 漏掉了该锚点。应让检查脚本直接消费单一真源（JSON 或编译后 registry），并新增 <code>pnpm test:smoke</code> 接入验证流水线。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- BUG 10 -->
+      <article class="issue-card" data-cat="bug">
+        <div class="card-top">
+          <h3 class="card-title">10. <code>dispatchedSessions</code> 50 条截断不保护在岗会话（30~50 并发断回传 Bug）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">具体正确性 Bug</span>
+            <span class="chip chip-red">30+ 并发必现</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>PM 登记“我派出去且在等结果汇报的工位”的小本子最多只记 50 条，而且满了就按时间粗暴撕掉最早的——如果第 1 号长任务还在跑，后面又派了 50 个任务，第 1 号被撕掉后完工就再也没法自动回传给 PM 了！</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/storage/pm-store.ts:262-290</span>
+          <span class="code-ref">src/storage/pm-store.ts:2196-2228</span>
+          <span class="code-ref">src/storage/pm-store.ts:2387</span>
+          <span class="code-ref">src/host/runtime-hub.ts:1961-1985</span>
+        </div>
+        <details class="evidence">
+          <summary>查看 3 处截断点与修复方案</summary>
+          <ul>
+            <li><strong>证据：</strong><code>mergeDispatchedSessions</code>（<code>L290</code>）、<code>trackDispatchedSession</code>（<code>L2228</code>）、<code>promoteQuickQaToDesk</code>（<code>L2387</code>）三处均直接按 <code>dispatchedAt</code> 倒序 <code>.slice(0, 50)</code>，完全不检查 <code>awaitingReport === true</code>。</li>
+            <li><strong>修复：</strong>1) 永远保留全部 <code>awaitingReport === true</code> 条目不被截断；2) 已结算历史保留上限提升至 200 条（仅裁剪 <code>awaitingReport === false</code> 的旧记录）。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- BUG 11 -->
+      <article class="issue-card" data-cat="bug">
+        <div class="card-top">
+          <h3 class="card-title">11. 多 QA 场景已读拦截漏判：仅检查单数 <code>meta.quickQaSessionId</code></h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">具体正确性 Bug</span>
+            <span class="chip chip-gray">应直接修复</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>代码本意是“不许把桌旁简单问答会话误标成工位已读”，但校验行只认老字段（第 1 个 QA），同时开第 2、3 个 QA 助手时这条护栏直接漏放。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/runtime-hub.ts:2930</span>
+        </div>
+        <details class="evidence">
+          <summary>查看精确修复方式</summary>
+          <ul>
+            <li><strong>现状：</strong><code>if (sessionId === meta.pmSessionId || sessionId === meta.quickQaSessionId)</code>。</li>
+            <li><strong>修复：</strong>改为同时检查 <code>meta.quickQas?.some((q) =&gt; q.sessionId === sessionId)</code>（或抽出统一 <code>isStandingQaSession(meta, sessionId)</code> 辅助函数）。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- BUG 12 -->
+      <article class="issue-card" data-cat="bug">
+        <div class="card-top">
+          <h3 class="card-title">12. 旧会话迁移保护名单漏掉 <code>meta.quickQas[]</code> 多 QA 会话</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">具体正确性 Bug</span>
+            <span class="chip chip-gray">应直接修复</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>历史归档迁移器在保护“正在桌旁站着的 QA 助手别被误归档”时，只把老单数字段加入了白名单，多 QA 场景下第 2 个起可能被误归类。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/legacy-migration.ts:92</span>
+        </div>
+        <details class="evidence">
+          <summary>查看修复方式</summary>
+          <ul>
+            <li><strong>修复：</strong>将 <code>...(meta.quickQas ?? []).map((q) =&gt; q.sessionId)</code> 一并纳入保护集合。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- BUG 13 -->
+      <article class="issue-card" data-cat="bug">
+        <div class="card-top">
+          <h3 class="card-title">13. 主面板选中态校验仍回退单数 <code>quickQaSessionId</code></h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">具体正确性 Bug</span>
+            <span class="chip chip-gray">应直接修复</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>右侧工作台打开多个 QA 助手中的某一个并切换/刷新时，若未携带显式 <code>sessionId</code>，状态同步仍会回退到旧单数 <code>quickQaSessionId</code>，导致焦点偶发跳回最后一个 QA。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/components/StudioMainPanel.ts:308-309, 575</span>
+        </div>
+        <details class="evidence">
+          <summary>查看修复方式</summary>
+          <ul>
+            <li><strong>修复：</strong>统一优先查 <code>standingQas</code>（即 <code>leader.quickQas</code> 数组）按精确 <code>sessionId</code> 匹配，仅在无数组时降级读 <code>quickQaSessionId</code>。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- CONFIRM 14 -->
+      <article class="issue-card" data-cat="confirm">
+        <div class="card-top">
+          <h3 class="card-title">14. 空壳配置项：<code>reportStyle</code>（“紧急优先 / 里程碑汇总”）全仓无消费方</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-amber">需功能确认</span>
+            <span class="chip chip-gray">补实现 or 下线</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>设置页里能切换“紧急优先 / 里程碑汇总”，也会认真写进配置文件，但后台 PM 提示词、回传逻辑和派活流程里<strong>没有任何一处真正读取过它</strong>——切了等于没切。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/contracts/office-panel.schema.ts:232</span>
+          <span class="code-ref">src/storage/pm-store.ts:52</span>
+          <span class="code-ref">src/client/components/PixelSettingsSection.ts:37, 145</span>
+        </div>
+        <details class="evidence">
+          <summary>查看确认决策建议</summary>
+          <ul>
+            <li><strong>选项 A（补实现）：</strong>在 PM 动态提示词后缀或 worker 结算回传模板中读取 <code>prefs.reportStyle</code>，让切换真正影响汇报粒度。</li>
+            <li><strong>选项 B（下线）：</strong>经 OpenSpec 移除 UI 控件，并在 Schema 中保留可选兼容字段以平滑读取旧配置。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- CONFIRM 15 -->
+      <article class="issue-card" data-cat="confirm">
+        <div class="card-top">
+          <h3 class="card-title">15. <code>DrawerStateSchema</code> 契约与新持久化状态 <code>studio-ui-state</code> 边界确认</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-amber">需功能确认</span>
+            <span class="chip chip-gray">契约对齐</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>提交 <code>535107b</code> 新增了 <code>studio-ui-state.ts</code> 持久化缩放比例和任务抽屉布局，而旧的 <code>DrawerStateSchema</code> 仅在 <code>src/index.ts</code> 导出做契约校验，两者结构略有分叉，建议确认是否合并统一。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/contracts/office-panel.schema.ts:623</span>
+          <span class="code-ref">src/client/studio-ui-state.ts</span>
+          <span class="code-ref">src/client/task-drawer-layout.ts</span>
+        </div>
+        <details class="evidence">
+          <summary>查看 AGENTS.md 契约红线提醒</summary>
+          <ul>
+            <li>依据 <code>AGENTS.md</code> 红线 2，跨模块布局/抽屉契约应统一收口于 <code>office-panel.schema.ts</code>；删改前需先对齐 OpenSpec。</li>
+          </ul>
+        </details>
+      </article>
+
+      <!-- KEEP 16 -->
+      <article class="issue-card" data-cat="keep">
+        <div class="card-top">
+          <h3 class="card-title">16. PmStore 旧版历史分段兼容读与损坏兜底</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">历史兼容必须保留</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>老用户的历史记录可能是单文件或旧分段格式，这段读取兼容逻辑保证升级后历史档案不会报错打不开，但可以只改写路径（不再全量重写）。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/storage/pm-store.ts:2564-2595</span>
+        </div>
+      </article>
+
+      <!-- KEEP 17 -->
+      <article class="issue-card" data-cat="keep">
+        <div class="card-top">
+          <h3 class="card-title">17. <code>LegacySessionMigrator</code> 一次性迁移与备份回滚能力</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">历史兼容必须保留</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>用于从旧版本平滑升到 v4 会话治理并保留可回滚备份目录，老工作区首次加载时仍依赖它完成无损升级，不可删除（仅需修 #12 漏保护 <code>quickQas[]</code>）。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/legacy-migration.ts:1-414</span>
+        </div>
+      </article>
+
+      <!-- KEEP 18 -->
+      <article class="issue-card" data-cat="keep">
+        <div class="card-top">
+          <h3 class="card-title">18. <code>quickQa</code> / <code>quickQaSessionId</code> 单数镜像字段</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">历史兼容必须保留</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>虽然已升级为多 QA 数组 <code>quickQas[]</code>，但磁盘旧 <code>meta.json</code> 与部分旧快照消费方仍可能读单数字段，须作为只读兼容镜像保留，禁止把业务逻辑建立在单数字段上。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/contracts/office-panel.schema.ts:28-42</span>
+          <span class="code-ref">src/storage/pm-store.ts:2344-2356</span>
+        </div>
+      </article>
+
+      <!-- KEEP 19 -->
+      <article class="issue-card" data-cat="keep">
+        <div class="card-top">
+          <h3 class="card-title">19. <code>NativeConversationHost</code> 会话引用池与超时/全屏兜底</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">历史兼容必须保留</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>切换不同工位对话框时的内存保活池（<code>retainedSessionPool</code>）与慢加载重试、一键跳转全屏兜底，是防白屏卡死的关键安全网，须保留并在 30+ 并发下校核保活上限。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/components/NativeConversationHost.ts:473-490</span>
+        </div>
+      </article>
+
+      <!-- KEEP 20 -->
+      <article class="issue-card" data-cat="keep">
+        <div class="card-top">
+          <h3 class="card-title">20. <code>src/index.ts</code> 与 <code>bento-grid.ts</code> 契约与测试统一门面</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">测试契约必须保留</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>大白话：</strong>虽然不在 <code>package.json</code> 的运行时 <code>exports</code> 里，但被 <code>scripts/check-contracts.mjs</code> 和 3 个集成测试直接引入做 TypeBox 与 Bento 校验，必须保留，只调整 <code>knip.json</code> 入口分层。</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/index.ts:1-165</span>
+          <span class="code-ref">src/layout/bento-grid.ts:1-27</span>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <!-- SECTION 5: 30-50 CONCURRENT SESSIONS PERFORMANCE DEEP DIVE -->
+  <section id="sec-perf">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+          Part 2 · 30~50 Concurrent Sessions Performance Analysis
+        </div>
+        <h2 class="section-title">30~50 会话全关键路径瓶颈剖析与优化方案（10 组 P0 / P1 / P2）</h2>
+        <p class="section-sub">每项均给出 <code>27484af</code> 精确源码定位、现状机制、优化方案以及<strong>诚实的风险与行为等价前提</strong>（绝不宣称涉及协议或锁边界的改动“零风险”）。</p>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="filter-pills" id="perf-filters">
+        <button type="button" class="pill-btn active" data-pfilter="all">全部 (10)</button>
+        <button type="button" class="pill-btn" data-pfilter="P0">P0 必做 (4)</button>
+        <button type="button" class="pill-btn" data-pfilter="P1">P1 关键提速 (4)</button>
+        <button type="button" class="pill-btn" data-pfilter="P2">P2 稳态与长跑 (2)</button>
+      </div>
+      <input type="search" class="search-input" id="perf-search" placeholder="搜索模块、路径或瓶颈关键词...">
+    </div>
+
+    <div class="cards-grid" id="perf-cards">
+
+      <!-- P0-1 -->
+      <article class="issue-card" data-prio="P0">
+        <div class="card-top">
+          <h3 class="card-title">P0-1 · 同步写盘 + <code>Atomics.wait</code> + <code>Value.Check</code> 校验 + 全局缓存雪崩</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">P0 必做</span>
+            <span class="chip chip-amber">风险：中（需保一致性）</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>同步文件 IO · 单进程事件循环阻塞 · 会话活跃与归档状态</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/runtime-hub.ts:791-806</span>
+          <span class="code-ref">src/storage/pm-store.ts:354, 570, 638-647</span>
+          <span class="code-ref">src/storage/pm-store.ts:680-739</span>
+          <span class="code-ref">src/host/workspace-archive-governor.ts:207-265</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状（3 层叠加放大）</strong>
+            1) <code>api-session/activity</code> 触发时：<strong>PM 会话写 1 次盘</strong>（<code>pmSessionGovernor.recordUserMessage</code> 仅改内存 + <code>archiveGovernor.recordUserMessage</code> 写盘），<strong>非 PM 会话连续写 2 次盘</strong>（<code>recordUserMessage</code> + <code>recordSessionTouch</code>）；<br>
+            2) 每次 <code>saveMeta</code> 同步 <code>writeFileSync</code> + <code>renameSync</code>，Windows 锁冲突时用 <code>Atomics.wait</code> 同步冻住主线程 25~125ms；<br>
+            3) <strong>校验与缓存双重雪崩：</strong><code>saveMeta</code> 每次对整份 <code>PmMeta</code> 跑解释型 <code>Value.Check</code>，再把全局 <code>STORE_CACHE_EPOCH += 1</code>，迫使下次读重建并全量校验<strong>全部工作区</strong>的 <code>meta.json</code>！
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案（保“读己所写”一致性）</strong>
+            1) 活跃时间戳（<code>lastTouchedAt</code>、<code>lastUserMessageAt</code>）先写内存叠加层，按 5~10s 合并异步刷盘（<code>fs.promises</code> + 非阻塞指数退避，彻底移除 <code>Atomics.wait</code>）；<br>
+            2) <code>saveMeta</code> 改为按 <code>archiveId</code> 精准更新单条缓存，不再清空全局 <code>STORE_CACHE_EPOCH</code>；<br>
+            3) <code>PmMetaSchema</code> 校验改用预编译 <code>TypeCompiler.Compile</code>；<br>
+            4) <strong>一致性前提：</strong><code>getMetaByArchiveId</code> 必须合并内存脏时间戳，且在 <code>sweepArchive</code>、迁移备份与进程退出前强制 flush，保证归档判定读不到过期值。
+          </div>
+        </div>
+      </article>
+
+      <!-- P0-2 -->
+      <article class="issue-card" data-prio="P0">
+        <div class="card-top">
+          <h3 class="card-title">P0-2 · Worktree 5s TTL 无并发上限 + 8 命令预检 + 14 处清缓存 + <code>git-env</code> 扫 PATH</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">P0 必做</span>
+            <span class="chip chip-amber">风险：中（已上调）</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>Worktree 扫描与缓存 · 外部 Git 子进程风暴 · Windows 句柄与 CPU 竞争</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/worktree-orchestrator.ts:221-267, 1369-1379</span>
+          <span class="code-ref">src/host/worktree-orchestrator.ts:1874-2013</span>
+          <span class="code-ref">src/host/worktree-orchestrator.ts:2086-2265</span>
+          <span class="code-ref">src/host/git-env.ts:191-293</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状（最新提交进一步加重）</strong>
+            本机 <span class="tag-ev tag-measured">实测</span> 单条 <code>git.exe</code> 耗时 <strong>50.7~68.6 ms</strong>。虽然 <code>getCachedSessionWorktree</code> 是异步刷新、不阻塞同步 <code>buildSnapshot</code>，但在 30~50 会话下：<br>
+            1) 5s TTL 过期后无全局并发池限制，瞬间并发拉起数十~上百 <code>git.exe</code>；<br>
+            2) <code>preflightMergeAsync</code> 已扩至 <strong>8 条 Git 命令</strong> + <code>inspectBranchMergeProofAsync</code>；<code>reconcile</code> 新增 Part 2 逐卡审计 pending 卡；<br>
+            3) 全文 <strong>14 处</strong>无参 <code>invalidateSessionWorktreeCache()</code> 一刀切清空全员缓存；<br>
+            4) <code>git-env.ts:268</code> 虽缓存了 DSH runtime 扫描，但每次拉 git 仍同步克隆/去重 <code>PATH</code> 并对所有目录跑 <code>fs.existsSync(node.exe)</code>！
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案（精准度不降，风险可控）</strong>
+            1) 加全局 Git 并发信号量（上限 4~6）+ 同仓/同分支 <code>inflight</code> 去重；<br>
+            2) <code>buildGitSubprocessEnv</code> 按 <code>process.env.PATH</code> 指纹缓存完整结果 env 对象，消除每次拉 git 的同步 <code>fs.existsSync</code> 循环；<br>
+            3) TTL 区分活跃会话（15~20s）与空闲会话（60s），仅由 <code>turn/end</code> / <code>merge</code> 精准失效对应 <code>sessionId</code> 或 <code>repoRoot</code>，替代 14 处无参全清；<br>
+            4) <code>reconcile</code> 复用单次主仓 <code>status -uall</code> 结果，不按分支重复执行。
+          </div>
+        </div>
+      </article>
+
+      <!-- P0-3 -->
+      <article class="issue-card" data-prio="P0">
+        <div class="card-top">
+          <h3 class="card-title">P0-3 · 全量快照重复组装 + 解释型校验 + 提示词热路径触发快照 + 双 SSE</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">P0 必做</span>
+            <span class="chip chip-amber">风险：中（涉及客户端协议）</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>Host 快照构建/广播频率 · SSE/HTTP 负载 · 事件循环 CPU</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/runtime-hub.ts:2436-2808</span>
+          <span class="code-ref">src/host/index.ts:104, 263</span>
+          <span class="code-ref">src/client/api.ts:49-56</span>
+          <span class="code-ref">src/client/components/PixelSettingsSection.ts:299</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状（冷态轻、长对话陡增 + 高频校验）</strong>
+            本机 <span class="tag-ev tag-measured">实测</span> 离线冷态档案（13 工作区/39 消息，不含实时模型与源码列表）为 <strong>67.7 KiB / 0.10 ms</strong>；但合成 <strong>1,000 消息即暴涨到 7.23 MiB / 5.26 ms</strong>（<code>chat</code> 与 <code>history</code> 双份冗余占 <strong>50%</strong>），线上真实体积需抓 <code>/snapshot</code> 实测。<br>
+            每次 120ms~1.5s 广播仍全量重拼并跑解释型 <code>Value.Check(StudioSnapshotSchema)</code>；<code>host/index.ts:104,263</code> 每次 PM 推理拼提示词也调 <code>getSnapshot()</code>；设置页还会开第 2 条独立 <code>EventSource</code>。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案（分两步演进，协议可降级）</strong>
+            1) <strong>零协议改动先手：</strong><code>TypeCompiler.Compile</code> 替代解释型校验；PM 提示词热路径改用轻量 <code>listWorkspaceActiveTasks(wsId)</code>；客户端封装单例 <code>SharedStudioEventSource</code> 供主面板与设置页共用；消除 <code>chat</code>/<code>history</code> 50% 重复携带；<br>
+            2) <strong>协议版本化增量帧（第二阶段）：</strong>静态大字段（<code>projectFile</code>、<code>memoryFile</code>、<code>availableModels</code>、<code>repoSources</code>）按版本号按需下发；须同步升级 <code>StudioMainPanel.applySnapshot</code> 与 revision 守卫并保留全量帧降级能力。
+          </div>
+        </div>
+      </article>
+
+      <!-- P0-4 -->
+      <article class="issue-card" data-prio="P0">
+        <div class="card-top">
+          <h3 class="card-title">P0-4 · 5 处无界全量读会话日志（<code>27484af</code> 完工双击全读）+ zstd 解压瓶颈</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-red">P0 必做</span>
+            <span class="chip chip-green">高确定性收益</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>磁盘大档案与历史加载 · PM 隐藏会话与上下文治理 · 内存/GC</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/runtime-hub.ts:1633-1634, 1979-1980</span>
+          <span class="code-ref">src/host/attachment-forwarder.ts:191-197</span>
+          <span class="code-ref">src/host/pm-engine.ts:1019</span>
+          <span class="code-ref">src/host/context-governor.ts:234-255</span>
+          <span class="code-ref">src/host/pm-session-governor.ts:245, 324</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状（实测 151.6ms × 单次完工双击）</strong>
+            本机 <span class="tag-ev tag-measured">实测</span> 最大日志（20.92 MiB / 10,528 事件）全读耗时 <strong>151.6 ms</strong>；仅解析尾 500 条 <strong>2.70 ms</strong>，但若底层仍需整帧 zstd 解压再切尾仍要 <strong>84.62 ms</strong>。<br>
+            当前共有 <strong>5 处</strong>无界 <code>readEvents()</code>：最新 <code>27484af</code> 在交付提取（<code>runtime-hub:1634</code>）新增了第 5 处，导致每次工位完工与结算回传（<code>L1980</code>）<strong>连跑 2 次全量读</strong>！外加附件透传、PM 重置读取与治理巡检反复从 seq=0 重扫。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案（内存热游标 + 合并单次读取）</strong>
+            1) <strong>最关键认知：</strong>单靠把 <code>readEvents()</code> 改成 <code>readEvents(fromSeq)</code> 能否避开 84.6ms zstd 整帧解压，取决于 DSH 宿主是否优先读内存热事件（须先验证）；<br>
+            2) <strong>插件侧根治（不赌底层实现）：</strong>在 <code>session/event</code> 实时流里直接维护每会话轻量环形热状态（当前轮附件引用、交付物候选、累计 <code>compactionCount</code>、最近工具结果与 <code>lastScannedSeq</code>），热路径 O(1) 零读盘；<br>
+            3) 完工提取交付物与回传合并复用同一次有界尾部读取，彻底消除双击全读。
+          </div>
+        </div>
+      </article>
+
+      <!-- P1-1 -->
+      <article class="issue-card" data-prio="P1">
+        <div class="card-top">
+          <h3 class="card-title">P1-1 · 前端 React 全树级联重渲染（无 memo + 25+ 内联回调 + O(N²) 查同伴）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-amber">P1 关键提速</span>
+            <span class="chip chip-green">风险：低</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>客户端渲染 · 任务列表 · React 重渲染</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/components/StudioMainPanel.ts:259, 770-890</span>
+          <span class="code-ref">src/client/components/TaskDrawer.ts:103, 501, 819</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状</strong>
+            <code>StudioMainPanel</code> 收到快照即重渲染整棵树；<code>useWorkspaces((s) =&gt; s)</code> 未传比较器；向 <code>PixelStudioCanvas</code> / <code>TaskDrawer</code> / <code>PmWorkbench</code> 传入 25+ 每帧新建箭头函数且三者均未 <code>React.memo</code>；<code>TaskDrawer</code> 渲染每行都做 O(N²) 的 <code>countWorktreePeers</code>。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案</strong>
+            1) 为 <code>useWorkspaces</code> 增加紧凑 selector + 浅比较；<br>
+            2) 三大子组件包 <code>React.memo</code>，25+ 回调收口为稳定的 <code>actionsRef</code> 或 <code>useCallback</code>；<br>
+            3) <code>TaskDrawer</code> 用 <code>useMemo</code> 预建 <code>leaderMap</code> 与 <code>branchPeerCountMap</code>（O(N²) → O(N)），超过 40 行启轻量虚拟列表。
+          </div>
+        </div>
+      </article>
+
+      <!-- P1-2 -->
+      <article class="issue-card" data-prio="P1">
+        <div class="card-top">
+          <h3 class="card-title">P1-2 · 并发派发长锁串行 + 30 路无界辅助 LLM 标题生成风暴</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-amber">P1 关键提速</span>
+            <span class="chip chip-red">风险：中高（涉封轮语义）</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>并发派发与锁 · 外部 LLM 并发控制</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/index.ts:1921</span>
+          <span class="code-ref">src/host/pm-engine.ts:282, 382, 606, 1050</span>
+          <span class="code-ref">src/host/runtime-hub.ts:1788-1850</span>
+          <span class="code-ref">src/host/model-catalog.ts:69</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状</strong>
+            <code>pixel_pm_studio</code> 声明 <code>isConcurrencySafe: () =&gt; false</code>，且 <code>withWorkspaceLock</code> 把 <code>create</code> + <code>git worktree add</code> + 模型解析 + <code>prompt</code> 全程串行锁死；同时 30 会话一启动便并发冲出 30 路无界 <code>generateTaskTitleFromPrompt</code> LLM 请求，并重复串行扫模型列表。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案（严守封轮与席位确定性）</strong>
+            1) <strong>安全先手：</strong>标题生成加并发池（上限 3）+ <code>listAvailableModels</code> 改 <code>Promise.all</code> 并缓存 5 分钟（零语义风险）；<br>
+            2) <strong>缩窄锁边界（须配回归测试）：</strong>保留 <code>seatOrder</code> 分配与 <code>waitGuard</code> 派发封轮的原子临界区，仅把耗时 <code>git worktree add</code>（单仓并发 ≤ 3 防 refs 锁冲突）与模型解析移出长锁；对 <code>isConcurrencySafe</code> 仅谨慎放开只读动作，避免破坏同轮封轮语义。
+          </div>
+        </div>
+      </article>
+
+      <!-- P1-3 -->
+      <article class="issue-card" data-prio="P1">
+        <div class="card-top">
+          <h3 class="card-title">P1-3 · Canvas <code>mousemove</code> 每像素驱动 React 重渲染 + 50 工位无视口裁剪</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-amber">P1 关键提速</span>
+            <span class="chip chip-green">风险：低</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>画布与悬浮卡渲染 · 51800f8 头顶计时器协同评估</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/components/PixelStudioCanvas.ts:873, 1152, 1270, 1362-1375</span>
+          <span class="code-ref">src/client/task-timer.ts:44-116</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状（含 51800f8 新计时器复核）</strong>
+            1) <code>handleMouseMove</code>（<code>L1362</code>）每次鼠标挪动 1 像素就调用 <code>setHoverState</code> 触发 React 重渲染悬浮卡；<br>
+            2) <code>rAF</code> 渲染循环（<code>L873, 1152</code>）遍历绘制全部工位、角色与 <code>51800f8</code> 新加的头顶计时胶囊，不做可视区域裁剪；<br>
+            3) <strong>正面肯定：</strong><code>51800f8</code> 头顶计时器采用了单次 <code>serverTimeMs</code> 锚点 + 客户端 <code>performance.now()</code> 推算 + <code>hoverTimerRef.current.textContent</code> 直接写 DOM，没有引入秒级 SSE 或 React 定时器风暴。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案</strong>
+            1) 仅在命中目标（<code>hit.id</code>）变化时更新 React 悬浮卡内容，坐标位移改为 <code>rAF</code> 内直接操作 <code>hoverCardRef.style.transform</code>（零 React 重渲染）；<br>
+            2) 按画布滚动容器 <code>scrollTop / clientHeight</code> 跳过屏幕外 Pod 与工位绘制；<br>
+            3) 静态背景层（地板/墙面/空桌）已做离屏缓存，继续保持并限制动画帧率在 20~30fps 节能档。
+          </div>
+        </div>
+      </article>
+
+      <!-- P1-4 -->
+      <article class="issue-card" data-prio="P1">
+        <div class="card-top">
+          <h3 class="card-title">P1-4 · Minimap 双 Observer + 滚动全量 layout + <code>writeTimeline</code> 全量重写</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-amber">P1 关键提速</span>
+            <span class="chip chip-green">风险：低</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>时间线 Minimap · 磁盘历史大档案写入</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/client/components/PmTimelineMinimap.ts:288, 458-492</span>
+          <span class="code-ref">src/client/components/NativeConversationHost.ts:235-279</span>
+          <span class="code-ref">src/storage/pm-store.ts:2640-2665</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状</strong>
+            <code>NativeConversationHost</code> 与 <code>PmTimelineMinimap</code> 对同一对话 DOM 挂了 2 套 <code>MutationObserver</code>；滚动时 <code>updateActiveOnScroll</code> 遍历全部节点调 <code>getBoundingClientRect()</code> 触发强制同步布局；同时 <code>PmStore.writeTimeline</code> 每追加 1 条消息都把<strong>全部历史分段文件</strong>重写一遍。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案</strong>
+            1) <code>PmTimelineMinimap</code> 用 <code>IntersectionObserver</code>（或二分查找缓存 offsetTop）替代滚动全量 <code>getBoundingClientRect()</code>；<br>
+            2) 合并 DOM 监听并节流（150ms）；<br>
+            3) <code>appendPmMessage</code> 仅写入当前活跃的单个分段文件（<code>history/{activeSegId}.json</code>）和轻量索引，不再重写已封存历史分段。
+          </div>
+        </div>
+      </article>
+
+      <!-- P2-1 -->
+      <article class="issue-card" data-prio="P2">
+        <div class="card-top">
+          <h3 class="card-title">P2-1 · 会话移除残留多组 Map/Set + 热重启同步逆扫 <code>snapshotEvents()</code></h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">P2 长跑稳态</span>
+            <span class="chip chip-green">风险：低</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>内存/GC/监听清理 · 热重启恢复</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/runtime-hub.ts:322-365, 738-757</span>
+          <span class="code-ref">src/host/runtime-hub.ts:1389-1424</span>
+          <span class="code-ref">src/host/context-governor.ts:415</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状</strong>
+            <code>api-session/removed</code>（<code>L738-757</code>）已清理约 16 组状态（含新加的 <code>sessionTimers</code>），但仍遗漏 <code>sessionTitles</code>、<code>firstHumanPrompt</code>、<code>sessionUpdatedAt</code>、<code>archivedSessions</code>、<code>pinnedSessions</code>、<code>blankSessions</code>、<code>reportingSessions</code>、<code>titleQueryInflight</code> 及 <code>contextGovernor.clearSessionObservation(sid)</code>；此外热重启时 <code>rehydrateSessionTimer</code> 逐会话同步调 <code>snapshotEvents()</code>。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案</strong>
+            1) 抽出统一 <code>cleanupSessionState(sid)</code>，一次性清净 RuntimeHub + ContextGovernor + WorktreeOrchestrator 全部 per-session 条目；<br>
+            2) 启动/热重启对 30~50 会话的计时器与 worktree 历史恢复改为分批让出事件循环（每批 5~8 个会话 <code>setImmediate</code>），避免冷启动单次长卡顿。
+          </div>
+        </div>
+      </article>
+
+      <!-- P2-2 -->
+      <article class="issue-card" data-prio="P2">
+        <div class="card-top">
+          <h3 class="card-title">P2-2 · 20 秒 SSE 心跳与全工作区治理巡检强耦合</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="chip chip-blue">P2 长跑稳态</span>
+            <span class="chip chip-amber">风险：低（需知晓时延变化）</span>
+          </div>
+        </div>
+        <p class="card-plain"><strong>覆盖路径：</strong>轮询与定时器 · 后台治理开销</p>
+        <div class="code-ref-list">
+          <span class="code-ref">src/host/index.ts:1015-1114</span>
+          <span class="code-ref">src/host/runtime-hub.ts:2185</span>
+        </div>
+        <div class="ba-grid">
+          <div class="ba-box before">
+            <strong>现状</strong>
+            <code>keepAliveTimer</code> 每 20 秒既给 SSE 发 <code>: ping</code>，又同步扫一遍 <code>sweepIdleQuickQa</code>、<code>waitGuard.sweepExpiredAndStale</code> 和全工作区 <code>runBackgroundGovernanceSweep</code>（含归档与 PM 换段检查）。
+          </div>
+          <div class="ba-box after">
+            <strong>优化方案（明示语义变化）</strong>
+            将轻量 SSE 心跳（20s）与重治理巡检解耦为独立定时器（60~120s），并增加活跃态退避。<br>
+            <strong>语义提示：</strong>巡检降频到 60~120s 后，闲置下桌（20m/30m）或等待超时判定最多晚触发 ~1 分钟，对分钟/小时级策略完全可接受，但需在文档与测试中明确口径。
+          </div>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <!-- SECTION 6: PRIORITY MATRIX & QUANTIFIED PERFORMANCE BUDGETS -->
+  <section id="sec-matrix">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+          Priority Matrix &amp; Quantified Performance Budgets
+        </div>
+        <h2 class="section-title">P0 / P1 / P2 优先级矩阵 &amp; 可量化性能预算（实测 vs 目标）</h2>
+        <p class="section-sub">左图为“收益 × 实施复杂度与风险”四象限决策图（已按 v2 校准上调 P0-2/P0-3/P1-2 风险位置）；右表给出每项的前置依赖与风险。</p>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="panel">
+        <strong style="display:block;font-size:14px;margin-bottom:10px;">收益 × 复杂度/风险四象限图（优先从左上角落地）</strong>
+        <div class="diagram-wrap" style="padding:8px;">
+          <svg viewBox="0 0 500 340" xmlns="http://www.w3.org/2000/svg" style="min-width:0;" role="img" aria-label="P0 P1 P2 优先级四象限决策图">
+            <rect x="44" y="18" width="212" height="136" fill="var(--bg-soft-green)" opacity="0.65"/>
+            <rect x="256" y="18" width="224" height="136" fill="var(--bg-soft-amber)" opacity="0.65"/>
+            <rect x="44" y="154" width="212" height="136" fill="var(--bg-soft-blue)" opacity="0.45"/>
+            <rect x="256" y="154" width="224" height="136" fill="var(--bg-subtle)" opacity="0.7"/>
+            <line x1="44" y1="18" x2="44" y2="290" stroke="var(--svg-line)" stroke-width="1.5"/>
+            <line x1="44" y1="290" x2="480" y2="290" stroke="var(--svg-line)" stroke-width="1.5"/>
+            <line x1="256" y1="18" x2="256" y2="290" stroke="var(--svg-stroke)" stroke-dasharray="4 4"/>
+            <line x1="44" y1="154" x2="480" y2="154" stroke="var(--svg-stroke)" stroke-dasharray="4 4"/>
+
+            <text x="54" y="34" fill="var(--green)" font-size="11" font-weight="700">高收益 · 低/中风险（最先做）</text>
+            <text x="266" y="34" fill="var(--amber)" font-size="11" font-weight="700">高收益 · 中/高复杂度（配回归测试）</text>
+            <text x="54" y="280" fill="var(--primary)" font-size="11" font-weight="700">稳态收益 · 顺手修</text>
+            <text x="266" y="280" fill="var(--svg-sub)" font-size="11" font-weight="700">慎改区（严守边界）</text>
+
+            <text x="262" y="324" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5" font-weight="700">实施复杂度与风险（低 → 高）</text>
+            <text x="16" y="156" text-anchor="middle" fill="var(--svg-sub)" font-size="11.5" font-weight="700" transform="rotate(-90 16 156)">30+ 会话收益（低 → 高）</text>
+
+            <!-- Plotted Points (Zero overlap) -->
+            <circle cx="110" cy="56" r="10" fill="#dc2626"/>
+            <text x="125" y="60" fill="var(--svg-text)" font-size="11" font-weight="700">P0-4 日志热游标+去重</text>
+
+            <circle cx="165" cy="86" r="10" fill="#dc2626"/>
+            <text x="180" y="90" fill="var(--svg-text)" font-size="11" font-weight="700">P0-1 异步写盘</text>
+
+            <circle cx="290" cy="64" r="10" fill="#dc2626"/>
+            <text x="305" y="68" fill="var(--svg-text)" font-size="11" font-weight="700">P0-2 Git池+env缓存</text>
+
+            <circle cx="332" cy="102" r="10" fill="#dc2626"/>
+            <text x="347" y="106" fill="var(--svg-text)" font-size="11" font-weight="700">P0-3 轻帧SSE协议</text>
+
+            <circle cx="105" cy="126" r="9" fill="#d97706"/>
+            <text x="119" y="130" fill="var(--svg-text)" font-size="11" font-weight="700">P1-1 React memo</text>
+
+            <circle cx="378" cy="136" r="9" fill="#d97706"/>
+            <text x="392" y="140" fill="var(--svg-text)" font-size="11" font-weight="700">P1-2 缩窄派发锁</text>
+
+            <circle cx="122" cy="186" r="8.5" fill="#d97706"/>
+            <text x="136" y="190" fill="var(--svg-text)" font-size="11" font-weight="700">P1-3 Canvas裁剪</text>
+
+            <circle cx="122" cy="216" r="8.5" fill="#d97706"/>
+            <text x="136" y="220" fill="var(--svg-text)" font-size="11" font-weight="700">P1-4 Minimap/增量段</text>
+
+            <circle cx="88" cy="248" r="8" fill="#2563eb"/>
+            <text x="102" y="252" fill="var(--svg-text)" font-size="11" font-weight="700">P2-1/P2-2 清理与拆频</text>
+
+            <circle cx="288" cy="222" r="8" fill="#7c3aed"/>
+            <text x="302" y="226" fill="var(--svg-text)" font-size="11" font-weight="700">Bug#10 50条截断+补门禁</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>项</th>
+              <th>核心目标</th>
+              <th>复杂度</th>
+              <th>风险（已校准）</th>
+              <th>前置依赖</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><span class="chip chip-violet">前置</span></td><td>补齐回归测试门禁 + 修 Bug #10~#13</td><td>低</td><td>极低</td><td>无（最先执行）</td></tr>
+            <tr><td><span class="chip chip-red">P0-1</span></td><td>异步合并写盘 + 编译校验 + 单项缓存</td><td>中</td><td><strong>中</strong>（读己所写/退前刷盘）</td><td>先建写盘一致性测试</td></tr>
+            <tr><td><span class="chip chip-red">P0-2</span></td><td>Git 信号量(4~6) + <code>git-env</code> 缓存 + 精准失效</td><td>中</td><td><strong>中</strong>（需防状态漏刷新）</td><td>跑 <code>test-merge-*</code> 全套</td></tr>
+            <tr><td><span class="chip chip-red">P0-3</span></td><td>先编译校验+单SSE去重，后协议版本化轻帧</td><td>中~高</td><td><strong>中</strong>（改客户端协议）</td><td>保留全量降级兜底</td></tr>
+            <tr><td><span class="chip chip-red">P0-4</span></td><td>热流状态游标 + 消除完工双击全读</td><td>中</td><td>低~中</td><td>先验证 DSH <code>readEvents(fromSeq)</code></td></tr>
+            <tr><td><span class="chip chip-amber">P1-1</span></td><td>React.memo + 稳定回调 + O(N) 索引</td><td>低~中</td><td>低</td><td>跑 <code>test-render-performance</code></td></tr>
+            <tr><td><span class="chip chip-amber">P1-2</span></td><td>标题并发池(3) + 慎缩 <code>withWorkspaceLock</code></td><td>中~高</td><td><strong>中高</strong>（封轮与席位序）</td><td>跑 <code>test-pm-dispatch-wait-guard</code></td></tr>
+            <tr><td><span class="chip chip-amber">P1-3</span></td><td>HoverRef 位移 + Canvas 视口裁剪</td><td>低~中</td><td>低</td><td>无</td></tr>
+            <tr><td><span class="chip chip-amber">P1-4</span></td><td>IntersectionObserver + <code>writeTimeline</code> 写单段</td><td>低~中</td><td>低</td><td>保留旧多段兼容读</td></tr>
+            <tr><td><span class="chip chip-blue">P2</span></td><td>全量清理 Map/Set + 拆离 20s 心跳与巡检</td><td>低</td><td>低（明示巡检延迟）</td><td>无</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Quantified Performance Budgets Table -->
+    <div class="panel" style="margin-top: 16px;">
+      <strong style="display:block;font-size:15px;margin-bottom:4px;">30~50 并发会话量化性能预算与测量脚本（严格区分实测 / 待补测 / 目标预算）</strong>
+      <p style="margin:0 0 12px;font-size:12.5px;color:var(--ink-muted);">注：OpenSpec <code>fix-pm-history-loading-stall</code> 要求验证“真实 10 工作区规模”快照耗时，而现有 <code>test-host-nonblocking-snapshot.mjs</code> 仅构造了 8 个 Worktree，建议一并补齐至 10 工作区 + 30~50 会话压测档位。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>指标维度</th>
+              <th>本机实测基线 / 现状</th>
+              <th>30~50 会话目标预算 <span class="tag-ev tag-budget">目标</span></th>
+              <th>可复现测量与验收方式</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>单次大日志读取（20.92 MiB）</strong></td>
+              <td><span class="tag-ev tag-measured">实测</span> 全读 <code>151.6 ms</code>；整帧解压切尾 <code>84.6 ms</code>；仅解析尾 500 条 <code>2.70 ms</code></td>
+              <td>热路径 <code>&lt; 5 ms</code>（内存游标零读盘）；冷兜底单次完工不双击</td>
+              <td><code>node scripts/perf-repro.mjs --json</code>（sessions 段）+ 完工埋点</td>
+            </tr>
+            <tr>
+              <td><strong>单条 Git 子进程与后台并发</strong></td>
+              <td><span class="tag-ev tag-measured">实测</span> Windows 单条 <code>50.7~68.6 ms</code>；现状无并发池上限</td>
+              <td>同时运行 <code>git.exe ≤ 6</code>；<code>buildGitSubprocessEnv</code> 0 次重复 <code>existsSync</code></td>
+              <td><code>scripts/perf-repro.mjs</code>（git 段）+ 并发信号量计数器</td>
+            </tr>
+            <tr>
+              <td><strong>快照体积与序列化耗时</strong></td>
+              <td><span class="tag-ev tag-measured">实测</span> 冷态离线 <code>67.7 KiB / 0.10 ms</code>；1k 消息 <code>7.23 MiB / 5.26 ms</code>（50% 冗余）；<em>线上实时含模型/源码待实测</em></td>
+              <td>动态 SSE 帧 <code>≤ 40 KB</code>；去重 <code>chat/history</code> 后 1k 消息体量减半</td>
+              <td>抓取实时 <code>/api/pixel-office-pm/snapshot</code> 响应字节 + <code>perf-repro.mjs</code></td>
+            </tr>
+            <tr>
+              <td><strong>暖态 <code>buildSnapshot()</code> 耗时</strong></td>
+              <td><em>30~50 实时会话待补测</em>（现有测试仅测 8 Worktree &lt; 30ms）</td>
+              <td>10 工作区 / 50 会话暖态中位 <code>&lt; 8 ms</code>，P95 <code>&lt; 20 ms</code></td>
+              <td>扩展 <code>scripts/test-host-nonblocking-snapshot.mjs</code> 至 10 工作区 / 50 会话</td>
+            </tr>
+            <tr>
+              <td><strong>Host 事件循环延迟（P95）</strong></td>
+              <td><em>30~50 并发实机待补测</em>（存在 <code>Atomics.wait</code> 25~125ms 硬阻塞风险）</td>
+              <td>30~50 会话活跃期 P95 <code>&lt; 20 ms</code>，P99 <code>&lt; 50 ms</code>，零 <code>Atomics.wait</code></td>
+              <td>Node <code>perf_hooks.monitorEventLoopDelay({ resolution: 10 })</code></td>
+            </tr>
+            <tr>
+              <td><strong>客户端渲染与滚动画布</strong></td>
+              <td><em>30~50 会话实机待补测</em>（现有 <code>test-render-performance.mjs</code> 测选择性订阅）</td>
+              <td>仅 <code>updatedAt</code> 变化 0 重渲染；鼠标扫画布 0 React 重渲染；滚动 ≥ 55 FPS</td>
+              <td>运行 <code>scripts/test-render-performance.mjs</code> + Chrome Performance 录屏</td>
+            </tr>
+            <tr>
+              <td><strong>长跑内存与 50 并发回传</strong></td>
+              <td><span class="tag-ev tag-audit">结构审计</span> <code>dispatchedSessions</code> 50 条截断会丢在岗；<code>removed</code> 漏清 8 组 Map/Set</td>
+              <td>50 并发同时在岗 100% 自动回传；销毁 200 会话后 Map/Set 净增长为 0</td>
+              <td>新增 50 并发派发自动回传测试 + <code>process.memoryUsage().heapUsed</code> 采样</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 7: 4-PHASE EXECUTABLE ROADMAP -->
+  <section id="sec-roadmap">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+          Executable Roadmap &amp; Real Verification Gates
+        </div>
+        <h2 class="section-title">四阶段可执行落地路线图（先补真门禁，再攻 P0，最后压测验收）</h2>
+        <p class="section-sub">针对 v2 暴露的“<code>pnpm verify</code> 不跑行为与性能测试”缺口，每个阶段都绑定了具体的行为测试与性能脚本作为硬验收门。</p>
+      </div>
+    </div>
+
+    <div class="roadmap-grid">
+      <div class="phase-card">
+        <div class="phase-num">PHASE 0 · 1~2 天</div>
+        <h4>补齐门禁与修 4 个正确性 Bug</h4>
+        <ul>
+          <li>把核心行为/性能回归测试接入 <code>pnpm test:smoke</code>（不再靠静态 <code>verify</code> 孤跑）</li>
+          <li>修复 <code>dispatchedSessions</code> 3 处 <code>slice(0,50)</code> 保护 <code>awaitingReport</code></li>
+          <li>修复 3 处多 QA 漏判 Bug（<code>runtime-hub:2930</code> / <code>legacy-migration:92</code> / <code>StudioMainPanel:308</code>）</li>
+          <li>统一 <code>registry.ts</code> 与 <code>prompt-budget-check.mjs</code> 锚点单真源；合并 PM 换段重复闭包补 <code>modelLabel</code></li>
+        </ul>
+        <div class="phase-gate">验收门：pnpm verify + test-multi-qa + test-session-archive-v4 + 新增 50 并发回传测试全绿</div>
+      </div>
+
+      <div class="phase-card">
+        <div class="phase-num">PHASE 1 · 3~5 天</div>
+        <h4>攻克 P0-1 / P0-2 / P0-4 宿主底座</h4>
+        <ul>
+          <li>P0-1：内存叠加层 + 异步合并写盘，拔掉 <code>Atomics.wait</code>，改单项缓存与预编译校验</li>
+          <li>P0-2：Git 并发信号量(4~6) + <code>git-env</code> 记忆化缓存 + 替代 14 处无参清全员缓存</li>
+          <li>P0-4：建立 <code>session/event</code> 热游标缓存，合并 <code>27484af</code> 完工双击全读</li>
+          <li>实测核验 DSH <code>readEvents(fromSeq)</code> 是否跳过 zstd 整帧解压</li>
+        </ul>
+        <div class="phase-gate">验收门：perf-repro.mjs 前后对比 + test-host-nonblocking-snapshot + test-merge-* 全绿</div>
+      </div>
+
+      <div class="phase-card">
+        <div class="phase-num">PHASE 2 · 3~4 天</div>
+        <h4>P0-3 快照瘦身 + P1 并发与前端流畅度</h4>
+        <ul>
+          <li>P0-3：先落地 <code>TypeCompiler</code> + 单例共享 SSE + 消除 <code>chat/history</code> 双份冗余，再做协议版本化轻帧</li>
+          <li>P1-1 / P1-3：三大子组件 <code>React.memo</code> + <code>HoverRef</code> 位移 + Canvas 视口裁剪</li>
+          <li>P1-2：标题生成并发池(3) + 谨慎缩窄 <code>withWorkspaceLock</code>（保留封轮与席位序原子性）</li>
+          <li>P1-4：Minimap 切 <code>IntersectionObserver</code> + <code>writeTimeline</code> 仅写当前分段</li>
+        </ul>
+        <div class="phase-gate">验收门：test-render-performance + test-pm-dispatch-wait-guard + 实时 /snapshot 抓包达标</div>
+      </div>
+
+      <div class="phase-card">
+        <div class="phase-num">PHASE 3 · 2~3 天</div>
+        <h4>安全清理死代码 + P2 长跑 + 50 会话压测</h4>
+        <ul>
+          <li>删除 5 项可安全清理死代码（先确认 V1 路由无外部调用、契约项先过 OpenSpec）</li>
+          <li><code>knip.json</code> 拆分生产与测试入口；收口 9 处冗余 <code>JSON.parse(JSON.stringify)</code></li>
+          <li>P2-1/P2-2：全量清理会话 Map/Set + 解耦 20s 心跳与治理巡检</li>
+          <li>扩展压测脚本跑 10 工作区 / 30~50 并发实机长跑，验证全部目标预算</li>
+        </ul>
+        <div class="phase-gate">验收门：全部 39 个脚本零回归 + 50 并发实机压测达到目标预算</div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div>DSHPixelManagerPanel 代码健康度与 30+ 会话性能深度审计报告（v2 冻结基线校准版 · 只读审计，未修改任何产品源码）</div>
+    <div>冻结提交：<code>main @ 27484af</code> · 实测工具：<code>scripts/perf-repro.mjs</code>（Node v24.22.3）· 离线自包含（0 外部 CDN · 0 Emoji）</div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  // 1. Theme toggle
+  var root = document.documentElement;
+  var themeBtn = document.getElementById('btn-theme');
+  var themeLabel = document.getElementById('theme-label');
+  function syncThemeText() {
+    themeLabel.textContent = root.getAttribute('data-theme') === 'dark' ? '浅色' : '深色';
+  }
+  themeBtn.addEventListener('click', function () {
+    var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    syncThemeText();
+  });
+  syncThemeText();
+
+  // 2. Print button
+  document.getElementById('btn-print').addEventListener('click', function () {
+    window.print();
+  });
+
+  // 3. Stress simulator (Model projections explicitly anchored on measured unit costs)
+  var simData = {
+    5: {
+      ioB: '4~8 次/秒', ioBPct: 18, ioA: '≤ 0.2 次/秒', ioAPct: 3,
+      gitB: '~15~25 进程', gitBPct: 20, gitA: '上限 4~6 并发', gitAPct: 10,
+      logB: '~303 ms/完工', logBPct: 45, logA: '< 5 ms/完工', logAPct: 5,
+      sseB: '68KB→7.2MB', sseBPct: 30, sseA: '≤ 20 KB/帧', sseAPct: 8,
+      dispB: '~6~8 秒', dispBPct: 34, dispA: '~2~3 秒', dispAPct: 12,
+      note: '5 会话模型说明：轻载下同步写盘与 Git 并发尚未挤爆主线程，但大日志（实测 20.92 MiB）完工双击全读仍会造成 ~303ms 瞬时尖峰。'
+    },
+    15: {
+      ioB: '15~30 次/秒', ioBPct: 44, ioA: '≤ 0.3 次/秒', ioAPct: 4,
+      gitB: '~45~75 进程', gitBPct: 48, gitA: '上限 4~6 并发', gitAPct: 12,
+      logB: '~303 ms/完工', logBPct: 62, logA: '< 5 ms/完工', logAPct: 5,
+      sseB: '68KB→7.2MB', sseBPct: 50, sseA: '≤ 30 KB/帧', sseAPct: 11,
+      dispB: '~10~14 秒', dispBPct: 58, dispA: '~3~4 秒', dispAPct: 18,
+      note: '15 会话模型说明：非 PM 活跃双写 + 每次 saveMeta 跑 Value.Check 与全局清缓存开始出现体感卡顿，Git 进程风暴抬头。'
+    },
+    30: {
+      ioB: '30~60 次/秒', ioBPct: 76, ioA: '≤ 0.5 次/秒', ioAPct: 5,
+      gitB: '~90~150 进程', gitBPct: 78, gitA: '上限 4~6 并发', gitAPct: 12,
+      logB: '~303 ms/完工', logBPct: 80, logA: '< 5 ms/完工', logAPct: 6,
+      sseB: '68KB→7.2MB', sseBPct: 72, sseA: '≤ 40 KB/帧', sseAPct: 14,
+      dispB: '~15~20 秒', dispBPct: 80, dispA: '~3~5 秒', dispAPct: 22,
+      note: '30 会话模型说明：按每活跃非 PM 会话每秒触发 0.5~1 次 activity（每次写盘 2 次）估算写盘频率；大日志按本机 20.92 MiB 实测 151.6ms × 27484af 双击全读估算。实际数值须以 Phase 3 实机压测为准。'
+    },
+    50: {
+      ioB: '50~100+ 次/秒', ioBPct: 100, ioA: '≤ 0.8 次/秒', ioAPct: 8,
+      gitB: '~150~250 进程', gitBPct: 100, gitA: '上限 4~6 并发', gitAPct: 14,
+      logB: '并发多路全读', logBPct: 100, logA: '< 5 ms/完工', logAPct: 8,
+      sseB: '多历史→数十MB', sseBPct: 96, sseA: '≤ 40 KB/帧', sseAPct: 16,
+      dispB: '> 30 秒 + 丢回传', dispBPct: 100, dispA: '~4~6 秒', dispAPct: 26,
+      note: '50 会话峰值说明：除同步写盘、Git 风暴与全量读日志雪崩外，dispatchedSessions 的 50 条截断 Bug 会直接把早派发在岗工位挤出导致自动回传断裂；须先修 Phase 0 + Phase 1。'
+    }
+  };
+
+  function renderSim(count) {
+    var d = simData[count] || simData[30];
+    document.getElementById('sim-io-before').textContent = d.ioB;
+    document.getElementById('sim-io-bar-b').style.width = d.ioBPct + '%';
+    document.getElementById('sim-io-after').textContent = d.ioA;
+    document.getElementById('sim-io-bar-a').style.width = d.ioAPct + '%';
+
+    document.getElementById('sim-git-before').textContent = d.gitB;
+    document.getElementById('sim-git-bar-b').style.width = d.gitBPct + '%';
+    document.getElementById('sim-git-after').textContent = d.gitA;
+    document.getElementById('sim-git-bar-a').style.width = d.gitAPct + '%';
+
+    document.getElementById('sim-log-before').textContent = d.logB;
+    document.getElementById('sim-log-bar-b').style.width = d.logBPct + '%';
+    document.getElementById('sim-log-after').textContent = d.logA;
+    document.getElementById('sim-log-bar-a').style.width = d.logAPct + '%';
+
+    document.getElementById('sim-sse-before').textContent = d.sseB;
+    document.getElementById('sim-sse-bar-b').style.width = d.sseBPct + '%';
+    document.getElementById('sim-sse-after').textContent = d.sseA;
+    document.getElementById('sim-sse-bar-a').style.width = d.sseAPct + '%';
+
+    document.getElementById('sim-disp-before').textContent = d.dispB;
+    document.getElementById('sim-disp-bar-b').style.width = d.dispBPct + '%';
+    document.getElementById('sim-disp-after').textContent = d.dispA;
+    document.getElementById('sim-disp-bar-a').style.width = d.dispAPct + '%';
+
+    document.getElementById('sim-caption').textContent = d.note;
+  }
+
+  var simBtns = document.querySelectorAll('.seg-btn[data-sessions]');
+  for (var i = 0; i < simBtns.length; i++) {
+    simBtns[i].addEventListener('click', function () {
+      var val = Number(this.getAttribute('data-sessions'));
+      for (var j = 0; j < simBtns.length; j++) {
+        simBtns[j].classList.toggle('active', simBtns[j] === this);
+      }
+      renderSim(val);
+    });
+  }
+
+  // 4. Filterable Dead / Governance Cards
+  var deadFilter = 'all';
+  var deadSearch = document.getElementById('dead-search');
+  var deadCards = document.querySelectorAll('#dead-cards .issue-card');
+  var deadBtns = document.querySelectorAll('#dead-filters .pill-btn');
+
+  function applyDeadFilter() {
+    var q = (deadSearch ? deadSearch.value : '').trim().toLowerCase();
+    for (var k = 0; k < deadCards.length; k++) {
+      var card = deadCards[k];
+      var cat = card.getAttribute('data-cat');
+      var okCat = deadFilter === 'all' || cat === deadFilter;
+      var okText = !q || card.textContent.toLowerCase().indexOf(q) !== -1;
+      card.classList.toggle('hidden', !(okCat && okText));
+    }
+  }
+  for (var d = 0; d < deadBtns.length; d++) {
+    deadBtns[d].addEventListener('click', function () {
+      deadFilter = this.getAttribute('data-filter') || 'all';
+      for (var m = 0; m < deadBtns.length; m++) {
+        deadBtns[m].classList.toggle('active', deadBtns[m] === this);
+      }
+      applyDeadFilter();
+    });
+  }
+  if (deadSearch) deadSearch.addEventListener('input', applyDeadFilter);
+
+  // 5. Filterable Performance Cards
+  var perfFilter = 'all';
+  var perfSearch = document.getElementById('perf-search');
+  var perfCards = document.querySelectorAll('#perf-cards .issue-card');
+  var perfBtns = document.querySelectorAll('#perf-filters .pill-btn');
+
+  function applyPerfFilter() {
+    var q = (perfSearch ? perfSearch.value : '').trim().toLowerCase();
+    for (var k = 0; k < perfCards.length; k++) {
+      var card = perfCards[k];
+      var prio = card.getAttribute('data-prio');
+      var okPrio = perfFilter === 'all' || prio === perfFilter;
+      var okText = !q || card.textContent.toLowerCase().indexOf(q) !== -1;
+      card.classList.toggle('hidden', !(okPrio && okText));
+    }
+  }
+  for (var p = 0; p < perfBtns.length; p++) {
+    perfBtns[p].addEventListener('click', function () {
+      perfFilter = this.getAttribute('data-pfilter') || 'all';
+      for (var m = 0; m < perfBtns.length; m++) {
+        perfBtns[m].classList.toggle('active', perfBtns[m] === this);
+      }
+      applyPerfFilter();
+    });
+  }
+  if (perfSearch) perfSearch.addEventListener('input', applyPerfFilter);
+})();
+</script>
+</body>
+</html>

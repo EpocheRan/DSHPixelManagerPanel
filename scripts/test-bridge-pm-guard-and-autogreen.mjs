@@ -769,6 +769,22 @@ async function createIsolatedHostHarness(repoName, initFiles) {
     const bridgeRes2 = await h.runPreStep(pmSid, { turn: 4, step: 1, provider: 'antigravity' });
     assert(bridgeRes2.messages.length === 1, 'Turn 4 with unchanged state on same bridge provider must deduplicate');
 
+    // User switches PM model via native bottom composer to antigravity / gemini-neon -> re-adopting MUST NOT overwrite it
+    pmAgent.model.select({ provider: 'antigravity', model: 'gemini-neon' });
+    pmAgent.ctx = { ...pmAgent.ctx };
+    const reEnsure = (await h.callApi('POST', '/pm/ensure-session', { pmId })).json;
+    assert(reEnsure.ok && reEnsure.sessionId === pmSid, `Re-ensure should keep same PM session: ${JSON.stringify(reEnsure)}`);
+    assert(
+      pmAgent.model.current().provider === 'antigravity' && pmAgent.model.current().model === 'gemini-neon',
+      `Re-adopting live PM session must preserve user-chosen bottom-composer model, got ${JSON.stringify(pmAgent.model.current())}`
+    );
+    const snapAfterSwitch = (await h.callApi('GET', '/snapshot')).json;
+    assert(
+      snapAfterSwitch.leaders[0]?.pmModelSelection?.provider === 'antigravity' &&
+        snapAfterSwitch.leaders[0]?.pmModelSelection?.model === 'gemini-neon',
+      `Snapshot pmModelSelection must reflect live bottom-composer model, got ${JSON.stringify(snapAfterSwitch.leaders[0]?.pmModelSelection)}`
+    );
+
     console.log('[PASS] 4a. Host agent/pre-step bridge guard injection, deduplication & pure-API zero-interference verified');
   } finally {
     h.cleanup();
