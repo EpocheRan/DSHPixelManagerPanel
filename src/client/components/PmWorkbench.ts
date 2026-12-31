@@ -2988,7 +2988,18 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
           { className: 'pm-studio-wb-top' },
           h(
             'div',
-            { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', fontWeight: 600, fontSize: '13.5px', minWidth: 0 } },
+            {
+              title: leader.name,
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                fontWeight: 600,
+                fontSize: '13.5px',
+                minWidth: 0,
+                maxWidth: '100%'
+              }
+            },
             h('span', {
               style: {
                 width: '8px',
@@ -2998,7 +3009,11 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 flexShrink: 0
               }
             }),
-            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, leader.name)
+            h(
+              'span',
+              { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+              leader.name
+            )
           )
         ),
         h(

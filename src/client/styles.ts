@@ -4506,15 +4506,16 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
 .pm-studio-wb-head[data-pm-wb-head-compact="true"] {
   flex-direction: row;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   height: 42px;
   padding: 0 12px;
 }
 
 .pm-studio-wb-head[data-pm-wb-head-compact="true"] .pm-studio-wb-top {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
   height: 42px;
   padding: 0;
   justify-content: flex-start;
@@ -4523,6 +4524,7 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
 
 .pm-studio-wb-head[data-pm-wb-head-compact="true"] .pm-studio-wb-tabs {
   flex: 0 0 auto;
+  flex-shrink: 0;
   height: 28px;
   padding: 2px;
   gap: 2px;
@@ -4537,6 +4539,7 @@ body[data-ds-dark-theme] .pm-studio-provider-mark .pm-studio-provider-mark-logo-
   font-size: 11.5px;
   border-radius: 6px;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
