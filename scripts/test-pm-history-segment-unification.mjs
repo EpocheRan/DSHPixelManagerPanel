@@ -7,11 +7,9 @@ import { pathToFileURL } from 'node:url';
 const rootDir = process.cwd();
 const tableMod = await import(pathToFileURL(path.resolve(rootDir, 'dist/client/status-record-table.js')).href);
 const storeMod = await import(pathToFileURL(path.resolve(rootDir, 'dist/storage/pm-store.js')).href);
-const hubMod = await import(pathToFileURL(path.resolve(rootDir, 'dist/host/runtime-hub.js')).href);
 
 const { buildUnifiedHistorySegments, normalizeHistorySegmentRows, stripLeadingDateLabel } = tableMod;
 const { PmStore } = storeMod;
-const { RuntimeHub } = hubMod;
 
 function runModelUnificationTests() {
   // 1. stripLeadingDateLabel removes single and repeated date prefixes cleanly
@@ -262,8 +260,6 @@ async function runStoreAndHostDetailTests() {
 
     const afterRotation = store.readTimeline(archiveId, ws.name);
     assert.equal(afterRotation.length, 3);
-    const seg2Id = afterRotation[1].id;
-    const seg1EndMs = Date.parse(afterRotation[1].createdAt);
     assert.equal(afterRotation[1].summary, '第 2 段完成合并与收口', 'Closing segment must store its own rotation summary');
     assert.equal(afterRotation[1].rolloverReason, '收工 5 小时后台轻装衔接');
     assert.equal(afterRotation[2].title, '收工轻装新段', 'Offwork segment title must not repeat date');
@@ -279,81 +275,7 @@ async function runStoreAndHostDetailTests() {
       `Legacy segment (${afterLegacy[0].createdAt}) must precede 12/28 segment (${afterLegacy[1].createdAt})`
     );
 
-    // Verify RuntimeHub.readPmHistorySegmentDetail loads cold native session messages & time-windows shared sessions!
-    const mockCtx = {
-      get(name) {
-        if (name === 'sessions') return { get: () => undefined, list: () => [] };
-        if (name === 'sessionQuery') {
-          return {
-            async readSession(sid) {
-              if (sid === 'pm-sess-1') {
-                return {
-                  events: [
-                    {
-                      type: 'user/message',
-                      seq: 1,
-                      time: Date.parse('2026-12-28T09:05:00.000Z'),
-                      data: { source: { kind: 'user' }, message: { content: '第一段原生提问' } }
-                    },
-                    {
-                      type: 'assistant/message',
-                      seq: 2,
-                      time: Date.parse('2026-12-28T09:06:00.000Z'),
-                      data: { message: { content: [{ type: 'text', text: '第一段原生回复' }] } }
-                    },
-                    {
-                      type: 'user/message',
-                      seq: 3,
-                      time: seg1EndMs + 5_000,
-                      data: { source: { kind: 'user' }, message: { content: '第二段原生提问' } }
-                    },
-                    {
-                      type: 'assistant/message',
-                      seq: 4,
-                      time: seg1EndMs + 10_000,
-                      data: { message: { content: [{ type: 'text', text: '第二段原生回复' }] } }
-                    }
-                  ]
-                };
-              }
-              return undefined;
-            }
-          };
-        }
-        return undefined;
-      }
-    };
-    const hub = new RuntimeHub(mockCtx, store);
-    const seg1Detail = await hub.readPmHistorySegmentDetail({
-      pmId: `pm-${archiveId}`,
-      archiveId,
-      workspaceName: ws.name,
-      segmentId: 'seg-1228',
-      sessionId: 'pm-sess-1'
-    });
-    assert.equal(seg1Detail.source, 'merged');
-    assert.ok(seg1Detail.messages.some((m) => m.text === '第一段原生提问'));
-    assert.ok(
-      !seg1Detail.messages.some((m) => m.text === '第二段原生提问'),
-      'Shared pmSessionId time-window must not leak second segment messages into first segment'
-    );
-
-    const seg2Detail = await hub.readPmHistorySegmentDetail({
-      pmId: `pm-${archiveId}`,
-      archiveId,
-      workspaceName: ws.name,
-      segmentId: seg2Id,
-      sessionId: 'pm-sess-1'
-    });
-    assert.equal(seg2Detail.source, 'merged');
-    assert.ok(seg2Detail.messages.some((m) => m.text === '第二段原生提问'));
-    assert.ok(seg2Detail.messages.some((m) => m.text.includes('pm/branch-a')));
-    assert.ok(
-      !seg2Detail.messages.some((m) => m.text === '第一段原生提问'),
-      'Shared pmSessionId time-window must not leak first segment messages into second segment'
-    );
-
-    console.log('[PASS] Part 2: PmStore rollover/migration truth + RuntimeHub native history detail & time-window isolation.');
+    console.log('[PASS] Part 2: PmStore rollover/migration truth verified.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

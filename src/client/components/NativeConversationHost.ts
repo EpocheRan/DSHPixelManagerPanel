@@ -871,7 +871,6 @@ export function createEmbeddedConversationComponent(React: ReactRuntime) {
             sessionId: props.sessionId,
             timeline: props.timeline,
             milestones: props.milestones,
-            onSelectHistorySegment: props.onSelectHistorySegment,
             subscribeDomMutations
           })
         : null
@@ -885,7 +884,6 @@ export interface NativeSessionPaneProps {
   readonly role?: EmbeddedConversationRole;
   readonly timeline?: readonly PmHistorySegment[];
   readonly milestones?: readonly PmMessageEnvelope[];
-  readonly onSelectHistorySegment?: (segmentId: string) => void;
   readonly loadingText?: string;
   readonly SessionProvider?: SessionProviderComponent;
   readonly renderSlot?: RenderSlotFn;
@@ -1367,8 +1365,7 @@ export function createNativeSessionPane(React: ReactRuntime, ctx: ClientContext)
           headline: props.headline,
           role: props.role ?? 'desk',
           timeline: props.timeline,
-          ...(props.milestones ? { milestones: props.milestones } : {}),
-          ...(props.onSelectHistorySegment ? { onSelectHistorySegment: props.onSelectHistorySegment } : {})
+          ...(props.milestones ? { milestones: props.milestones } : {})
         })
       )
     );

@@ -576,7 +576,6 @@ async function runBrowserE2E() {
     sessionId: 'pm-s1',
     role: ownerProps.role,
     timeline: ownerProps.timeline,
-    onSelectHistorySegment: ownerProps.onSelectHistorySegment,
     useSession: (sel) => sel({ blank: false, awaitingFirstTurn: false, running: false, promptAttempted: true, openState: 'open' }),
     useConversation: (sel) => sel({ activeTargets: new Set() }),
     useSessions: (sel) => sel(mockSessions.list.getSnapshot()),
@@ -1014,21 +1013,50 @@ async function runBrowserE2E() {
     await evalJs(`document.querySelector('[data-pm-light-preview-close="true"]').click()`);
     await new Promise((r) => setTimeout(r, 80));
 
-    // 3. Clicking a prior segment node on PmTimelineMinimap directly opens the Full Read-Only History Segment Drawer!
-    await evalJs(`document.querySelector('[data-pm-minimap-dash="seg-seg-prior-1"]').click()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const historyCheck = await evalJs(`(() => {
-      const d = document.querySelector('[data-pm-history-drawer="true"]');
+    // 3. Prior segment orange dash on PmTimelineMinimap stays visible with hover preview,
+    //    and clicking it does NOT open the removed readonly history drawer (and history capsule has no dead trigger).
+    const historyMinimapCheck = await evalJs(`(() => {
+      const dash = document.querySelector('[data-pm-minimap-dash="seg-seg-prior-1"]');
+      if (!dash) return { hasDash: false };
+      dash.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
       return {
-        open: Boolean(d),
-        segId: d?.getAttribute('data-pm-history-segment-id'),
-        text: d?.textContent || ''
+        hasDash: true,
+        tone: dash.getAttribute('data-pm-minimap-tone'),
+        isSegmentClass: dash.classList.contains('segment')
       };
     })()`);
-    assert.equal(historyCheck.open, true, 'Clicking minimap segment dash must open readonly history drawer');
-    assert.equal(historyCheck.segId, 'seg-prior-1');
-    assert.ok(historyCheck.text.includes('先帮我梳理 PM 聊天栏架构'), 'History drawer must display archived segment messages');
-    await evalJs(`document.querySelector('[data-pm-history-drawer-close="true"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
+    const historyHoverAndClick = await evalJs(`(() => {
+      const popItem = document.querySelector('[data-pm-minimap-item="seg-seg-prior-1"]');
+      const dash = document.querySelector('[data-pm-minimap-dash="seg-seg-prior-1"]');
+      dash?.click();
+      return {
+        hasPopItem: Boolean(popItem),
+        popText: popItem?.textContent || '',
+        drawerOpen: Boolean(document.querySelector('[data-pm-history-drawer="true"]'))
+      };
+    })()`);
+    await new Promise((r) => setTimeout(r, 80));
+    const historyDrawerStillClosed = await evalJs(`Boolean(document.querySelector('[data-pm-history-drawer="true"]'))`);
+    assert.equal(historyMinimapCheck.hasDash, true, 'Orange prior segment dash must remain visible on minimap');
+    assert.equal(historyMinimapCheck.tone, 'segment', 'Prior segment dash must preserve segment tone');
+    assert.equal(historyMinimapCheck.isSegmentClass, true, 'Prior segment dash must preserve segment class');
+    assert.equal(historyHoverAndClick.hasPopItem, true, 'Hovering orange prior segment dash must show preview item');
+    assert.equal(historyHoverAndClick.drawerOpen, false, 'Clicking orange prior segment dash must NOT open removed history drawer');
+    assert.equal(historyDrawerStillClosed, false, 'Removed readonly history drawer must remain absent after click');
+
+    // Verify history capsule popover renders summary without dead "查看全文" drawer trigger button
+    await evalJs(`document.querySelector('[data-pm-capsule="history"]').click()`);
+    await new Promise((r) => setTimeout(r, 80));
+    const historyPopoverCheck = await evalJs(`({
+      hasDrawer: Boolean(document.querySelector('[data-pm-segment-drawer="true"]')),
+      hasDeadTrigger: Boolean(document.querySelector('[data-pm-segment-open-drawer]')),
+      hasHistoryModal: Boolean(document.querySelector('[data-pm-history-drawer="true"]'))
+    })`);
+    assert.equal(historyPopoverCheck.hasDrawer, true, 'History capsule popover summary must still render');
+    assert.equal(historyPopoverCheck.hasDeadTrigger, false, 'History capsule popover must NOT render dead trigger button for removed drawer');
+    assert.equal(historyPopoverCheck.hasHistoryModal, false, 'Removed readonly history drawer must not exist');
+    await evalJs(`document.querySelector('[data-pm-capsule="history"]').click()`);
     await new Promise((r) => setTimeout(r, 80));
 
     // 4. Structured feedback events: click row -> open session + mark read -> auto-clear;
@@ -1134,7 +1162,7 @@ async function runBrowserE2E() {
     const moAfter = await evalJs(`window.__MO_COUNT`);
     assert.equal(moAfter, 0, `Expected 0 active MutationObservers after unmount, got ${moAfter}`);
 
-    console.log('[PASS] Part 2: Real Chrome E2E verified (top <= 112px, single MO, floating popovers, minimap->history drawer, in-studio light preview, desk/QA switchers).');
+    console.log('[PASS] Part 2: Real Chrome E2E verified (top <= 112px, single MO, floating popovers, minimap orange segment no-op, in-studio light preview, desk/QA switchers).');
   } finally {
     try { ws?.close(); } catch {}
     chrome.kill();

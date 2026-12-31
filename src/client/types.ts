@@ -202,7 +202,6 @@ export interface EmbeddedConversationSlotProps {
   readonly role?: EmbeddedConversationRole;
   readonly timeline?: readonly PmHistorySegment[];
   readonly milestones?: readonly PmMessageEnvelope[];
-  readonly onSelectHistorySegment?: (segmentId: string) => void;
   readonly nativeCapabilities?: EmbeddedNativeCapabilities;
   readonly useSession: <T>(
     selector: (snap: {

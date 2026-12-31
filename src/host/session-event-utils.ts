@@ -1,5 +1,4 @@
 import path from 'node:path';
-import type { ChatMessage } from '../contracts/office-panel.schema.js';
 import { cleanRealSessionTitle, summarizePromptAsTempTitle } from '../contracts/session-title.js';
 import type { HostSessionEvent, HostSessionSummary } from './dsh-types.js';
 import {
@@ -182,75 +181,6 @@ export function extractLatestAssistantTurnOutput(events: readonly HostSessionEve
   if (collected.length === 0) return { text: '' };
   collected.reverse();
   return { text: collected.join('\n\n'), seq: latestSeq };
-}
-
-export function extractHistoryMessagesFromEvents(
-  events: readonly HostSessionEvent[],
-  options?: {
-    readonly startMs?: number;
-    readonly endMs?: number;
-    readonly maxMessages?: number;
-  }
-): ChatMessage[] {
-  const maxMessages = Math.max(1, options?.maxMessages ?? 120);
-  const startMs =
-    typeof options?.startMs === 'number' && Number.isFinite(options.startMs) ? options.startMs : undefined;
-  const endMs =
-    typeof options?.endMs === 'number' && Number.isFinite(options.endMs) ? options.endMs : undefined;
-
-  const collect = (applyWindow: boolean): ChatMessage[] => {
-    const out: ChatMessage[] = [];
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i];
-      if (!ev) continue;
-      const evTime = typeof ev.time === 'number' && Number.isFinite(ev.time) ? ev.time : undefined;
-      if (applyWindow && evTime !== undefined) {
-        if (startMs !== undefined && evTime < startMs) continue;
-        if (endMs !== undefined && evTime >= endMs) continue;
-      }
-      if (ev.type === 'user/message') {
-        const text = extractTextFromUserEvent(ev);
-        if (!text || text.startsWith('[上一段 PM 交接简报')) continue;
-        const clipped = text.length > 4000 ? `${text.slice(0, 3997)}...` : text;
-        out.push({
-          id: `native-u-${typeof ev.seq === 'number' ? ev.seq : i}`,
-          role: 'user',
-          text: clipped,
-          ...(evTime !== undefined ? { timestamp: new Date(evTime).toISOString() } : {})
-        });
-      } else if (ev.type === 'assistant/message') {
-        const text = extractTextFromAssistantEvent(ev);
-        if (!text) continue;
-        const clipped = text.length > 4000 ? `${text.slice(0, 3997)}...` : text;
-        const prev = out[out.length - 1];
-        if (prev && prev.role === 'ai' && prev.text === clipped) continue;
-        out.push({
-          id: `native-a-${typeof ev.seq === 'number' ? ev.seq : i}`,
-          role: 'ai',
-          text: clipped,
-          ...(evTime !== undefined ? { timestamp: new Date(evTime).toISOString() } : {})
-        });
-      }
-    }
-    return out.length > maxMessages ? out.slice(-maxMessages) : out;
-  };
-
-  const hasWindow = startMs !== undefined || endMs !== undefined;
-  const hasTimestamps = hasWindow && events.some((ev) => typeof ev?.time === 'number' && Number.isFinite(ev.time));
-  if (hasWindow && hasTimestamps) {
-    const windowed = collect(true);
-    if (windowed.length > 0) return windowed;
-  }
-  return collect(false);
-}
-
-export function summarizeHistoryMessages(messages: readonly ChatMessage[]): string | undefined {
-  const summary = messages
-    .filter((m) => m.role === 'user' || m.role === 'ai')
-    .slice(-4)
-    .map((m) => `${m.role === 'user' ? '需求' : '结论'}：${m.text.replace(/\s+/g, ' ').trim().slice(0, 64)}`)
-    .join('；');
-  return summary || undefined;
 }
 
 export function normalizeFsPath(candidate: string): string {

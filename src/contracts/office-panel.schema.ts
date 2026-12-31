@@ -752,26 +752,6 @@ export const LeaderColdDataResponseSchema = Type.Object({
 
 export type LeaderColdDataResponse = Static<typeof LeaderColdDataResponseSchema>;
 
-export const PmHistorySegmentDetailSourceSchema = Type.Union([
-  Type.Literal('native_session'),
-  Type.Literal('timeline_archive'),
-  Type.Literal('merged')
-]);
-
-export type PmHistorySegmentDetailSource = Static<typeof PmHistorySegmentDetailSourceSchema>;
-
-export const PmHistorySegmentDetailResponseSchema = Type.Object({
-  ok: Type.Boolean(),
-  pmId: Type.String({ minLength: 1 }),
-  segmentKey: Type.String({ minLength: 1 }),
-  sessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
-  source: PmHistorySegmentDetailSourceSchema,
-  summary: Type.Optional(Type.String()),
-  messages: Type.Array(ChatMessageSchema)
-});
-
-export type PmHistorySegmentDetailResponse = Static<typeof PmHistorySegmentDetailResponseSchema>;
-
 export const DeliverablePreviewContentKindSchema = Type.Union([
   Type.Literal('html'),
   Type.Literal('image'),
