@@ -192,8 +192,7 @@
 
     .proto-btn:focus-visible,
     .tbl-act-btn:focus-visible,
-    .sheet-icon-btn:focus-visible,
-    .jump-btn:focus-visible {
+    .sheet-icon-btn:focus-visible {
       outline: 2px solid var(--accent-blue);
       outline-offset: 2px;
     }
@@ -958,27 +957,6 @@
       color: var(--text-primary);
     }
 
-    .static-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 2px 9px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      background: var(--accent-emerald-soft);
-      border: 1px solid var(--accent-emerald-border);
-      color: var(--accent-emerald);
-      white-space: nowrap;
-    }
-
-    .static-badge.tone-muted {
-      background: var(--bg-layer-2);
-      border-color: var(--border-l2);
-      color: var(--text-secondary);
-      font-weight: 500;
-    }
-
     .sheet-controls {
       display: flex;
       align-items: center;
@@ -1060,7 +1038,7 @@
     .sheet-scroll {
       flex: 1 1 auto;
       overflow-y: auto;
-      padding: 14px 18px 64px;
+      padding: 14px 18px 22px;
       display: flex;
       flex-direction: column;
       gap: 11px;
@@ -1194,83 +1172,6 @@
     .empty-v {
       color: var(--text-primary);
       word-break: break-word;
-    }
-
-    /* Quick-jump floating bar */
-    .jump-bar {
-      position: absolute;
-      right: 18px;
-      bottom: 14px;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 7px;
-      border-radius: 999px;
-      background: var(--bg-layer-2);
-      border: 1px solid var(--border-l2);
-      box-shadow: var(--shadow-float);
-      z-index: 4;
-    }
-
-    .jump-bar.is-hidden {
-      display: none;
-    }
-
-    .jump-progress {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-secondary);
-      padding: 0 6px;
-    }
-
-    .jump-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      height: 26px;
-      padding: 0 9px;
-      border-radius: 999px;
-      border: 1px solid var(--border-l1);
-      background: var(--bg-layer-1);
-      color: var(--text-primary);
-      font-size: 11.5px;
-      cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease;
-    }
-
-    .jump-btn:hover {
-      background: var(--accent-blue-soft);
-      border-color: var(--accent-blue-border);
-      color: var(--accent-blue);
-    }
-
-    .sheet-footer {
-      flex-shrink: 0;
-      padding: 8px 18px;
-      border-top: 1px solid var(--border-l1);
-      background: var(--bg-layer-2);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      font-size: 11.5px;
-      color: var(--text-muted);
-    }
-
-    .sheet-footer-left {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .kbd-hint {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      padding: 1px 5px;
-      border-radius: 4px;
-      border: 1px solid var(--border-l2);
-      background: var(--bg-layer-1);
-      color: var(--text-secondary);
     }
 
     @media (max-width: 640px) {
@@ -1500,7 +1401,7 @@
                 </tr>
                 <tr>
                   <td>交互边界</td>
-                  <td>纯只读回看（可滚动、跳顶/底、切半屏/全屏），无输入框与操作副作用</td>
+                  <td>纯只读回看（可滚动，拖拽顶部把手在半屏 / 全屏间切换），无输入框与操作副作用</td>
                 </tr>
                 <tr>
                   <td>持久可用性</td>
@@ -1599,7 +1500,7 @@
       aria-modal="true"
       aria-labelledby="sheetTitle"
     >
-      <div class="sheet-drag-zone" id="sheetDragZone" title="上下拖拽调整半屏 / 全屏，双击切换，下拉关闭">
+      <div class="sheet-drag-zone" id="sheetDragZone">
         <div class="sheet-drag-handle"></div>
       </div>
 
@@ -1608,13 +1509,10 @@
           <div class="sheet-title-wrap">
             <div class="sheet-title-line">
               <h2 class="sheet-title" id="sheetTitle">历史分段快照</h2>
-              <span class="static-badge" id="staticBadge"></span>
-              <span class="static-badge tone-muted" id="scopeBadge"></span>
             </div>
           </div>
           <div class="sheet-controls">
-            <button type="button" class="sheet-icon-btn" id="toggleHeightBtn" title="切换半屏 / 全屏"></button>
-            <button type="button" class="sheet-icon-btn" id="closeDrawerBtn" title="关闭抽屉 (ESC)"></button>
+            <button type="button" class="sheet-icon-btn" id="closeDrawerBtn" title="关闭抽屉"></button>
           </div>
         </div>
         <div class="sheet-meta-bar" id="sheetMetaBar"></div>
@@ -1622,16 +1520,6 @@
 
       <div class="sheet-body-wrap">
         <div class="sheet-scroll" id="sheetScroll" tabindex="0"></div>
-        <div class="jump-bar is-hidden" id="jumpBar">
-          <span class="jump-progress" id="jumpProgress">顶部</span>
-          <button type="button" class="jump-btn" id="jumpTopBtn" title="滚动到快照顶部"></button>
-          <button type="button" class="jump-btn" id="jumpBottomBtn" title="滚动到快照底部"></button>
-        </div>
-      </div>
-
-      <div class="sheet-footer">
-        <span class="sheet-footer-left" id="sheetFooterLeft"></span>
-        <span>按 <span class="kbd-hint">ESC</span> 或点击遮罩关闭 · 拖拽顶部把手切换半屏/全屏</span>
       </div>
     </div>
   </div>
@@ -1673,26 +1561,9 @@
         } else if (name === 'shield') {
           addEl('path', { d: 'M12 3l7 3v5c0 5-3.2 8.6-7 10-3.8-1.4-7-5-7-10V6l7-3z' });
           addEl('polyline', { points: '9 12 11 14 15.5 9.5' });
-        } else if (name === 'expand') {
-          addEl('polyline', { points: '15 3 21 3 21 9' });
-          addEl('polyline', { points: '9 21 3 21 3 15' });
-          addEl('line', { x1: '21', y1: '3', x2: '14', y2: '10' });
-          addEl('line', { x1: '3', y1: '21', x2: '10', y2: '14' });
-        } else if (name === 'collapse') {
-          addEl('polyline', { points: '4 14 10 14 10 20' });
-          addEl('polyline', { points: '20 10 14 10 14 4' });
-          addEl('line', { x1: '14', y1: '10', x2: '21', y2: '3' });
-          addEl('line', { x1: '3', y1: '21', x2: '10', y2: '14' });
         } else if (name === 'close') {
           addEl('line', { x1: '18', y1: '6', x2: '6', y2: '18' });
           addEl('line', { x1: '6', y1: '6', x2: '18', y2: '18' });
-        } else if (name === 'arrowUp') {
-          addEl('line', { x1: '12', y1: '19', x2: '12', y2: '5' });
-          addEl('polyline', { points: '5 12 12 5 19 12' });
-        } else if (name === 'arrowDown') {
-          addEl('line', { x1: '12', y1: '5', x2: '12', y2: '19' });
-          addEl('polyline', { points: '19 12 12 19 5 12' });
-        } else if (name === 'chevDown') {
           addEl('polyline', { points: '6 9 12 15 18 9' });
         } else if (name === 'book') {
           addEl('path', { d: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22z' });
@@ -1818,17 +1689,9 @@
       var drawerSheet = document.getElementById('drawerSheet');
       var sheetDragZone = document.getElementById('sheetDragZone');
       var sheetTitle = document.getElementById('sheetTitle');
-      var staticBadge = document.getElementById('staticBadge');
       var sheetMetaBar = document.getElementById('sheetMetaBar');
       var sheetScroll = document.getElementById('sheetScroll');
-      var sheetFooterLeft = document.getElementById('sheetFooterLeft');
-      var scopeBadge = document.getElementById('scopeBadge');
-      var toggleHeightBtn = document.getElementById('toggleHeightBtn');
       var closeDrawerBtn = document.getElementById('closeDrawerBtn');
-      var jumpBar = document.getElementById('jumpBar');
-      var jumpProgress = document.getElementById('jumpProgress');
-      var jumpTopBtn = document.getElementById('jumpTopBtn');
-      var jumpBottomBtn = document.getElementById('jumpBottomBtn');
 
       var specSection = document.getElementById('designSpecSection');
       var specToggleBtn = document.getElementById('specToggleBtn');
@@ -1843,29 +1706,9 @@
         document.getElementById('specBookIcon').appendChild(createSvgIcon('book', 15));
         document.getElementById('specChevronMount').appendChild(createSvgIcon('chevDown', 16));
 
-        clearChildren(staticBadge);
-        staticBadge.appendChild(createSvgIcon('shield', 12));
-        staticBadge.appendChild(document.createTextNode('静态快照 · 离线只读 · 不连接会话'));
-
-        clearChildren(scopeBadge);
-        scopeBadge.appendChild(createSvgIcon('user', 12));
-        scopeBadge.appendChild(document.createTextNode('仅用户消息与 agent 回复'));
-
         clearChildren(closeDrawerBtn);
         closeDrawerBtn.appendChild(createSvgIcon('close', 13));
         closeDrawerBtn.appendChild(document.createTextNode('关闭'));
-
-        clearChildren(jumpTopBtn);
-        jumpTopBtn.appendChild(createSvgIcon('arrowUp', 12));
-        jumpTopBtn.appendChild(document.createTextNode('跳到顶部'));
-
-        clearChildren(jumpBottomBtn);
-        jumpBottomBtn.appendChild(createSvgIcon('arrowDown', 12));
-        jumpBottomBtn.appendChild(document.createTextNode('跳到底部'));
-
-        clearChildren(sheetFooterLeft);
-        sheetFooterLeft.appendChild(createSvgIcon('shield', 13));
-        sheetFooterLeft.appendChild(document.createTextNode('本地静态 JSON 渲染 · 零会话挂载 · 零 SSE 连接'));
       }
 
       function renderTable() {
@@ -1994,15 +1837,10 @@
         return null;
       }
 
-      function updateHeightBtnUI() {
-        clearChildren(toggleHeightBtn);
+      function applyHeightMode() {
         if (state.heightMode === 'full') {
-          toggleHeightBtn.appendChild(createSvgIcon('collapse', 13));
-          toggleHeightBtn.appendChild(document.createTextNode('还原半屏'));
           drawerSheet.classList.add('mode-full');
         } else {
-          toggleHeightBtn.appendChild(createSvgIcon('expand', 13));
-          toggleHeightBtn.appendChild(document.createTextNode('展开全屏'));
           drawerSheet.classList.remove('mode-full');
         }
         drawerSheet.style.height = '';
@@ -2152,7 +1990,6 @@
 
         if (!seg.hasSnapshot || !seg.messages || seg.messages.length === 0) {
           sheetScroll.appendChild(buildEmptyState(seg));
-          jumpBar.classList.add('is-hidden');
           return;
         }
 
@@ -2165,43 +2002,6 @@
         });
 
         sheetScroll.scrollTop = 0;
-        updateJumpBarVisibility(visibleMessages.length);
-      }
-
-      function updateJumpBarVisibility(visibleCount) {
-        window.requestAnimationFrame(function () {
-          var activeSeg = findSegment(state.activeSegId);
-          if (!activeSeg || !activeSeg.hasSnapshot) {
-            jumpBar.classList.add('is-hidden');
-            return;
-          }
-          var maxScroll = sheetScroll.scrollHeight - sheetScroll.clientHeight;
-          if (maxScroll > 60) {
-            jumpBar.classList.remove('is-hidden');
-            updateScrollProgress();
-          } else {
-            jumpBar.classList.add('is-hidden');
-          }
-          if (typeof visibleCount === 'number' && visibleCount === 0) {
-            jumpBar.classList.add('is-hidden');
-          }
-        });
-      }
-
-      function updateScrollProgress() {
-        var maxScroll = sheetScroll.scrollHeight - sheetScroll.clientHeight;
-        if (maxScroll <= 0) {
-          jumpProgress.textContent = '完整可见';
-          return;
-        }
-        var ratio = Math.round((sheetScroll.scrollTop / maxScroll) * 100);
-        if (ratio <= 2) {
-          jumpProgress.textContent = '顶部';
-        } else if (ratio >= 98) {
-          jumpProgress.textContent = '底部';
-        } else {
-          jumpProgress.textContent = ratio + '%';
-        }
       }
 
       function openDrawer(segId, triggerEl) {
@@ -2212,7 +2012,7 @@
         state.heightMode = 'half';
         state.lastTriggerEl = triggerEl || null;
 
-        updateHeightBtnUI();
+        applyHeightMode();
         renderDrawerMeta(seg);
         renderDrawerContent(seg);
 
@@ -2222,7 +2022,6 @@
 
         window.setTimeout(function () {
           closeDrawerBtn.focus();
-          updateJumpBarVisibility();
         }, 60);
       }
 
@@ -2277,8 +2076,7 @@
             return;
           }
           state.heightMode = currentH >= vh * 0.76 ? 'full' : 'half';
-          updateHeightBtnUI();
-          updateJumpBarVisibility();
+          applyHeightMode();
         }
 
         sheetDragZone.addEventListener('pointerup', finishDrag);
@@ -2286,36 +2084,13 @@
 
         sheetDragZone.addEventListener('dblclick', function () {
           state.heightMode = state.heightMode === 'full' ? 'half' : 'full';
-          updateHeightBtnUI();
-          updateJumpBarVisibility();
+          applyHeightMode();
         });
       }
 
       /* Event wiring */
       drawerBackdrop.addEventListener('click', closeDrawer);
       closeDrawerBtn.addEventListener('click', closeDrawer);
-
-      toggleHeightBtn.addEventListener('click', function () {
-        state.heightMode = state.heightMode === 'full' ? 'half' : 'full';
-        updateHeightBtnUI();
-        window.setTimeout(updateJumpBarVisibility, 240);
-      });
-
-      jumpTopBtn.addEventListener('click', function () {
-        sheetScroll.scrollTo({ top: 0, behavior: 'smooth' });
-      });
-
-      jumpBottomBtn.addEventListener('click', function () {
-        sheetScroll.scrollTo({ top: sheetScroll.scrollHeight, behavior: 'smooth' });
-      });
-
-      sheetScroll.addEventListener('scroll', updateScrollProgress, { passive: true });
-
-      window.addEventListener('resize', function () {
-        if (state.activeSegId) {
-          updateJumpBarVisibility();
-        }
-      });
 
       document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && drawerRoot.classList.contains('is-open')) {
