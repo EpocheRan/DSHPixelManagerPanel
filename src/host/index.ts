@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   MarkTaskReadResponseSchema,
+  PM_STUDIO_ACTIONS,
   type PendingNoteTarget,
   type PmAutoFeedbackEventKind,
   type PmPreferenceOverrides,
   type PmPreferences,
+  PmRevokeDeskInputSchema,
+  PmStopSessionInputSchema,
   type TaskMutationClass
 } from '../contracts/office-panel.schema.js';
 import { stripDuplicateLeaderChat } from '../contracts/snapshot-delta.js';
@@ -59,6 +62,7 @@ import {
   PmEngine
 } from './pm-engine.js';
 import { PmSessionGovernor } from './pm-session-governor.js';
+import { PmSessionControl } from './pm-session-control.js';
 import {
   buildAutoMergeOutcomeFeedback,
   buildWorkerSettledFeedbackPayload,
@@ -246,6 +250,22 @@ export function apply(ctx: HostContext): void {
       );
     }
   }
+  const autoMergeInflightRef: { has: (branchKey: string) => boolean } = { has: () => false };
+  const sessionControl = new PmSessionControl(ctx, store, worktreeOrchestrator, resourceGovernor, {
+    isSessionLiveRunning: (sessionId) => runtimeHub.isSessionLiveRunning(sessionId),
+    suppressPendingAutoReturn: (archiveId, sessionId) => {
+      const removed = waitGuard.unlockSession(sessionId, 'pm_stop_session', { archiveId });
+      waitGuard.releaseSealIfNoAwaiting(archiveId);
+      const envelopesDropped = messageEngine.dropSessionEnvelopes(archiveId, sessionId);
+      return { awaitingCleared: removed || !waitGuard.hasAwaitingSession(sessionId), envelopesDropped };
+    },
+    markSessionStopped: (archiveId, sessionId) => runtimeHub.markSessionStoppedByPm(archiveId, sessionId),
+    forgetRevoked: (archiveId, sessionId, branch) => runtimeHub.forgetRevokedSession(archiveId, sessionId, branch),
+    countFeedbackEvents: (sessionId) => runtimeHub.countPmFeedbackEventsForSession(sessionId),
+    isBranchAutoMerging: (archiveId, branch) =>
+      runtimeHub.isBranchAutoMerging(archiveId, branch) || autoMergeInflightRef.has(`${archiveId}:${branch}`),
+    clearUserDirectActive: (archiveId, sessionId) => resourceGovernor.clearUserDirectActive(archiveId, sessionId)
+  });
   runtimeHub.setUserDirectOverrideHandler(({ archiveId, sessionId }) => {
     resourceGovernor.markUserDirectActive(archiveId, sessionId);
   });
@@ -1424,6 +1444,7 @@ export function apply(ctx: HostContext): void {
     };
 
     const autoMergeInflight = new Set<string>();
+    autoMergeInflightRef.has = (branchKey) => autoMergeInflight.has(branchKey);
     const autoMergeConflictRetries = new Map<string, number>();
     const autoCommitFixupRetries = new Map<string, number>();
     const postMergeDistRefreshInflight = new Map<
@@ -3043,26 +3064,13 @@ export function apply(ctx: HostContext): void {
     return tools.register({
       name: 'pixel_pm_studio',
       description:
-        'Virtual Studio PM dispatcher tool. Use start_quick_qa to spawn a standing read-only Q&A assistant, promote_quick_qa to convert that same research session in place into a seated coding desk (optionally continuing with text), dispatch_desk to open a new coding desk session, followup_desk to send follow-up instructions to an existing desk (or auto-promote a read-only research session in place), add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
+        'Virtual Studio PM dispatcher tool. Use start_quick_qa to spawn a standing read-only Q&A assistant, promote_quick_qa to convert that same research session in place into a seated coding desk (optionally continuing with text), dispatch_desk to open a new coding desk session, followup_desk to send follow-up instructions to an existing desk (or auto-promote a read-only research session in place), stop_session to stop a running desk/QA turn, its background jobs and running subagents while keeping the session, Worktree, branch and commits (idempotent for already-ended sessions; followup_desk can continue later), revoke_desk to cancel a dispatched desk and reclaim its Worktree and local branch (hard-blocked by uncommitted changes; unmerged commits require confirmUnmerged after the user explicitly agreed), add_pending_note to record uncertain decisions, or read/write project.md & memory.md.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: [
-              'snapshot',
-              'dispatch_desk',
-              'followup_desk',
-              'start_quick_qa',
-              'promote_quick_qa',
-              'read_file',
-              'write_file',
-              'read_message_detail',
-              'read_contract',
-              'update_whiteboard',
-              'add_pending_note',
-              'rebind_archive'
-            ]
+            enum: [...PM_STUDIO_ACTIONS]
           },
           pmId: { type: 'string' },
           scope: { type: 'string', enum: ['workspace', 'all'] },
@@ -3078,6 +3086,11 @@ export function apply(ctx: HostContext): void {
           archiveId: { type: 'string' },
           isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
           mutationClass: { type: 'string', enum: ['readonly', 'independent_artifact', 'repo_mutation'] },
+          confirmUnmerged: {
+            type: 'boolean',
+            description:
+              'revoke_desk only. Set true ONLY after the user explicitly approved discarding commits on the branch that are not merged into the base branch. Uncommitted changes always hard-block and are never discarded.'
+          },
           forwardAttachments: {
             type: 'boolean',
             description:
@@ -3311,6 +3324,19 @@ export function apply(ctx: HostContext): void {
           const promptText = String(args['text'] ?? '').trim();
           if (!targetSessionId || !promptText) {
             return { ok: false, async: false, error: 'sessionId 和 text 不能为空' };
+          }
+          if (store.isSessionRevoked(store.getMetaByArchiveId(archiveId), targetSessionId)) {
+            return stripUndefinedFields({
+              ok: false,
+              async: false,
+              action: 'followup_desk',
+              workspaceName: ws.name,
+              sessionId: targetSessionId,
+              code: 'DESK_REVOKED',
+              error: `工位 ${targetSessionId.slice(0, 8)} 已被撤销（revoke_desk），不能继续追加指令。`,
+              hint: '请改用 dispatch_desk 重新派发新工位。',
+              nextStep: '请如实告知用户该工位已撤销、需重新派发；不要假装指令已派发。'
+            });
           }
           const matchedTask = tasks.find((t) => (t.sessionId ?? t.id) === targetSessionId);
           const explicitTitle = cleanRealSessionTitle(typeof args['title'] === 'string' ? args['title'] : undefined);
@@ -3560,6 +3586,38 @@ export function apply(ctx: HostContext): void {
               ? `已新建独立只读调研会话并异步启动，但触发附件提醒（${qaAttachmentWarning}）；本轮派发已收尾，请用 1~2 句告知用户并结束本轮，禁止轮询 snapshot。`
               : '已新建独立只读调研会话并异步启动，完成后系统会自动将结论回传给你；本轮派发已收尾，禁止再调用工具或轮询 snapshot，立刻用 1 句话告知用户即可结束本轮。'
           });
+        }
+        if (action === 'stop_session') {
+          const sessionId = String(args['sessionId'] ?? '').trim();
+          const input = sessionId
+            ? assertValidContract(PmStopSessionInputSchema, { action, pmId, sessionId }, 'PmStopSessionInput')
+            : { sessionId: '' };
+          const result = await sessionControl.stopSession({ ws, archiveId, sessionId: input.sessionId });
+          runtimeHub.notifyChanged();
+          return stripUndefinedFields(result as unknown as Record<string, unknown>);
+        }
+        if (action === 'revoke_desk') {
+          const sessionId = String(args['sessionId'] ?? '').trim();
+          const input = sessionId
+            ? assertValidContract(
+                PmRevokeDeskInputSchema,
+                {
+                  action,
+                  pmId,
+                  sessionId,
+                  ...(args['confirmUnmerged'] === true ? { confirmUnmerged: true } : {})
+                },
+                'PmRevokeDeskInput'
+              )
+            : { sessionId: '', confirmUnmerged: false };
+          const result = await sessionControl.revokeDesk({
+            ws,
+            archiveId,
+            sessionId: input.sessionId,
+            confirmUnmerged: input.confirmUnmerged === true
+          });
+          runtimeHub.notifyChanged();
+          return stripUndefinedFields(result as unknown as Record<string, unknown>);
         }
         if (action === 'read_file') {
           const fileName = args['fileName'] === 'project.md' ? 'project.md' : 'memory.md';

@@ -72,6 +72,8 @@ export interface WorktreeGcReport {
   readonly deferredRetry: readonly string[];
   readonly protectedDirty: readonly string[];
   readonly protectedUnmerged: readonly string[];
+  /** Branches skipped because their owning session is frozen by `stop_session`. */
+  readonly protectedPmStopped?: readonly string[];
   readonly syncedExternalMerges: readonly string[];
   readonly prunedStalePending?: readonly string[];
 }
@@ -89,6 +91,33 @@ export type WorktreeIsolationResult =
       readonly reason: string;
       readonly hint: string;
     };
+
+type WorktreeRevokeStatus =
+  | 'no_worktree'
+  | 'already_cleaned'
+  | 'already_merged'
+  | 'blocked_dirty'
+  | 'blocked_unmerged'
+  | 'blocked_occupied'
+  | 'reclaimed'
+  | 'failed';
+
+export interface WorktreeRevokeOutcome {
+  readonly status: WorktreeRevokeStatus;
+  readonly hadWorktree: boolean;
+  readonly branch: string | null;
+  readonly worktreePath?: string;
+  readonly worktreeRemoved: boolean;
+  readonly branchDeleted: boolean;
+  /** Commits on the branch that are not merged into the base branch. */
+  readonly aheadCommits: number;
+  /** Uncommitted/untracked entries observed in the Worktree. */
+  readonly dirtyFiles: number;
+  readonly dirtyPaths?: readonly string[];
+  readonly code?: string;
+  readonly reason?: string;
+  readonly hint?: string;
+}
 
 interface ActiveWorktreeBinding {
   readonly path: string;
@@ -2279,6 +2308,8 @@ export class WorktreeOrchestrator {
           if (existing && (existing.status === 'merged' || existing.status === 'kept')) {
             continue;
           }
+          // PM-stopped desks stay frozen: never surface an acceptance card for their branch.
+          if (this.store.isBranchFrozenByPmStop(meta, branch)) continue;
 
           const [aheadRes, statusRes] = await Promise.all([
             runGitSafeAsync(repoRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 2500),
@@ -2380,6 +2411,10 @@ export class WorktreeOrchestrator {
         if (opts?.isStillBusy?.(branch)) continue;
         const busyAfter = this.collectRunningWorktreeState(repoRoot, archiveId);
         if (busyAfter.branches.has(branch) || anyBusyPathOccupies(busyAfter.paths, wtPath)) {
+          continue;
+        }
+        // PM-stopped desks stay frozen: a proven merge may still be synced, nothing else may touch them.
+        if (preflight.status !== 'already_merged' && this.store.isBranchFrozenByPmStop(latestMeta, branch)) {
           continue;
         }
 
@@ -2611,6 +2646,12 @@ export class WorktreeOrchestrator {
         this.mergeQueues.delete(archiveId);
       }
     }
+  }
+
+  /** True while a merge of this exact branch is queued or executing in this archive. */
+  public isBranchMergeInflight(archiveId: string, branch: string): boolean {
+    if (!archiveId || !branch) return false;
+    return Boolean(this.mergeInflightBranches.get(archiveId)?.has(branch));
   }
 
   private async executeSerializedMerge(
@@ -3183,6 +3224,7 @@ export class WorktreeOrchestrator {
       const deferredRetry: string[] = [];
       const protectedDirty: string[] = [];
       const protectedUnmerged: string[] = [];
+      const protectedPmStopped: string[] = [];
       const syncedExternalMerges: string[] = [];
       const prunedStalePending: string[] = [];
 
@@ -3191,8 +3233,23 @@ export class WorktreeOrchestrator {
       const emptyCooldownMs = opts?.emptyCooldownMs ?? DEFAULT_EMPTY_WORKTREE_COOLDOWN_MS;
 
       // 1. Drain retry queue for this repo first
+      const metaAtStart = this.store.getMetaByArchiveId(archiveId);
       for (const [key, entry] of [...this.pendingCleanupQueue.entries()]) {
         if (normalizeFsPath(entry.repoRoot) !== normRoot) continue;
+        if (this.store.isBranchFrozenByPmStop(metaAtStart, entry.branch)) {
+          // A PM-stopped branch may still be reclaimed once it is proven merged; never while unmerged.
+          const retryCard = metaAtStart?.readyWorktrees.find((w) => w.branch === entry.branch);
+          const retryProof = await this.inspectBranchMergeProofAsync(
+            entry.repoRoot,
+            entry.branch,
+            retryCard?.baseBranch || (await detectDefaultBaseBranchAsync(entry.repoRoot)),
+            retryCard
+          );
+          if (retryCard?.status !== 'merged' && !retryProof.alreadyMerged) {
+            protectedPmStopped.push(entry.branch);
+            continue;
+          }
+        }
         if (
           busy.branches.has(entry.branch) ||
           opts?.excludeBranches?.has(entry.branch) ||
@@ -3300,6 +3357,15 @@ export class WorktreeOrchestrator {
           }
 
           const proof = await this.inspectBranchMergeProofAsync(repoRoot, branch, baseBranch, existingCard);
+          // PM-stopped desks stay frozen until proven merged: never auto-merge, never GC-reclaim.
+          if (
+            existingCard?.status !== 'merged' &&
+            !proof.alreadyMerged &&
+            this.store.isBranchFrozenByPmStop(meta, branch)
+          ) {
+            protectedPmStopped.push(branch);
+            continue;
+          }
           if (aheadCount > 0 && !proof.alreadyMerged) {
             protectedUnmerged.push(branch);
             continue;
@@ -3399,6 +3465,10 @@ export class WorktreeOrchestrator {
         }
         const cardBase = card.baseBranch || baseBranch;
         const preflight = await this.preflightMergeAsync(repoRoot, card.branch, cardBase, card);
+        // PM-stopped desks stay frozen: only a proven merge may be synced, stale cards are never pruned.
+        if (preflight.status !== 'already_merged' && this.store.isBranchFrozenByPmStop(latestMetaFor2b, card.branch)) {
+          continue;
+        }
         if (preflight.status === 'already_merged') {
           this.store.upsertReadyWorktree(archiveId, {
             ...card,
@@ -3505,6 +3575,7 @@ export class WorktreeOrchestrator {
         deferredRetry,
         protectedDirty,
         protectedUnmerged,
+        protectedPmStopped,
         syncedExternalMerges,
         prunedStalePending
       };
@@ -3516,6 +3587,396 @@ export class WorktreeOrchestrator {
 
     this.gcInflight.set(archiveId, job);
     return job;
+  }
+
+  /**
+   * Raw Worktree candidates of one session (never filtered by merged/gone), used by `revoke_desk`
+   * so an already merged or already cleaned binding can still be classified precisely.
+   */
+  private async collectRawWorktreeCandidates(
+    session: HostSession | undefined,
+    sessionId: string,
+    repoRoot: string,
+    archiveId: string
+  ): Promise<ActiveWorktreeBinding[]> {
+    const out: ActiveWorktreeBinding[] = [];
+    const seen = new Set<string>();
+    const push = (candidate: ActiveWorktreeBinding | undefined | null): void => {
+      if (!candidate?.branch || !candidate.path) return;
+      const key = `${normalizeFsPath(candidate.path)}::${candidate.branch}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(candidate);
+    };
+
+    if (session) {
+      const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+      const st = worktrees?.sessionState?.(session);
+      const fromState = st?.created ?? st?.entered;
+      if (fromState?.branch && fromState.path) {
+        push({
+          path: fromState.path,
+          branch: fromState.branch,
+          baseCommit: 'baseCommit' in fromState && typeof fromState.baseCommit === 'string' ? fromState.baseCommit : undefined,
+          repositoryRoot: fromState.repositoryRoot
+        });
+      }
+
+      const projSvc = this.ctx.get<HostSessionProjectionsService>('sessionProjections');
+      if (projSvc && typeof projSvc.getProjections === 'function') {
+        try {
+          const res = projSvc.getProjections(session, ['worktree']);
+          if ('values' in res && Array.isArray(res.values?.['worktree'])) {
+            const items = res.values['worktree'] as readonly {
+              readonly worktree?: {
+                readonly path?: string;
+                readonly branch?: string;
+                readonly baseCommit?: string;
+                readonly repositoryRoot?: string;
+              };
+            }[];
+            for (const item of items) {
+              const wt = item?.worktree;
+              if (!wt?.branch || !wt.path) continue;
+              push({
+                path: wt.path,
+                branch: wt.branch,
+                ...(wt.baseCommit ? { baseCommit: wt.baseCommit } : {}),
+                ...(wt.repositoryRoot ? { repositoryRoot: wt.repositoryRoot } : {})
+              });
+            }
+          }
+        } catch {
+          // ignore optional projection errors
+        }
+      }
+
+      // Reload resilience: recover a worktree entered via `worktrees.enter` from the active working directory.
+      const wd = this.ctx.get<HostWorkingDirectoryService>('workingDirectory')?.get?.(session);
+      if (wd && fs.existsSync(wd) && path.resolve(wd) !== path.resolve(repoRoot)) {
+        const poolPath = path.join(repoRoot, '.agents', 'worktrees');
+        let isWorktreeDir = isSubpathOrSame(poolPath, wd);
+        if (!isWorktreeDir) {
+          try {
+            isWorktreeDir = fs.statSync(path.join(wd, '.git')).isFile();
+          } catch {
+            isWorktreeDir = false;
+          }
+        }
+        if (isWorktreeDir) {
+          const [topRes, branchRes] = await Promise.all([
+            runGitSafeAsync(wd, ['rev-parse', '--show-toplevel'], 3000),
+            runGitSafeAsync(wd, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000)
+          ]);
+          if (topRes.ok && topRes.stdout && branchRes.ok && branchRes.stdout && branchRes.stdout !== 'HEAD') {
+            push({ path: path.resolve(topRes.stdout), branch: branchRes.stdout, repositoryRoot: repoRoot });
+          }
+        }
+      }
+    }
+
+    push(this.boundWorktrees.get(sessionId));
+
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    for (const card of meta?.readyWorktrees ?? []) {
+      if (card.sourceSessionId !== sessionId) continue;
+      push({
+        path: card.worktreePath,
+        branch: card.branch,
+        ...(card.baseCommit ? { baseCommit: card.baseCommit } : {}),
+        repositoryRoot: repoRoot
+      });
+    }
+    return out;
+  }
+
+  /** Session id of another live (running/paused/confirm) session whose cwd or binding touches the worktree. */
+  private findActiveSessionOccupyingWorktree(worktreePath: string, excludeSessionId: string): string | undefined {
+    if (!worktreePath) return undefined;
+    const agents = this.ctx.get<HostAgentsService>('agents');
+    const worktrees = this.ctx.get<HostWorktreesService>('worktrees');
+    const workingDirectory = this.ctx.get<HostWorkingDirectoryService>('workingDirectory');
+    if (!agents || typeof agents.list !== 'function') return undefined;
+    let list: ReturnType<HostAgentsService['list']> = [];
+    try {
+      list = agents.list() ?? [];
+    } catch {
+      return undefined;
+    }
+    for (const agent of list) {
+      const sid = agent?.session?.id;
+      if (!sid || sid === excludeSessionId) continue;
+      if (agent.status !== 'running' && agent.status !== 'paused' && agent.status !== 'confirm') continue;
+      const cwd = workingDirectory?.get?.(agent.session);
+      const wtState = worktrees?.sessionState?.(agent.session);
+      const boundPath = wtState?.entered?.path ?? wtState?.created?.path;
+      const touches =
+        (cwd !== undefined && pathTouchesWorktree(cwd, worktreePath)) ||
+        (boundPath !== undefined && pathTouchesWorktree(boundPath, worktreePath));
+      if (touches) return sid;
+    }
+    return undefined;
+  }
+
+  /**
+   * Reclaim the Worktree + local branch of one revoked desk. Conservative by default: any
+   * uncommitted/untracked change hard-blocks (never discarded), and commits that are not merged
+   * into the base branch block until `confirmUnmerged` is explicitly set by the caller.
+   */
+  public async reclaimSessionWorktreeForRevokeAsync(params: {
+    readonly archiveId: string;
+    readonly repoRoot: string;
+    readonly session: HostSession | undefined;
+    readonly sessionId: string;
+    readonly confirmUnmerged: boolean;
+  }): Promise<WorktreeRevokeOutcome> {
+    const { archiveId, repoRoot, session, sessionId, confirmUnmerged } = params;
+    const base: WorktreeRevokeOutcome = {
+      status: 'no_worktree',
+      hadWorktree: false,
+      branch: null,
+      worktreeRemoved: false,
+      branchDeleted: false,
+      aheadCommits: 0,
+      dirtyFiles: 0
+    };
+    if (!repoRoot || !fs.existsSync(repoRoot)) return base;
+
+    const candidates = (await this.collectRawWorktreeCandidates(session, sessionId, repoRoot, archiveId)).filter(
+      (candidate) => normalizeFsPath(candidate.path) !== normalizeFsPath(repoRoot)
+    );
+    if (candidates.length === 0) return base;
+
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    let sawMerged = false;
+
+    for (const candidate of candidates) {
+      const branch = candidate.branch;
+      if (!isRelativeBranchName(branch)) {
+        return {
+          ...base,
+          status: 'failed',
+          hadWorktree: true,
+          branch,
+          code: 'WORKTREE_BRANCH_INVALID',
+          reason: `分支名不合法，拒绝回收：${branch}`,
+          hint: '请人工检查该 Worktree 与分支后处理。'
+        };
+      }
+      const effectiveRoot = candidate.repositoryRoot || repoRoot;
+      const pathExists = fs.existsSync(candidate.path);
+      const branchCheck = await runGitSafeAsync(
+        effectiveRoot,
+        ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
+        3000
+      );
+      const branchExists = branchCheck.ok;
+      const card = meta?.readyWorktrees.find((c) => c.branch === branch || c.sourceSessionId === sessionId);
+      if (!pathExists && !branchExists) {
+        if (card?.status === 'merged') sawMerged = true;
+        continue;
+      }
+      const baseBranch = card?.baseBranch || (await detectDefaultBaseBranchAsync(effectiveRoot));
+
+      // 1. Uncommitted / untracked changes: hard block, never discard user work.
+      let dirtyFiles = 0;
+      let dirtyPaths: string[] = [];
+      if (pathExists) {
+        const statusRes = await runGitRawAsync(candidate.path, ['status', '--porcelain=v1', '-z', '-uall'], 4000);
+        if (!statusRes.ok) {
+          return {
+            ...base,
+            status: 'blocked_dirty',
+            hadWorktree: true,
+            branch,
+            worktreePath: candidate.path,
+            code: 'WORKTREE_STATUS_UNREADABLE',
+            reason: `无法读取 Worktree \`${branch}\` 的状态（${compactGitDetail(statusRes.stderr, 200)}），按存在未提交改动处理，已阻断撤销。`,
+            hint: '请人工进入该 Worktree 确认改动并提交或清理后重试 revoke_desk。'
+          };
+        }
+        const parsed = parsePorcelainStatusZ(statusRes.stdout);
+        dirtyPaths = [...parsed.trackedDirty, ...parsed.untrackedFiles];
+        dirtyFiles = dirtyPaths.length;
+      }
+      if (dirtyFiles > 0) {
+        return {
+          ...base,
+          status: 'blocked_dirty',
+          hadWorktree: true,
+          branch,
+          worktreePath: candidate.path,
+          dirtyFiles,
+          dirtyPaths: dirtyPaths.slice(0, 20),
+          code: 'UNCOMMITTED_CHANGES',
+          reason: `Worktree \`${branch}\` 存在 ${dirtyFiles} 个未提交改动或未跟踪文件，已停止工位并阻断撤销，未丢弃任何改动。`,
+          hint: '请人工进入该 Worktree 提交、暂存或清理改动后重试 revoke_desk。'
+        };
+      }
+
+      // 2. Another live session still occupies this Worktree.
+      const occupant = this.findActiveSessionOccupyingWorktree(candidate.path, sessionId);
+      if (occupant) {
+        return {
+          ...base,
+          status: 'blocked_occupied',
+          hadWorktree: true,
+          branch,
+          worktreePath: candidate.path,
+          dirtyFiles,
+          code: 'WORKTREE_OCCUPIED',
+          reason: `Worktree \`${branch}\` 正被会话 ${occupant.slice(0, 8)} 占用，已阻断撤销。`,
+          hint: '请先停止或撤销占用该 Worktree 的会话后重试。'
+        };
+      }
+
+      // 3. Merge truth & unmerged commits.
+      const proof: { readonly branchExists: boolean; readonly alreadyMerged: boolean; readonly mergedVia?: MergeProofMethod } =
+        branchExists
+          ? await this.inspectBranchMergeProofAsync(effectiveRoot, branch, baseBranch, card)
+          : { branchExists: false, alreadyMerged: false };
+      const merged = card?.status === 'merged' || proof.alreadyMerged;
+      const aheadRes = branchExists
+        ? await runGitSafeAsync(effectiveRoot, ['rev-list', '--count', `${baseBranch}..${branch}`], 3000)
+        : { ok: false, stdout: '', stderr: '' };
+      const aheadCommits = aheadRes.ok ? Math.max(0, Number.parseInt(aheadRes.stdout.trim(), 10) || 0) : 0;
+      const aheadUnverified = branchExists && !aheadRes.ok;
+      if (!merged && aheadUnverified) {
+        return {
+          ...base,
+          status: 'blocked_unmerged',
+          hadWorktree: true,
+          branch,
+          worktreePath: candidate.path,
+          dirtyFiles,
+          code: 'BRANCH_STATE_UNREADABLE',
+          reason: `无法确认分支 \`${branch}\` 相对 \`${baseBranch}\` 的未合入提交（${compactGitDetail(aheadRes.stderr, 200)}），已阻断撤销。`,
+          hint: '请人工检查仓库与分支状态后重试。'
+        };
+      }
+      if (!merged && aheadCommits > 0 && !confirmUnmerged) {
+        return {
+          ...base,
+          status: 'blocked_unmerged',
+          hadWorktree: true,
+          branch,
+          worktreePath: candidate.path,
+          dirtyFiles,
+          aheadCommits,
+          code: 'UNMERGED_COMMITS',
+          reason: `分支 \`${branch}\` 有 ${aheadCommits} 个提交尚未合入 \`${baseBranch}\`，回收会删除这些提交；已阻断并等待人工决策。`,
+          hint: '先向用户说明并取得明确同意后，重调 revoke_desk 并传 confirmUnmerged=true；否则请保留分支或先合并。'
+        };
+      }
+
+      // 4. Reclaim (never `--force` on git worktree remove; raw rm only after a clean re-check).
+      const forceBranchDelete = aheadCommits > 0 && (confirmUnmerged || proof.mergedVia === 'patch_equivalent');
+      const removal = await this.removeWorktreeAndBranchForRevoke(
+        effectiveRoot,
+        pathExists ? candidate.path : undefined,
+        branch,
+        forceBranchDelete
+      );
+      if (!removal.worktreeRemoved || !removal.branchDeleted) {
+        return {
+          ...base,
+          status: 'failed',
+          hadWorktree: true,
+          branch,
+          worktreePath: candidate.path,
+          worktreeRemoved: removal.worktreeRemoved,
+          branchDeleted: removal.branchDeleted,
+          aheadCommits,
+          dirtyFiles,
+          code: 'WORKTREE_RECLAIM_INCOMPLETE',
+          reason:
+            removal.error ??
+            `Worktree 或分支未能完全回收（目录已移除=${removal.worktreeRemoved}，分支已删除=${removal.branchDeleted}）`,
+          hint: '请检查是否有进程占用该目录，或分支是否仍被其他 Worktree 检出后重试。'
+        };
+      }
+      return {
+        status: merged ? 'already_merged' : 'reclaimed',
+        hadWorktree: true,
+        branch,
+        worktreePath: candidate.path,
+        worktreeRemoved: true,
+        branchDeleted: true,
+        aheadCommits,
+        dirtyFiles
+      };
+    }
+
+    return {
+      ...base,
+      status: sawMerged ? 'already_merged' : 'already_cleaned',
+      hadWorktree: true,
+      branch: candidates[0]?.branch ?? null,
+      worktreeRemoved: true,
+      branchDeleted: true
+    };
+  }
+
+  private async removeWorktreeAndBranchForRevoke(
+    repoRoot: string,
+    worktreePath: string | undefined,
+    branch: string,
+    forceBranchDelete: boolean
+  ): Promise<{ readonly worktreeRemoved: boolean; readonly branchDeleted: boolean; readonly error?: string }> {
+    let error: string | undefined;
+    let worktreeRemoved = !worktreePath || !fs.existsSync(worktreePath);
+    let removeDetail = '';
+
+    if (!worktreeRemoved && worktreePath) {
+      await this.releaseSessionLocksForWorktree(worktreePath, repoRoot);
+      const removed = await runGitSafeAsync(repoRoot, ['worktree', 'remove', worktreePath], 15_000);
+      removeDetail = compactGitDetail(removed.stderr || removed.stdout);
+      if (!removed.ok && fs.existsSync(worktreePath)) {
+        // Windows long paths / transient locks: fall back to raw rm ONLY after re-verifying the
+        // tree is still clean, so files that appeared since the pre-check are never destroyed.
+        const recheck = await runGitRawAsync(worktreePath, ['status', '--porcelain=v1', '-z', '-uall'], 4000);
+        if (recheck.ok && recheck.stdout.length === 0) {
+          try {
+            await fs.promises.rm(worktreePath, {
+              recursive: true,
+              force: true,
+              maxRetries: 3,
+              retryDelay: 150
+            });
+          } catch (err) {
+            error = `Worktree 目录删除失败：${err instanceof Error ? err.message : String(err)}`;
+          }
+          await runGitSafeAsync(repoRoot, ['worktree', 'prune'], 5000);
+        } else {
+          error = `git worktree remove 失败：${removeDetail}`;
+        }
+      }
+      worktreeRemoved = !fs.existsSync(worktreePath);
+      if (!worktreeRemoved && !error) {
+        error = `git worktree remove 失败：${removeDetail}`;
+      }
+    }
+
+    const branchCheck = await runGitSafeAsync(
+      repoRoot,
+      ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`],
+      3000
+    );
+    let branchDeleted = !branchCheck.ok;
+    if (branchCheck.ok) {
+      const delRes = await runGitSafeAsync(repoRoot, ['branch', forceBranchDelete ? '-D' : '-d', branch], 5000);
+      branchDeleted = delRes.ok;
+      if (!delRes.ok) {
+        error = error ?? `分支 \`${branch}\` 删除失败：${compactGitDetail(delRes.stderr || delRes.stdout)}`;
+      }
+    }
+
+    for (const [sid, binding] of this.boundWorktrees.entries()) {
+      if (binding.branch === branch) this.boundWorktrees.delete(sid);
+    }
+    this.pendingCleanupQueue.delete(`${normalizeFsPath(repoRoot)}::${branch}`);
+    this.invalidateRepoWorktreeCache(repoRoot);
+    return { worktreeRemoved, branchDeleted, ...(error ? { error } : {}) };
   }
 
   public keepBranchUnmerged(

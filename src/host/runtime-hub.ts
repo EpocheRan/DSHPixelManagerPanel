@@ -146,6 +146,9 @@ const LEADER_PALETTES: readonly { accent: string; shirt: string; hair: string; s
 
 const DEFAULT_QUICK_QA_IDLE_DISMISS_MS = 10 * 60 * 1000;
 
+/** Progress text shown on a desk/QA frozen by `pixel_pm_studio(action="stop_session")`. */
+const PM_STOPPED_SESSION_MESSAGE = '已由 PM 停止（会话与 Worktree 保留，可继续追加指令）';
+
 /** Bounded tail window used only when a resumed session predates plugin attach. */
 const TITLE_TAIL_READ_EVENTS = 240;
 /** Longest message preview retained for the client's minimap fallback. */
@@ -1012,6 +1015,111 @@ export class RuntimeHub {
     return this.clearPmFeedbackEventsBySessionId(sessionId);
   }
 
+  public countPmFeedbackEventsForSession(sessionId: string): number {
+    const sid = sessionId.trim();
+    if (!sid) return 0;
+    let count = 0;
+    for (const events of this.pmFeedbackEvents.values()) {
+      for (const ev of events) {
+        if (ev.sessionId === sid) count += 1;
+      }
+    }
+    return count;
+  }
+
+  public isBranchAutoMerging(archiveId: string, branch: string): boolean {
+    if (!archiveId || !branch) return false;
+    return this.autoMergingBranches.has(`${archiveId}:${branch}`);
+  }
+
+  /**
+   * Force the projection into the PM-stopped state after `stop_session` confirmed quiescence:
+   * never leave a zombie `running`, never settle, never auto-merge or auto-continue until the
+   * next dispatch/turn explicitly resumes the session.
+   */
+  public markSessionStoppedByPm(archiveId: string, sessionId: string): void {
+    if (!sessionId) return;
+    this.cancelPendingSettle(sessionId);
+    this.runningSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
+    this.retryingSessions.delete(sessionId);
+    this.completedSessions.delete(sessionId);
+    this.settlingSessions.delete(sessionId);
+    this.sessionAutoMergeSignaled.delete(sessionId);
+    this.pmDispatchedPendingEcho.delete(sessionId);
+    this.userDirectSessions.delete(sessionId);
+    this.childActivityTracker.clearSession(sessionId);
+    this.truncationGovernor.clearSession(archiveId, sessionId);
+    this.sessionTimers.onError(sessionId);
+    this.errorSessions.set(sessionId, PM_STOPPED_SESSION_MESSAGE);
+
+    const meta = this.store.getMetaByArchiveId(archiveId);
+    const existingQa = meta ? this.store.getStandingQuickQas(meta).find((q) => q.sessionId === sessionId) : undefined;
+    if (existingQa) {
+      const now = new Date().toISOString();
+      this.store.upsertQuickQa(archiveId, sessionId, {
+        ...existingQa,
+        sessionId,
+        updatedAt: now,
+        status: 'error',
+        logs: [...existingQa.logs.slice(-6), { role: 'err', text: PM_STOPPED_SESSION_MESSAGE, timestamp: now }]
+      });
+    }
+    this.scheduleBroadcast();
+  }
+
+  /**
+   * Drop every in-memory trace of a revoked desk (`revoke_desk`) so no zombie `running`, stale
+   * feedback event or auto-merge signal survives in the host snapshot.
+   */
+  public forgetRevokedSession(archiveId: string, sessionId: string, branch?: string | null): void {
+    if (!sessionId) return;
+    this.cancelPendingSettle(sessionId);
+    this.runningSessions.delete(sessionId);
+    this.pausedSessions.delete(sessionId);
+    this.errorSessions.delete(sessionId);
+    this.retryingSessions.delete(sessionId);
+    this.completedSessions.delete(sessionId);
+    this.settlingSessions.delete(sessionId);
+    this.sessionAutoMergeSignaled.delete(sessionId);
+    this.pmDispatchedPendingEcho.delete(sessionId);
+    this.userDirectSessions.delete(sessionId);
+    this.reportingSessions.delete(sessionId);
+    this.settledEventsCache.delete(sessionId);
+    this.settledEventsInflight.delete(sessionId);
+    this.sessionTimers.delete(sessionId);
+    this.childActivityTracker.clearSession(sessionId);
+    this.truncationGovernor.clearSession(archiveId, sessionId);
+    this.contextGovernor.clearSessionObservation(sessionId);
+    this.sessionTitles.delete(sessionId);
+    this.currentTaskTitles.delete(sessionId);
+    this.taskTitleAttemptedSeq.delete(sessionId);
+    this.taskTitleInflight.delete(sessionId);
+    this.lastHumanPrompt.delete(sessionId);
+    this.firstHumanPrompt.delete(sessionId);
+    this.previousHumanPrompt.delete(sessionId);
+    this.titleTailReadAttempted.delete(sessionId);
+    this.titleQueryAttempted.delete(sessionId);
+    this.titleQueryInflight.delete(sessionId);
+    this.sessionWorktreeHistory.delete(sessionId);
+    this.completedTurns.delete(sessionId);
+    this.dshReadStates.delete(sessionId);
+    this.dshSyncRepairAttempted.delete(sessionId);
+    this.archivedSessions.add(sessionId);
+    this.pinnedSessions.delete(sessionId);
+    this.blankSessions.delete(sessionId);
+    // Bumps the per-session epoch so any late async feedback write is dropped instead of resurfacing.
+    this.clearPmFeedbackEventsBySessionId(sessionId);
+    this.worktreeOrchestrator.invalidateSessionWorktreeCache(sessionId);
+    if (branch) {
+      const branchKey = `${archiveId}:${branch}`;
+      this.autoMergingBranches.delete(branchKey);
+      this.autoMergeFallbackBranches.delete(branchKey);
+      this.autoMergeFallbackCommits.delete(branchKey);
+    }
+    this.scheduleBroadcast();
+  }
+
   public attachHostEvents(): () => void {
     this.disposed = false;
     const disposers: (() => void)[] = [];
@@ -1341,6 +1449,10 @@ export class RuntimeHub {
         // A new turn begins: old completion/read acknowledgement must not
         // suppress the next genuinely new result.
         const target = this.resolveTruncationTarget(sess.id);
+        // An explicit new turn lifts the PM stop freeze (the session is no longer stopped).
+        if (target) {
+          this.store.clearSessionStoppedByPm(target.archiveId, sess.id);
+        }
         this.truncationGovernor.onTurnStart(target?.archiveId, sess.id);
         this.childActivityTracker.onParentTurnStart(sess.id);
         this.cancelPendingSettle(sess.id);
@@ -2914,6 +3026,8 @@ export class RuntimeHub {
       name: ws.title,
       path: wsPath
     });
+    // PM-stopped sessions stay frozen: never register acceptance cards and never auto-merge.
+    if (this.store.isSessionStoppedByPm(bundle.meta, sessionId)) return;
     // A merge closure agent that just settled may have unblocked a manual merge:
     // let the delegate retry the merge before the normal worktree bookkeeping runs.
     const mergeClosureHandled = this.mergeClosureSettledHandler
@@ -2938,6 +3052,9 @@ export class RuntimeHub {
       bundle.meta.archiveId
     );
     if (this.disposed || this.isSessionRunning(sessionId)) return;
+    if (wt && this.store.isBranchFrozenByPmStop(this.store.getMetaByArchiveId(bundle.meta.archiveId), wt.branch)) {
+      return;
+    }
 
     const sessionErrored = this.errorSessions.has(sessionId);
     if (sessionErrored) {
@@ -3726,6 +3843,7 @@ export class RuntimeHub {
     const latestMeta = this.store.getMetaByArchiveId(archiveId);
     const liveCard = latestMeta?.readyWorktrees.find((c) => c.branch === card.branch);
     if (!liveCard || liveCard.status !== 'pending' || liveCard.conflictResolving) return false;
+    if (this.store.isBranchFrozenByPmStop(latestMeta, card.branch)) return false;
     const sourceSid = liveCard.sourceSessionId ?? '';
     if (sourceSid) {
       if (this.errorSessions.has(sourceSid) || this.truncationGovernor.isTruncated(sourceSid)) {
