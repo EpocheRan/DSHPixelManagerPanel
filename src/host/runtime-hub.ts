@@ -741,6 +741,21 @@ export class RuntimeHub {
     this.scheduleBroadcast();
   }
 
+  public clearPmFeedbackEventsForSession(archiveId: string, sessionId: string): boolean {
+    const sid = sessionId.trim();
+    if (!sid) return false;
+    const existing = this.pmFeedbackEvents.get(archiveId);
+    if (!existing || existing.length === 0) return false;
+    const remaining = existing.filter((e) => e.sessionId !== sid);
+    if (remaining.length === existing.length) return false;
+    if (remaining.length === 0) {
+      this.pmFeedbackEvents.delete(archiveId);
+    } else {
+      this.pmFeedbackEvents.set(archiveId, remaining);
+    }
+    return true;
+  }
+
   public attachHostEvents(): () => void {
     this.disposed = false;
     const disposers: (() => void)[] = [];
@@ -1850,6 +1865,9 @@ export class RuntimeHub {
         this.store.markSessionCompletedRead(archiveId, sid, ackTurn);
         changed = true;
       }
+      if (this.clearPmFeedbackEventsForSession(archiveId, sid)) {
+        changed = true;
+      }
       // On live transitions from unread -> read (e.g., user viewed the session in workbench
       // or native DSH), record acknowledgedAt so seated desks stay quietly seated for 20m.
       // Standing Quick QAs use their own idle TTL and never enter desk standby.
@@ -1882,6 +1900,7 @@ export class RuntimeHub {
       // Plugin persisted read is authoritative for this turn (e.g., DSH mark previously failed
       // or baseline lagged). Never resurrect unread; best-effort repair DSH once per turn.
       this.completedSessions.delete(sid);
+      const clearedFeedback = this.clearPmFeedbackEventsForSession(archiveId, sid);
       if (completedTurn > 0 && this.dshSyncRepairAttempted.get(sid) !== completedTurn) {
         this.dshSyncRepairAttempted.set(sid, completedTurn);
         const sessionStatus = this.ctx.get<HostSessionStatusService>('sessionStatus');
@@ -1891,7 +1910,7 @@ export class RuntimeHub {
             .catch(() => undefined);
         }
       }
-      return false;
+      return clearedFeedback;
     }
 
     return false;
@@ -2187,6 +2206,7 @@ export class RuntimeHub {
                     sid,
                     Math.max(Math.floor(dshState.completedTurn), Math.floor(dshState.readTurn))
                   );
+                  this.clearPmFeedbackEventsForSession(meta.archiveId, sid);
                   continue;
                 }
                 if (this.dshReadBaselineReceived && !dshState) {
@@ -3720,7 +3740,16 @@ export class RuntimeHub {
           : {}),
         ...(() => {
           const events = this.pmFeedbackEvents.get(bundle.meta.archiveId);
-          return events && events.length > 0 ? { recentFeedbackEvents: [...events] } : {};
+          if (!events || events.length === 0) return {};
+          const unreadEvents = events.filter((e) => {
+            if (!e.sessionId) return true;
+            if (readSet.has(e.sessionId)) return false;
+            if (!bundle.meta.readCompletedSessionIds.includes(e.sessionId)) return true;
+            const readTurn = bundle.meta.readCompletedSessionTurns?.[e.sessionId];
+            const latestTurn = this.completedTurns.get(e.sessionId);
+            return !(readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn);
+          });
+          return unreadEvents.length > 0 ? { recentFeedbackEvents: unreadEvents } : {};
         })(),
         ...(() => {
           const proj = this.leaderKernelProjectionProvider?.(bundle.meta.archiveId);
@@ -4167,6 +4196,7 @@ export class RuntimeHub {
     // after restart), otherwise later historical `turn/end` hydration (turn > 0) would
     // compare `latestTurn <= 0` and falsely evict the user's explicit read mark.
     this.store.markSessionCompletedRead(archiveId, sessionId, knownTurn);
+    this.clearPmFeedbackEventsForSession(archiveId, sessionId);
     // The Host also owns DSH's shared reading records. A live task only clears
     // through the latest turn this plugin actually observed; otherwise a turn
     // that completed concurrently could be swallowed. Retiring a Quick Q&A
