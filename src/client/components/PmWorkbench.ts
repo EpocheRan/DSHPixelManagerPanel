@@ -13,6 +13,7 @@ import type {
 } from '../../contracts/office-panel.schema.js';
 import { fetchLeaderColdData, SSE_RETRY_STATUS_MESSAGE, type DeliverableOpenApiResponse } from '../api.js';
 import { renderIcon, type IconName } from '../icons.js';
+import { isMergeCardManualActionable, resolveEffectiveMergePolicy } from '../merge-ui-state.js';
 import { getLeaderStandingQuickQas } from '../task-synthesis.js';
 import {
   loadStudioUiState,
@@ -866,7 +867,9 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                 'span',
                 { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
                 renderIcon(React, 'branch', 13, 'var(--dsw-alias-state-business-primary, #4e8ef7)'),
-                `${task.worktree.branch}（${task.worktree.changedFiles} 文件变更）`
+                `${task.worktree.branch}（${task.worktree.changedFiles} 文件变更${
+                  task.worktree.autoMerging ? ' · 自动合并中…' : ''
+                }）`
               )
             )
           : null,
@@ -912,19 +915,13 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
             !(w.sourceSessionId !== undefined && busySessionIds.has(w.sourceSessionId))))
     );
     // #13 Mode-aware merge banner gating:
-    // - Under auto_green (silent auto-merge), suppress clean zero-conflict banners in chat stream;
-    //   only true conflicts / dirty blockers / in-progress conflict resolution surface for intervention.
+    // - Under auto_green (silent auto-merge), suppress clean zero-conflict & active auto-merging banners in chat stream;
+    //   only true conflicts / dirty blockers / manual fallback / in-progress conflict resolution surface for intervention.
     // - Under confirm (manual mode), keep full manual confirmation banners visible.
-    const effectiveMergePolicy =
-      leader.prefOverrides?.mergePolicy ?? props.globalPreferences?.mergePolicy ?? 'auto_green';
+    const effectiveMergePolicy = resolveEffectiveMergePolicy(leader, props.globalPreferences);
     const chatBannerPendingMerges =
       effectiveMergePolicy === 'auto_green'
-        ? pendingMerges.filter(
-            (w) =>
-              w.conflicts > 0 ||
-              (w.dirtyBlockers?.length ?? 0) > 0 ||
-              w.conflictResolving === true
-          )
+        ? pendingMerges.filter((w) => isMergeCardManualActionable(w, 'auto_green'))
         : pendingMerges;
     const pendingNotes = leader.pendingNotes ?? [];
     const repoSources = leader.repoSources ?? [];

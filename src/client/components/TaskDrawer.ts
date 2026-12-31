@@ -1,9 +1,11 @@
 import type {
   OfficeTask,
   PmLeader,
+  PmPreferences,
   TaskStatus
 } from '../../contracts/office-panel.schema.js';
 import { renderIcon, type IconName } from '../icons.js';
+import { resolveTaskMergeUiPhase } from '../merge-ui-state.js';
 import {
   compareTasksByStableSeatOrder,
   type DismissingReadTaskEntry
@@ -72,6 +74,7 @@ const FILTER_DEFS: readonly {
 export interface TaskDrawerProps {
   readonly leaders: readonly PmLeader[];
   readonly tasks: readonly OfficeTask[];
+  readonly globalPreferences?: PmPreferences;
   readonly worktreePalettes?: WorktreePaletteMap;
   readonly activePmId: string | null;
   readonly drawerExpanded?: boolean;
@@ -844,6 +847,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                         Boolean(task.childActivity?.awaitingParentWake));
                     const isDismissing = Boolean(dismissingMap[task.id]);
                     const isMarkingRead = Boolean(props.markingReadIds?.includes(task.id));
+                    const mergeUiPhase = resolveTaskMergeUiPhase(task, leader, props.globalPreferences);
                     const effectiveDetailClass = isDismissing ? '' : detailClass;
                     const effectiveDetailText = isDismissing ? '已读，即将离开工位...' : detailText;
 
@@ -999,7 +1003,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                               h('span', null, task.truncation?.truncated ? '继续输出' : '重试')
                             )
                           : null,
-                        task.status === 'done' && !task.read && task.worktree
+                        mergeUiPhase === 'manual_merge' && task.worktree
                           ? h(
                               React.Fragment,
                               null,
@@ -1032,22 +1036,51 @@ export function createTaskDrawer(React: ReactRuntime) {
                                 h('span', null, isDismissing ? '已读中' : '已读')
                               )
                             )
-                          : task.status === 'done' && !task.read
+                          : mergeUiPhase === 'auto_merging'
                             ? h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: isDismissing ? 'pm-studio-row-btn' : 'pm-studio-row-btn read-btn',
-                                  disabled: isMarkingRead || isDismissing,
-                                  onClick: (ev: MouseEvent) => {
-                                    ev.stopPropagation();
-                                    if (!isDismissing) props.onMarkRead(task.pmId, task.id);
-                                  }
-                                },
-                                renderIcon(React, 'check', 12, isDismissing ? '#9b9ba8' : '#34d399'),
-                                h('span', null, isDismissing ? '已读中' : '已读')
+                                React.Fragment,
+                                null,
+                                h(
+                                  'span',
+                                  {
+                                    className: 'pm-studio-row-status merging',
+                                    'data-pm-auto-merging': 'true',
+                                    title: '已开启自动合并，正在执行预检与自动合并'
+                                  },
+                                  renderIcon(React, 'gitMerge', 11, '#a78bfa'),
+                                  h('span', null, '自动合并中…')
+                                ),
+                                h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: isDismissing ? 'pm-studio-row-btn' : 'pm-studio-row-btn read-btn',
+                                    disabled: isMarkingRead || isDismissing,
+                                    onClick: (ev: MouseEvent) => {
+                                      ev.stopPropagation();
+                                      if (!isDismissing) props.onMarkRead(task.pmId, task.id);
+                                    }
+                                  },
+                                  renderIcon(React, 'check', 12, isDismissing ? '#9b9ba8' : '#34d399'),
+                                  h('span', null, isDismissing ? '已读中' : '已读')
+                                )
                               )
-                            : null,
+                            : task.status === 'done' && !task.read
+                              ? h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: isDismissing ? 'pm-studio-row-btn' : 'pm-studio-row-btn read-btn',
+                                    disabled: isMarkingRead || isDismissing,
+                                    onClick: (ev: MouseEvent) => {
+                                      ev.stopPropagation();
+                                      if (!isDismissing) props.onMarkRead(task.pmId, task.id);
+                                    }
+                                  },
+                                  renderIcon(React, 'check', 12, isDismissing ? '#9b9ba8' : '#34d399'),
+                                  h('span', null, isDismissing ? '已读中' : '已读')
+                                )
+                              : null,
                         task.sessionId
                           ? h(
                               'button',

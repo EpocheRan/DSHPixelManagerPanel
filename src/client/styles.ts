@@ -1435,6 +1435,24 @@ export const STUDIO_CSS = `
   background: rgba(52, 211, 153, 0.22);
 }
 
+.pm-studio-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.pm-studio-row-status.merging {
+  background: color-mix(in srgb, #a78bfa 12%, var(--dsw-alias-bg-layer-2, #22222c));
+  border: 1px solid color-mix(in srgb, #a78bfa 34%, var(--dsw-alias-border-l2, #373746));
+  color: color-mix(in srgb, #a78bfa 78%, var(--dsw-alias-label-primary, #ececf2));
+}
+
 .pm-studio-right-wrap {
   flex-shrink: 0;
   display: flex;
