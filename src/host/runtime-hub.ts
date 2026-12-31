@@ -3084,8 +3084,7 @@ export class RuntimeHub {
       ws.id,
       ws.title,
       wsPath,
-      title,
-      prefs
+      title
     );
   }
 

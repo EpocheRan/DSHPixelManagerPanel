@@ -1103,19 +1103,6 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 renderSlot: props.renderSlot,
                 onSelectTarget: setActiveTarget,
                 onOpenNativeSession: handleOpenNativeSession,
-                onSwitchPmSession: (pmId, sessionId) => {
-                  void runAction(async () => {
-                    const res = await api.switchPmSession(pmId, sessionId);
-                    verifiedPmSessionRef.current.delete(pmId);
-                    setVerifiedPmSessions((cur) => {
-                      if (!(pmId in cur)) return cur;
-                      const next = { ...cur };
-                      delete next[pmId];
-                      return next;
-                    });
-                    return res;
-                  });
-                },
                 onRecoverPmSession: (pmId) => {
                   ensuringPmRef.current.delete(pmId);
                   verifiedPmSessionRef.current.delete(pmId);

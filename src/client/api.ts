@@ -5,6 +5,8 @@ import type {
   MarkTaskReadResponse,
   PendingNoteTarget,
   PmPreferences,
+  PmSegmentSnapshot,
+  PmSegmentSnapshotResponse,
   StudioSnapshot,
   StudioSnapshotDelta,
   TaskModelPreference
@@ -60,6 +62,22 @@ export async function fetchLeaderColdData(pmId: string): Promise<LeaderColdDataR
     throw new Error(`Failed to fetch leader cold data (${res.status})`);
   }
   return (await res.json()) as LeaderColdDataResponse;
+}
+
+/** One-shot read of one history segment's static conversation snapshot (never a stream, never a session mount). */
+export async function fetchSegmentSnapshot(
+  pmId: string,
+  segId: string
+): Promise<PmSegmentSnapshot | null> {
+  const res = await fetch(
+    `${API_BASE}/history/segment-snapshot?pmId=${encodeURIComponent(pmId)}&segId=${encodeURIComponent(segId)}`,
+    { method: 'GET', credentials: 'same-origin' }
+  );
+  if (!res.ok) {
+    throw new Error(`读取分段快照失败 (${res.status})`);
+  }
+  const data = (await res.json()) as PmSegmentSnapshotResponse;
+  return data.snapshot ?? null;
 }
 
 export const SSE_RETRY_STATUS_MESSAGE = 'SSE 连接重试中';
@@ -479,13 +497,6 @@ export async function fetchAvailableModels(): Promise<{
 
 export function rebindArchive(pmId: string, archiveId: string): Promise<{ ok: boolean; snapshot: StudioSnapshot }> {
   return postJson('/archive/rebind', { pmId, archiveId });
-}
-
-export function switchPmSession(
-  pmId: string,
-  sessionId: string
-): Promise<{ ok: boolean; sessionId: string; snapshot: StudioSnapshot }> {
-  return postJson('/pm/switch-session', { pmId, sessionId });
 }
 
 export function mergeWorktreeBranch(pmId: string, branch: string): Promise<{ ok: boolean; message?: string; snapshot: StudioSnapshot }> {

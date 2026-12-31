@@ -431,6 +431,90 @@ export const RepoSourceRefSchema = Type.Object({
 
 export type RepoSourceRef = Static<typeof RepoSourceRefSchema>;
 
+/** One frozen conversation turn inside a historical PM segment snapshot (user prompt or PM reply body only). */
+export const PmSegmentSnapshotMessageSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  role: Type.Union([Type.Literal('user'), Type.Literal('pm')]),
+  text: Type.String(),
+  ts: Type.String({ minLength: 1 }),
+  /** True when the original body exceeded the per-message cap and was clipped. */
+  clipped: Type.Optional(Type.Boolean())
+});
+
+export type PmSegmentSnapshotMessage = Static<typeof PmSegmentSnapshotMessageSchema>;
+
+/** Lightweight snapshot facts kept inside `<segId>.json` so the status table never loads the snapshot body. */
+export const PmSegmentSnapshotMetaSchema = Type.Object({
+  capturedAt: Type.String({ minLength: 1 }),
+  startedAt: Type.String({ minLength: 1 }),
+  endedAt: Type.String({ minLength: 1 }),
+  sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  messageCount: Type.Integer({ minimum: 0 }),
+  originalMessageCount: Type.Integer({ minimum: 0 }),
+  truncatedCount: Type.Integer({ minimum: 0 }),
+  byteSize: Type.Integer({ minimum: 0 }),
+  byteCap: Type.Integer({ minimum: 1 })
+});
+
+export type PmSegmentSnapshotMeta = Static<typeof PmSegmentSnapshotMetaSchema>;
+
+/** Static, read-only conversation snapshot persisted as `<segId>.messages.json`. */
+export const PmSegmentSnapshotSchema = Type.Object({
+  schemaVersion: Type.Literal(1),
+  segId: Type.String({ minLength: 1 }),
+  sourceSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  rolloverReason: Type.Optional(Type.String()),
+  snapshotCreatedAt: Type.String({ minLength: 1 }),
+  originalMessageCount: Type.Integer({ minimum: 0 }),
+  messageCount: Type.Integer({ minimum: 0 }),
+  truncatedCount: Type.Integer({ minimum: 0 }),
+  byteSize: Type.Integer({ minimum: 0 }),
+  byteCap: Type.Integer({ minimum: 1 }),
+  messages: Type.Array(PmSegmentSnapshotMessageSchema)
+});
+
+export type PmSegmentSnapshot = Static<typeof PmSegmentSnapshotSchema>;
+
+export const PmSegmentSnapshotResponseSchema = Type.Object({
+  ok: Type.Boolean(),
+  snapshot: Type.Union([PmSegmentSnapshotSchema, Type.Null()])
+});
+
+export type PmSegmentSnapshotResponse = Static<typeof PmSegmentSnapshotResponseSchema>;
+
+export const PmSegmentCleanupReasonSchema = Type.Union([
+  Type.Literal('no-session-empty'),
+  Type.Literal('action-pseudo-cut'),
+  Type.Literal('legacy-shell')
+]);
+
+export type PmSegmentCleanupReason = Static<typeof PmSegmentCleanupReasonSchema>;
+
+export const PmSegmentCleanupItemSchema = Type.Object({
+  segId: Type.String({ minLength: 1 }),
+  reason: PmSegmentCleanupReasonSchema,
+  detail: Type.String({ minLength: 1 }),
+  title: Type.String(),
+  createdAt: Type.String(),
+  pmSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  files: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+  summaryBackfilledTo: Type.Optional(Type.String({ minLength: 1 }))
+});
+
+export type PmSegmentCleanupItem = Static<typeof PmSegmentCleanupItemSchema>;
+
+/** Pending-delete manifest written to disk BEFORE any history file is physically removed. */
+export const PmSegmentCleanupReportSchema = Type.Object({
+  schemaVersion: Type.Literal(1),
+  archiveId: Type.String({ minLength: 1 }),
+  createdAt: Type.String({ minLength: 1 }),
+  inspectedCount: Type.Integer({ minimum: 0 }),
+  deletedCount: Type.Integer({ minimum: 0 }),
+  items: Type.Array(PmSegmentCleanupItemSchema)
+});
+
+export type PmSegmentCleanupReport = Static<typeof PmSegmentCleanupReportSchema>;
+
 export const PmHistorySegmentSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   dateLabel: Type.String({ minLength: 1 }),
@@ -439,7 +523,9 @@ export const PmHistorySegmentSchema = Type.Object({
   rolloverReason: Type.Optional(Type.String()),
   pmSessionId: Type.Optional(Type.String({ minLength: 1 })),
   createdAt: Type.String({ minLength: 1 }),
-  messages: Type.Array(ChatMessageSchema)
+  messages: Type.Array(ChatMessageSchema),
+  /** Present only when a static conversation snapshot (`<segId>.messages.json`) exists on disk. */
+  snapshot: Type.Optional(PmSegmentSnapshotMetaSchema)
 });
 
 export type PmHistorySegment = Static<typeof PmHistorySegmentSchema>;
