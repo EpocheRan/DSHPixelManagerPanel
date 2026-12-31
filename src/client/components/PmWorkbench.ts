@@ -154,6 +154,36 @@ function formatEventTime(iso: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+const DISMISSED_FEEDBACK_STORAGE_KEY = 'pixel-office-pm:dismissed-feedback-ids:v1';
+const MAX_DISMISSED_FEEDBACK_IDS = 200;
+
+function loadDismissedFeedbackIds(): readonly string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(DISMISSED_FEEDBACK_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is string => typeof x === 'string' && x.length > 0)
+      .slice(-MAX_DISMISSED_FEEDBACK_IDS);
+  } catch {
+    return [];
+  }
+}
+
+function saveDismissedFeedbackIds(ids: readonly string[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      DISMISSED_FEEDBACK_STORAGE_KEY,
+      JSON.stringify(ids.slice(-MAX_DISMISSED_FEEDBACK_IDS))
+    );
+  } catch {
+    // Ignore storage quota or restricted environments
+  }
+}
+
 export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
   const h = React.createElement;
   const NativeSessionPane = createNativeSessionPane(React, ctx);
@@ -247,7 +277,27 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
     const [archiveQuery, setArchiveQuery] = React.useState<string>('');
     const [activeNoticePopover, setActiveNoticePopover] = React.useState<NoticePopoverKind | null>(null);
     const noticeStripAnchorRef = React.useRef<HTMLDivElement | null>(null);
-    const [dismissedFeedbackIds, setDismissedFeedbackIds] = React.useState<readonly string[]>([]);
+    const [dismissedFeedbackIds, setDismissedFeedbackIds] = React.useState<readonly string[]>(() =>
+      loadDismissedFeedbackIds()
+    );
+    const latchDismissedFeedbackIds = React.useCallback((ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      setDismissedFeedbackIds((cur) => {
+        let changed = false;
+        const next = [...cur];
+        const existing = new Set(cur);
+        for (const id of ids) {
+          if (!id || existing.has(id)) continue;
+          existing.add(id);
+          next.push(id);
+          changed = true;
+        }
+        if (!changed) return cur;
+        const trimmed = next.slice(-MAX_DISMISSED_FEEDBACK_IDS);
+        saveDismissedFeedbackIds(trimmed);
+        return trimmed;
+      });
+    }, []);
     const [historyDrawerSegmentId, setHistoryDrawerSegmentId] = React.useState<string | null>(null);
     const [lightPreviewItem, setLightPreviewItem] = React.useState<PmDeliverableItem | null>(null);
     const [coldLeader, setColdLeader] = React.useState<{
@@ -294,25 +344,48 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       return set;
     }, [leader?.id, leader?.readCompletedSessionIds, props.tasks]);
 
+    const deskSessionIds = React.useMemo(() => {
+      const set = new Set<string>();
+      if (leader) {
+        for (const t of props.tasks) {
+          if (t.pmId !== leader.id || t.kind === 'qa') continue;
+          set.add(t.id);
+          if (t.sessionId) set.add(t.sessionId);
+        }
+      }
+      return set;
+    }, [leader?.id, props.tasks]);
+
     const visibleFeedbackEvents = React.useMemo(() => {
       const raw = leader?.recentFeedbackEvents ?? [];
       if (raw.length === 0) return raw;
       const dismissedSet = dismissedFeedbackIds.length > 0 ? new Set(dismissedFeedbackIds) : null;
-      return raw.filter(
-        (ev) =>
-          !(dismissedSet && dismissedSet.has(ev.id)) &&
-          (!ev.sessionId || !readSessionIds.has(ev.sessionId))
-      );
-    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds, readSessionIds]);
+      return raw.filter((ev) => {
+        if (dismissedSet && dismissedSet.has(ev.id)) return false;
+        if (!ev.sessionId) return true;
+        if (readSessionIds.has(ev.sessionId)) return false;
+        if (ev.kind === 'qa_done' && deskSessionIds.has(ev.sessionId)) return false;
+        return true;
+      });
+    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds, readSessionIds, deskSessionIds]);
 
     React.useEffect(() => {
-      if (dismissedFeedbackIds.length === 0) return;
-      const rawIds = new Set((leader?.recentFeedbackEvents ?? []).map((e) => e.id));
-      const stillPresent = dismissedFeedbackIds.filter((id) => rawIds.has(id));
-      if (stillPresent.length !== dismissedFeedbackIds.length) {
-        setDismissedFeedbackIds(stillPresent);
+      const raw = leader?.recentFeedbackEvents ?? [];
+      if (raw.length === 0) return;
+      const toLatch: string[] = [];
+      for (const ev of raw) {
+        if (!ev.sessionId) continue;
+        if (
+          readSessionIds.has(ev.sessionId) ||
+          (ev.kind === 'qa_done' && deskSessionIds.has(ev.sessionId))
+        ) {
+          toLatch.push(ev.id);
+        }
       }
-    }, [leader?.recentFeedbackEvents, dismissedFeedbackIds]);
+      if (toLatch.length > 0) {
+        latchDismissedFeedbackIds(toLatch);
+      }
+    }, [leader?.recentFeedbackEvents, readSessionIds, deskSessionIds, latchDismissedFeedbackIds]);
 
     React.useEffect(() => {
       if (activeNoticePopover === 'feedback' && visibleFeedbackEvents.length === 0) {
@@ -382,7 +455,6 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
       setShowRecovery(false);
       setSegDividerOpen(false);
       setActiveNoticePopover(null);
-      setDismissedFeedbackIds([]);
       setHistoryDrawerSegmentId(null);
       setLightPreviewItem(null);
       setHistoryRestoringSessionId(null);
@@ -1487,15 +1559,17 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
         }
 
         if (matchedTask && matchedTask.status === 'done' && !matchedTask.read) {
+          latchDismissedFeedbackIds([ev.id]);
           props.onMarkTaskRead(leader.id, matchedTask.id);
           return;
         }
         if (standingQa && standingQa.status === 'done' && !standingQa.read) {
+          latchDismissedFeedbackIds([ev.id]);
           props.onMarkTaskRead(leader.id, sid);
           return;
         }
         if (ev.kind === 'desk_done' || ev.kind === 'qa_done' || ev.kind === 'auto_merge') {
-          setDismissedFeedbackIds((cur) => (cur.includes(ev.id) ? cur : [...cur, ev.id]));
+          latchDismissedFeedbackIds([ev.id]);
           props.onClearFeedbackEvents?.(leader.id, sid);
         }
       };
@@ -1523,12 +1597,7 @@ export function createPmWorkbench(React: ReactRuntime, ctx: ClientContext) {
                         'data-pm-feedback-clear': 'true',
                         disabled: props.busy,
                         onClick: () => {
-                          const idsToClear = feedbackEvents.map((e) => e.id);
-                          setDismissedFeedbackIds((cur) => {
-                            const next = new Set(cur);
-                            for (const id of idsToClear) next.add(id);
-                            return [...next];
-                          });
+                          latchDismissedFeedbackIds(feedbackEvents.map((e) => e.id));
                           setActiveNoticePopover((cur) => (cur === 'feedback' ? null : cur));
                           props.onClearFeedbackEvents?.(leader.id);
                         }

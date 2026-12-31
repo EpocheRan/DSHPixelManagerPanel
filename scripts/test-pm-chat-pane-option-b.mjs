@@ -224,6 +224,90 @@ async function runHostUnitTests() {
       'Cleared QA feedback event must NOT resurrect on re-snapshot'
     );
 
+    // 6d. Regression: QA done -> markQuickQaRead -> promoteQuickQaToDesk + markPromotedSessionRunning (clears read flag)
+    //     MUST NOT resurrect old qa_done event, AND late async qa_done with stale epoch MUST be dropped!
+    const preReadEpoch = hub.getSessionFeedbackEpoch('qa-optb-1');
+    store.promoteQuickQaToDesk(bundle.meta.archiveId, 'qa-optb-1', {
+      title: '转正后的编码工位',
+      silentStandby: false
+    });
+    hub.markPromotedSessionRunning('qa-optb-1');
+    const lateAsyncInserted = hub.recordPmFeedbackEvent(
+      bundle.meta.archiveId,
+      {
+        id: 'ev-qa-optb-1-late-async',
+        kind: 'qa_done',
+        sessionId: 'qa-optb-1',
+        title: '只读调研验证',
+        summary: '只读调研「只读调研验证」已完成',
+        createdAt: new Date().toISOString()
+      },
+      { expectedEpoch: preReadEpoch }
+    );
+    assert.equal(lateAsyncInserted, false, 'Stale async qa_done with outdated epoch must be dropped');
+    const lateNoEpochQaDone = hub.recordPmFeedbackEvent(bundle.meta.archiveId, {
+      id: 'ev-qa-optb-1-late-no-epoch',
+      kind: 'qa_done',
+      sessionId: 'qa-optb-1',
+      title: '只读调研验证',
+      summary: '只读调研「只读调研验证」已完成',
+      createdAt: new Date().toISOString()
+    });
+    assert.equal(lateNoEpochQaDone, false, 'qa_done for already-promoted desk session must be dropped');
+    assert.equal(
+      hub.buildSnapshot().leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.sessionId === 'qa-optb-1'),
+      false,
+      'Promoted QA must NOT resurrect old qa_done after read flag reset'
+    );
+
+    // 6e. Regression: QA done -> direct promote_quick_qa (even without prior markRead) clears old qa_done,
+    //     and subsequent new coding desk completion (desk_done) displays cleanly.
+    wsEntity.sessionIds.push('qa-optb-2');
+    store.upsertQuickQa(bundle.meta.archiveId, 'qa-optb-2', {
+      sessionId: 'qa-optb-2',
+      title: '排查闪现去合并按钮',
+      status: 'done',
+      updatedAt: new Date().toISOString(),
+      logs: []
+    });
+    hub.recordPmFeedbackEvent(bundle.meta.archiveId, {
+      id: 'ev-qa-optb-2-done',
+      kind: 'qa_done',
+      sessionId: 'qa-optb-2',
+      title: '排查闪现去合并按钮',
+      summary: '只读调研「排查闪现去合并按钮」已完成',
+      createdAt: new Date().toISOString()
+    });
+    assert.equal(
+      hub.buildSnapshot().leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.id === 'ev-qa-optb-2-done'),
+      true,
+      'Pre-promotion qa_done should exist before promote_quick_qa'
+    );
+    store.promoteQuickQaToDesk(bundle.meta.archiveId, 'qa-optb-2', {
+      title: '修复闪现去合并按钮',
+      silentStandby: false
+    });
+    hub.markPromotedSessionRunning('qa-optb-2');
+    assert.equal(
+      hub.buildSnapshot().leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.sessionId === 'qa-optb-2'),
+      false,
+      'Promoting Quick Q&A to running desk must immediately clear its prior qa_done feedback event'
+    );
+    const deskDoneInserted = hub.recordPmFeedbackEvent(bundle.meta.archiveId, {
+      id: 'ev-desk-optb-2-done',
+      kind: 'desk_done',
+      sessionId: 'qa-optb-2',
+      title: '修复闪现去合并按钮',
+      summary: '工位「修复闪现去合并按钮」已完成',
+      createdAt: new Date().toISOString()
+    });
+    assert.equal(deskDoneInserted, true, 'New desk_done after promoted coding turn must be recorded');
+    assert.equal(
+      hub.buildSnapshot().leaders.find((l) => l.workspaceId === 'ws-optb')?.recentFeedbackEvents?.some((e) => e.id === 'ev-desk-optb-2-done'),
+      true,
+      'New desk_done must appear in snapshot'
+    );
+
     hub.clearPmFeedbackEvents(bundle.meta.archiveId);
     const snap2 = hub.buildSnapshot();
     const leader2 = snap2.leaders.find((l) => l.workspaceId === 'ws-optb');
@@ -692,6 +776,22 @@ async function runBrowserE2E() {
     leader.recentFeedbackEvents = [ev, ...(leader.recentFeedbackEvents || [])];
     window.MiniReact.rerender();
   };
+  window.__simulatePromoteQaAndResetRead = (sid) => {
+    leader.readCompletedSessionIds = (leader.readCompletedSessionIds || []).filter((id) => id !== sid);
+    tasks.push({
+      id: sid,
+      pmId: 'pm-1',
+      sessionId: sid,
+      kind: 'desk',
+      status: 'running',
+      read: false,
+      subagents: 0,
+      title: '转正后的编码工位',
+      progress: '进行中',
+      logs: []
+    });
+    window.MiniReact.rerender();
+  };
   window.__setViewport = (width, dark) => {
     document.getElementById('wb-host').style.width = width + 'px';
     if (dark) document.body.setAttribute('data-ds-dark-theme', 'true');
@@ -960,6 +1060,17 @@ async function runBrowserE2E() {
     assert.equal(afterAutoEmpty.hasPopover, false, 'Feedback popover must auto-close when list empties via read-mark');
     assert.equal(afterAutoEmpty.hasPanel, false, 'Empty feedback panel must not render');
     assert.equal(afterAutoEmpty.hasCapsule, false, 'Empty feedback capsule must auto-hide');
+
+    // 4b-promote. Regression: qa-1 is promoted to a running coding desk (read flag reset to false & removed from readCompletedSessionIds)
+    //             even if stale snapshot still carried fb-2, latched event ID + desk role MUST keep fb-2 hidden!
+    await evalJs(`window.__simulatePromoteQaAndResetRead('qa-1')`);
+    await new Promise((r) => setTimeout(r, 80));
+    const afterPromoteReset = await evalJs(`({
+      hasPopover: Boolean(document.querySelector('[data-pm-notice-popover="feedback"]')),
+      hasCapsule: Boolean(document.querySelector('[data-pm-capsule="feedback"]'))
+    })`);
+    assert.equal(afterPromoteReset.hasPopover, false, 'Promoted QA with reset read flag must NOT resurrect feedback popover');
+    assert.equal(afterPromoteReset.hasCapsule, false, 'Promoted QA with reset read flag must NOT resurrect old qa_done capsule');
 
     // 4c. Push a fresh feedback event: capsule reappears collapsed (no uninvited auto-open),
     //     then open & click 「清空动态」 -> immediate hide of popover + capsule!

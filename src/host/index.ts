@@ -1588,18 +1588,22 @@ export function apply(ctx: HostContext): void {
             : 'desk_done';
       const cleanSummary = feedback.summary.trim().slice(0, 140) || '后台任务状态更新';
       const cleanTitle = (report.title.trim() || cleanSummary).slice(0, 60);
-      runtimeHub.recordPmFeedbackEvent(report.archiveId, {
-        id: randomUUID(),
-        kind: eventKind,
-        sessionId: report.sessionId,
-        title: cleanTitle,
-        summary: cleanSummary,
-        ...(report.worktreeBranch ? { worktreeBranch: report.worktreeBranch } : {}),
-        ...(report.deliverables && report.deliverables.length > 0
-          ? { deliverableCount: report.deliverables.length }
-          : {}),
-        createdAt: new Date().toISOString()
-      });
+      runtimeHub.recordPmFeedbackEvent(
+        report.archiveId,
+        {
+          id: randomUUID(),
+          kind: eventKind,
+          sessionId: report.sessionId,
+          title: cleanTitle,
+          summary: cleanSummary,
+          ...(report.worktreeBranch ? { worktreeBranch: report.worktreeBranch } : {}),
+          ...(report.deliverables && report.deliverables.length > 0
+            ? { deliverableCount: report.deliverables.length }
+            : {}),
+          createdAt: new Date().toISOString()
+        },
+        report.feedbackEpoch !== undefined ? { expectedEpoch: report.feedbackEpoch } : undefined
+      );
 
       const origin = report.origin ?? 'pm_dispatched';
       const topic = report.truncation?.truncated
@@ -2078,6 +2082,7 @@ export function apply(ctx: HostContext): void {
               });
               return;
             }
+            runtimeHub.clearPmFeedbackEventsForSession(archiveId, promoted.sessionId);
             if (promoted.title && (promoted.promptSent || Boolean(title))) {
               runtimeHub.rememberSessionTitle(promoted.sessionId, promoted.title);
             }
@@ -3112,6 +3117,7 @@ export function apply(ctx: HostContext): void {
                 : `未执行转正，原只读调研保持不变；请直接将 error 与 hint 如实告知用户（${promoted.code}），不要假装已转正。`
             });
           }
+          runtimeHub.clearPmFeedbackEventsForSession(archiveId, promoted.sessionId);
           if (promoted.promptSent) {
             runtimeHub.markPromotedSessionRunning(promoted.sessionId);
             if (promoted.title) {
