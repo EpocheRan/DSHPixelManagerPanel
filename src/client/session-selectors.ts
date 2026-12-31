@@ -3,7 +3,7 @@ import type {
   ClientSessionStatusSnapshot,
   ClientWorkspaceSnapshot
 } from './types.js';
-import type { OfficeTask } from '../contracts/office-panel.schema.js';
+import type { OfficeTask, PmLeader } from '../contracts/office-panel.schema.js';
 
 export function selectCompactWorkspaces(snap: ClientWorkspaceSnapshot): ClientWorkspaceSnapshot {
   return snap;
@@ -40,6 +40,26 @@ export function compactWorkspacesEqual(a: ClientWorkspaceSnapshot, b: ClientWork
     }
   }
   return true;
+}
+
+/**
+ * Resolve whether a project's own PM session is actively thinking or streaming
+ * (excluding paused/pending confirmation states) by combining client-side DSH
+ * `sessionStatus`/`sessions` stores with the Host-derived `leader.pmRunning` SSE field.
+ */
+export function resolveLeaderPmRunning(
+  leader: Pick<PmLeader, 'pmSessionId' | 'pmRunning'>,
+  statuses?: CompactSessionStatusList | null,
+  sessions?: CompactSessionList | null
+): boolean {
+  const pmSid = leader.pmSessionId;
+  if (!pmSid) return Boolean(leader.pmRunning);
+  const st = statuses?.byId[pmSid];
+  if (st?.pending) return false;
+  if (st?.running === true) return true;
+  if (leader.pmRunning === true) return true;
+  if (st?.running === false) return false;
+  return Boolean(sessions?.byId[pmSid]?.running);
 }
 
 /** A completed task still awaiting acknowledgement; read tasks never raise the green hand. */

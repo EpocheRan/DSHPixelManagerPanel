@@ -973,6 +973,8 @@ export const PmLeaderSchema = Type.Object({
   readCompletedSessionIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
   suggestedRecovery: Type.Optional(Type.Union([UnboundArchiveSummarySchema, Type.Null()])),
   pmSessionId: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+  /** True while this project's PM session itself is actively thinking/streaming (excluding paused/confirm). */
+  pmRunning: Type.Optional(Type.Boolean()),
   pmTruncation: Type.Optional(Type.Union([OutputTruncationStateSchema, Type.Null()])),
   pmSessionHistory: Type.Optional(Type.Array(PmSessionHistoryOptionSchema)),
   pmModelLabel: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),

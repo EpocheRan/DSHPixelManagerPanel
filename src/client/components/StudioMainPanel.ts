@@ -33,6 +33,7 @@ import {
   compactSessionListEqual,
   compactSessionStatusEqual,
   compactWorkspacesEqual,
+  resolveLeaderPmRunning,
   selectCompactSessionList,
   selectCompactSessionStatus,
   selectCompactWorkspaces
@@ -402,6 +403,20 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
     }, [applySnapshot]);
 
     const leaders = snapshot?.leaders ?? [];
+    const canvasLeaders = React.useMemo(() => {
+      let changed = false;
+      const next = leaders.map((leader) => {
+        const effectivePmRunning = resolveLeaderPmRunning(leader, statusSnap, sessSnap);
+        if (Boolean(leader.pmRunning) === effectivePmRunning) return leader;
+        changed = true;
+        if (effectivePmRunning) {
+          return { ...leader, pmRunning: true };
+        }
+        const { pmRunning: _omitted, ...rest } = leader;
+        return rest;
+      });
+      return changed ? next : leaders;
+    }, [leaders, statusSnap, sessSnap]);
 
     // Clear optimistic read ids when the session starts a new run or when a newer
     // Host snapshot drops the persisted read id with a genuinely newer completion;
@@ -1011,7 +1026,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
         'div',
         { className: 'pm-studio-left' },
         h(PixelStudioCanvas, {
-          leaders,
+          leaders: canvasLeaders,
           tasks,
           globalPreferences: snapshot?.globalPreferences,
           dismissingReadTasks,
@@ -1076,9 +1091,7 @@ export function createStudioMainPanel(React: ReactRuntime, ctx: ClientContext) {
                 dismissingReadIds,
                 retryingTaskIds,
                 isPmSessionRunning: Boolean(
-                  activeLeader?.pmSessionId &&
-                    (statusSnap?.byId[activeLeader.pmSessionId]?.running ??
-                      sessSnap?.byId[activeLeader.pmSessionId]?.running)
+                  activeLeader && resolveLeaderPmRunning(activeLeader, statusSnap, sessSnap)
                 ),
                 isQaSessionRunning: Boolean(
                   activeQaSessionId &&
