@@ -88,6 +88,14 @@ export interface TaskDrawerProps {
   readonly retryingTaskIds?: readonly string[];
   readonly actionError?: string | null;
   readonly onDismissActionError?: () => void;
+  /** Manual merge request currently in flight for a branch (drives the row pending state). */
+  readonly pendingMerge?: { readonly pmId: string; readonly branch: string } | null;
+  /** Drawer-level feedback for the last manual merge attempt (in-flight result / delegated / failed). */
+  readonly mergeFeedback?: {
+    readonly kind: 'info' | 'success' | 'error';
+    readonly message: string;
+  } | null;
+  readonly onDismissMergeFeedback?: () => void;
   readonly onSelectTask: (task: OfficeTask) => void;
   readonly onOpenNativeSession: (sessionId: string) => void;
   readonly onMarkRead: (pmId: string, taskId: string) => void;
@@ -780,7 +788,51 @@ export function createTaskDrawer(React: ReactRuntime) {
                     renderIcon(React, 'alert', 12, '#f87171'),
                     h('span', null, props.actionError)
                   ),
-                  props.onDismissActionError
+                            props.onDismissActionError
+                              ? h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'pm-studio-drawer-error-close',
+                                    title: '关闭提示',
+                                    onClick: (ev: MouseEvent) => {
+                                      ev.stopPropagation();
+                                      props.onDismissActionError?.();
+                                    }
+                                  },
+                                  renderIcon(React, 'close', 11)
+                                )
+                              : null
+                        )
+                      : null,
+            props.mergeFeedback
+              ? h(
+                  'div',
+                  {
+                    className: `pm-studio-drawer-error ${props.mergeFeedback.kind}`,
+                    role: props.mergeFeedback.kind === 'error' ? 'alert' : 'status',
+                    'data-pm-merge-feedback': props.mergeFeedback.kind
+                  },
+                  h(
+                    'span',
+                    { className: 'pm-studio-drawer-error-text' },
+                    renderIcon(
+                      React,
+                      props.mergeFeedback.kind === 'error'
+                        ? 'alert'
+                        : props.mergeFeedback.kind === 'success'
+                          ? 'checkCircle'
+                          : 'gitMerge',
+                      12,
+                      props.mergeFeedback.kind === 'error'
+                        ? '#f87171'
+                        : props.mergeFeedback.kind === 'success'
+                          ? '#34d399'
+                          : '#a78bfa'
+                    ),
+                    h('span', null, props.mergeFeedback.message)
+                  ),
+                  props.onDismissMergeFeedback
                     ? h(
                         'button',
                         {
@@ -789,7 +841,7 @@ export function createTaskDrawer(React: ReactRuntime) {
                           title: '关闭提示',
                           onClick: (ev: MouseEvent) => {
                             ev.stopPropagation();
-                            props.onDismissActionError?.();
+                            props.onDismissMergeFeedback?.();
                           }
                         },
                         renderIcon(React, 'close', 11)
@@ -848,6 +900,11 @@ export function createTaskDrawer(React: ReactRuntime) {
                     const isDismissing = Boolean(dismissingMap[task.id]);
                     const isMarkingRead = Boolean(props.markingReadIds?.includes(task.id));
                     const mergeUiPhase = resolveTaskMergeUiPhase(task, leader, props.globalPreferences);
+                    const mergeClosure = task.worktree
+                      ? leader?.readyWorktrees?.find((card) => card.branch === task.worktree?.branch)?.mergeClosure
+                      : undefined;
+                    const isMergePending =
+                      props.pendingMerge?.pmId === task.pmId && props.pendingMerge?.branch === task.worktree?.branch;
                     const effectiveDetailClass = isDismissing ? '' : detailClass;
                     const effectiveDetailText = isDismissing ? '已读，即将离开工位...' : detailText;
 
@@ -1007,19 +1064,45 @@ export function createTaskDrawer(React: ReactRuntime) {
                           ? h(
                               React.Fragment,
                               null,
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'pm-studio-row-btn read-btn',
-                                  onClick: (ev: MouseEvent) => {
-                                    ev.stopPropagation();
-                                    props.onFocusMergeBranch(task.pmId, task.worktree!.branch);
-                                  }
-                                },
-                                renderIcon(React, 'gitMerge', 12, '#34d399'),
-                                h('span', null, '去合并')
-                              ),
+                              mergeClosure?.state === 'agent_working'
+                                ? h(
+                                    'span',
+                                    {
+                                      className: 'pm-studio-row-status merging',
+                                      'data-pm-merge-closure': 'agent_working',
+                                      title: `agent 自主收口中（第 ${mergeClosure.attempts} 次）：${mergeClosure.blocker}`
+                                    },
+                                    renderIcon(React, 'gitMerge', 11, '#a78bfa'),
+                                    h('span', null, 'agent 收口中…')
+                                  )
+                                : h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'pm-studio-row-btn read-btn',
+                                      disabled: isMergePending,
+                                      'aria-busy': isMergePending ? 'true' : undefined,
+                                      'data-pm-merge-go': 'true',
+                                      onClick: (ev: MouseEvent) => {
+                                        ev.stopPropagation();
+                                        props.onFocusMergeBranch(task.pmId, task.worktree!.branch);
+                                      }
+                                    },
+                                    renderIcon(React, 'gitMerge', 12, '#34d399'),
+                                    h('span', null, isMergePending ? '合并中…' : '去合并')
+                                  ),
+                              mergeClosure?.state === 'needs_human'
+                                ? h(
+                                    'span',
+                                    {
+                                      className: 'pm-studio-row-status warn',
+                                      'data-pm-merge-closure': 'needs_human',
+                                      title: `需人工决策：${mergeClosure.reason ?? mergeClosure.blocker}`
+                                    },
+                                    renderIcon(React, 'alert', 11, '#facc15'),
+                                    h('span', null, '需人工决策')
+                                  )
+                                : null,
                               h(
                                 'button',
                                 {

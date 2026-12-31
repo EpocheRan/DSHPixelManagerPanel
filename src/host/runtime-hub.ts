@@ -367,6 +367,13 @@ export class RuntimeHub {
   private availableModels: AvailableModelOption[] = [];
   private refreshModelsInflight: Promise<AvailableModelOption[]> | null = null;
   private workerSettledHandler: ((payload: WorkerSettledPayload) => Promise<void> | void) | null = null;
+  private mergeClosureSettledHandler:
+    | ((payload: {
+        readonly archiveId: string;
+        readonly sessionId: string;
+        readonly errored: boolean;
+      }) => Promise<boolean> | boolean)
+    | null = null;
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private activityEmitTimer: ReturnType<typeof setTimeout> | null = null;
   private gcStartupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -887,6 +894,16 @@ export class RuntimeHub {
 
   public setWorkerSettledHandler(handler: (payload: WorkerSettledPayload) => Promise<void> | void): void {
     this.workerSettledHandler = handler;
+  }
+
+  public setMergeClosureSettledHandler(
+    handler: (payload: {
+      readonly archiveId: string;
+      readonly sessionId: string;
+      readonly errored: boolean;
+    }) => Promise<boolean> | boolean
+  ): void {
+    this.mergeClosureSettledHandler = handler;
   }
 
   public setUserDirectOverrideHandler(
@@ -2891,6 +2908,16 @@ export class RuntimeHub {
       name: ws.title,
       path: wsPath
     });
+    // A merge closure agent that just settled may have unblocked a manual merge:
+    // let the delegate retry the merge before the normal worktree bookkeeping runs.
+    const mergeClosureHandled = this.mergeClosureSettledHandler
+      ? await this.mergeClosureSettledHandler({
+          archiveId: bundle.meta.archiveId,
+          sessionId,
+          errored: this.errorSessions.has(sessionId)
+        })
+      : false;
+    if (this.disposed || this.isSessionRunning(sessionId)) return;
     const liveSession = sessions?.get(sessionId);
     const title = this.resolveSessionTitle(sessionId, {
       archiveId: bundle.meta.archiveId,
@@ -2969,7 +2996,10 @@ export class RuntimeHub {
             existingCard.headCommit === trackedRec.lastMergedCommit)
       );
       const willAutoMerge =
-        prefs.mergePolicy === 'auto_green' && Boolean(this.autoMergeBranchHandler) && !alreadyMergedHead;
+        prefs.mergePolicy === 'auto_green' &&
+        Boolean(this.autoMergeBranchHandler) &&
+        !alreadyMergedHead &&
+        !mergeClosureHandled;
       if (willAutoMerge) {
         this.autoMergeFallbackBranches.delete(branchKey);
         this.autoMergeFallbackCommits.delete(branchKey);
@@ -3014,7 +3044,7 @@ export class RuntimeHub {
     // under `auto_green`, trigger a real git commit (running any commit-gated tests)
     // before attempting auto-merge; under `confirm`, do not surface a dirty worktree.
     if (wt && (wt.dirtyFiles ?? 0) > 0) {
-      if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler) {
+      if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler && !mergeClosureHandled) {
         const branchKey = `${bundle.meta.archiveId}:${wt.branch}`;
         this.autoMergeFallbackBranches.delete(branchKey);
         this.autoMergingBranches.add(branchKey);

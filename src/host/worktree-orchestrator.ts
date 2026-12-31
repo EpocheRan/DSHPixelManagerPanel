@@ -35,6 +35,18 @@ type MergeProofMethod =
   | 'patch_equivalent'
   | 'merge_log';
 
+/** Why a merge attempt did not complete; agent-closable kinds are delegated to a merge closure agent. */
+export type MergeBlockerKind =
+  | 'inflight'
+  | 'running'
+  | 'branch_missing'
+  | 'zero_diff'
+  | 'conflict'
+  | 'dirty_main'
+  | 'worktree_dirty'
+  | 'gate_failed'
+  | 'unknown';
+
 export interface MergePreflightResult {
   readonly ok: boolean;
   readonly status?: MergePreflightStatus;
@@ -302,6 +314,21 @@ function compactGitDetail(raw: string, maxLen = 400): string {
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
 }
 
+/** True when a failed `git merge` output shows a repository Git hook (commit/merge gate) blocked the merge. */
+function isMergeHookBlocked(mergeOutput: string): boolean {
+  const hookMissingNode =
+    /\/usr\/bin\/env:\s*['‘"]?node['’"]?:\s*No such file or directory/i.test(mergeOutput) ||
+    /\bnode(?:\.exe)?\b[^\n]*(?:command not found|not found|not recognized as an internal or external command)/i.test(
+      mergeOutput
+    );
+  return (
+    hookMissingNode ||
+    /Not committing merge;\s*use ['"]?git commit['"]? to complete the merge/i.test(mergeOutput) ||
+    /\b(?:pre-merge-commit|prepare-commit-msg|commit-msg|pre-commit|lefthook|husky)\b/i.test(mergeOutput) ||
+    /hook declined/i.test(mergeOutput)
+  );
+}
+
 function formatMergeFailureMessage(params: {
   readonly mergeOutput: string;
   readonly mergeConflicted: boolean;
@@ -315,11 +342,7 @@ function formatMergeFailureMessage(params: {
     /\bnode(?:\.exe)?\b[^\n]*(?:command not found|not found|not recognized as an internal or external command)/i.test(
       mergeOutput
     );
-  const hookBlocked =
-    hookMissingNode ||
-    /Not committing merge;\s*use ['"]?git commit['"]? to complete the merge/i.test(mergeOutput) ||
-    /\b(?:pre-merge-commit|prepare-commit-msg|commit-msg|pre-commit|lefthook|husky)\b/i.test(mergeOutput) ||
-    /hook declined/i.test(mergeOutput);
+  const hookBlocked = isMergeHookBlocked(mergeOutput);
 
   if (mergeConflicted) {
     const preview = formatPathPreview(conflictFiles);
@@ -2545,6 +2568,7 @@ export class WorktreeOrchestrator {
   ): Promise<{
     ok: boolean;
     message: string;
+    blocker?: MergeBlockerKind;
     card?: WorktreeAcceptanceCard;
     alreadyMerged?: boolean;
     cardRemoved?: boolean;
@@ -2562,7 +2586,7 @@ export class WorktreeOrchestrator {
     // Reject duplicate concurrent clicks on the same branch; serialize merges
     // across distinct branches in the same workspace so multi-branch merges queue cleanly.
     if (inflightSet.has(branch)) {
-      return { ok: false, message: '当前工作区已有合并在执行，请稍候再试' };
+      return { ok: false, blocker: 'inflight', message: '当前工作区已有合并在执行，请稍候再试' };
     }
     inflightSet.add(branch);
 
@@ -2600,6 +2624,7 @@ export class WorktreeOrchestrator {
   ): Promise<{
     ok: boolean;
     message: string;
+    blocker?: MergeBlockerKind;
     card?: WorktreeAcceptanceCard;
     alreadyMerged?: boolean;
     cardRemoved?: boolean;
@@ -2643,6 +2668,7 @@ export class WorktreeOrchestrator {
     if (busy.branches.has(branch) || anyBusyPathOccupies(busy.paths, existing?.worktreePath)) {
       return {
         ok: false,
+        blocker: 'running',
         message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
       };
     }
@@ -2665,6 +2691,7 @@ export class WorktreeOrchestrator {
         if (!statusRes.ok || statusRes.stdout.length > 0) {
           return {
             ok: false,
+            blocker: 'worktree_dirty',
             message: `分支 ${branch} 的提交已合入 ${baseBranch}，但对应工位仍有未提交修改，已保留工位目录待你提交或清理`
           };
         }
@@ -2731,6 +2758,7 @@ export class WorktreeOrchestrator {
     ) {
       return {
         ok: false,
+        blocker: 'running',
         message: `分支 ${branch} 对应的工位仍在运行，请等待验收完成后再合并`
       };
     }
@@ -2746,6 +2774,7 @@ export class WorktreeOrchestrator {
       if (!statusRes.ok || statusRes.stdout.length > 0) {
         return {
           ok: false,
+          blocker: 'worktree_dirty',
           message: `分支 ${branch} 的工位仍有未提交修改，请先在工位提交或清理后再合并`
         };
       }
@@ -2776,6 +2805,7 @@ export class WorktreeOrchestrator {
       }
       return {
         ok: false,
+        blocker: 'branch_missing',
         ...(cardRemoved ? { cardRemoved: true } : {}),
         message: cardRemoved
           ? `分支 ${branch} 已不存在（可能已被外部删除且未合入 ${baseBranch}），已清理过期的待合并验收卡`
@@ -2807,6 +2837,7 @@ export class WorktreeOrchestrator {
       }
       return {
         ok: false,
+        blocker: 'zero_diff',
         ...(cardRemoved ? { cardRemoved: true } : {}),
         message: cardRemoved
           ? `分支 ${branch} 相对 ${baseBranch} 没有可合并的提交变更（工作树亦无待提交改动），已清理过期验收卡`
@@ -2849,6 +2880,7 @@ export class WorktreeOrchestrator {
       }
       return {
         ok: false,
+        blocker: preflight.dirtyMain ? 'dirty_main' : preflight.conflicts > 0 ? 'conflict' : 'unknown',
         message: preflight.message,
         ...(updatedCard ? { card: updatedCard } : {}),
         ...(preflight.conflicts > 0 ? { hasConflicts: true } : {}),
@@ -2862,6 +2894,7 @@ export class WorktreeOrchestrator {
     if ((preflight.aheadCommits ?? 0) <= 0 || preflight.changedFiles <= 0) {
       return {
         ok: false,
+        blocker: 'zero_diff',
         message: `分支 ${branch} 没有可合入的新增提交变更，已拒绝空合并`
       };
     }
@@ -2871,6 +2904,7 @@ export class WorktreeOrchestrator {
     if (existingMergeHead.ok && existingMergeHead.stdout) {
       return {
         ok: false,
+        blocker: 'dirty_main',
         dirtyMain: true,
         message: `主工作区正处于未完成的合并状态（MERGE_HEAD），请先完成提交或手动执行 git merge --abort 清理后再合并 ${branch}`
       };
@@ -2878,7 +2912,7 @@ export class WorktreeOrchestrator {
 
     const checkout = await runGitSafeAsync(repoRoot, ['checkout', baseBranch], 5000);
     if (!checkout.ok) {
-      return { ok: false, message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
+      return { ok: false, blocker: 'unknown', message: `切换至 ${baseBranch} 失败：${checkout.stderr}` };
     }
 
     const merge = await runGitSafeAsync(
@@ -2906,6 +2940,13 @@ export class WorktreeOrchestrator {
       }
       return {
         ok: false,
+        blocker: mergeConflicted
+          ? 'conflict'
+          : rollbackFailed
+            ? 'dirty_main'
+            : isMergeHookBlocked(mergeOutput)
+              ? 'gate_failed'
+              : 'unknown',
         message: formatMergeFailureMessage({
           mergeOutput,
           mergeConflicted,
