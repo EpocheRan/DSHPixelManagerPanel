@@ -185,7 +185,8 @@ export { RuntimeHub, type SnapshotListener } from './host/runtime-hub.js';
 export {
   ResourceGovernor,
   TOKEN_BUDGET_DEFAULTS,
-  type DispatchPriority
+  type DispatchPriority,
+  type PendingDispatchRecord
 } from './host/resource-governor.js';
 export {
   DEFAULT_COALESCE_WINDOW_MS,

@@ -55,7 +55,7 @@ import {
   buildWorkerSettledFeedbackPayload,
   runPostMergeDistRefresh
 } from './post-merge-closing.js';
-import { ResourceGovernor } from './resource-governor.js';
+import { type DispatchPriority, ResourceGovernor } from './resource-governor.js';
 import { RuntimeHub } from './runtime-hub.js';
 import { SseBroker } from './sse-broker.js';
 import { resolvePmAgentToolPolicy, resolveQuickQaToolPolicy } from './tool-policy.js';
@@ -231,7 +231,112 @@ export function apply(ctx: HostContext): void {
     const qaLine = readOnlyQa
       ? '\n\n[只读调研适配] 当前为只读调研会话（禁止写文件），超长分析请分段输出并优先给出结论与文件路径索引。'
       : '';
-    return `${base}${qaLine}${highCtxLine}`;
+    const dispatchedInfo = !readOnlyQa ? store.findDispatchedSession(sessionId) : null;
+    const contractPack =
+      !readOnlyQa && dispatchedInfo?.meta.archiveId
+        ? `\n\n${contractRegistry.buildWorkerContractPack(dispatchedInfo.meta.archiveId, dispatchedInfo.record.title)}`
+        : '';
+    return `${base}${qaLine}${highCtxLine}${contractPack}`;
+  };
+
+  interface QueuedDeskDispatchRequest {
+    readonly archiveId: string;
+    readonly pmId: string;
+    readonly pmSessionId?: string;
+    readonly isPmAgentCaller: boolean;
+    readonly ws: { readonly workspaceId: string; readonly name: string; readonly path: string };
+    readonly title: string;
+    readonly promptText: string;
+    readonly isolationOverride?: IsolationOverride;
+    readonly mutationClass?: TaskMutationClass;
+    readonly forwardPmAttachments: boolean;
+    readonly rawArgs: Record<string, unknown>;
+  }
+
+  const executeCodingDeskDispatch = async (
+    req: QueuedDeskDispatchRequest
+  ): Promise<{
+    readonly dispatched: CodingDispatchResult;
+    readonly awaitingSessions: ReturnType<PmDispatchWaitGuard['recordDispatchSuccess']>;
+  }> => {
+    const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === req.pmId);
+    const dispatched: CodingDispatchResult = await pmEngine.dispatchCodingSession(
+      req.ws,
+      req.archiveId,
+      req.title,
+      req.promptText,
+      getLatestWorkspaceTasks,
+      {
+        isolationOverride: req.isolationOverride,
+        mutationClass: req.mutationClass,
+        forwardPmAttachments: req.forwardPmAttachments
+      }
+    );
+    if (!dispatched.ok) {
+      runtimeHub.notifyChanged();
+      return { dispatched, awaitingSessions: waitGuard.listAwaiting(req.archiveId) };
+    }
+    runtimeHub.rememberSessionTitle(dispatched.sessionId, req.title);
+    const awaitingSessions = waitGuard.recordDispatchSuccess({
+      archiveId: req.archiveId,
+      pmId: req.pmId,
+      ...(req.pmSessionId ? { pmSessionId: req.pmSessionId } : {}),
+      sessionId: dispatched.sessionId,
+      kind: 'desk',
+      action: 'dispatch_desk',
+      title: req.title,
+      args: req.rawArgs,
+      sealTurn: req.isPmAgentCaller
+    });
+    runtimeHub.markDispatchedSessionStarting(dispatched.sessionId);
+    runtimeHub.notifyChanged();
+    return { dispatched, awaitingSessions };
+  };
+
+  const drainingDeskQueues = new Set<string>();
+  const drainPendingDeskQueue = async (archiveId: string): Promise<void> => {
+    if (drainingDeskQueues.has(archiveId)) return;
+    if (resourceGovernor.getPendingDispatchCount(archiveId) === 0) return;
+    drainingDeskQueues.add(archiveId);
+    try {
+      const meta = store.getMetaByArchiveId(archiveId);
+      if (!meta?.workspaceId) return;
+      const pmId = `pm-${meta.workspaceId}`;
+      const prefs = store.resolveEffectivePreferences(archiveId);
+      const maxConcurrent = prefs.maxConcurrentDesks ?? 6;
+      let launched = 0;
+      while (resourceGovernor.getPendingDispatchCount(archiveId) > 0) {
+        const runningNow = runtimeHub
+          .listWorkspaceActiveTasks(pmId)
+          .filter((t) => t.status === 'running').length;
+        if (runningNow + launched >= maxConcurrent) break;
+        const nextItem = resourceGovernor.dequeueNextPendingDispatch<QueuedDeskDispatchRequest>(archiveId);
+        if (!nextItem) break;
+        const { dispatched } = await executeCodingDeskDispatch({
+          ...nextItem.payload,
+          // Drained asynchronously outside the original PM turn; do not retroactively seal a new PM turn.
+          isPmAgentCaller: false
+        });
+        if (!dispatched.ok) {
+          messageEngine.ingest({
+            archiveId,
+            workspaceId: meta.workspaceId,
+            topic: 'worker_error',
+            origin: 'system',
+            title: nextItem.payload.title,
+            summary: `排队任务「${nextItem.payload.title}」自动拉起失败：${dispatched.error}`,
+            errorMsg: dispatched.error
+          });
+        } else {
+          launched += 1;
+        }
+      }
+      if (launched > 0) {
+        runtimeHub.notifyChanged();
+      }
+    } finally {
+      drainingDeskQueues.delete(archiveId);
+    }
   };
 
   const attachWorkerBatchOutputPrompt = (agentCtx: HostContext, agentId: string): void => {
@@ -1505,6 +1610,8 @@ export function apply(ctx: HostContext): void {
         ...(deliverableNames.length > 0 ? { deliverableNames } : {}),
         ...(report.errorMsg ? { errorMsg: report.errorMsg } : {})
       });
+      // A worker slot just freed up: automatically drain the highest-priority queued desk if any.
+      void drainPendingDeskQueue(report.archiveId);
     });
 
     return () => {
@@ -1732,13 +1839,22 @@ export function apply(ctx: HostContext): void {
             const pmIdParam = url.searchParams.get('pmId') ?? '';
             const { archiveId } = findWorkspaceAndLeader(pmIdParam);
             const prefs = store.resolveEffectivePreferences(archiveId);
+            const queuedItems = resourceGovernor
+              .listPendingDispatches<QueuedDeskDispatchRequest>(archiveId)
+              .map((q) => ({
+                queueId: q.queueId,
+                priority: q.priority,
+                title: q.payload.title,
+                queuedAt: q.queuedAt
+              }));
             sendJson(res, 200, {
               ok: true,
               archiveId,
               resources: resourceGovernor.getResourceSummary(archiveId, {
                 maxConcurrentDesks: prefs.maxConcurrentDesks,
                 pendingMessages: messageEngine.countPending(archiveId)
-              })
+              }),
+              queuedItems
             });
             return;
           }
@@ -2583,6 +2699,7 @@ export function apply(ctx: HostContext): void {
           text: { type: 'string' },
           title: { type: 'string' },
           acceptance: { type: 'string' },
+          priority: { type: 'string', enum: ['p0_rescue', 'p1_task', 'p2_background'] },
           target: { type: 'string', enum: ['memory.md', 'project.md', 'change_task'] },
           archiveId: { type: 'string' },
           isolationMode: { type: 'string', enum: ['auto', 'worktree', 'shared'] },
@@ -2723,16 +2840,54 @@ export function apply(ctx: HostContext): void {
             summarizePromptAsTempTitle(promptText, 48) ??
             '开发任务'
           ).slice(0, 60);
-          const dispatched: CodingDispatchResult = await pmEngine.dispatchCodingSession(
-            ws,
+          const acceptanceCriteria =
+            typeof args['acceptance'] === 'string' ? args['acceptance'].trim() : '';
+          if (acceptanceCriteria) {
+            await contractRegistry.setTaskAcceptance(archiveId, title, acceptanceCriteria);
+          }
+          const priority: DispatchPriority =
+            args['priority'] === 'p0_rescue' || args['priority'] === 'p2_background'
+              ? args['priority']
+              : 'p1_task';
+          const reqPayload: QueuedDeskDispatchRequest = {
             archiveId,
+            pmId,
+            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
+            isPmAgentCaller,
+            ws,
             title,
             promptText,
-            getLatestWorkspaceTasks,
-            { isolationOverride, mutationClass, forwardPmAttachments }
-          );
-          if (!dispatched.ok) {
+            isolationOverride,
+            mutationClass,
+            forwardPmAttachments,
+            rawArgs: args
+          };
+          const prefs = store.resolveEffectivePreferences(archiveId);
+          const maxConcurrent = prefs.maxConcurrentDesks ?? 6;
+          const runningDesks = runtimeHub
+            .listWorkspaceActiveTasks(pmId)
+            .filter((t) => t.status === 'running').length;
+          if (runningDesks >= maxConcurrent) {
+            const queued = resourceGovernor.enqueuePendingDispatch(archiveId, priority, reqPayload);
             runtimeHub.notifyChanged();
+            return stripUndefinedFields({
+              ok: true,
+              async: true,
+              queued: true,
+              queueId: queued.queueId,
+              queuePosition: queued.position,
+              runningDesks,
+              maxConcurrentDesks: maxConcurrent,
+              action: 'dispatch_desk',
+              workspaceName: ws.name,
+              title,
+              sessionId: null,
+              nextStep: `当前项目在跑工位已达并发上限（${runningDesks}/${maxConcurrent}），任务「${title}」已进入后台优先级调度队列（第 ${queued.position} 位），有工位完工腾出空席后将自动拉起执行并自动回传；请用 1~2 句告知用户已入队排队即可结束本轮。`
+            });
+          }
+
+          const { dispatched, awaitingSessions } = await executeCodingDeskDispatch(reqPayload);
+          if (!dispatched.ok) {
             return stripUndefinedFields({
               ok: false,
               async: false,
@@ -2749,20 +2904,6 @@ export function apply(ctx: HostContext): void {
                 : '并行 Worktree 隔离申请失败，已按安全策略中止派发且未在主工作区启动任务；请直接将 error 与 hint 如实告知用户，不要假装工位已启动。'
             });
           }
-          runtimeHub.rememberSessionTitle(dispatched.sessionId, title);
-          const awaitingSessions = waitGuard.recordDispatchSuccess({
-            archiveId,
-            pmId,
-            ...(callerPmMeta?.pmSessionId ? { pmSessionId: callerPmMeta.pmSessionId } : {}),
-            sessionId: dispatched.sessionId,
-            kind: 'desk',
-            action: 'dispatch_desk',
-            title,
-            args,
-            sealTurn: isPmAgentCaller
-          });
-          runtimeHub.markDispatchedSessionStarting(dispatched.sessionId);
-          runtimeHub.notifyChanged();
           const notices: string[] = [];
           if (dispatched.modelWarning) notices.push(dispatched.modelWarning);
           if (dispatched.forwardedAttachments?.warning) notices.push(dispatched.forwardedAttachments.warning);

@@ -399,4 +399,294 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
   console.log('[PASS] 6. Static guardrails (no PM queue fallback, no characterData: true) verified');
 }
 
+// ============================================================================
+// 7. Non-Blocking Priority Dispatch Queue (#9) & Coding Desk Contract Pack (#12)
+// ============================================================================
+{
+  const gov = new pkg.ResourceGovernor();
+  const q1 = gov.enqueuePendingDispatch('arch-nb', 'p2_background', { title: '低优巡检' });
+  const q2 = gov.enqueuePendingDispatch('arch-nb', 'p1_task', { title: '常规任务' });
+  const q3 = gov.enqueuePendingDispatch('arch-nb', 'p0_rescue', { title: '高优急救' });
+  assert.equal(q1.position, 1);
+  assert.equal(q2.position, 1);
+  assert.equal(q3.position, 1);
+  assert.equal(gov.getPendingDispatchCount('arch-nb'), 3);
+  assert.equal(gov.getQueuedDispatchCount('arch-nb'), 3);
+
+  const first = gov.dequeueNextPendingDispatch('arch-nb');
+  const second = gov.dequeueNextPendingDispatch('arch-nb');
+  const third = gov.dequeueNextPendingDispatch('arch-nb');
+  assert.equal(first.payload.title, '高优急救', 'p0_rescue must dequeue first');
+  assert.equal(second.payload.title, '常规任务', 'p1_task must dequeue second');
+  assert.equal(third.payload.title, '低优巡检', 'p2_background must dequeue last');
+  assert.equal(gov.getPendingDispatchCount('arch-nb'), 0);
+
+  // Full Host E2E: cap=1 -> 2nd dispatch returns queued=true immediately without blocking,
+  // 1st desk receives compact contract pack + acceptance criteria, and settling 1st desk auto-drains 2nd!
+  const hostMod = await import(pathToFileURL(path.join(ROOT, 'dist', 'host', 'index.js')).href);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-core-arch-e2e-'));
+  const prevDshHome = process.env['DSH_HOME'];
+  try {
+    process.env['DSH_HOME'] = path.join(tmp, 'dsh-home');
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+
+    const listeners = new Map();
+    const sessionsById = new Map();
+    const agentsById = new Map();
+    const workerSectionsById = new Map();
+    let registeredTool = null;
+    let routeHandler = null;
+    let createdCounter = 0;
+
+    const emit = (event, ...args) => {
+      for (const fn of listeners.get(event) ?? []) {
+        fn(...args);
+      }
+    };
+
+    const makeMockSession = (sid, cwd) => {
+      const events = [];
+      const sess = {
+        id: sid,
+        get seq() {
+          return events.length;
+        },
+        header: { id: sid, cwd, origin: 'user', title: sid },
+        readEvents: async () => [...events],
+        snapshotEvents: () => [...events],
+        pushEvent: (type, data) => {
+          const ev = { seq: events.length + 1, type, time: Date.now(), data };
+          events.push(ev);
+          emit('session/event', sess, ev);
+        }
+      };
+      sessionsById.set(sid, sess);
+      return sess;
+    };
+
+    const makeAgentCtx = (sid) => ({
+      effect: (fn) => {
+        const dispose = fn();
+        return typeof dispose === 'function' ? dispose : () => {};
+      },
+      get: (name) => {
+        if (name === 'systemPrompt') {
+          return {
+            section: (cfg) => {
+              workerSectionsById.set(sid, cfg);
+              return () => {};
+            }
+          };
+        }
+        return undefined;
+      }
+    });
+
+    const ctx = {
+      on: (event, fn) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event).add(fn);
+        return () => listeners.get(event)?.delete(fn);
+      },
+      effect: (fn) => {
+        const dispose = fn();
+        return typeof dispose === 'function' ? dispose : () => {};
+      },
+      get: (name) => {
+        if (name === 'webServer') {
+          return {
+            register: (cfg) => {
+              routeHandler = typeof cfg === 'function' ? cfg : cfg.handler;
+              return () => {};
+            }
+          };
+        }
+        if (name === 'workspaceRegistry') {
+          const wsEntity = {
+            id: 'ws-q',
+            defaultEnvironmentId: 'env-q',
+            title: 'QueueDemo',
+            path: repo,
+            get sessionIds() {
+              return [...sessionsById.keys()];
+            }
+          };
+          return {
+            environments: { mainDirectory: () => repo },
+            list: () => [wsEntity],
+            get: (id) => (id === wsEntity.id ? wsEntity : undefined),
+            resolveBySession: (sid) => (sessionsById.has(sid) ? wsEntity : undefined)
+          };
+        }
+        if (name === 'sessions') {
+          return {
+            get: (sid) => sessionsById.get(sid),
+            list: () => [...sessionsById.values()],
+            flush: async () => {}
+          };
+        }
+        if (name === 'agents') {
+          return {
+            get: (sid) => agentsById.get(sid),
+            list: () => [...agentsById.values()]
+          };
+        }
+        if (name === 'tools') {
+          return {
+            register: (def) => {
+              registeredTool = def;
+              return () => {};
+            }
+          };
+        }
+        if (name === 'sessionController') {
+          return {
+            create: async ({ cwd }) => {
+              const sid = `desk-q-${++createdCounter}`;
+              const sess = makeMockSession(sid, cwd || repo);
+              const agent = { id: sid, status: 'running', session: sess, ctx: makeAgentCtx(sid) };
+              agentsById.set(sid, agent);
+              emit('agent/created', { agent });
+              emit('api-session/status', sid, true);
+              return { sessionId: sid };
+            },
+            prompt: async ({ sessionId, content }) => {
+              const sess = sessionsById.get(sessionId);
+              if (sess) {
+                sess.pushEvent('user/message', { message: { content } });
+              }
+              emit('api-session/status', sessionId, true);
+            },
+            resolveAgent: async (sid) => ({ agent: agentsById.get(sid) }),
+            rename: async () => {}
+          };
+        }
+        return undefined;
+      }
+    };
+
+    hostMod.apply(ctx);
+    assert(registeredTool && routeHandler, 'Host must register pixel_pm_studio tool and web routes');
+
+    const callApi = async (method, subPath, body) => {
+      let status = 0;
+      let raw = '';
+      const req = {
+        method,
+        url: `/api/pixel-office-pm${subPath}`,
+        async *[Symbol.asyncIterator]() {
+          if (body !== undefined) {
+            yield Buffer.from(JSON.stringify(body), 'utf8');
+          }
+        }
+      };
+      const res = {
+        writeHead: (s) => {
+          status = s;
+        },
+        end: (chunk) => {
+          raw += chunk ? String(chunk) : '';
+        }
+      };
+      await routeHandler(req, res);
+      return { status, json: raw ? JSON.parse(raw) : null };
+    };
+
+    const snap0 = (await callApi('GET', '/snapshot')).json;
+    const pmId = snap0.leaders[0].id;
+    // Set project concurrency cap = 1 and populate whiteboard
+    await callApi('POST', '/prefs/set', {
+      pmId,
+      overrides: { isolation: 'shared', maxConcurrentDesks: 1 }
+    });
+    await callApi('POST', '/contracts/whiteboard', {
+      pmId,
+      content: '白板目标：统一接入资源并发队列与契约包'
+    });
+
+    // Dispatch #1 -> starts immediately & receives compact contract pack + acceptance criteria (#12)
+    const d1 = await registeredTool.execute({
+      action: 'dispatch_desk',
+      pmId,
+      title: '实现支付回调',
+      text: '编写支付回调处理器',
+      acceptance: '必须验签并幂等落库'
+    });
+    assert.equal(d1.ok, true);
+    assert.equal(d1.queued, undefined, 'First desk under cap=1 must start immediately');
+    assert(d1.sessionId, 'First desk must receive a real sessionId');
+
+    const worker1Section = workerSectionsById.get(d1.sessionId);
+    assert(worker1Section, 'Coding desk must have pixel-pm-worker-batch-output section attached');
+    const worker1Prompt = worker1Section.text();
+    assert(
+      worker1Prompt.includes('[项目契约 v') &&
+        worker1Prompt.includes('白板目标：统一接入资源并发队列与契约包') &&
+        worker1Prompt.includes('验收口径：必须验签并幂等落库'),
+      `Coding desk systemPrompt must automatically include compact contract pack & acceptance: ${worker1Prompt}`
+    );
+
+    // Dispatch #2 (p2_background) and #3 (p0_rescue) while #1 is running -> non-blocking queued=true!
+    const d2 = await registeredTool.execute({
+      action: 'dispatch_desk',
+      pmId,
+      title: '低优日志整理',
+      text: '清理旧日志',
+      priority: 'p2_background'
+    });
+    const d3 = await registeredTool.execute({
+      action: 'dispatch_desk',
+      pmId,
+      title: '紧急修复线上崩溃',
+      text: '修复空指针崩溃',
+      priority: 'p0_rescue'
+    });
+    assert.equal(d2.ok, true);
+    assert.equal(d2.queued, true, '2nd desk above cap=1 must enqueue non-blockingly');
+    assert.equal(d3.ok, true);
+    assert.equal(d3.queued, true, '3rd desk above cap=1 must enqueue non-blockingly');
+    assert.equal(d3.queuePosition, 1, 'p0_rescue must jump ahead of p2_background to position 1');
+
+    const resBeforeDrain = (await callApi('GET', `/resources?pmId=${encodeURIComponent(pmId)}`)).json;
+    assert.equal(resBeforeDrain.resources.queuedDispatches, 2);
+    assert.equal(resBeforeDrain.queuedItems[0].title, '紧急修复线上崩溃');
+
+    // Finish desk #1 -> auto-drains highest-priority queued task (#3 p0_rescue) immediately!
+    const sess1 = sessionsById.get(d1.sessionId);
+    sess1.pushEvent('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: { content: [{ type: 'text', text: '支付回调已完成并验签。' }] }
+    });
+    sess1.pushEvent('turn/end', { turn: 1 });
+    agentsById.get(d1.sessionId).status = 'idle';
+    emit('api-session/status', d1.sessionId, false);
+
+    // Wait briefly for pending settle + auto-drain
+    const deadline = Date.now() + 3000;
+    let drainedRes = null;
+    while (Date.now() < deadline) {
+      drainedRes = (await callApi('GET', `/resources?pmId=${encodeURIComponent(pmId)}`)).json;
+      if (drainedRes.resources.queuedDispatches === 1 && createdCounter >= 2) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(
+      drainedRes.resources.queuedDispatches,
+      1,
+      `Settling desk #1 must auto-drain 1 queued desk, remaining=${drainedRes.resources.queuedDispatches}`
+    );
+    assert.equal(
+      drainedRes.queuedItems[0].title,
+      '低优日志整理',
+      'p0_rescue must have been drained first, leaving p2_background in queue'
+    );
+  } finally {
+    if (prevDshHome === undefined) delete process.env['DSH_HOME'];
+    else process.env['DSH_HOME'] = prevDshHome;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('[PASS] 7. Non-blocking priority dispatch queue (#9) & coding desk contract pack (#12) E2E verified');
+}
+
 console.log('\n[PASS] All PM Core Architecture Redesign tests passed.');

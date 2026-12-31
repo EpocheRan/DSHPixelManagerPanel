@@ -24,6 +24,16 @@ interface QueuedDispatchEntry {
   readonly run: () => void;
 }
 
+export interface PendingDispatchRecord<T = unknown> {
+  readonly queueId: string;
+  readonly priority: DispatchPriority;
+  readonly seq: number;
+  readonly queuedAt: string;
+  readonly payload: T;
+}
+
+const MAX_PENDING_DISPATCHES_PER_ARCHIVE = 32;
+
 /**
  * Unified runtime resource governor for PM studio kernel:
  * - Serial branch-merge & contract-write mutexes per project archive
@@ -41,6 +51,7 @@ export class ResourceGovernor {
 
   private readonly activeDispatches = new Map<string, number>();
   private readonly dispatchQueues = new Map<string, QueuedDispatchEntry[]>();
+  private readonly pendingDispatches = new Map<string, PendingDispatchRecord<unknown>[]>();
   private queueSeq = 0;
 
   private readonly tokenSavedChars = new Map<string, number>();
@@ -192,7 +203,61 @@ export class ResourceGovernor {
   }
 
   public getQueuedDispatchCount(archiveId: string): number {
-    return this.dispatchQueues.get(archiveId)?.length ?? 0;
+    return (
+      (this.dispatchQueues.get(archiveId)?.length ?? 0) +
+      (this.pendingDispatches.get(archiveId)?.length ?? 0)
+    );
+  }
+
+  /**
+   * Non-blocking priority queue for overflow `dispatch_desk` requests so PM's tool call
+   * returns immediately (`queued: true`) and Host drains automatically when a desk settles.
+   */
+  public enqueuePendingDispatch<T>(
+    archiveId: string,
+    priority: DispatchPriority,
+    payload: T
+  ): { readonly queueId: string; readonly position: number; readonly queueLength: number } {
+    let queue = this.pendingDispatches.get(archiveId);
+    if (!queue) {
+      queue = [];
+      this.pendingDispatches.set(archiveId, queue);
+    }
+    if (queue.length >= MAX_PENDING_DISPATCHES_PER_ARCHIVE) {
+      // Evict lowest-priority oldest tail entry to stay strictly bounded.
+      queue.pop();
+    }
+    const seq = ++this.queueSeq;
+    const queueId = `q_${seq}`;
+    const entry: PendingDispatchRecord<T> = {
+      queueId,
+      priority,
+      seq,
+      queuedAt: new Date().toISOString(),
+      payload
+    };
+    queue.push(entry);
+    queue.sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.seq - b.seq);
+    const position = queue.findIndex((item) => item.queueId === queueId) + 1;
+    return { queueId, position, queueLength: queue.length };
+  }
+
+  public dequeueNextPendingDispatch<T>(archiveId: string): PendingDispatchRecord<T> | null {
+    const queue = this.pendingDispatches.get(archiveId);
+    if (!queue || queue.length === 0) return null;
+    const next = queue.shift() as PendingDispatchRecord<T> | undefined;
+    if (queue.length === 0) {
+      this.pendingDispatches.delete(archiveId);
+    }
+    return next ?? null;
+  }
+
+  public listPendingDispatches<T>(archiveId: string): readonly PendingDispatchRecord<T>[] {
+    return (this.pendingDispatches.get(archiveId) ?? []) as readonly PendingDispatchRecord<T>[];
+  }
+
+  public getPendingDispatchCount(archiveId: string): number {
+    return this.pendingDispatches.get(archiveId)?.length ?? 0;
   }
 
   public getResourceSummary(

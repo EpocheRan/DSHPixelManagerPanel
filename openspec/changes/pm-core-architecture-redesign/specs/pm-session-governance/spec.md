@@ -24,8 +24,12 @@ Host MUST 提供 `ResourceGovernor` 统一管理项目级分支合并串行锁�
 - **WHEN** 同一项目内多个 worktree 分支同时触发自动合并
 - **THEN** `ResourceGovernor.withBranchMergeLock` 确保同一时间仅有一个分支执行主仓合并与 worktree 清理，其余分支有序排队执行且在异常退出时自动释放锁
 
+#### Scenario: 超并发上限派发走非阻塞优先级队列并在空席时自动拉起
+- **WHEN** 项目当前在跑工位数已达到 `maxConcurrentDesks` 上限且 PM 调用 `dispatch_desk` 派发新任务
+- **THEN** 工具调用 MUST 立即非阻塞返回 `queued=true` 与队列位次（绝不挂起阻塞 PM 轮次），并将任务按 `p0_rescue > p1_task > p2_background` 优先级入队；当任意在跑工位结算腾出空席后，Host 自动按优先级拉起队头任务执行
+
 ### Requirement: 版本化契约中心按 rev 增量同步
-Host MUST 提供 `ContractRegistry` 统一管理项目活白板、约定（`project.md`）、长期记忆（`memory.md`）与任务验收口径，基于内容哈希维护单调递增 `contractRev`；PM 会话在 `contractRev` 未变化时 MUST 跳过重复灌入整份 `project.md` 与 `memory.md` 原文，仅在版本递增时推送增量变更片段。
+Host MUST 提供 `ContractRegistry` 统一管理项目活白板、约定（`project.md`）、长期记忆（`memory.md`）与任务验收口径，基于内容哈希维护单调递增 `contractRev`；PM 会话在 `contractRev` 未变化时 MUST 跳过重复灌入整份 `project.md` 与 `memory.md` 原文，仅在版本递增时推送增量变更片段；同时所有改码工位（`dispatch_desk`）与只读调研（`qa`）开工时 MUST 自动挂载不超过 500 字符的紧凑契约包（含目标白板、核心约定及该任务验收口径）。
 
 #### Scenario: 契约未变更轮次零重复灌入原文，更新白板后精准推送增量
 - **WHEN** PM 在同一会话内连续发起两轮对话且期间契约内容未改动，随后通过 `update_whiteboard` 更新白板内容
