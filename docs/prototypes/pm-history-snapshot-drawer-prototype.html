@@ -955,6 +955,9 @@
       font-size: 15px;
       font-weight: 600;
       color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .sheet-controls {
@@ -995,35 +998,44 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 7px 14px;
-      font-size: 11.5px;
-      color: var(--text-secondary);
+      gap: 6px;
     }
 
     .meta-chip {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      font-family: var(--font-mono);
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 6px;
+      background: var(--bg-layer-2);
+      border: 1px solid var(--border-l1);
       font-size: 11px;
+      line-height: 1;
+      white-space: nowrap;
     }
 
     .meta-chip-label {
       color: var(--text-muted);
-      font-family: var(--font-sans);
     }
 
-    .reason-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 1px 7px;
-      border-radius: 5px;
+    .meta-chip-value {
+      color: var(--text-primary);
       font-family: var(--font-mono);
       font-size: 11px;
+    }
+
+    .meta-chip.is-accent {
       background: var(--accent-amber-soft);
       border: 1px solid var(--accent-amber-border);
+    }
+
+    .meta-chip.is-accent .meta-chip-value {
       color: var(--accent-amber);
+    }
+
+    .meta-chip.is-muted .meta-chip-value {
+      color: var(--text-secondary);
     }
 
     /* Drawer scrollable content */
@@ -1043,6 +1055,25 @@
       flex-direction: column;
       gap: 11px;
       scroll-behavior: smooth;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-l3) transparent;
+    }
+
+    .sheet-scroll::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    .sheet-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .sheet-scroll::-webkit-scrollbar-thumb {
+      background: var(--border-l2);
+      border-radius: 999px;
+    }
+
+    .sheet-scroll::-webkit-scrollbar-thumb:hover {
+      background: var(--border-l3);
     }
 
     /* Message cards */
@@ -1596,6 +1627,13 @@
         return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
       }
 
+      function formatBytesCompact(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        if (bytes < 1024) return bytes + ' B';
+        if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      }
+
       /* Built-in demo segments (no sensitive content) */
       var DEMO_SEGMENTS = [
         {
@@ -1846,38 +1884,50 @@
         drawerSheet.style.height = '';
       }
 
-      function appendMetaChip(parent, labelText, valueText, isReason) {
+      function appendMetaChip(parent, labelText, valueText, variant, hint) {
         var chip = document.createElement('span');
-        chip.className = 'meta-chip';
+        chip.className = 'meta-chip' + (variant ? ' ' + variant : '');
+        if (hint) chip.title = hint;
+
         var label = document.createElement('span');
         label.className = 'meta-chip-label';
         label.textContent = labelText;
-        chip.appendChild(label);
 
-        if (isReason) {
-          var pill = document.createElement('span');
-          pill.className = 'reason-pill';
-          pill.textContent = valueText;
-          chip.appendChild(pill);
-        } else {
-          var val = document.createElement('span');
-          val.textContent = valueText;
-          chip.appendChild(val);
-        }
+        var val = document.createElement('span');
+        val.className = 'meta-chip-value';
+        val.textContent = valueText;
+
+        chip.appendChild(label);
+        chip.appendChild(val);
         parent.appendChild(chip);
       }
 
       function renderDrawerMeta(seg) {
-        sheetTitle.textContent = seg.title + '（' + seg.periodRange + '）';
+        sheetTitle.textContent = seg.title;
+        sheetTitle.title = seg.title;
         clearChildren(sheetMetaBar);
 
-        appendMetaChip(sheetMetaBar, '换段原因', seg.rolloverReason, true);
+        appendMetaChip(sheetMetaBar, '时段', seg.periodRange);
+
         appendMetaChip(
           sheetMetaBar,
-          '快照生成时间',
-          seg.snapshotCreatedAt ? seg.snapshotCreatedAt : '未生成（旧版归档）',
-          false
+          '换段',
+          seg.rolloverReason,
+          'is-accent',
+          '换段原因：' + seg.rolloverReason + '（' + seg.rolloverLabel + '）'
         );
+
+        if (!seg.snapshotCreatedAt) {
+          appendMetaChip(sheetMetaBar, '快照', '未生成', 'is-muted', '旧版归档，无静态快照');
+        } else {
+          appendMetaChip(
+            sheetMetaBar,
+            '快照',
+            seg.snapshotCreatedAt.slice(0, 16),
+            '',
+            '快照生成时间：' + seg.snapshotCreatedAt
+          );
+        }
 
         var userCount = 0;
         var pmCount = 0;
@@ -1885,23 +1935,37 @@
           if (m.kind === 'user') userCount += 1;
           else if (m.kind === 'pm') pmCount += 1;
         });
-        var roleText = '用户 ' + userCount + ' · PM ' + pmCount;
 
-        var countText;
         if (!seg.hasSnapshot) {
-          countText = '0 条';
-        } else if (seg.truncatedCount > 0) {
-          countText = '保留 ' + seg.messages.length + ' 条（' + roleText + '）/ 原 ' + seg.originalMessageCount + ' 条 · 截断 ' + seg.truncatedCount + ' 条';
-        } else {
-          countText = seg.messages.length + ' 条（' + roleText + '，完整）';
+          appendMetaChip(sheetMetaBar, '对话', '0 条', 'is-muted');
+          return;
         }
-        appendMetaChip(sheetMetaBar, '消息条数', countText, false);
 
-        var sizeText = formatBytes(seg.byteSize);
-        if (seg.byteCap) {
-          sizeText += ' / 上限 ' + formatBytes(seg.byteCap);
+        appendMetaChip(
+          sheetMetaBar,
+          '对话',
+          seg.messages.length + ' 条 · 用户 ' + userCount + ' / PM ' + pmCount,
+          '',
+          '保留 ' + seg.messages.length + ' 条 / 原 ' + seg.originalMessageCount + ' 条'
+        );
+
+        if (seg.truncatedCount > 0) {
+          appendMetaChip(
+            sheetMetaBar,
+            '截断',
+            seg.truncatedCount + ' 条',
+            'is-accent',
+            '超限保头尾截断：原 ' + seg.originalMessageCount + ' 条，保留 ' + seg.messages.length + ' 条'
+          );
         }
-        appendMetaChip(sheetMetaBar, '快照体积', sizeText, false);
+
+        appendMetaChip(
+          sheetMetaBar,
+          '体积',
+          formatBytesCompact(seg.byteSize) + ' / ' + formatBytesCompact(seg.byteCap),
+          '',
+          '快照体积 / 单段体积上限'
+        );
       }
 
       function buildMessageCard(msg) {
