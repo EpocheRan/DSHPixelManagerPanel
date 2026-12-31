@@ -1940,6 +1940,9 @@ export const STUDIO_CSS = `
   --pm-mm-hover: rgba(38, 49, 72, 0.06);
   --pm-mm-accent: #4176e6;
   --pm-mm-warn: #b45309;
+  --pm-mm-ok: #047857;
+  --pm-mm-err: #dc2626;
+  --pm-mm-info: #6d28d9;
   --pm-mm-dash: rgba(15, 23, 42, 0.24);
   --pm-mm-scroll-thumb: rgba(15, 23, 42, 0.18);
   --pm-mm-scroll-thumb-hover: rgba(15, 23, 42, 0.32);
@@ -1968,6 +1971,9 @@ body[data-ds-dark-theme] .pm-studio-minimap,
   --pm-mm-hover: rgba(255, 255, 255, 0.08);
   --pm-mm-accent: #7aaaff;
   --pm-mm-warn: var(--dsw-alias-state-warn-secondary, #f7ad31);
+  --pm-mm-ok: #34d399;
+  --pm-mm-err: #f87171;
+  --pm-mm-info: #c4b5fd;
   --pm-mm-dash: rgba(255, 255, 255, 0.28);
   --pm-mm-scroll-thumb: rgba(255, 255, 255, 0.2);
   --pm-mm-scroll-thumb-hover: rgba(255, 255, 255, 0.34);
@@ -1986,6 +1992,9 @@ body[data-ds-dark-theme] .pm-studio-minimap,
     --pm-mm-hover: rgba(255, 255, 255, 0.08);
     --pm-mm-accent: #7aaaff;
     --pm-mm-warn: var(--dsw-alias-state-warn-secondary, #f7ad31);
+    --pm-mm-ok: #34d399;
+    --pm-mm-err: #f87171;
+    --pm-mm-info: #c4b5fd;
     --pm-mm-dash: rgba(255, 255, 255, 0.28);
     --pm-mm-scroll-thumb: rgba(255, 255, 255, 0.2);
     --pm-mm-scroll-thumb-hover: rgba(255, 255, 255, 0.34);
@@ -2069,6 +2078,28 @@ body[data-ds-dark-theme] .pm-studio-minimap,
   width: 7px;
   background: var(--pm-mm-warn);
   opacity: 0.85;
+}
+
+.pm-studio-minimap-dash-btn.tone-ok .pm-studio-minimap-dash {
+  width: 9px;
+  background: var(--pm-mm-ok);
+  opacity: 0.92;
+}
+
+.pm-studio-minimap-dash-btn.tone-err .pm-studio-minimap-dash {
+  width: 11px;
+  background: var(--pm-mm-err);
+  opacity: 0.96;
+}
+
+.pm-studio-minimap-dash-btn.tone-info .pm-studio-minimap-dash {
+  width: 8px;
+  background: var(--pm-mm-info);
+  opacity: 0.9;
+}
+
+.pm-studio-minimap.compact .pm-studio-minimap-dash-btn.tone-err .pm-studio-minimap-dash {
+  width: 9px;
 }
 
 .pm-studio-minimap-dash-btn.hovered .pm-studio-minimap-dash,
@@ -2286,6 +2317,30 @@ body[data-ds-dark-theme] .pm-studio-minimap,
 
 .pm-studio-minimap-item.segment.active .pm-studio-minimap-item-badge {
   background: color-mix(in srgb, var(--pm-mm-warn) 14%, transparent);
+}
+
+.pm-studio-minimap-item.tone-ok .pm-studio-minimap-item-badge {
+  color: var(--pm-mm-ok);
+}
+
+.pm-studio-minimap-item.tone-ok.active .pm-studio-minimap-item-badge {
+  background: color-mix(in srgb, var(--pm-mm-ok) 14%, transparent);
+}
+
+.pm-studio-minimap-item.tone-err .pm-studio-minimap-item-badge {
+  color: var(--pm-mm-err);
+}
+
+.pm-studio-minimap-item.tone-err.active .pm-studio-minimap-item-badge {
+  background: color-mix(in srgb, var(--pm-mm-err) 14%, transparent);
+}
+
+.pm-studio-minimap-item.tone-info .pm-studio-minimap-item-badge {
+  color: var(--pm-mm-info);
+}
+
+.pm-studio-minimap-item.tone-info.active .pm-studio-minimap-item-badge {
+  background: color-mix(in srgb, var(--pm-mm-info) 14%, transparent);
 }
 
 .pm-studio-minimap-item-date {

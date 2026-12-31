@@ -899,8 +899,12 @@ const pkg = await import(pathToFileURL(path.join(ROOT, 'dist', 'index.js')).href
   );
   const mmSrc = fs.readFileSync(path.join(ROOT, 'src', 'client', 'components', 'PmTimelineMinimap.ts'), 'utf8');
   assert(
-    mmSrc.includes('useStructuredLightMode') && mmSrc.includes('data-pm-minimap-source'),
-    'PmTimelineMinimap must support 6B structured lightweight milestone mode'
+    !mmSrc.includes('extractRowReplyPreview') &&
+      !mmSrc.includes('normalizeDisplaySubtext') &&
+      !mmSrc.includes('extractCleanElementText') &&
+      mmSrc.includes('data-pm-minimap-tone') &&
+      mmSrc.includes('data-pm-minimap-source'),
+    'PmTimelineMinimap must remove assistant DOM scraping and expose structured milestone tones'
   );
 
   // 8e. Settings cleanup: retired reportStyle/contextPolicy removed, auto-handoff always on,
