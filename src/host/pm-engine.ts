@@ -223,7 +223,8 @@ export class PmEngine {
     private readonly ctx: HostContext,
     private readonly store: PmStore,
     private readonly worktreeOrchestrator: WorktreeOrchestrator,
-    private readonly contextGovernor?: ContextGovernor
+    private readonly contextGovernor?: ContextGovernor,
+    private readonly onBeforePrompt?: (sessionId: string) => void
   ) {}
 
   private async withWorkspaceLock<T>(archiveId: string, fn: () => Promise<T>): Promise<T> {
@@ -428,6 +429,7 @@ export class PmEngine {
 
       let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
       try {
+        this.onBeforePrompt?.(created.sessionId);
         forwardedAttachments = await sendPromptWithPmAttachments(
           this.ctx,
           sessionController,
@@ -670,8 +672,10 @@ export class PmEngine {
         worktreeReused = wtRes.reused;
       }
 
+      const baselineUserSeq = await this.readLatestHumanUserSeq(effectiveTargetId);
       let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
       try {
+        this.onBeforePrompt?.(effectiveTargetId);
         forwardedAttachments = await sendPromptWithPmAttachments(
           this.ctx,
           sessionController,
@@ -694,7 +698,10 @@ export class PmEngine {
         };
       }
 
-      this.store.trackDispatchedSession(archiveId, effectiveTargetId, 'desk', resolvedTitle, mutationClass);
+      this.store.trackDispatchedSession(archiveId, effectiveTargetId, 'desk', resolvedTitle, mutationClass, {
+        ...(baselineUserSeq !== undefined ? { reportAfterUserSeq: baselineUserSeq } : {}),
+        clearLastMergedCommit: true
+      });
       return {
         ok: true,
         sessionId: effectiveTargetId,
@@ -769,6 +776,7 @@ export class PmEngine {
 
     let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
     try {
+      this.onBeforePrompt?.(created.sessionId);
       forwardedAttachments = await sendPromptWithPmAttachments(
         this.ctx,
         sessionController,
@@ -1235,6 +1243,7 @@ export class PmEngine {
       let forwardedAttachments: ForwardedAttachmentsSummary | undefined;
       if (promptText !== null) {
         try {
+          this.onBeforePrompt?.(targetSid);
           forwardedAttachments = await sendPromptWithPmAttachments(
             this.ctx,
             sessionController,
@@ -1420,6 +1429,7 @@ export class PmEngine {
       }
 
       try {
+        this.onBeforePrompt?.(created.sessionId);
         await sendPromptWithPmAttachments(
           this.ctx,
           sessionController,

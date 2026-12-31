@@ -948,6 +948,17 @@ export class ChildActivityTracker {
             run.paused = liveAgent.status === 'paused' || liveAgent.status === 'confirm';
             continue;
           }
+          const inferred = this.inferLocalChildStopReason(run.childId);
+          if (inferred !== null || nowMs - run.startedAtMs >= this.localMissingGraceMs) {
+            this.finalizeRun(
+              run,
+              inferred ?? 'completed',
+              'reconcile_orphan',
+              inferred === null ? '本地子 Agent 已转为 idle' : undefined
+            );
+            reconciled += 1;
+            continue;
+          }
         } else if (nowMs - run.startedAtMs >= this.localMissingGraceMs) {
           const inferred = this.inferLocalChildStopReason(run.childId) ?? 'orphaned';
           this.finalizeRun(

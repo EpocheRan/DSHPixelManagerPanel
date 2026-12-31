@@ -86,6 +86,7 @@
     "test:bridge-guard": "node scripts/build-bundle.mjs && node scripts/test-bridge-pm-guard-and-autogreen.mjs",
     "test:chat-pane-option-b": "node scripts/build-bundle.mjs && node scripts/test-pm-chat-pane-option-b.mjs",
     "test:core-arch": "node scripts/build-bundle.mjs && node scripts/test-pm-core-architecture.mjs",
+    "test:lifecycle-reconcile": "node scripts/build-bundle.mjs && node scripts/test-engine-lifecycle-reconciliation.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {

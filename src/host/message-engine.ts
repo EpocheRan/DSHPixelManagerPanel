@@ -56,6 +56,7 @@ export interface MessageEngineOptions {
   readonly coalesceMode?: 'window' | 'burst';
   readonly hasOtherActiveWorkers?: (archiveId: string) => boolean;
   readonly persistConsumedRev?: (archiveId: string, rev: number) => void;
+  readonly persistPendingEnvelopes?: (archiveId: string, envelopes: readonly PmMessageEnvelope[]) => void;
   readonly onWakePm?: (batch: MessageWakeBatch) => Promise<boolean>;
   readonly onChanged?: (archiveId: string) => void;
 }
@@ -115,6 +116,7 @@ export class MessageEngine {
   private readonly coalesceMode: 'window' | 'burst';
   private readonly hasOtherActiveWorkers?: (archiveId: string) => boolean;
   private readonly persistConsumedRev?: (archiveId: string, rev: number) => void;
+  private readonly persistPendingEnvelopes?: (archiveId: string, envelopes: readonly PmMessageEnvelope[]) => void;
   private readonly onWakePm?: (batch: MessageWakeBatch) => Promise<boolean>;
   private readonly onChanged?: (archiveId: string) => void;
   private disposed = false;
@@ -125,6 +127,7 @@ export class MessageEngine {
     this.coalesceMode = options.coalesceMode ?? 'window';
     this.hasOtherActiveWorkers = options.hasOtherActiveWorkers;
     this.persistConsumedRev = options.persistConsumedRev;
+    this.persistPendingEnvelopes = options.persistPendingEnvelopes;
     this.onWakePm = options.onWakePm;
     this.onChanged = options.onChanged;
   }
@@ -137,6 +140,59 @@ export class MessageEngine {
     }
     if (safeRev >= state.nextRev) {
       state.nextRev = safeRev + 1;
+    }
+  }
+
+  /**
+   * Rehydrates unconsumed envelopes persisted before a host/plugin restart or hot-reload.
+   * Any previously `delivered` envelope is reset to `pending` so interrupted wakeups can replay safely.
+   */
+  public hydratePendingEnvelopes(
+    archiveId: string,
+    envelopes: readonly PmMessageEnvelope[],
+    workspaceId = ''
+  ): number {
+    if (!Array.isArray(envelopes) || envelopes.length === 0) return 0;
+    const state = this.ensureArchive(archiveId, workspaceId);
+    if (workspaceId) state.workspaceId = workspaceId;
+    const existingIds = new Set(state.envelopes.map((e) => e.id));
+    let added = 0;
+    for (const raw of envelopes) {
+      if (!raw || existingIds.has(raw.id)) continue;
+      if (raw.ackState !== 'pending' && raw.ackState !== 'delivered') continue;
+      if (raw.rev <= state.lastConsumedRev) continue;
+      const restored: PmMessageEnvelope = {
+        ...raw,
+        ackState: 'pending'
+      };
+      state.envelopes.push(restored);
+      existingIds.add(restored.id);
+      if (restored.rev >= state.nextRev) {
+        state.nextRev = restored.rev + 1;
+      }
+      added += 1;
+    }
+    if (added > 0) {
+      state.envelopes.sort((a, b) => b.rev - a.rev);
+      if (state.envelopes.length > MAX_LEDGER_ENVELOPES_PER_ARCHIVE) {
+        state.envelopes.splice(MAX_LEDGER_ENVELOPES_PER_ARCHIVE);
+      }
+    }
+    return added;
+  }
+
+  public replayPendingWakeups(archiveId?: string): void {
+    if (this.disposed) return;
+    const targets = archiveId ? [archiveId] : [...this.archives.keys()];
+    for (const aid of targets) {
+      const state = this.archives.get(aid);
+      if (!state) continue;
+      const hasPendingWake = state.envelopes.some(
+        (e) => e.deliveryMode === 'wake_pm' && e.ackState === 'pending'
+      );
+      if (hasPendingWake) {
+        void this.flushPendingWakeups(aid);
+      }
     }
   }
 
@@ -232,6 +288,7 @@ export class MessageEngine {
       this.resourceGovernor.recordTokenSavings(input.archiveId, 450);
     }
 
+    this.syncPendingEnvelopes(input.archiveId);
     this.onChanged?.(input.archiveId);
     return envelope;
   }
@@ -270,18 +327,21 @@ export class MessageEngine {
     }
 
     const batch = this.formatWakeBatch(archiveId, state.workspaceId, deliveredSnapshots);
+    this.syncPendingEnvelopes(archiveId);
     this.onChanged?.(archiveId);
 
     try {
       const ok = this.onWakePm ? await this.onWakePm(batch) : true;
       if (!ok) {
         this.revertDeliveredBatch(state, deliveredSnapshots);
+        this.syncPendingEnvelopes(archiveId);
         this.onChanged?.(archiveId);
         return false;
       }
       return true;
     } catch {
       this.revertDeliveredBatch(state, deliveredSnapshots);
+      this.syncPendingEnvelopes(archiveId);
       this.onChanged?.(archiveId);
       return false;
     } finally {
@@ -301,6 +361,7 @@ export class MessageEngine {
       const delivered = state.envelopes.filter((e) => e.ackState === 'delivered');
       if (delivered.length === 0) return 0;
       this.revertDeliveredBatch(state, delivered);
+      this.syncPendingEnvelopes(archiveId);
       this.onChanged?.(archiveId);
       return 0;
     }
@@ -332,6 +393,7 @@ export class MessageEngine {
       this.persistConsumedRev?.(archiveId, maxConsumedRev);
     }
     if (consumedCount > 0) {
+      this.syncPendingEnvelopes(archiveId);
       this.onChanged?.(archiveId);
     }
     return consumedCount;
@@ -451,6 +513,20 @@ export class MessageEngine {
     if (state.coalesceTimer !== null) {
       clearTimeout(state.coalesceTimer);
       state.coalesceTimer = null;
+    }
+  }
+
+  private syncPendingEnvelopes(archiveId: string): void {
+    if (!this.persistPendingEnvelopes) return;
+    const state = this.archives.get(archiveId);
+    if (!state) return;
+    const unconsumed = state.envelopes
+      .filter((e) => e.ackState === 'pending' || e.ackState === 'delivered')
+      .slice(0, 20);
+    try {
+      this.persistPendingEnvelopes(archiveId, unconsumed);
+    } catch {
+      // Best-effort persistence must never interrupt message flow
     }
   }
 

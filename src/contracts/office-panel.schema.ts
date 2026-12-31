@@ -216,6 +216,10 @@ const PmDispatchedSessionRecordSchema = Type.Object({
   mutationClass: Type.Optional(TaskMutationClassSchema),
   lastReportedSeq: Type.Optional(Type.Integer({ minimum: -1 })),
   reportAfterUserSeq: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Latest branch HEAD commit already processed by auto-merge for idempotent reconciliation across restarts. */
+  lastMergedCommit: Type.Optional(Type.String({ minLength: 1 })),
+  /** Latest human direct-chat user/message seq observed on a worker session for restart-safe settlement & auto-merge. */
+  lastUserDirectSeq: Type.Optional(Type.Integer({ minimum: 0 })),
   dispatchedAt: Type.String({ minLength: 1 })
 });
 
@@ -909,6 +913,8 @@ export const PmMetaSchema = Type.Object({
   mergedAt: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   /** Persisted message ledger cursor inherited across PM segment rotations. */
   lastConsumedMessageRev: Type.Optional(Type.Integer({ minimum: 0 })),
+  /** Bounded unconsumed (pending/delivered) PM message envelopes persisted for restart/reload replay. */
+  pendingMessageEnvelopes: Type.Optional(Type.Array(PmMessageEnvelopeSchema)),
   /** Persisted versioned contract state (whiteboard, hashes, task acceptance). */
   contractState: Type.Optional(ProjectContractStateSchema),
   unboundBy: Type.Optional(

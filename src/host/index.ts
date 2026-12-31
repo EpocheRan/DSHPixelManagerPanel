@@ -150,8 +150,14 @@ export function apply(ctx: HostContext): void {
     archiveGovernor,
     pmSessionGovernor
   );
-  const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor);
   const resourceGovernor = new ResourceGovernor();
+  const pmEngine = new PmEngine(ctx, store, worktreeOrchestrator, contextGovernor, (sid) => {
+    runtimeHub.markDispatchedSessionStarting(sid);
+    const tracked = store.findDispatchedSession(sid);
+    if (tracked) {
+      resourceGovernor.clearUserDirectActive(tracked.meta.archiveId, sid);
+    }
+  });
   const contractRegistry = new ContractRegistry(store, resourceGovernor);
   const pmFollowupDeliveryRef: {
     send: ((params: {
@@ -167,6 +173,9 @@ export function apply(ctx: HostContext): void {
     hasOtherActiveWorkers: (archiveId) => waitGuard.listAwaiting(archiveId).length > 0,
     persistConsumedRev: (archiveId, rev) => {
       store.updateLastConsumedMessageRev(archiveId, rev);
+    },
+    persistPendingEnvelopes: (archiveId, envelopes) => {
+      store.savePendingMessageEnvelopes(archiveId, envelopes);
     },
     onWakePm: async (batch) => {
       if (!pmFollowupDeliveryRef.send) return false;
@@ -185,9 +194,19 @@ export function apply(ctx: HostContext): void {
     if (meta.lastConsumedMessageRev) {
       messageEngine.hydrateConsumedRev(meta.archiveId, meta.lastConsumedMessageRev, meta.workspaceId ?? '');
     }
+    if (meta.pendingMessageEnvelopes && meta.pendingMessageEnvelopes.length > 0) {
+      messageEngine.hydratePendingEnvelopes(
+        meta.archiveId,
+        meta.pendingMessageEnvelopes,
+        meta.workspaceId ?? ''
+      );
+    }
   }
   runtimeHub.setUserDirectOverrideHandler(({ archiveId, sessionId }) => {
     resourceGovernor.markUserDirectActive(archiveId, sessionId);
+  });
+  runtimeHub.setUserDirectClearHandler(({ archiveId, sessionId }) => {
+    resourceGovernor.clearUserDirectActive(archiveId, sessionId);
   });
   runtimeHub.setPmTurnSettledHandler((archiveId, succeeded) => {
     messageEngine.onPmTurnSettled(archiveId, succeeded);
@@ -1350,8 +1369,25 @@ export function apply(ctx: HostContext): void {
     const autoMergeInflight = new Set<string>();
     const autoMergeConflictRetries = new Map<string, number>();
     const autoCommitFixupRetries = new Map<string, number>();
+    const postMergeDistRefreshInflight = new Map<
+      string,
+      Promise<Awaited<ReturnType<typeof runPostMergeDistRefresh>>>
+    >();
     const MAX_AUTO_CONFLICT_RETRIES = 2;
     const MAX_AUTO_COMMIT_FIXUP_RETRIES = 1;
+
+    const runDedupedPostMergeDistRefresh = (repoPath: string) => {
+      const key = repoPath.trim().toLowerCase();
+      const existing = postMergeDistRefreshInflight.get(key);
+      if (existing) return existing;
+      const job = runPostMergeDistRefresh(repoPath).finally(() => {
+        if (postMergeDistRefreshInflight.get(key) === job) {
+          postMergeDistRefreshInflight.delete(key);
+        }
+      });
+      postMergeDistRefreshInflight.set(key, job);
+      return job;
+    };
 
     runtimeHub.setAutoMergeBranchHandler(async (ev) => {
       const branchKey = `${ev.archiveId}:${ev.branch}`;
@@ -1361,47 +1397,82 @@ export function apply(ctx: HostContext): void {
       const pmId = `pm-${ev.ws.workspaceId}`;
       const getLatestWorkspaceTasks = () => runtimeHub.getSnapshot().tasks.filter((t) => t.pmId === pmId);
       const prefs = store.resolveEffectivePreferences(ev.archiveId);
+      let postMergeRefreshInfo: { readonly baseBranch: string; readonly alreadyMerged: boolean } | null = null;
       try {
         await resourceGovernor.withBranchMergeLock(ev.archiveId, async () => {
           if (resourceGovernor.isUserDirectActive(ev.archiveId, ev.sessionId)) {
-            return;
+            if (ev.sessionId && runtimeHub.isSessionLiveRunning(ev.sessionId)) {
+              return;
+            }
+            // Direct-chat turn is already idle: clear the stale running brake and continue auto-merge.
+            resourceGovernor.clearUserDirectActive(ev.archiveId, ev.sessionId);
           }
           if (ev.kind === 'dirty_auto_commit') {
-          const commitRes = await worktreeOrchestrator.commitWorktreeForAutoMergeAsync(
-            ev.worktreePath,
-            ev.title
-          );
-          if (!commitRes.ok) {
-            const fixupTries = autoCommitFixupRetries.get(branchKey) ?? 0;
-            if (fixupTries < MAX_AUTO_COMMIT_FIXUP_RETRIES) {
-              autoCommitFixupRetries.set(branchKey, fixupTries + 1);
-              const fixup = await pmEngine.dispatchCommitGateFixup(
-                ev.ws,
-                ev.archiveId,
-                ev.branch,
-                ev.sessionId,
-                commitRes.error ?? 'git commit 门禁校验失败',
-                getLatestWorkspaceTasks
-              );
-              store.appendPmMessage(
-                ev.archiveId,
-                ev.ws.name,
-                {
-                  role: 'sys',
-                  text: fixup.ok
-                    ? `分支 \`${ev.branch}\` 自动提交触发测试门禁未通过，已回派工位 \`${fixup.sessionId.slice(0, 8)}\` 修复后重新提交。`
-                    : `分支 \`${ev.branch}\` 自动提交门禁未通过，已中止自动合并：${(commitRes.error ?? '').slice(0, 200)}`
-                },
-                prefs.pmRollover
-              );
-              if (!fixup.ok) {
+            const commitRes = await worktreeOrchestrator.commitWorktreeForAutoMergeAsync(
+              ev.worktreePath,
+              ev.title
+            );
+            if (!commitRes.ok) {
+              const fixupTries = autoCommitFixupRetries.get(branchKey) ?? 0;
+              if (fixupTries < MAX_AUTO_COMMIT_FIXUP_RETRIES) {
+                autoCommitFixupRetries.set(branchKey, fixupTries + 1);
+                const fixup = await pmEngine.dispatchCommitGateFixup(
+                  ev.ws,
+                  ev.archiveId,
+                  ev.branch,
+                  ev.sessionId,
+                  commitRes.error ?? 'git commit 门禁校验失败',
+                  getLatestWorkspaceTasks
+                );
+                store.appendPmMessage(
+                  ev.archiveId,
+                  ev.ws.name,
+                  {
+                    role: 'sys',
+                    text: fixup.ok
+                      ? `分支 \`${ev.branch}\` 自动提交触发测试门禁未通过，已回派工位 \`${fixup.sessionId.slice(0, 8)}\` 修复后重新提交。`
+                      : `分支 \`${ev.branch}\` 自动提交门禁未通过，已中止自动合并：${(commitRes.error ?? '').slice(0, 200)}`
+                  },
+                  prefs.pmRollover
+                );
+                if (!fixup.ok) {
+                  runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
+                  const notice = buildAutoMergeOutcomeFeedback({
+                    outcome: 'manual_fallback',
+                    branch: ev.branch,
+                    baseBranch: 'main',
+                    title: ev.title,
+                    reason: `自动提交门禁未通过且回派修复失败：${commitRes.error ?? 'git commit 门禁校验失败'}`
+                  });
+                  void deliverPmAutoFeedbackNotice({
+                    archiveId: ev.archiveId,
+                    workspaceId: ev.ws.workspaceId,
+                    summary: notice.summary,
+                    messageText: notice.messageText,
+                    ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                    eventKind: 'auto_merge',
+                    topic: 'branch_blocked',
+                    sourceTitle: ev.title,
+                    worktreeBranch: ev.branch
+                  });
+                }
+              } else {
                 runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
+                store.appendPmMessage(
+                  ev.archiveId,
+                  ev.ws.name,
+                  {
+                    role: 'sys',
+                    text: `分支 \`${ev.branch}\` 提交门禁仍未通过，已暂停自动合并，请检查并人工处理：${(commitRes.error ?? '').slice(0, 240)}`
+                  },
+                  prefs.pmRollover
+                );
                 const notice = buildAutoMergeOutcomeFeedback({
                   outcome: 'manual_fallback',
                   branch: ev.branch,
                   baseBranch: 'main',
                   title: ev.title,
-                  reason: `自动提交门禁未通过且回派修复失败：${commitRes.error ?? 'git commit 门禁校验失败'}`
+                  reason: `提交门禁仍未通过，已暂停自动合并：${(commitRes.error ?? '').slice(0, 240)}`
                 });
                 void deliverPmAutoFeedbackNotice({
                   archiveId: ev.archiveId,
@@ -1410,27 +1481,163 @@ export function apply(ctx: HostContext): void {
                   messageText: notice.messageText,
                   ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
                   eventKind: 'auto_merge',
+                  topic: 'branch_blocked',
                   sourceTitle: ev.title,
                   worktreeBranch: ev.branch
                 });
               }
-            } else {
-              runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
+              runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
+              runtimeHub.notifyChanged();
+              return;
+            }
+            autoCommitFixupRetries.delete(branchKey);
+            const sessions = ctx.get<HostSessionsService>('sessions');
+            const refreshedWt = await worktreeOrchestrator.inspectSessionWorktreeAsync(
+              sessions?.get(ev.sessionId),
+              ev.ws.path,
+              ev.archiveId
+            );
+            if (!refreshedWt || (refreshedWt.committedFiles ?? 0) <= 0 || (refreshedWt.dirtyFiles ?? 0) > 0) {
+              const remainingDirty = refreshedWt?.dirtyFiles ?? 0;
+              if (remainingDirty > 0) {
+                const reason = `工位分支存在 ${remainingDirty} 处未提交脏改动，无法自动合并，已转为人工确认`;
+                runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
+                store.appendPmMessage(
+                  ev.archiveId,
+                  ev.ws.name,
+                  { role: 'sys', text: `分支 \`${ev.branch}\` ${reason}。` },
+                  prefs.pmRollover
+                );
+                const notice = buildAutoMergeOutcomeFeedback({
+                  outcome: 'manual_fallback',
+                  branch: ev.branch,
+                  baseBranch: refreshedWt?.baseBranch ?? 'main',
+                  title: ev.title,
+                  reason
+                });
+                void deliverPmAutoFeedbackNotice({
+                  archiveId: ev.archiveId,
+                  workspaceId: ev.ws.workspaceId,
+                  summary: notice.summary,
+                  messageText: notice.messageText,
+                  ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                  eventKind: 'auto_merge',
+                  topic: 'branch_blocked',
+                  sourceTitle: ev.title,
+                  worktreeBranch: ev.branch
+                });
+              }
+              runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
+              runtimeHub.notifyChanged();
+              return;
+            }
+            const card = await worktreeOrchestrator.recordBranchReadyForAcceptance(
+              ev.archiveId,
+              ev.ws.name,
+              ev.ws.path,
+              refreshedWt,
+              ev.title,
+              ev.sessionId,
+              () => runtimeHub.isBranchInProgress(ev.ws.workspaceId, refreshedWt.branch)
+            );
+            if (!card) {
+              runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
+              runtimeHub.notifyChanged();
+              return;
+            }
+          }
+
+          // Proceed to automatic merge under `mergePolicy === 'auto_green'`
+          if (runtimeHub.isBranchInProgress(ev.ws.workspaceId, ev.branch)) return;
+          const mergeRes = await worktreeOrchestrator.mergeApprovedBranch(
+            ev.archiveId,
+            ev.ws.name,
+            ev.ws.path,
+            ev.branch
+          );
+          if (mergeRes.ok) {
+            autoMergeConflictRetries.delete(branchKey);
+            autoCommitFixupRetries.delete(branchKey);
+            const mergedSessionId = mergeRes.card?.sourceSessionId || ev.sessionId;
+            if (mergedSessionId) {
+              archiveGovernor.markMissionEnded(ev.archiveId, mergedSessionId, 'merged');
+              if (mergeRes.card?.headCommit) {
+                store.recordDispatchedSessionMergedCommit(
+                  ev.archiveId,
+                  mergedSessionId,
+                  mergeRes.card.headCommit
+                );
+              }
+            }
+            postMergeRefreshInfo = {
+              baseBranch: mergeRes.card?.baseBranch ?? 'main',
+              alreadyMerged: Boolean(mergeRes.alreadyMerged)
+            };
+            runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, false);
+            runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
+            runtimeHub.notifyChanged();
+            return;
+          }
+          if (mergeRes.hasConflicts) {
+            const tries = autoMergeConflictRetries.get(branchKey) ?? 0;
+            if (tries < MAX_AUTO_CONFLICT_RETRIES) {
+              autoMergeConflictRetries.set(branchKey, tries + 1);
+              const dispatched = await pmEngine.dispatchConflictResolution(
+                ev.ws,
+                ev.archiveId,
+                ev.branch,
+                getLatestWorkspaceTasks
+              );
               store.appendPmMessage(
                 ev.archiveId,
                 ev.ws.name,
                 {
                   role: 'sys',
-                  text: `分支 \`${ev.branch}\` 提交门禁仍未通过，已暂停自动合并，请检查并人工处理：${(commitRes.error ?? '').slice(0, 240)}`
+                  text: dispatched.ok
+                    ? `分支 \`${ev.branch}\` 自动合并遇到冲突，已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 解决冲突（第 ${tries + 1}/${MAX_AUTO_CONFLICT_RETRIES} 次），完成后将继续自动合并。`
+                    : `分支 \`${ev.branch}\` 自动合并遇冲突且派发解冲突失败：${dispatched.error}`
+                },
+                prefs.pmRollover
+              );
+              if (!dispatched.ok) {
+                runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
+                const notice = buildAutoMergeOutcomeFeedback({
+                  outcome: 'manual_fallback',
+                  branch: ev.branch,
+                  baseBranch: mergeRes.card?.baseBranch ?? 'main',
+                  title: ev.title,
+                  reason: `自动合并遇冲突且派发解冲突失败：${dispatched.error}`
+                });
+                void deliverPmAutoFeedbackNotice({
+                  archiveId: ev.archiveId,
+                  workspaceId: ev.ws.workspaceId,
+                  summary: notice.summary,
+                  messageText: notice.messageText,
+                  ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+                  eventKind: 'auto_merge',
+                  topic: 'branch_blocked',
+                  sourceTitle: ev.title,
+                  worktreeBranch: ev.branch
+                });
+              }
+            } else {
+              runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
+              worktreeOrchestrator.markBranchConflictResolving(ev.archiveId, ev.branch, null);
+              store.appendPmMessage(
+                ev.archiveId,
+                ev.ws.name,
+                {
+                  role: 'sys',
+                  text: `分支 \`${ev.branch}\` 连续 ${MAX_AUTO_CONFLICT_RETRIES} 次自动解冲突后仍有冲突，已转为人工确认处理。`
                 },
                 prefs.pmRollover
               );
               const notice = buildAutoMergeOutcomeFeedback({
                 outcome: 'manual_fallback',
                 branch: ev.branch,
-                baseBranch: 'main',
+                baseBranch: mergeRes.card?.baseBranch ?? 'main',
                 title: ev.title,
-                reason: `提交门禁仍未通过，已暂停自动合并：${(commitRes.error ?? '').slice(0, 240)}`
+                reason: `连续 ${MAX_AUTO_CONFLICT_RETRIES} 次自动解冲突后仍有冲突`
               });
               void deliverPmAutoFeedbackNotice({
                 archiveId: ev.archiveId,
@@ -1439,6 +1646,7 @@ export function apply(ctx: HostContext): void {
                 messageText: notice.messageText,
                 ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
                 eventKind: 'auto_merge',
+                topic: 'branch_blocked',
                 sourceTitle: ev.title,
                 worktreeBranch: ev.branch
               });
@@ -1447,51 +1655,85 @@ export function apply(ctx: HostContext): void {
             runtimeHub.notifyChanged();
             return;
           }
-          autoCommitFixupRetries.delete(branchKey);
-          const sessions = ctx.get<HostSessionsService>('sessions');
-          const refreshedWt = await worktreeOrchestrator.inspectSessionWorktreeAsync(
-            sessions?.get(ev.sessionId),
-            ev.ws.path,
-            ev.archiveId
-          );
-          if (!refreshedWt || (refreshedWt.committedFiles ?? 0) <= 0 || (refreshedWt.dirtyFiles ?? 0) > 0) {
+          if (mergeRes.cardRemoved) {
+            runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, false);
             runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
             runtimeHub.notifyChanged();
             return;
           }
-          const card = await worktreeOrchestrator.recordBranchReadyForAcceptance(
+          if (mergeRes.dirtyMain) {
+            runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
+            store.appendPmMessage(
+              ev.archiveId,
+              ev.ws.name,
+              {
+                role: 'sys',
+                text: `分支 \`${ev.branch}\` 已就绪，但因主工作区有阻断改动暂缓自动合并：${mergeRes.message}`
+              },
+              prefs.pmRollover
+            );
+            const notice = buildAutoMergeOutcomeFeedback({
+              outcome: 'manual_fallback',
+              branch: ev.branch,
+              baseBranch: mergeRes.card?.baseBranch ?? 'main',
+              title: ev.title,
+              reason: `主工作区有阻断改动暂缓自动合并：${mergeRes.message}`
+            });
+            void deliverPmAutoFeedbackNotice({
+              archiveId: ev.archiveId,
+              workspaceId: ev.ws.workspaceId,
+              summary: notice.summary,
+              messageText: notice.messageText,
+              ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+              eventKind: 'auto_merge',
+              topic: 'branch_blocked',
+              sourceTitle: ev.title,
+              worktreeBranch: ev.branch
+            });
+            runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
+            runtimeHub.notifyChanged();
+            return;
+          }
+          // Any other unexpected merge failure must surface clearly instead of hanging silently.
+          const fallbackReason = mergeRes.message || '自动合并未能完成，已转为人工确认';
+          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true, mergeRes.card?.headCommit);
+          store.appendPmMessage(
             ev.archiveId,
             ev.ws.name,
-            ev.ws.path,
-            refreshedWt,
-            ev.title,
-            ev.sessionId,
-            () => runtimeHub.isBranchInProgress(ev.ws.workspaceId, refreshedWt.branch)
+            { role: 'sys', text: `分支 \`${ev.branch}\` 自动合并受阻，已转为人工确认：${fallbackReason}` },
+            prefs.pmRollover
           );
-          if (!card) {
-            runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
-            runtimeHub.notifyChanged();
-            return;
-          }
-        }
+          const fallbackNotice = buildAutoMergeOutcomeFeedback({
+            outcome: 'manual_fallback',
+            branch: ev.branch,
+            baseBranch: mergeRes.card?.baseBranch ?? 'main',
+            title: ev.title,
+            reason: fallbackReason
+          });
+          void deliverPmAutoFeedbackNotice({
+            archiveId: ev.archiveId,
+            workspaceId: ev.ws.workspaceId,
+            summary: fallbackNotice.summary,
+            messageText: fallbackNotice.messageText,
+            ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+            eventKind: 'auto_merge',
+            topic: 'branch_blocked',
+            sourceTitle: ev.title,
+            worktreeBranch: ev.branch
+          });
+          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
+          runtimeHub.notifyChanged();
+        });
 
-        // Proceed to automatic merge under `mergePolicy === 'auto_green'`
-        if (runtimeHub.isBranchInProgress(ev.ws.workspaceId, ev.branch)) return;
-        const mergeRes = await worktreeOrchestrator.mergeApprovedBranch(
-          ev.archiveId,
-          ev.ws.name,
-          ev.ws.path,
-          ev.branch
-        );
-        if (mergeRes.ok) {
-          autoMergeConflictRetries.delete(branchKey);
-          autoCommitFixupRetries.delete(branchKey);
-          if (mergeRes.card?.sourceSessionId) {
-            archiveGovernor.markMissionEnded(ev.archiveId, mergeRes.card.sourceSessionId, 'merged');
-          }
-          const baseBranch = mergeRes.card?.baseBranch ?? 'main';
-          const distRefresh = !mergeRes.alreadyMerged
-            ? await runPostMergeDistRefresh(ev.ws.path)
+        // Run slow dist rebuild OUTSIDE the serial git merge lock so concurrent branches
+        // can immediately acquire `withBranchMergeLock` without waiting for builds.
+        if (postMergeRefreshInfo !== null) {
+          const { baseBranch, alreadyMerged } = postMergeRefreshInfo as {
+            readonly baseBranch: string;
+            readonly alreadyMerged: boolean;
+          };
+          const distRefresh = !alreadyMerged
+            ? await runDedupedPostMergeDistRefresh(ev.ws.path)
             : undefined;
           if (distRefresh?.status === 'rebuilt') {
             store.appendPmMessage(
@@ -1514,7 +1756,7 @@ export function apply(ctx: HostContext): void {
               prefs.pmRollover
             );
           }
-          if (!mergeRes.alreadyMerged) {
+          if (!alreadyMerged) {
             const notice = buildAutoMergeOutcomeFeedback({
               outcome: 'merged',
               branch: ev.branch,
@@ -1535,125 +1777,36 @@ export function apply(ctx: HostContext): void {
           }
           runtimeHub.scheduleReconcileCommittedWorktrees(true);
           runtimeHub.scheduleWorktreeGc(true);
-          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, false);
-          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
-          runtimeHub.notifyChanged();
-          return;
-        }
-        if (mergeRes.hasConflicts) {
-          const tries = autoMergeConflictRetries.get(branchKey) ?? 0;
-          if (tries < MAX_AUTO_CONFLICT_RETRIES) {
-            autoMergeConflictRetries.set(branchKey, tries + 1);
-            const dispatched = await pmEngine.dispatchConflictResolution(
-              ev.ws,
-              ev.archiveId,
-              ev.branch,
-              getLatestWorkspaceTasks
-            );
-            store.appendPmMessage(
-              ev.archiveId,
-              ev.ws.name,
-              {
-                role: 'sys',
-                text: dispatched.ok
-                  ? `分支 \`${ev.branch}\` 自动合并遇到冲突，已自动派发工位 \`${dispatched.sessionId.slice(0, 8)}\` 解决冲突（第 ${tries + 1}/${MAX_AUTO_CONFLICT_RETRIES} 次），完成后将继续自动合并。`
-                  : `分支 \`${ev.branch}\` 自动合并遇冲突且派发解冲突失败：${dispatched.error}`
-              },
-              prefs.pmRollover
-            );
-            if (!dispatched.ok) {
-              runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
-              const notice = buildAutoMergeOutcomeFeedback({
-                outcome: 'manual_fallback',
-                branch: ev.branch,
-                baseBranch: mergeRes.card?.baseBranch ?? 'main',
-                title: ev.title,
-                reason: `自动合并遇冲突且派发解冲突失败：${dispatched.error}`
-              });
-              void deliverPmAutoFeedbackNotice({
-                archiveId: ev.archiveId,
-                workspaceId: ev.ws.workspaceId,
-                summary: notice.summary,
-                messageText: notice.messageText,
-                ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
-                eventKind: 'auto_merge',
-                sourceTitle: ev.title,
-                worktreeBranch: ev.branch
-              });
-            }
-          } else {
-            runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
-            worktreeOrchestrator.markBranchConflictResolving(ev.archiveId, ev.branch, null);
-            store.appendPmMessage(
-              ev.archiveId,
-              ev.ws.name,
-              {
-                role: 'sys',
-                text: `分支 \`${ev.branch}\` 连续 ${MAX_AUTO_CONFLICT_RETRIES} 次自动解冲突后仍有冲突，已转为人工确认处理。`
-              },
-              prefs.pmRollover
-            );
-            const notice = buildAutoMergeOutcomeFeedback({
-              outcome: 'manual_fallback',
-              branch: ev.branch,
-              baseBranch: mergeRes.card?.baseBranch ?? 'main',
-              title: ev.title,
-              reason: `连续 ${MAX_AUTO_CONFLICT_RETRIES} 次自动解冲突后仍有冲突`
-            });
-            void deliverPmAutoFeedbackNotice({
-              archiveId: ev.archiveId,
-              workspaceId: ev.ws.workspaceId,
-              summary: notice.summary,
-              messageText: notice.messageText,
-              ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
-              eventKind: 'auto_merge',
-              sourceTitle: ev.title,
-              worktreeBranch: ev.branch
-            });
-          }
-          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
-          runtimeHub.notifyChanged();
-          return;
-        }
-        if (mergeRes.cardRemoved) {
-          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, false);
-          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
-          runtimeHub.notifyChanged();
-          return;
-        }
-        if (mergeRes.dirtyMain) {
-          runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
-          store.appendPmMessage(
-            ev.archiveId,
-            ev.ws.name,
-            {
-              role: 'sys',
-              text: `分支 \`${ev.branch}\` 已就绪，但因主工作区有阻断改动暂缓自动合并：${mergeRes.message}`
-            },
-            prefs.pmRollover
-          );
-          const notice = buildAutoMergeOutcomeFeedback({
-            outcome: 'manual_fallback',
-            branch: ev.branch,
-            baseBranch: mergeRes.card?.baseBranch ?? 'main',
-            title: ev.title,
-            reason: `主工作区有阻断改动暂缓自动合并：${mergeRes.message}`
-          });
-          void deliverPmAutoFeedbackNotice({
-            archiveId: ev.archiveId,
-            workspaceId: ev.ws.workspaceId,
-            summary: notice.summary,
-            messageText: notice.messageText,
-            ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
-            eventKind: 'auto_merge',
-            topic: 'branch_blocked',
-            sourceTitle: ev.title,
-            worktreeBranch: ev.branch
-          });
-          runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
           runtimeHub.notifyChanged();
         }
+      } catch (err) {
+        const errDetail = err instanceof Error ? err.message : String(err ?? '未知自动合并异常');
+        runtimeHub.setBranchAutoMergeFallback(ev.archiveId, ev.branch, true);
+        store.appendPmMessage(
+          ev.archiveId,
+          ev.ws.name,
+          { role: 'sys', text: `分支 \`${ev.branch}\` 自动合并异常中止，已转为人工确认：${errDetail.slice(0, 220)}` },
+          prefs.pmRollover
+        );
+        const notice = buildAutoMergeOutcomeFeedback({
+          outcome: 'manual_fallback',
+          branch: ev.branch,
+          baseBranch: 'main',
+          title: ev.title,
+          reason: `自动合并异常中止：${errDetail.slice(0, 220)}`
         });
+        void deliverPmAutoFeedbackNotice({
+          archiveId: ev.archiveId,
+          workspaceId: ev.ws.workspaceId,
+          summary: notice.summary,
+          messageText: notice.messageText,
+          ...(ev.sessionId ? { sourceSessionId: ev.sessionId } : {}),
+          eventKind: 'auto_merge',
+          topic: 'branch_blocked',
+          sourceTitle: ev.title,
+          worktreeBranch: ev.branch
+        });
+        runtimeHub.notifyChanged();
       } finally {
         runtimeHub.setBranchAutoMerging(ev.archiveId, ev.branch, false);
         autoMergeInflight.delete(branchKey);
@@ -1827,6 +1980,9 @@ export function apply(ctx: HostContext): void {
         runtimeHub.getSnapshot();
         // Reconcile pending acceptance cards & clean externally merged worktrees on startup/reload.
         runtimeHub.scheduleReconcileCommittedWorktrees(true);
+        void runtimeHub.waitForLiveHydration().then(() => {
+          messageEngine.replayPendingWakeups();
+        });
         if (!legacyMigrationBooted) {
           legacyMigrationBooted = true;
           void runBackgroundGovernanceSweep();
@@ -1838,15 +1994,18 @@ export function apply(ctx: HostContext): void {
     warmupTimer.unref?.();
 
     const keepAliveTimer = setInterval(() => {
-      try {
-        runtimeHub.sweepIdleQuickQa();
-        const expiredAwaiting = waitGuard.sweepExpiredAndStale((sid) => runtimeHub.isSessionLiveRunning(sid));
-        if (expiredAwaiting.length > 0) {
-          runtimeHub.notifyChanged();
+      void (async () => {
+        try {
+          runtimeHub.sweepIdleQuickQa();
+          await runtimeHub.reconcileSessionLifecyclesAsync({ trigger: 'periodic' });
+          const expiredAwaiting = waitGuard.sweepExpiredAndStale((sid) => runtimeHub.isSessionLiveRunning(sid));
+          if (expiredAwaiting.length > 0) {
+            runtimeHub.notifyChanged();
+          }
+        } catch {
+          // non-fatal idle cleanup
         }
-      } catch {
-        // non-fatal idle cleanup
-      }
+      })();
     }, 20_000);
     keepAliveTimer.unref?.();
 
@@ -3161,6 +3320,8 @@ export function apply(ctx: HostContext): void {
             });
           }
           const effectiveSessionId = followed.sessionId;
+          resourceGovernor.clearUserDirectActive(archiveId, effectiveSessionId);
+          runtimeHub.markDispatchedSessionStarting(effectiveSessionId);
           const awaitingSessions = waitGuard.recordDispatchSuccess({
             archiveId,
             pmId,

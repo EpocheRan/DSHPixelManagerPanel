@@ -18,7 +18,8 @@ import {
   type PmSessionHistoryOption,
   type ResourceSnapshotSummary,
   type StudioSnapshot,
-  type TaskStatus
+  type TaskStatus,
+  type WorktreeAcceptanceCard
 } from '../contracts/office-panel.schema.js';
 import { assertValidContract } from '../contracts/validator.js';
 import {
@@ -289,6 +290,8 @@ export class RuntimeHub {
    * that transient idle window never produces an actionable merge card.
    */
   private readonly pendingSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Debounced fallback idle-verification timers after `turn/end` in case host status-idle events are missed. */
+  private readonly turnEndIdleCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Latest DSH turn/end observed per session (or hydrated from live logs). */
   private readonly completedTurns = new Map<string, number>();
   /** Authoritative reading records streamed from DSH `sessionStatus.follow(signal)`. */
@@ -301,6 +304,9 @@ export class RuntimeHub {
   /** Short echo-suppression window so PM's own dispatch/followup prompt is never misclassified as user_direct. */
   private readonly pmDispatchedPendingEcho = new Map<string, number>();
   private userDirectOverrideHandler:
+    | ((event: { readonly archiveId: string; readonly sessionId: string }) => void)
+    | null = null;
+  private userDirectClearHandler:
     | ((event: { readonly archiveId: string; readonly sessionId: string }) => void)
     | null = null;
   private pmTurnSettledHandler: ((archiveId: string, succeeded: boolean) => void) | null = null;
@@ -328,7 +334,14 @@ export class RuntimeHub {
   private readonly settlingSessions = new Set<string>();
   private readonly autoMergingBranches = new Set<string>();
   private readonly autoMergeFallbackBranches = new Set<string>();
+  /** Tracks which commit hash triggered auto-merge fallback so a brand-new commit automatically re-enables auto-merge. */
+  private readonly autoMergeFallbackCommits = new Map<string, string>();
   private readonly sessionAutoMergeSignaled = new Set<string>();
+  private lifecycleReconcileInflight: Promise<{
+    readonly converged: number;
+    readonly reported: number;
+    readonly autoMerged: number;
+  }> | null = null;
   private readonly settledEventsCache = new Map<
     string,
     { readonly seq: number; readonly at: number; readonly events: readonly HostSessionEvent[] }
@@ -480,6 +493,7 @@ export class RuntimeHub {
 
     this.runningSessions.delete(sid);
     this.pausedSessions.delete(sid);
+    this.cancelTurnEndIdleCheck(sid);
 
     if (this.waitGuard) {
       const pmMeta = this.store.findMetaByPmSessionId(sid);
@@ -497,6 +511,13 @@ export class RuntimeHub {
       this.completedSessions.delete(sid);
       this.scheduleBroadcast();
       return;
+    }
+
+    // Direct-chat turn has finished running: release the running brake in ResourceGovernor
+    // so auto_green can merge new commits while `userDirectSessions` preserves cc_only origin for feedback.
+    const settledArchiveId = this.resolveArchiveIdForSession(sid);
+    if (settledArchiveId) {
+      this.userDirectClearHandler?.({ archiveId: settledArchiveId, sessionId: sid });
     }
 
     // If a sibling idle event (`agent/status` vs `api-session/status`) already settled this session, do not double-settle.
@@ -521,7 +542,20 @@ export class RuntimeHub {
 
     this.sessionTimers.onTurnEnd(sid);
     const childSummary = childEval.resolution?.summary;
-    if (wasRunning && !this.errorSessions.has(sid) && !blockedByTruncation) {
+    const tracked = this.store.findDispatchedSession(sid);
+    const isPmOrQa =
+      Boolean(this.store.findMetaByPmSessionId(sid)) ||
+      Boolean(this.store.findMetaByQuickQaSessionId(sid)) ||
+      tracked?.record.kind === 'qa';
+    const shouldSettleDesk =
+      wasRunning ||
+      (opts.allowNotifyWithoutWasRunning &&
+        !isPmOrQa &&
+        !this.blankSessions.has(sid) &&
+        (Boolean(tracked?.record.awaitingReport) ||
+          this.completedTurns.has(sid) ||
+          this.sessionWorktreeHistory.has(sid)));
+    if (shouldSettleDesk && !this.errorSessions.has(sid) && !blockedByTruncation) {
       this.completedSessions.add(sid);
       this.scheduleTurnSettled(sid);
     }
@@ -530,7 +564,7 @@ export class RuntimeHub {
         ...(childSummary ? { childActivitySummary: childSummary } : {})
       });
     }
-    if (wasRunning || opts.allowNotifyWithoutWasRunning) {
+    if (wasRunning || opts.allowNotifyWithoutWasRunning || shouldSettleDesk) {
       this.scheduleBroadcast();
     }
   }
@@ -566,15 +600,24 @@ export class RuntimeHub {
     }
   }
 
-  public setBranchAutoMergeFallback(archiveId: string, branch: string, fallback: boolean): void {
+  public setBranchAutoMergeFallback(
+    archiveId: string,
+    branch: string,
+    fallback: boolean,
+    headCommit?: string
+  ): void {
     const key = `${archiveId}:${branch}`;
     const changed = fallback
       ? !this.autoMergeFallbackBranches.has(key)
       : this.autoMergeFallbackBranches.has(key);
     if (fallback) {
       this.autoMergeFallbackBranches.add(key);
+      if (headCommit && headCommit.trim()) {
+        this.autoMergeFallbackCommits.set(key, headCommit.trim());
+      }
     } else {
       this.autoMergeFallbackBranches.delete(key);
+      this.autoMergeFallbackCommits.delete(key);
     }
     if (changed) {
       this.snapshotDirty = true;
@@ -752,6 +795,12 @@ export class RuntimeHub {
     handler: (event: { readonly archiveId: string; readonly sessionId: string }) => void
   ): void {
     this.userDirectOverrideHandler = handler;
+  }
+
+  public setUserDirectClearHandler(
+    handler: (event: { readonly archiveId: string; readonly sessionId: string }) => void
+  ): void {
+    this.userDirectClearHandler = handler;
   }
 
   public setPmTurnSettledHandler(handler: (archiveId: string, succeeded: boolean) => void): void {
@@ -1129,6 +1178,7 @@ export class RuntimeHub {
         this.truncationGovernor.onTurnStart(target?.archiveId, sess.id);
         this.childActivityTracker.onParentTurnStart(sess.id);
         this.cancelPendingSettle(sess.id);
+        this.cancelTurnEndIdleCheck(sess.id);
         this.errorSessions.delete(sess.id);
         this.completedSessions.delete(sess.id);
         this.pausedSessions.delete(sess.id);
@@ -1148,6 +1198,9 @@ export class RuntimeHub {
           !this.truncationGovernor.isContinuing(sess.id)
         ) {
           this.sessionTimers.onTurnEnd(sess.id, ev.time);
+          if (!this.errorSessions.has(sess.id) && !this.truncationGovernor.isBlockedByTruncation(sess.id)) {
+            this.scheduleTurnEndIdleCheck(sess.id);
+          }
         }
         // Do not clear the read flag here: turn/end may be delivered just
         // after the user acknowledged this very turn. The snapshot compares
@@ -1206,7 +1259,19 @@ export class RuntimeHub {
       if (isGenuineHumanDirectOnWorker && userTarget) {
         this.userDirectSessions.add(sess.id);
         this.cancelPendingSettle(sess.id);
+        this.cancelTurnEndIdleCheck(sess.id);
         this.completedSessions.delete(sess.id);
+        const directMeta = this.store.getMetaByArchiveId(userTarget.archiveId);
+        const isTrackedByPm = Boolean(
+          directMeta?.dispatchedSessions?.[sess.id] ||
+            directMeta?.dispatchedSessionIds?.includes(sess.id) ||
+            (directMeta && this.store.isQuickQaSession(directMeta, sess.id))
+        );
+        if (isTrackedByPm) {
+          const directUserSeq = typeof ev.seq === 'number' ? ev.seq : undefined;
+          const directTitle = this.resolveSessionTitle(sess.id, { archiveId: userTarget.archiveId, meta: directMeta });
+          this.store.markDispatchedSessionDirectFollowup(userTarget.archiveId, sess.id, directTitle, directUserSeq);
+        }
         this.userDirectOverrideHandler?.({ archiveId: userTarget.archiveId, sessionId: sess.id });
       }
       // Any explicit user follow-up / manual continuation immediately invalidates prior terminal error state
@@ -1660,6 +1725,10 @@ export class RuntimeHub {
         clearTimeout(timer);
       }
       this.pendingSettleTimers.clear();
+      for (const timer of this.turnEndIdleCheckTimers.values()) {
+        clearTimeout(timer);
+      }
+      this.turnEndIdleCheckTimers.clear();
       this.retryingSessions.clear();
       this.sessionTimers.clear();
       this.truncationGovernor.dispose();
@@ -2198,6 +2267,7 @@ export class RuntimeHub {
         }
       }
       const controller = this.ctx.get<HostSessionControllerService>('sessionController');
+      let hydratedSummaries: readonly HostSessionSummary[] = [];
 
       if (controller) {
         try {
@@ -2215,6 +2285,7 @@ export class RuntimeHub {
               )?.items ??
               (raw as { readonly sessions?: readonly HostSessionSummary[] } | undefined)?.sessions ??
               [];
+          hydratedSummaries = list;
           const summaryById = new Map<string, HostSessionSummary>();
           for (const item of list) {
             const sid = item.sessionId ?? item.id;
@@ -2229,7 +2300,8 @@ export class RuntimeHub {
             if (itemTitle) this.recordRealSessionTitle(sid, itemTitle);
             const itemPrompt = extractFirstPromptFromSessionSummary(item);
             if (itemPrompt) this.recordPromptSummary(sid, itemPrompt);
-            if (item.running) {
+            const liveAgentForItem = this.ctx.get<HostAgentsService>('agents')?.get(sid);
+            if (item.running && liveAgentForItem?.status !== 'idle') {
               this.runningSessions.add(sid);
               this.rehydrateSessionTimer(sid, true);
             }
@@ -2353,6 +2425,11 @@ export class RuntimeHub {
       for (const sid of this.completedSessions) candidateTitleIds.push(sid);
       await this.hydrateMissingSessionTitles(candidateTitleIds);
 
+      if (this.disposed) return;
+      await this.reconcileSessionLifecyclesAsync({
+        trigger: 'startup',
+        controllerList: hydratedSummaries
+      }).catch(() => undefined);
       if (this.disposed) return;
       this.waitGuard?.reconcileFromStore((sid) => this.isSessionLiveRunning(sid));
       this.scheduleBroadcast();
@@ -2568,7 +2645,42 @@ export class RuntimeHub {
     return card.sourceSessionId !== undefined && scope.sessionIds.has(card.sourceSessionId);
   }
 
+  private cancelTurnEndIdleCheck(sessionId: string): void {
+    const timer = this.turnEndIdleCheckTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.turnEndIdleCheckTimers.delete(sessionId);
+    }
+  }
+
+  /**
+   * Safety net after `turn/end`: if host `api-session/status(false)` / `agent/status(idle)` is missed,
+   * verify live agent status after a short grace window and drive the idle/settle transition.
+   */
+  private scheduleTurnEndIdleCheck(sessionId: string, delayMs = 1_200): void {
+    this.cancelTurnEndIdleCheck(sessionId);
+    const timer = setTimeout(() => {
+      this.turnEndIdleCheckTimers.delete(sessionId);
+      if (this.disposed) return;
+      const isTrackedOrRunning =
+        this.runningSessions.has(sessionId) ||
+        Boolean(this.store.findDispatchedSession(sessionId)?.record.awaitingReport);
+      if (!isTrackedOrRunning) return;
+      if (this.truncationGovernor.isContinuing(sessionId) || this.childActivityTracker.hasBlockingActivity(sessionId)) {
+        return;
+      }
+      const liveAgent = this.ctx.get<HostAgentsService>('agents')?.get(sessionId);
+      if (liveAgent && (liveAgent.status === 'running' || liveAgent.status === 'paused' || liveAgent.status === 'confirm')) {
+        return;
+      }
+      this.handleParentIdleTransition(sessionId, true, { allowNotifyWithoutWasRunning: true });
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.turnEndIdleCheckTimers.set(sessionId, timer);
+  }
+
   private cancelPendingSettle(sessionId: string): void {
+    this.cancelTurnEndIdleCheck(sessionId);
     const timer = this.pendingSettleTimers.get(sessionId);
     if (timer) {
       clearTimeout(timer);
@@ -2694,9 +2806,19 @@ export class RuntimeHub {
       wt !== undefined && (wt.committedFiles ?? 0) > 0 && (wt.dirtyFiles ?? 0) === 0;
     if (wt && cleanCommitted) {
       const branchKey = `${bundle.meta.archiveId}:${wt.branch}`;
-      const willAutoMerge = prefs.mergePolicy === 'auto_green' && Boolean(this.autoMergeBranchHandler);
+      const existingCard = bundle.meta.readyWorktrees.find((c) => c.branch === wt.branch);
+      const trackedRec = bundle.meta.dispatchedSessions?.[sessionId];
+      const alreadyMergedHead = Boolean(
+        existingCard?.status === 'merged' ||
+          (existingCard?.headCommit &&
+            trackedRec?.lastMergedCommit &&
+            existingCard.headCommit === trackedRec.lastMergedCommit)
+      );
+      const willAutoMerge =
+        prefs.mergePolicy === 'auto_green' && Boolean(this.autoMergeBranchHandler) && !alreadyMergedHead;
       if (willAutoMerge) {
         this.autoMergeFallbackBranches.delete(branchKey);
+        this.autoMergeFallbackCommits.delete(branchKey);
         this.autoMergingBranches.add(branchKey);
       }
       try {
@@ -2711,7 +2833,12 @@ export class RuntimeHub {
         );
         if (card) {
           this.scheduleBroadcast();
-          if (willAutoMerge && this.autoMergeBranchHandler) {
+          const cardAlreadyMergedCommit = Boolean(
+            card.headCommit &&
+              trackedRec?.lastMergedCommit &&
+              card.headCommit === trackedRec.lastMergedCommit
+          );
+          if (willAutoMerge && this.autoMergeBranchHandler && !cardAlreadyMergedCommit) {
             await this.autoMergeBranchHandler({
               kind: 'auto_merge',
               archiveId: bundle.meta.archiveId,
@@ -3028,15 +3155,15 @@ export class RuntimeHub {
       readonly truncation?: OutputTruncationState;
       readonly childActivitySummary?: string;
     }
-  ): Promise<void> {
-    if (this.disposed) return;
-    if (this.reportingSessions.has(sessionId)) return;
-    if (!options?.truncation && this.truncationGovernor.isContinuing(sessionId)) return;
-    if (!errorMsg && !options?.truncation && this.childActivityTracker.hasBlockingActivity(sessionId)) return;
+  ): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.reportingSessions.has(sessionId)) return false;
+    if (!options?.truncation && this.truncationGovernor.isContinuing(sessionId)) return false;
+    if (!errorMsg && !options?.truncation && this.childActivityTracker.hasBlockingActivity(sessionId)) return false;
     const tracked = this.store.findDispatchedSession(sessionId);
-    if (!tracked || !tracked.record.awaitingReport) return;
+    if (!tracked || !tracked.record.awaitingReport) return false;
     const { meta, record } = tracked;
-    if (!meta.workspaceId) return;
+    if (!meta.workspaceId) return false;
 
     this.reportingSessions.add(sessionId);
     try {
@@ -3098,7 +3225,7 @@ export class RuntimeHub {
             this.runningSessions.add(sessionId);
             this.completedSessions.delete(sessionId);
             this.scheduleBroadcast();
-            return;
+            return false;
           }
           if (outcome.action === 'exhausted' || outcome.action === 'paused') {
             effectiveTruncation = outcome.state;
@@ -3106,7 +3233,7 @@ export class RuntimeHub {
             this.completedSessions.delete(sessionId);
             this.errorSessions.set(sessionId, effectiveErrorMsg);
           } else if (outcome.action === 'duplicate_ignored') {
-            if (outcome.state.phase === 'continuing') return;
+            if (outcome.state.phase === 'continuing') return false;
             effectiveTruncation = outcome.state;
             effectiveErrorMsg = formatTruncationErrorMessage(outcome.state);
           }
@@ -3117,13 +3244,13 @@ export class RuntimeHub {
       // coding prompt is queued. Never mistake that older turn's output/error for desk completion.
       if (record.reportAfterUserSeq !== undefined) {
         if (latestHumanUserSeq === undefined || latestHumanUserSeq <= record.reportAfterUserSeq) {
-          return;
+          return false;
         }
       }
 
       // If no error and no assistant text yet, the worker hasn't finished its turn yet (e.g. initial creation idle).
       if (!effectiveErrorMsg && !outputText) {
-        return;
+        return false;
       }
       if (!effectiveErrorMsg && latestSeq !== undefined && record.lastReportedSeq === latestSeq) {
         this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
@@ -3131,7 +3258,7 @@ export class RuntimeHub {
           archiveId: meta.archiveId,
           clearPersisted: false
         });
-        return;
+        return false;
       }
 
       this.store.markDispatchedSessionReported(meta.archiveId, sessionId, latestSeq);
@@ -3206,10 +3333,16 @@ export class RuntimeHub {
         }
       }
 
+      let delivered = false;
       if (this.workerSettledHandler) {
-        const settledOrigin: PmMessageOrigin = this.userDirectSessions.has(sessionId)
-          ? 'user_direct'
-          : 'pm_dispatched';
+        const isPersistedUserDirect =
+          record.lastUserDirectSeq !== undefined &&
+          latestHumanUserSeq !== undefined &&
+          latestHumanUserSeq === record.lastUserDirectSeq;
+        const settledOrigin: PmMessageOrigin =
+          this.userDirectSessions.has(sessionId) || isPersistedUserDirect
+            ? 'user_direct'
+            : 'pm_dispatched';
         this.userDirectSessions.delete(sessionId);
         const resolvedReportTitle =
           cleanRealSessionTitle(record.title) ??
@@ -3230,6 +3363,7 @@ export class RuntimeHub {
           ...(capturedDeliverables.length > 0 ? { deliverables: capturedDeliverables } : {}),
           ...(options?.childActivitySummary ? { childActivitySummary: options.childActivitySummary } : {})
         });
+        delivered = true;
         // Rule 1 · Acknowledgment: once PM receives the completion report (and no error/truncation),
         // the result counts as delivered/acknowledged so desks enter the 20m standby window
         // and completed QA assistants enter WorkspaceArchiveGovernor's mission-ended (qa_done) path.
@@ -3241,6 +3375,7 @@ export class RuntimeHub {
           this.scheduleBroadcast();
         }
       }
+      return delivered;
     } finally {
       this.reportingSessions.delete(sessionId);
     }
@@ -3387,6 +3522,363 @@ export class RuntimeHub {
     return changed;
   }
 
+  private async triggerAutoMergeForCard(
+    archiveId: string,
+    ws: WorkspaceDescriptor,
+    card: WorktreeAcceptanceCard
+  ): Promise<boolean> {
+    if (this.disposed || !this.autoMergeBranchHandler) return false;
+    const branchKey = `${archiveId}:${card.branch}`;
+    if (this.autoMergingBranches.has(branchKey)) return false;
+    if (this.isBranchInProgress(ws.workspaceId, card.branch)) return false;
+    const latestMeta = this.store.getMetaByArchiveId(archiveId);
+    const liveCard = latestMeta?.readyWorktrees.find((c) => c.branch === card.branch);
+    if (!liveCard || liveCard.status !== 'pending' || liveCard.conflictResolving) return false;
+    const sourceSid = liveCard.sourceSessionId ?? '';
+    if (sourceSid) {
+      if (this.errorSessions.has(sourceSid) || this.truncationGovernor.isTruncated(sourceSid)) {
+        return false;
+      }
+      const rec = latestMeta?.dispatchedSessions?.[sourceSid];
+      if (liveCard.headCommit && rec?.lastMergedCommit === liveCard.headCommit) {
+        return false;
+      }
+    }
+    if (this.autoMergeFallbackBranches.has(branchKey)) {
+      const failedCommit = this.autoMergeFallbackCommits.get(branchKey);
+      if (!liveCard.headCommit || !failedCommit || failedCommit === liveCard.headCommit) {
+        return false;
+      }
+      this.autoMergeFallbackBranches.delete(branchKey);
+      this.autoMergeFallbackCommits.delete(branchKey);
+    }
+    this.autoMergingBranches.add(branchKey);
+    this.scheduleBroadcast();
+    try {
+      await this.autoMergeBranchHandler({
+        kind: 'auto_merge',
+        archiveId,
+        ws,
+        branch: liveCard.branch,
+        worktreePath: liveCard.worktreePath,
+        sessionId: sourceSid,
+        title: liveCard.titles[0] ?? liveCard.branch
+      });
+      return true;
+    } finally {
+      if (this.autoMergingBranches.delete(branchKey)) {
+        this.scheduleBroadcast();
+      }
+    }
+  }
+
+  /**
+   * Startup and periodic lifecycle reconciliation:
+   * - Audits persisted/in-memory `running` desks, standing Quick QAs, and `awaitingReport` records against live DSH host state.
+   * - Converges finished zombie `running` sessions to `done`/`error` and stops canvas timers.
+   * - Idempotently back-fills missed PM completion feedback and `auto_green` worktree auto-merges.
+   */
+  public async reconcileSessionLifecyclesAsync(options?: {
+    readonly trigger?: 'startup' | 'periodic';
+    readonly controllerList?: readonly HostSessionSummary[];
+  }): Promise<{ readonly converged: number; readonly reported: number; readonly autoMerged: number }> {
+    if (this.disposed) return { converged: 0, reported: 0, autoMerged: 0 };
+    if (this.lifecycleReconcileInflight) {
+      return this.lifecycleReconcileInflight;
+    }
+
+    const job = (async (): Promise<{
+      readonly converged: number;
+      readonly reported: number;
+      readonly autoMerged: number;
+    }> => {
+      let converged = 0;
+      let reported = 0;
+      let autoMerged = 0;
+
+      await this.childActivityTracker.reconcileStaleRuns().catch(() => 0);
+      if (this.disposed) return { converged, reported, autoMerged };
+
+      const agentsSvc = this.ctx.get<HostAgentsService>('agents');
+      const sessionsSvc = this.ctx.get<HostSessionsService>('sessions');
+      const worktreesSvc = this.ctx.get<HostWorktreesService>('worktrees');
+      const wsReg = this.getWorkspaceRegistry();
+      const summaryById = new Map<string, HostSessionSummary>();
+
+      if (options?.controllerList) {
+        for (const item of options.controllerList) {
+          const sid = item.sessionId ?? item.id;
+          if (sid) summaryById.set(sid, item);
+        }
+      } else {
+        const controller = this.ctx.get<HostSessionControllerService>('sessionController');
+        if (controller) {
+          try {
+            const ac = new AbortController();
+            const raw = await controller.list({}, ac.signal);
+            const list: readonly HostSessionSummary[] = Array.isArray(raw)
+              ? raw
+              : (
+                  raw as
+                    | {
+                        readonly items?: readonly HostSessionSummary[];
+                        readonly sessions?: readonly HostSessionSummary[];
+                      }
+                    | undefined
+                )?.items ??
+                (raw as { readonly sessions?: readonly HostSessionSummary[] } | undefined)?.sessions ??
+                [];
+            for (const item of list) {
+              const sid = item.sessionId ?? item.id;
+              if (sid) summaryById.set(sid, item);
+            }
+          } catch {
+            // Non-fatal: fall back to live agents/sessions state
+          }
+        }
+      }
+
+      if (this.disposed) return { converged, reported, autoMerged };
+
+      const nowMs = Date.now();
+      const trigger = options?.trigger ?? 'periodic';
+      const activeMetas = this.store
+        .listAllMetas()
+        .filter((m) => m.unboundAt === null && !m.mergedIntoArchiveId && Boolean(m.workspaceId));
+
+      for (const meta of activeMetas) {
+        if (this.disposed) break;
+        const workspaceId = meta.workspaceId!;
+        const wsEntity = wsReg?.get(workspaceId);
+        const wsPath = (wsEntity ? this.resolveWorkspacePath(wsEntity.defaultEnvironmentId) : null) ?? meta.lastPath;
+        const prefs = this.store.resolveEffectivePreferences(meta.archiveId);
+
+        // 1. Reconcile PM session if stuck in runningSessions after an idle transition was missed
+        if (meta.pmSessionId && this.runningSessions.has(meta.pmSessionId)) {
+          const pmAgent = agentsSvc?.get(meta.pmSessionId);
+          const pmSummary = summaryById.get(meta.pmSessionId);
+          const pmActive =
+            pmAgent?.status === 'running' ||
+            pmAgent?.status === 'paused' ||
+            pmAgent?.status === 'confirm' ||
+            (pmAgent?.status !== 'idle' && pmSummary?.running === true);
+          if (!pmActive && !this.truncationGovernor.isContinuing(meta.pmSessionId)) {
+            this.runningSessions.delete(meta.pmSessionId);
+            this.pausedSessions.delete(meta.pmSessionId);
+            this.sessionTimers.onTurnEnd(meta.pmSessionId);
+            this.waitGuard?.onPmTurnEnd(meta.archiveId, meta.pmSessionId, 'agent_idle');
+            this.pmTurnSettledHandler?.(meta.archiveId, true);
+            converged += 1;
+          }
+        }
+
+        // 2. Gather candidate worker desks and standing Quick QAs for this archive
+        const candidateIds = new Set<string>();
+        for (const [sid, rec] of Object.entries(meta.dispatchedSessions ?? {})) {
+          if (rec.awaitingReport) candidateIds.add(sid);
+        }
+        for (const qa of this.store.getStandingQuickQas(meta)) {
+          if (qa.sessionId && qa.status === 'running') {
+            candidateIds.add(qa.sessionId);
+          }
+        }
+        for (const sid of wsEntity?.sessionIds ?? []) {
+          if (this.runningSessions.has(sid) || this.pausedSessions.has(sid)) {
+            candidateIds.add(sid);
+          }
+        }
+        for (const sid of [...this.runningSessions, ...this.pausedSessions]) {
+          if (this.resolveArchiveIdForSession(sid) === meta.archiveId) {
+            candidateIds.add(sid);
+          }
+        }
+
+        for (const sid of candidateIds) {
+          if (this.disposed) break;
+          if (!sid || sid === meta.pmSessionId) continue;
+          const liveSession = sessionsSvc?.get(sid);
+          if (liveSession?.header?.origin === 'subagent') continue;
+
+          const latestMeta = this.store.getMetaByArchiveId(meta.archiveId) ?? meta;
+          const record = latestMeta.dispatchedSessions?.[sid];
+          const isQa = this.store.isQuickQaSession(latestMeta, sid) || record?.kind === 'qa';
+          const liveAgent = agentsSvc?.get(sid);
+          const summary = summaryById.get(sid);
+          const agentStatus = liveAgent?.status;
+          const hostAgentActive =
+            agentStatus === 'running' || agentStatus === 'paused' || agentStatus === 'confirm';
+          const hostAgentExplicitlyIdle = agentStatus === 'idle';
+          const summaryRunning = summary?.running === true;
+          const isHostParentRunning = hostAgentActive || (!hostAgentExplicitlyIdle && summaryRunning);
+          const wtState = liveSession ? worktreesSvc?.sessionState?.(liveSession) : undefined;
+          const isWtCreating = Boolean(!wtState?.failure && (wtState?.creation || wtState?.waiting === 'creation'));
+
+          if (
+            isHostParentRunning ||
+            this.retryingSessions.has(sid) ||
+            this.childActivityTracker.hasBlockingActivity(sid) ||
+            this.truncationGovernor.isContinuing(sid) ||
+            isWtCreating
+          ) {
+            continue;
+          }
+
+          // Never converge a session that was JUST dispatched/retried in this live process within the last 5s
+          // unless a newer durable `turn/end` has already landed after the dispatch timestamp.
+          const liveTimer = this.sessionTimers.get(sid);
+          const recentlyStartedInProcess =
+            liveTimer?.source === 'dispatch' && nowMs - liveTimer.startedAtMs < 5_000;
+          if (recentlyStartedInProcess && !liveSession) {
+            continue;
+          }
+
+          if (trigger === 'periodic' && record?.awaitingReport && !hostAgentExplicitlyIdle) {
+            const dispatchedMs = Date.parse(record.dispatchedAt);
+            if (Number.isFinite(dispatchedMs) && nowMs - dispatchedMs < 3_000) {
+              continue;
+            }
+          }
+
+          let failedErrMsg: string | undefined;
+          let latestTurnEndTimeMs = 0;
+          if (liveSession) {
+            const events = await this.readSettledSessionTailEvents(sid, liveSession);
+            for (const ev of events) {
+              if (ev?.type === 'turn/end') {
+                const turn = Number(ev.data?.['turn']);
+                if (Number.isFinite(turn) && turn >= 0) {
+                  this.completedTurns.set(sid, Math.max(this.completedTurns.get(sid) ?? 0, Math.floor(turn)));
+                }
+                if (typeof ev.time === 'number' && Number.isFinite(ev.time)) {
+                  latestTurnEndTimeMs = Math.max(latestTurnEndTimeMs, ev.time);
+                }
+              }
+            }
+            if (recentlyStartedInProcess && latestTurnEndTimeMs <= liveTimer.startedAtMs) {
+              continue;
+            }
+            const failure = inspectLatestDurableTurnFailure(events);
+            if (failure.failed) {
+              failedErrMsg = failure.message || '任务执行异常结束';
+            }
+          }
+
+          let didConverge = false;
+          if (this.runningSessions.delete(sid)) didConverge = true;
+          if (this.pausedSessions.delete(sid)) didConverge = true;
+          this.cancelTurnEndIdleCheck(sid);
+          this.userDirectClearHandler?.({ archiveId: meta.archiveId, sessionId: sid });
+
+          if (didConverge || this.sessionTimers.get(sid)?.runningSinceMs !== undefined) {
+            if (failedErrMsg) {
+              this.sessionTimers.onError(sid);
+            } else {
+              this.sessionTimers.onTurnEnd(sid);
+            }
+          }
+
+          if (isQa) {
+            const existingQa = this.store.getStandingQuickQas(latestMeta).find((q) => q.sessionId === sid);
+            if (existingQa && existingQa.status === 'running') {
+              didConverge = true;
+              const nowIso = new Date().toISOString();
+              this.store.upsertQuickQa(meta.archiveId, sid, {
+                ...existingQa,
+                sessionId: sid,
+                updatedAt: nowIso,
+                status: failedErrMsg ? 'error' : 'done'
+              });
+            }
+          } else {
+            if (failedErrMsg) {
+              this.completedSessions.delete(sid);
+              this.errorSessions.set(sid, failedErrMsg);
+            } else if (
+              !this.errorSessions.has(sid) &&
+              !this.truncationGovernor.isBlockedByTruncation(sid) &&
+              !this.blankSessions.has(sid) &&
+              !this.archivedSessions.has(sid)
+            ) {
+              const readTurn = latestMeta.readCompletedSessionTurns?.[sid];
+              const latestTurn = this.completedTurns.get(sid);
+              const isPersistedRead =
+                latestMeta.readCompletedSessionIds.includes(sid) &&
+                (readTurn === undefined || latestTurn === undefined || latestTurn <= readTurn);
+              if (!isPersistedRead && !this.completedSessions.has(sid)) {
+                this.completedSessions.add(sid);
+              }
+            }
+          }
+          if (didConverge) {
+            converged += 1;
+          }
+
+          // Back-fill missed PM completion feedback BEFORE waitGuard unlocks awaitingReport
+          const freshRecord = this.store.getMetaByArchiveId(meta.archiveId)?.dispatchedSessions?.[sid];
+          if (freshRecord?.awaitingReport) {
+            const didReport = await this.notifyDispatchedWorkerSettled(sid, failedErrMsg);
+            if (didReport) {
+              reported += 1;
+            }
+          }
+
+          // Back-fill missed auto_green merge for settled coding desks with committed/dirty worktrees
+          if (
+            !isQa &&
+            !this.errorSessions.has(sid) &&
+            !this.truncationGovernor.isTruncated(sid) &&
+            prefs.mergePolicy === 'auto_green' &&
+            this.autoMergeBranchHandler &&
+            wsPath
+          ) {
+            const wt = await this.worktreeOrchestrator.inspectSessionWorktreeAsync(
+              liveSession,
+              wsPath,
+              meta.archiveId
+            );
+            if (wt && ((wt.committedFiles ?? 0) > 0 || (wt.dirtyFiles ?? 0) > 0)) {
+              const branchKey = `${meta.archiveId}:${wt.branch}`;
+              const metaNow = this.store.getMetaByArchiveId(meta.archiveId);
+              const existingCard = metaNow?.readyWorktrees.find((c) => c.branch === wt.branch);
+              const recNow = metaNow?.dispatchedSessions?.[sid];
+              const alreadyMergedHead = Boolean(
+                existingCard?.status === 'merged' ||
+                  existingCard?.status === 'kept' ||
+                  (existingCard?.headCommit &&
+                    recNow?.lastMergedCommit &&
+                    existingCard.headCommit === recNow.lastMergedCommit)
+              );
+              const blockedOnSameFallback = Boolean(
+                this.autoMergeFallbackBranches.has(branchKey) &&
+                  (!existingCard?.headCommit ||
+                    !this.autoMergeFallbackCommits.get(branchKey) ||
+                    this.autoMergeFallbackCommits.get(branchKey) === existingCard.headCommit)
+              );
+              if (!alreadyMergedHead && !blockedOnSameFallback && !this.autoMergingBranches.has(branchKey)) {
+                await this.onSessionTurnSettled(sid);
+                autoMerged += 1;
+              }
+            }
+          }
+        }
+      }
+
+      if (converged > 0 || reported > 0 || autoMerged > 0) {
+        this.scheduleBroadcast();
+      }
+      return { converged, reported, autoMerged };
+    })();
+
+    this.lifecycleReconcileInflight = job;
+    try {
+      return await job;
+    } finally {
+      if (this.lifecycleReconcileInflight === job) {
+        this.lifecycleReconcileInflight = null;
+      }
+    }
+  }
+
   public async reconcileCommittedWorktreesAsync(force = false): Promise<number> {
     if (this.disposed) return 0;
     const workspaces = this.listWorkspaces();
@@ -3408,6 +3900,17 @@ export class RuntimeHub {
           isStillBusy: (branch) => this.isBranchInProgress(ws.workspaceId, branch)
         }
       );
+
+      // Under auto_green, idempotently back-fill auto-merge for cleanly committed pending cards
+      // (covers branches discovered after restart/reload or external commits).
+      const prefs = this.store.resolveEffectivePreferences(bundle.meta.archiveId);
+      if (prefs.mergePolicy === 'auto_green' && this.autoMergeBranchHandler) {
+        const latestMeta = this.store.getMetaByArchiveId(bundle.meta.archiveId);
+        const pendingCards = (latestMeta?.readyWorktrees ?? []).filter((c) => c.status === 'pending');
+        for (const card of pendingCards) {
+          void this.triggerAutoMergeForCard(bundle.meta.archiveId, ws, card).catch(() => undefined);
+        }
+      }
     }
     return total;
   }
